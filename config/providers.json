@@ -1,15 +1,15 @@
 {
   "translate": [
     {
-      "id": "mock_translate",
-      "name": "Adapter Dịch Giả (Thử nghiệm GĐ1)",
-      "adapter": "providers.translate.mock_translate:MockTranslateProvider",
+      "id": "google_translate",
+      "name": "Google Translate (Dịch ngay · Không cần key)",
+      "adapter": "providers.translate.google_translate:GoogleTranslateProvider",
       "implemented": true,
-      "stage": 1,
+      "stage": 2,
       "auth_type": "none",
       "api_key_url": "",
       "uses_local_gpu": false,
-      "description": "Adapter giả lập cục bộ dùng để kiểm thử toàn luồng UI, hàng đợi, từ điển và kiểm tra lệch số dòng."
+      "description": "Dịch trực tiếp sang tiếng Việt ngay lập tức không cần API key."
     },
     {
       "id": "gemini",
@@ -35,17 +35,6 @@
         "base_url": "http://127.0.0.1:11434"
       },
       "description": "Chạy model local qua Ollama, tối ưu lượng tử Q4_K_M 3B–7B cho RTX 3050 4 GB VRAM."
-    },
-    {
-      "id": "google_translate",
-      "name": "Google Translate (Dự phòng)",
-      "adapter": "providers.translate.google_translate:GoogleTranslateProvider",
-      "implemented": true,
-      "stage": 2,
-      "auth_type": "none",
-      "api_key_url": "",
-      "uses_local_gpu": false,
-      "description": "Nguồn dịch máy dự phòng nhanh."
     },
     {
       "id": "openai",
@@ -112,6 +101,17 @@
       "api_key_url": "https://openrouter.ai/keys",
       "uses_local_gpu": false,
       "description": "Cổng đa model qua OpenRouter API."
+    },
+    {
+      "id": "mock_translate",
+      "name": "Adapter Dịch Giả (Chỉ dùng để test)",
+      "adapter": "providers.translate.mock_translate:MockTranslateProvider",
+      "implemented": true,
+      "stage": 1,
+      "auth_type": "none",
+      "api_key_url": "",
+      "uses_local_gpu": false,
+      "description": "Adapter giả lập cục bộ dùng để kiểm thử luồng UI, không dịch thật."
     }
   ],
   "tts": [

@@ -59,7 +59,7 @@ class TranslateView(QWidget):
         btn_refresh_models.clicked.connect(self.reload_models)
         bar.addWidget(btn_refresh_models)
 
-        btn_glossary = QPushButton("Từ điển & Xưng hô")
+        btn_glossary = QPushButton("Từ điển && Xưng hô")
         btn_glossary.clicked.connect(self.on_open_glossary)
         bar.addWidget(btn_glossary)
 
