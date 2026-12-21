@@ -1,0 +1,66 @@
+# -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
+ROOT = Path(SPECPATH).resolve().parent
+
+hidden_imports = [
+    "keyring.backends.Windows",
+    "win32ctypes.pywin32",
+    "providers.translate.mock_translate",
+    "providers.translate.gemini",
+    "providers.translate.ollama",
+    "providers.translate.google_translate",
+    "providers.translate.openai",
+    "providers.translate.anthropic",
+    "providers.translate.deepseek",
+    "providers.translate.grok",
+    "providers.translate.qwen",
+    "providers.translate.openrouter",
+    "providers.tts.mock_tts",
+    "providers.tts.edge_tts_provider",
+    "providers.tts.piper_provider",
+    "providers.tts.elevenlabs_provider",
+    "providers.tts.google_tts",
+    "providers.tts.vbee",
+    "providers.tts.fpt_ai",
+    "providers.tts.zalo_ai",
+    "providers.tts.minimax",
+]
+
+a = Analysis(
+    [str(ROOT / "app.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[
+        (str(ROOT / "config"), "config"),
+    ],
+    hiddenimports=hidden_imports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="HikariStudio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="HikariStudio",
+)

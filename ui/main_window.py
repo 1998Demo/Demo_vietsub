@@ -1,0 +1,572 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from connectors.browser.chrome_connector import ChromeConnector, WebSessionDisabledError
+from connectors.browser.session_manager import SessionManager
+from core.audio_engine import AudioEngine
+from core.config_manager import ConfigManager
+from core.database import Database
+from core.gpu_manager import GPUManager
+from core.models import (
+    CharacterVoiceConfig,
+    Project,
+    ProviderSpec,
+    Segment,
+    SubtitleDocument,
+    SynthesisOptions,
+)
+from core.secret_store import SecretStore
+from core.subtitle_io import export_subtitle, load_subtitle
+from core.task_queue import BackgroundTaskManager
+from core.translate_pipeline import TranslatePipeline
+from core.tts_cache import TTSCache
+from core.tts_pipeline import TTSPipeline
+from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from ui.dialogs.glossary_dialog import GlossaryPronounDialog
+from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
+from ui.theme import get_stylesheet
+from ui.views.connections_view import ConnectionsView
+from ui.views.projects_view import ProjectsView
+from ui.views.settings_view import SettingsView
+from ui.views.translate_view import TranslateView
+from ui.views.tts_view import TTSView
+
+
+class HikariMainWindow(QMainWindow):
+    """Cửa sổ chính của Hikari Studio — Dịch thuật & Lồng tiếng TTS."""
+
+    def __init__(self, root_dir: Path | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle("Hikari Studio — Dịch thuật & Lồng tiếng TTS")
+        self.resize(1240, 780)
+
+        # Khởi tạo lớp core & registry
+        self.config = ConfigManager(root_dir)
+        self.secrets = SecretStore()
+        self.db = Database(self.config.resolve_path("db_path"))
+        self.gpu_manager = GPUManager(
+            compute_mode=str(self.config.get("compute_mode", "gpu")),
+            vram_limit_gb=float(self.config.get("gpu_vram_limit_gb", 4.0)),
+        )
+        self.registry = ProviderRegistry(self.config, self.secrets, self.gpu_manager)
+        self.session_manager = SessionManager(self.db, self.secrets)
+        self.chrome_connector = ChromeConnector(self.config, self.session_manager)
+        self.cache = TTSCache(self.config.resolve_path("cache_dir"))
+        self.audio_engine = AudioEngine(str(self.config.get("ffmpeg_path", "ffmpeg")))
+        self.task_manager = BackgroundTaskManager(self)
+
+        # Trạng thái dự án đang mở
+        self.current_project: Project | None = None
+        self.current_segments: list[Segment] = []
+        self.current_voice_map: dict[str, CharacterVoiceConfig] = {}
+        self.clone_consent_confirmed: bool = False
+
+        self._build_ui()
+        self._bind_task_signals()
+        self.apply_theme(str(self.config.get("theme", "dark")))
+        self._refresh_projects()
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        main_row = QHBoxLayout()
+        main_row.setContentsMargins(0, 0, 0, 0)
+        main_row.setSpacing(0)
+        outer.addLayout(main_row, 1)
+
+        # Thanh bên (Sidebar)
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(220)
+        sb_layout = QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(12, 14, 12, 14)
+        sb_layout.setSpacing(6)
+
+        title = QLabel("Hikari Studio")
+        title.setObjectName("AppTitle")
+        subtitle = QLabel("Dịch thuật & Lồng tiếng TTS")
+        subtitle.setObjectName("AppSubtitle")
+        sb_layout.addWidget(title)
+        sb_layout.addWidget(subtitle)
+
+        self.lbl_active_project = QLabel("Dự án: Chưa mở")
+        self.lbl_active_project.setWordWrap(True)
+        sb_layout.addWidget(self.lbl_active_project)
+        sb_layout.addSpacing(8)
+
+        self._nav_buttons: list[QPushButton] = []
+        nav_items = [
+            ("Dự án", 0),
+            ("Dịch", 1),
+            ("Lồng tiếng", 2),
+            ("Kết nối", 3),
+            ("Cài đặt", 4),
+        ]
+        for label, idx in nav_items:
+            btn = QPushButton(label)
+            btn.setProperty("class", "SidebarBtn")
+            btn.setObjectName(f"NavBtn_{idx}")
+            btn.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
+            sb_layout.addWidget(btn)
+            self._nav_buttons.append(btn)
+
+        sb_layout.addStretch()
+
+        self.btn_toggle_theme = QPushButton("Đổi giao diện Sáng / Tối")
+        self.btn_toggle_theme.clicked.connect(self._toggle_theme)
+        sb_layout.addWidget(self.btn_toggle_theme)
+
+        main_row.addWidget(sidebar)
+
+        # Vùng nội dung chính
+        self.stack = QStackedWidget()
+        self.projects_view = ProjectsView(
+            on_import_file=self.import_subtitle_file,
+            on_open_project=self.open_project,
+            on_delete_project=self.delete_project,
+            on_export_subtitle=self.export_current_subtitle,
+        )
+        self.translate_view = TranslateView(
+            registry=self.registry,
+            on_translate_all=self.start_translate_all,
+            on_translate_selected=self.start_translate_selected,
+            on_open_glossary=self.open_glossary_dialog,
+            on_segment_edited=self.on_translation_edited,
+        )
+        self.tts_view = TTSView(
+            on_open_voice_by_id=self.open_voice_by_id_dialog,
+            on_preview_row=self.preview_tts_row,
+            on_synthesize_all=self.start_tts_batch,
+            on_speaker_edited=self.on_speaker_edited,
+        )
+        self.connections_view = ConnectionsView(
+            registry=self.registry,
+            session_manager=self.session_manager,
+            on_connect_browser=self.on_connect_browser_requested,
+        )
+        self.settings_view = SettingsView(
+            config=self.config,
+            on_theme_changed=self.apply_theme,
+            on_settings_saved=self._apply_runtime_settings,
+            on_clear_cache=self.cache.clear,
+        )
+
+        self.stack.addWidget(self.projects_view)
+        self.stack.addWidget(self.translate_view)
+        self.stack.addWidget(self.tts_view)
+        self.stack.addWidget(self.connections_view)
+        self.stack.addWidget(self.settings_view)
+        main_row.addWidget(self.stack, 1)
+
+        # Thanh tác vụ nền (tiến độ, Tạm dừng, Chạy tiếp, Hủy)
+        task_bar = QFrame()
+        task_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        tb_layout = QHBoxLayout(task_bar)
+        tb_layout.setContentsMargins(12, 6, 12, 6)
+
+        self.lbl_task_status = QLabel("Sẵn sàng.")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFixedWidth(240)
+
+        self.btn_pause = QPushButton("Tạm dừng")
+        self.btn_resume = QPushButton("Chạy tiếp")
+        self.btn_cancel = QPushButton("Hủy")
+        self.btn_cancel.setProperty("danger", True)
+
+        self.btn_pause.setEnabled(False)
+        self.btn_resume.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+
+        self.btn_pause.clicked.connect(self.task_manager.pause)
+        self.btn_resume.clicked.connect(self.task_manager.resume)
+        self.btn_cancel.clicked.connect(self.task_manager.cancel)
+
+        tb_layout.addWidget(self.lbl_task_status, 1)
+        tb_layout.addWidget(self.progress_bar)
+        tb_layout.addWidget(self.btn_pause)
+        tb_layout.addWidget(self.btn_resume)
+        tb_layout.addWidget(self.btn_cancel)
+        outer.addWidget(task_bar)
+
+        self.switch_page(0)
+
+    def _bind_task_signals(self) -> None:
+        self.task_manager.task_started.connect(self._on_task_started)
+        self.task_manager.task_progress.connect(self._on_task_progress)
+        self.task_manager.task_finished.connect(self._on_task_finished)
+        self.task_manager.task_failed.connect(self._on_task_failed)
+        self.task_manager.task_cancelled.connect(self._on_task_cancelled)
+        self.task_manager.pause_state_changed.connect(self._on_pause_changed)
+
+    def _on_task_started(self, name: str) -> None:
+        self.lbl_task_status.setText(f"Đang chạy: {name}...")
+        self.progress_bar.setValue(0)
+        self.btn_pause.setEnabled(True)
+        self.btn_resume.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+
+    def _on_task_progress(self, cur: int, total: int, msg: str) -> None:
+        pct = int(round((cur / total) * 100)) if total > 0 else 0
+        self.progress_bar.setValue(max(0, min(100, pct)))
+        self.lbl_task_status.setText(msg)
+
+    def _on_task_finished(self, _res: object) -> None:
+        self.progress_bar.setValue(100)
+        self.lbl_task_status.setText("Hoàn tất tác vụ.")
+        self.btn_pause.setEnabled(False)
+        self.btn_resume.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+
+    def _on_task_failed(self, err: str) -> None:
+        self.lbl_task_status.setText("Tác vụ gặp lỗi.")
+        self.btn_pause.setEnabled(False)
+        self.btn_resume.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+        QMessageBox.critical(self, "Lỗi tác vụ nền", err.splitlines()[0])
+
+    def _on_task_cancelled(self, name: str) -> None:
+        self.lbl_task_status.setText(f"Đã hủy: {name}.")
+        self.btn_pause.setEnabled(False)
+        self.btn_resume.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+
+    def _on_pause_changed(self, paused: bool) -> None:
+        if self.task_manager.is_busy:
+            self.btn_pause.setEnabled(not paused)
+            self.btn_resume.setEnabled(paused)
+            if paused:
+                self.lbl_task_status.setText("Đang tạm dừng...")
+
+    def switch_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        for i, btn in enumerate(self._nav_buttons):
+            btn.setProperty("active", i == index)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def apply_theme(self, theme: str) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(get_stylesheet(theme))
+
+    def _toggle_theme(self) -> None:
+        cur = str(self.config.get("theme", "dark"))
+        nxt = "light" if cur == "dark" else "dark"
+        self.config.set("theme", nxt)
+        self.apply_theme(nxt)
+
+    def _apply_runtime_settings(self) -> None:
+        self.gpu_manager.set_compute_mode(str(self.config.get("compute_mode", "gpu")))
+        self.audio_engine.ffmpeg_path = str(self.config.get("ffmpeg_path", "ffmpeg"))
+
+    # --- Projects ---
+    def _refresh_projects(self) -> None:
+        projects = self.db.list_projects()
+        self.projects_view.set_projects(projects)
+        if self.current_project is None and projects:
+            if projects[0].id is not None:
+                self.open_project(projects[0].id, switch_to_translate=False)
+
+    def import_subtitle_file(self, path: Path) -> None:
+        try:
+            doc = load_subtitle(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể nhập tệp", str(exc))
+            return
+
+        project = self.db.create_project(
+            Project(
+                name=path.stem,
+                source_path=str(path),
+                source_format=doc.format,
+                ass_header=doc.ass_header,
+            )
+        )
+        assert project.id is not None
+        self.db.replace_segments(project.id, doc.segments)
+        self._refresh_projects()
+        self.open_project(project.id, switch_to_translate=True)
+
+    def open_project(self, project_id: int, switch_to_translate: bool = True) -> None:
+        projects = [p for p in self.db.list_projects() if p.id == project_id]
+        if not projects:
+            return
+        self.current_project = projects[0]
+        self.current_segments = self.db.list_segments(project_id)
+        self.current_voice_map = self.db.list_character_voices(project_id)
+        self.lbl_active_project.setText(
+            f"Dự án: <b>{self.current_project.name}</b> ({len(self.current_segments)} dòng)"
+        )
+        self.translate_view.set_segments(self.current_segments)
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        if switch_to_translate:
+            self.switch_page(1)
+
+    def delete_project(self, project_id: int) -> None:
+        self.db.delete_project(project_id)
+        if self.current_project and self.current_project.id == project_id:
+            self.current_project = None
+            self.current_segments = []
+            self.current_voice_map = {}
+            self.lbl_active_project.setText("Dự án: Chưa mở")
+            self.translate_view.set_segments([])
+            self.tts_view.set_data([], {})
+        self._refresh_projects()
+
+    def export_current_subtitle(self, out_path: Path) -> None:
+        if not self.current_project:
+            QMessageBox.information(self, "Chưa mở dự án", "Vui lòng mở hoặc nhập một dự án trước.")
+            return
+        doc = SubtitleDocument(
+            format=self.current_project.source_format,
+            source_path=self.current_project.source_path,
+            segments=self.current_segments,
+            ass_header=self.current_project.ass_header,
+        )
+        export_subtitle(doc, out_path, use_translated=True)
+        QMessageBox.information(self, "Đã xuất phụ đề", f"Đã lưu bản dịch tại:\n{out_path}")
+
+    # --- Translate ---
+    def open_glossary_dialog(self) -> None:
+        if not self.current_project or self.current_project.id is None:
+            QMessageBox.information(self, "Chưa mở dự án", "Vui lòng nhập hoặc mở dự án trước.")
+            return
+        pid = self.current_project.id
+        dlg = GlossaryPronounDialog(self.db.list_glossary(pid), self.db.list_pronouns(pid), self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.db.replace_glossary(pid, dlg.get_glossary())
+            self.db.replace_pronouns(pid, dlg.get_pronouns())
+
+    def on_translation_edited(self, row: int, new_text: str) -> None:
+        if 0 <= row < len(self.current_segments):
+            seg = self.current_segments[row]
+            seg.translated_text = new_text
+            self.db.update_segment(seg)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def start_translate_all(self, provider_id: str, model_id: str) -> None:
+        self._run_translation(provider_id, model_id, indices=None)
+
+    def start_translate_selected(self, provider_id: str, model_id: str, rows: list[int]) -> None:
+        self._run_translation(provider_id, model_id, indices=rows)
+
+    def _run_translation(self, provider_id: str, model_id: str, indices: list[int] | None) -> None:
+        if not self.current_project or self.current_project.id is None or not self.current_segments:
+            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề/kịch bản trước.")
+            return
+        try:
+            provider = self.registry.get_translate_provider(provider_id)
+        except ProviderNotImplementedError as exc:
+            QMessageBox.information(self, "Chưa triển khai", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi nhà cung cấp", str(exc))
+            return
+
+        pid = self.current_project.id
+        glossary = self.db.list_glossary(pid)
+        pronouns = self.db.list_pronouns(pid)
+        pipeline = TranslatePipeline(
+            batch_size=int(self.config.get("translate_batch_size", 15)),
+            context_window=int(self.config.get("translate_context_window", 3)),
+            max_retries=int(self.config.get("translate_max_retries", 2)),
+        )
+
+        def _job(control, progress):
+            return pipeline.translate_segments(
+                provider=provider,
+                segments=self.current_segments,
+                glossary=glossary,
+                pronouns=pronouns,
+                model=model_id,
+                indices=indices,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(_segs):
+            for s in self.current_segments:
+                self.db.update_segment(s)
+            self.translate_view.set_segments(self.current_segments)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+        try:
+            self.task_manager.submit("Dịch phụ đề", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    # --- TTS ---
+    def open_voice_by_id_dialog(self) -> None:
+        if not self.current_project or self.current_project.id is None:
+            QMessageBox.information(self, "Chưa mở dự án", "Vui lòng nhập hoặc mở dự án trước.")
+            return
+        speaker_ids = [s.speaker_id for s in self.current_segments]
+        dlg = VoiceByIdDialog(
+            speaker_ids=speaker_ids,
+            voice_map=self.current_voice_map,
+            registry=self.registry,
+            on_play_audio=self.play_audio_file,
+            on_record_consent=self.db.record_clone_consent,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.current_voice_map = dlg.get_voice_map()
+            if dlg.is_any_clone_confirmed():
+                self.clone_consent_confirmed = True
+            for cfg in self.current_voice_map.values():
+                self.db.save_character_voice(self.current_project.id, cfg)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def on_speaker_edited(self, row: int, speaker_id: str) -> None:
+        if 0 <= row < len(self.current_segments):
+            seg = self.current_segments[row]
+            seg.speaker_id = speaker_id
+            self.db.update_segment(seg)
+            self.translate_view.set_segments(self.current_segments)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def preview_tts_row(self, row: int) -> None:
+        if not (0 <= row < len(self.current_segments)):
+            return
+        seg = self.current_segments[row]
+        if seg.tts_audio_path and Path(seg.tts_audio_path).exists():
+            self.play_audio_file(Path(seg.tts_audio_path))
+            return
+
+        vcfg = self.current_voice_map.get(seg.speaker_id) or CharacterVoiceConfig(
+            speaker_id=seg.speaker_id, display_name=seg.speaker_id
+        )
+        try:
+            provider = self.registry.get_tts_provider(vcfg.provider_id)
+            text = (seg.translated_text or seg.source_text).strip() or "Xin chào"
+            opts = SynthesisOptions(
+                speed=vcfg.speed,
+                pitch=vcfg.pitch,
+                compute_mode=str(self.config.get("compute_mode", "gpu")),
+            )
+            audio_bytes, ext = provider.synthesize(text, vcfg.voice_id, opts)
+            tmp_path = Path(tempfile.gettempdir()) / f"hikari_line_{seg.index}{ext}"
+            tmp_path.write_bytes(audio_bytes)
+            self.play_audio_file(tmp_path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể nghe thử", str(exc))
+
+    def start_tts_batch(self) -> None:
+        if not self.current_project or not self.current_segments:
+            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề/kịch bản trước.")
+            return
+
+        export_root = self.config.resolve_path("export_dir") / self.current_project.name
+        lines_dir = export_root / "lines"
+        merged_path = export_root / f"{self.current_project.name}_dubbed.wav"
+        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+
+        pipeline = TTSPipeline(
+            cache=self.cache,
+            audio_engine=self.audio_engine,
+            speed_min=float(self.config.get("tts_speed_min", 0.85)),
+            speed_max=float(self.config.get("tts_speed_max", 1.35)),
+        )
+        compute_mode = str(self.config.get("compute_mode", "gpu"))
+
+        def _job(control, progress):
+            return pipeline.synthesize_batch(
+                provider_resolver=self.registry.get_tts_provider,
+                segments=self.current_segments,
+                voice_map=self.current_voice_map,
+                default_voice=default_voice,
+                output_dir=lines_dir,
+                merged_output_path=merged_path,
+                compute_mode=compute_mode,
+                clone_consent_confirmed=self.clone_consent_confirmed,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(result):
+            _segs, out_merged = result
+            for s in self.current_segments:
+                self.db.update_segment(s)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            self.tts_view.set_merged_output(out_merged)
+
+        try:
+            self.task_manager.submit("Tạo giọng lồng tiếng hàng loạt", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def play_audio_file(self, path: Path) -> None:
+        play_path = Path(path)
+        if sys.platform == "win32":
+            if play_path.suffix.lower() != ".wav" and self.audio_engine.is_ffmpeg_available():
+                import subprocess
+
+                wav_tmp = Path(tempfile.gettempdir()) / f"{play_path.stem}_preview.wav"
+                ff = self.audio_engine._resolve_ffmpeg()
+                if ff:
+                    proc = subprocess.run(
+                        [ff, "-y", "-i", str(play_path), "-ar", "24000", "-ac", "1", str(wav_tmp)],
+                        capture_output=True,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and wav_tmp.exists():
+                        play_path = wav_tmp
+            if play_path.suffix.lower() == ".wav":
+                try:
+                    import winsound
+
+                    winsound.PlaySound(str(play_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                    return
+                except Exception:
+                    pass
+        QMessageBox.information(self, "Tệp âm thanh", f"Đã tạo âm thanh tại:\n{path}")
+
+    # --- Connections ---
+    def on_connect_browser_requested(self, spec: ProviderSpec) -> None:
+        try:
+            profile_dir = self.chrome_connector.open_for_provider(
+                spec,
+                on_closed=lambda _pid: self.connections_view.refresh_cards(),
+            )
+            self.lbl_task_status.setText(f"Đã mở Chrome cô lập cho {spec.name} (profile: {profile_dir.name}).")
+        except WebSessionDisabledError as exc:
+            QMessageBox.warning(self, f"Chế độ phiên web đang TẮT — {spec.name}", str(exc))
+        except Exception as exc:
+            QMessageBox.warning(self, f"Không thể mở Chrome — {spec.name}", str(exc))
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self.chrome_connector.close_all()
+        super().closeEvent(event)
+
+
+def run_app() -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Hikari Studio")
+    win = HikariMainWindow()
+    win.show()
+    return app.exec()

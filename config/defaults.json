@@ -1,0 +1,16 @@
+{
+  "theme": "dark",
+  "language": "vi",
+  "compute_mode": "gpu",
+  "gpu_vram_limit_gb": 4.0,
+  "tts_speed_min": 0.85,
+  "tts_speed_max": 1.35,
+  "translate_batch_size": 15,
+  "translate_context_window": 3,
+  "translate_max_retries": 2,
+  "web_session_mode_enabled": false,
+  "ffmpeg_path": "ffmpeg",
+  "cache_dir": "data/cache",
+  "db_path": "data/hikari_studio.db",
+  "export_dir": "data/exports"
+}

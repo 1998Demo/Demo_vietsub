@@ -1,0 +1,10 @@
+[project]
+name = "hikari-studio"
+version = "0.1.0"
+description = "Hikari Studio — Ứng dụng desktop Dịch thuật và Lồng tiếng TTS"
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q"

@@ -9,10 +9,31 @@ Desktop.ini
 *.swp
 *.swo
 
-# Environment variables
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Environment variables & secrets
 .env
 .env.local
 .env.*.local
+
+# App runtime data, cache, exports & DB
+data/
+cache/
+exports/
+*.db
+*.db-wal
+*.db-shm
 
 # Logs & temporary files
 *.log
