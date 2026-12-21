@@ -4,7 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -58,6 +58,8 @@ from ui.views.tts_view import TTSView
 class HVSubMainWindow(QMainWindow):
     """Cửa sổ chính của HVSub — Dịch thuật & Lồng tiếng TTS."""
 
+    _browser_closed_signal = Signal()
+
     def __init__(self, root_dir: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle("HVSub — Dịch thuật & Lồng tiếng TTS")
@@ -91,6 +93,7 @@ class HVSubMainWindow(QMainWindow):
         self.clone_consent_confirmed: bool = False
 
         self._build_ui()
+        self._browser_closed_signal.connect(self.connections_view.refresh_cards, Qt.ConnectionType.QueuedConnection)
         self._bind_task_signals()
         self.apply_theme(str(self.config.get("theme", "dark")))
         self._refresh_projects()
@@ -625,7 +628,7 @@ class HVSubMainWindow(QMainWindow):
         try:
             profile_dir = self.chrome_connector.open_for_provider(
                 spec,
-                on_closed=lambda _pid: self.connections_view.refresh_cards(),
+                on_closed=lambda _pid: self._browser_closed_signal.emit(),
             )
             self.lbl_task_status.setText(f"Đã mở Chrome cô lập cho {spec.name} (profile: {profile_dir.name}).")
         except WebSessionDisabledError as exc:
