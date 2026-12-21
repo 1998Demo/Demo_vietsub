@@ -168,6 +168,15 @@ def test_ollama_adapter_tags_4gb_and_cpu_mode() -> None:
 
 def test_google_translate_adapter_preserves_glossary_and_line_count() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if "clients5.google.com" in str(request.url):
+            from urllib.parse import parse_qs
+
+            qs = parse_qs(request.content.decode("utf-8"))
+            items = qs.get("q", [])
+            return httpx.Response(
+                200,
+                json=[[x.replace("Hello", "Xin chào").replace("world", "thế giới"), "en"] for x in items],
+            )
         q = request.url.params.get("q", "")
         translated = q.replace("Hello", "Xin chào").replace("world", "thế giới")
         return httpx.Response(200, json=[[[translated, q, None, None]]])

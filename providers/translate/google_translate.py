@@ -21,13 +21,12 @@ from providers.translate.base import TranslateProvider
 class GoogleTranslateProvider(TranslateProvider):
     """Nguồn dịch máy dự phòng Google Translate (không cần API key).
 
-    Gộp nhiều câu trong một yêu cầu HTTP (ngăn bị giới hạn 429 Too Many Requests),
-    có cơ chế chờ retry khi gặp 429 và khóa thuật ngữ theo từ điển.
+    Ưu tiên endpoint batch POST `clients5.google.com/translate_a/t` (trả mảng 1-1 chính xác từng dòng,
+    hạn chế tối đa lỗi 429), tự động dự phòng sang `translate.googleapis.com/translate_a/single`.
     """
 
-    ENDPOINT = "https://translate.googleapis.com/translate_a/single"
-    _BATCH_SEP = "\n‖HVSUB_LINE‖\n"
-    _BATCH_SEP_RE = re.compile(r"\s*‖\s*HVSUB_LINE\s*‖\s*", flags=re.IGNORECASE)
+    BATCH_ENDPOINT = "https://clients5.google.com/translate_a/t"
+    FALLBACK_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
 
     def __init__(
         self,
@@ -56,15 +55,15 @@ class GoogleTranslateProvider(TranslateProvider):
         try:
             client, should_close = self._client_ctx()
             try:
-                translated = self._translate_text(client, "Hello", source_lang="en", target_lang="vi")
+                out = self._translate_batch_clients5(client, ["Hello"], source_lang="en", target_lang="vi")
             finally:
                 if should_close:
                     client.close()
             latency = round((time.perf_counter() - t0) * 1000, 1)
             return ConnectionCheckResult(
-                ok=bool(translated),
+                ok=bool(out and out[0]),
                 status=ConnectionStatus.CONNECTED,
-                message=f"Google Translate (dự phòng) sẵn sàng ({latency} ms).",
+                message=f"Google Translate sẵn sàng ({latency} ms).",
                 latency_ms=latency,
             )
         except httpx.HTTPStatusError as exc:
@@ -74,7 +73,7 @@ class GoogleTranslateProvider(TranslateProvider):
                     status=ConnectionStatus.ERROR,
                     message=(
                         "Google Translate miễn phí đang tạm giới hạn tần suất (HTTP 429). "
-                        "Hãy đợi 1–2 phút rồi thử lại, hoặc dùng Gemini API / Ollama (dịch phim mượt hơn và không bị chặn 429)."
+                        "Hãy đợi 1–2 phút rồi thử lại hoặc dùng Gemini API / Ollama."
                     ),
                 )
             return ConnectionCheckResult(
@@ -100,57 +99,69 @@ class GoogleTranslateProvider(TranslateProvider):
             ]
         return [
             ModelInfo(
-                id="google-translate-gtx",
-                name="Google Translate (Mặc định dự phòng)",
-                description="Dịch máy nhanh theo lô, không cần API key.",
+                id="google-translate-batch",
+                name="Google Translate (Dịch theo lô · Không cần key)",
+                description="Dịch máy nhanh theo lô mảng 1-1, không cần API key.",
             )
         ]
 
-    def _translate_text(
+    def _translate_batch_clients5(
+        self,
+        client: httpx.Client,
+        texts: list[str],
+        source_lang: str,
+        target_lang: str,
+    ) -> list[str]:
+        resp = client.post(
+            self.BATCH_ENDPOINT,
+            params={
+                "client": "dict-chrome-ex",
+                "sl": source_lang or "auto",
+                "tl": target_lang or "vi",
+            },
+            data={"q": texts},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list) and len(data) == len(texts):
+            results: list[str] = []
+            for item in data:
+                if isinstance(item, list) and item:
+                    results.append(str(item[0]))
+                else:
+                    results.append(str(item))
+            return results
+        raise RuntimeError("Định dạng phản hồi Google Translate batch không hợp lệ.")
+
+    def _translate_one_fallback(
         self,
         client: httpx.Client,
         text: str,
         source_lang: str,
         target_lang: str,
-        max_retries: int = 3,
     ) -> str:
         if not text.strip():
             return text
-        last_exc: Exception | None = None
-        for attempt in range(max_retries):
-            try:
-                resp = client.get(
-                    self.ENDPOINT,
-                    params={
-                        "client": "gtx",
-                        "sl": source_lang or "auto",
-                        "tl": target_lang or "vi",
-                        "dt": "t",
-                        "q": text,
-                    },
-                )
-                if resp.status_code == 429 and attempt < max_retries - 1:
-                    time.sleep(1.5 * (2**attempt))
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                if isinstance(data, list) and data and isinstance(data[0], list):
-                    parts = [
-                        str(chunk[0])
-                        for chunk in data[0]
-                        if isinstance(chunk, list) and chunk and chunk[0] is not None
-                    ]
-                    return "".join(parts)
-                raise RuntimeError("Định dạng phản hồi Google Translate không hợp lệ.")
-            except httpx.HTTPStatusError as exc:
-                last_exc = exc
-                if exc.response.status_code == 429 and attempt < max_retries - 1:
-                    time.sleep(1.5 * (2**attempt))
-                    continue
-                raise
-        if last_exc:
-            raise last_exc
-        raise RuntimeError("Không thể dịch qua Google Translate.")
+        resp = client.get(
+            self.FALLBACK_ENDPOINT,
+            params={
+                "client": "gtx",
+                "sl": source_lang or "auto",
+                "tl": target_lang or "vi",
+                "dt": "t",
+                "q": text,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            parts = [
+                str(chunk[0])
+                for chunk in data[0]
+                if isinstance(chunk, list) and chunk and chunk[0] is not None
+            ]
+            return "".join(parts)
+        raise RuntimeError("Định dạng phản hồi Google Translate dự phòng không hợp lệ.")
 
     @staticmethod
     def _mask_glossary(text: str, glossary: list[GlossaryEntry]) -> tuple[str, list[tuple[str, str]]]:
@@ -183,27 +194,22 @@ class GoogleTranslateProvider(TranslateProvider):
             return []
 
         masked_items = [self._mask_glossary(seg.source_text, glossary) for seg in segments]
+        masked_texts = [m for m, _ in masked_items]
         client, should_close = self._client_ctx()
         try:
-            # Thử dịch gộp cả lô trong 1 yêu cầu HTTP để tránh bị 429 Too Many Requests
-            joined = self._BATCH_SEP.join(m for m, _ in masked_items)
-            if len(segments) > 1 and len(joined) <= 2200:
-                translated_joined = self._translate_text(client, joined, context.source_lang, context.target_lang)
-                split_parts = self._BATCH_SEP_RE.split(translated_joined.strip())
-                if len(split_parts) == len(segments):
-                    return [
-                        self._unmask_glossary(part.strip(), placeholders)
-                        for part, (_, placeholders) in zip(split_parts, masked_items)
-                    ]
-
-            # Dự phòng: dịch từng câu có giãn nhịp nhẹ để tránh 429
-            results: list[str] = []
-            for idx, (masked, placeholders) in enumerate(masked_items):
-                if idx > 0 and self._client is None:
-                    time.sleep(0.35)
-                translated = self._translate_text(client, masked, context.source_lang, context.target_lang)
-                results.append(self._unmask_glossary(translated.strip(), placeholders))
-            return results
+            try:
+                translated_list = self._translate_batch_clients5(
+                    client, masked_texts, context.source_lang, context.target_lang
+                )
+            except Exception:
+                translated_list = [
+                    self._translate_one_fallback(client, m, context.source_lang, context.target_lang)
+                    for m in masked_texts
+                ]
+            return [
+                self._unmask_glossary(t.strip(), placeholders)
+                for t, (_, placeholders) in zip(translated_list, masked_items)
+            ]
         finally:
             if should_close:
                 client.close()

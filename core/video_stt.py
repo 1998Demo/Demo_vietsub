@@ -52,12 +52,14 @@ class VideoSRTExtractor:
         if self.models_root:
             whisper_dir = self.models_root / "stt_whisper"
             if whisper_dir.exists():
-                for child in sorted(whisper_dir.iterdir()):
-                    if child.is_dir() and any(child.iterdir()):
-                        # Tìm thư mục chứa model.bin nếu file zip lồng thêm 1 cấp
-                        model_bin = next(child.rglob("model.bin"), None)
-                        target_dir = model_bin.parent if model_bin else child
-                        items.append((f"[Đã tải] {child.name}", str(target_dir)))
+                dirs = [c for c in whisper_dir.iterdir() if c.is_dir() and any(c.iterdir())]
+                # Ưu tiên model đa ngôn ngữ (whisper-large-v3-turbo) lên trước model chuyên tiếng Nhật (kotoba)
+                dirs.sort(key=lambda d: (1 if "kotoba" in d.name.lower() else 0, d.name))
+                for child in dirs:
+                    model_bin = next(child.rglob("model.bin"), None)
+                    target_dir = model_bin.parent if model_bin else child
+                    hint = " (CHỈ tiếng Nhật)" if "kotoba" in child.name.lower() else " (Đa ngôn ngữ: Trung/Anh/Việt/Nhật)"
+                    items.append((f"[Đã tải] {child.name}{hint}", str(target_dir)))
         items.extend(
             [
                 ("Whisper small (Nhanh, nhẹ — phù hợp RTX 3050 4 GB / CPU)", "small"),
