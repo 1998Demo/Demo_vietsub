@@ -22,7 +22,7 @@ class ChromeConnector:
     """Trình kết nối Google Chrome thật cô lập bằng Playwright (channel='chrome').
 
     Nguyên tắc an toàn bắt buộc:
-    - Luôn dùng profile riêng nằm trong %LOCALAPPDATA%\\HikariStudio\\browser_profiles\\<provider_id>.
+    - Luôn dùng profile riêng nằm trong %LOCALAPPDATA%\\HVSub\\browser_profiles\\<provider_id>.
     - Không bao giờ chạm vào profile Chrome cá nhân của người dùng.
     - Người dùng tự đăng nhập; ứng dụng không đọc/nhập/lưu mật khẩu và không vượt CAPTCHA/2FA/anti-bot.
     - Chế độ phiên web (browser_session) mặc định TẮT.
@@ -129,7 +129,7 @@ class ChromeConnector:
             _run()
             return profile_dir
 
-        t = threading.Thread(target=_run, name=f"HikariChrome-{spec.id}", daemon=True)
+        t = threading.Thread(target=_run, name=f"HVSubChrome-{spec.id}", daemon=True)
         self._active_threads[spec.id] = t
         t.start()
         return profile_dir

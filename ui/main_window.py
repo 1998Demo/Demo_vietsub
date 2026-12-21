@@ -51,12 +51,12 @@ from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
 
 
-class HikariMainWindow(QMainWindow):
-    """Cửa sổ chính của Hikari Studio — Dịch thuật & Lồng tiếng TTS."""
+class HVSubMainWindow(QMainWindow):
+    """Cửa sổ chính của HVSub — Dịch thuật & Lồng tiếng TTS."""
 
     def __init__(self, root_dir: Path | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Hikari Studio — Dịch thuật & Lồng tiếng TTS")
+        self.setWindowTitle("HVSub — Dịch thuật & Lồng tiếng TTS")
         self.resize(1240, 780)
 
         # Khởi tạo lớp core & registry
@@ -105,7 +105,7 @@ class HikariMainWindow(QMainWindow):
         sb_layout.setContentsMargins(12, 14, 12, 14)
         sb_layout.setSpacing(6)
 
-        title = QLabel("Hikari Studio")
+        title = QLabel("HVSub")
         title.setObjectName("AppTitle")
         subtitle = QLabel("Dịch thuật & Lồng tiếng TTS")
         subtitle.setObjectName("AppSubtitle")
@@ -470,7 +470,7 @@ class HikariMainWindow(QMainWindow):
                 compute_mode=str(self.config.get("compute_mode", "gpu")),
             )
             audio_bytes, ext = provider.synthesize(text, vcfg.voice_id, opts)
-            tmp_path = Path(tempfile.gettempdir()) / f"hikari_line_{seg.index}{ext}"
+            tmp_path = Path(tempfile.gettempdir()) / f"hvsub_line_{seg.index}{ext}"
             tmp_path.write_bytes(audio_bytes)
             self.play_audio_file(tmp_path)
         except Exception as exc:
@@ -566,7 +566,7 @@ class HikariMainWindow(QMainWindow):
 
 def run_app() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("Hikari Studio")
-    win = HikariMainWindow()
+    app.setApplicationName("HVSub")
+    win = HVSubMainWindow()
     win.show()
     return app.exec()

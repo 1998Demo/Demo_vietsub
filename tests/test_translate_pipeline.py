@@ -50,10 +50,10 @@ def test_translate_pipeline_batches_context_and_glossary() -> None:
     spec = ProviderSpec(id="mock_translate", name="Mock", kind="translate", adapter="", implemented=True)
     provider = MockTranslateProvider(spec=spec)
     segments = [
-        Segment(index=i, start_ms=(i - 1) * 1000, end_ms=i * 1000, source_text=f"Hello Hikari {i}")
+        Segment(index=i, start_ms=(i - 1) * 1000, end_ms=i * 1000, source_text=f"Hello HVSub {i}")
         for i in range(1, 6)
     ]
-    glossary = [GlossaryEntry(source_term="Hikari", target_term="Ánh Sáng")]
+    glossary = [GlossaryEntry(source_term="HVSub", target_term="Ánh Sáng")]
     pronouns = [PronounRule(speaker="A", listener="B", self_pronoun="anh", other_pronoun="em")]
 
     pipe = TranslatePipeline(batch_size=2, context_window=1, max_retries=1)

@@ -32,7 +32,7 @@ class _MemKeyring:
 
 
 def test_chrome_connector_enforces_isolated_profile_and_blocks_personal_chrome(tmp_path: Path) -> None:
-    root = tmp_path / "HikariStudio" / "browser_profiles"
+    root = tmp_path / "HVSub" / "browser_profiles"
     safe = ChromeConnector.assert_isolated_profile(root / "gemini", root)
     assert safe == (root / "gemini").resolve()
 

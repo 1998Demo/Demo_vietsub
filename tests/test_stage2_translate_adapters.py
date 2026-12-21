@@ -90,14 +90,14 @@ def test_gemini_adapter_list_models_and_translate() -> None:
     assert [m.id for m in models] == ["gemini-2.5-flash"]
 
     segs = [
-        Segment(index=1, start_ms=0, end_ms=1000, source_text="Hello Hikari!"),
+        Segment(index=1, start_ms=0, end_ms=1000, source_text="Hello HVSub!"),
         Segment(index=2, start_ms=1000, end_ms=2000, source_text="How are you?"),
     ]
     ctx = TranslateContext(
         model="gemini-2.5-flash",
         pronouns=[PronounRule(speaker="NV1", listener="NV2", self_pronoun="anh", other_pronoun="em")],
     )
-    out = prov.translate(segs, ctx, [GlossaryEntry(source_term="Hikari", target_term="Ánh Sáng")])
+    out = prov.translate(segs, ctx, [GlossaryEntry(source_term="HVSub", target_term="Ánh Sáng")])
     assert out == ["Chào Ánh Sáng!", "Hôm nay thế nào?"]
 
 
@@ -177,13 +177,13 @@ def test_google_translate_adapter_preserves_glossary_and_line_count() -> None:
     prov = GoogleTranslateProvider(spec=spec, http_client=client)
 
     segs = [
-        Segment(index=1, start_ms=0, end_ms=1000, source_text="Hello Hikari"),
+        Segment(index=1, start_ms=0, end_ms=1000, source_text="Hello HVSub"),
         Segment(index=2, start_ms=1000, end_ms=2000, source_text="Hello world"),
     ]
     pipe = TranslatePipeline(batch_size=2)
     pipe.translate_segments(
         prov,
         segs,
-        glossary=[GlossaryEntry(source_term="Hikari", target_term="Ánh Sáng")],
+        glossary=[GlossaryEntry(source_term="HVSub", target_term="Ánh Sáng")],
     )
     assert [s.translated_text for s in segs] == ["Xin chào Ánh Sáng", "Xin chào thế giới"]

@@ -1,7 +1,7 @@
 [project]
-name = "hikari-studio"
+name = "hvsub"
 version = "0.1.0"
-description = "Hikari Studio — Ứng dụng desktop Dịch thuật và Lồng tiếng TTS"
+description = "HVSub — Ứng dụng desktop Dịch thuật và Lồng tiếng TTS"
 requires-python = ">=3.11,<3.13"
 
 [tool.pytest.ini_options]

@@ -1,1 +1,1 @@
-"""Các hộp thoại (dialogs) của Hikari Studio."""
+"""Các hộp thoại (dialogs) của HVSub."""

@@ -1,1 +1,1 @@
-"""Các màn hình chính (views) của Hikari Studio."""
+"""Các màn hình chính (views) của HVSub."""

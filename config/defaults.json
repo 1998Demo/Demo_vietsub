@@ -11,6 +11,6 @@
   "web_session_mode_enabled": false,
   "ffmpeg_path": "ffmpeg",
   "cache_dir": "data/cache",
-  "db_path": "data/hikari_studio.db",
+  "db_path": "data/hvsub.db",
   "export_dir": "data/exports"
 }

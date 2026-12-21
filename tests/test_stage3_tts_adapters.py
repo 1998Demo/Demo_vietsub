@@ -119,6 +119,6 @@ def test_elevenlabs_adapter_dynamic_voices_and_models() -> None:
     voices = prov.list_voices()
     assert [v.id for v in voices] == ["v_123"]
 
-    audio, ext = prov.synthesize("Xin chào Hikari", "v_123", SynthesisOptions(speed=1.0))
+    audio, ext = prov.synthesize("Xin chào HVSub", "v_123", SynthesisOptions(speed=1.0))
     assert ext == ".mp3"
     assert audio == b"ID3-elevenlabs-audio"

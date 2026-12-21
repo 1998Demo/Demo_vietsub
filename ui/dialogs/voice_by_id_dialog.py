@@ -139,7 +139,7 @@ class VoiceByIdDialog(QDialog):
         right.addLayout(form)
 
         preview_row = QHBoxLayout()
-        self.preview_text = QLineEdit("Xin chào, đây là giọng lồng tiếng thử nghiệm từ Hikari Studio.")
+        self.preview_text = QLineEdit("Xin chào, đây là giọng lồng tiếng thử nghiệm từ HVSub.")
         self.btn_preview = QPushButton("Nghe thử giọng")
         self.btn_preview.setProperty("primary", True)
         self.btn_preview.clicked.connect(self._preview_current_voice)
@@ -292,7 +292,7 @@ class VoiceByIdDialog(QDialog):
                 clone_consent_confirmed=self._consent_confirmed.get(self._current_sid, False),
             )
             audio_bytes, ext = provider.synthesize(self.preview_text.text().strip() or "Xin chào", cfg.voice_id, opts)
-            tmp_path = Path(tempfile.gettempdir()) / f"hikari_preview_{cfg.speaker_id}{ext}"
+            tmp_path = Path(tempfile.gettempdir()) / f"hvsub_preview_{cfg.speaker_id}{ext}"
             tmp_path.write_bytes(audio_bytes)
             if self.on_play_audio:
                 self.on_play_audio(tmp_path)

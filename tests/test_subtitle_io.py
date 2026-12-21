@@ -39,7 +39,7 @@ def test_srt_roundtrip_preserves_timestamps_and_order(tmp_path: Path) -> None:
 def test_ass_roundtrip_preserves_header_and_timestamps(tmp_path: Path) -> None:
     ass_text = (
         "[Script Info]\n"
-        "Title: Hikari Test\n"
+        "Title: HVSub Test\n"
         "ScriptType: v4.00+\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -62,7 +62,7 @@ def test_ass_roundtrip_preserves_header_and_timestamps(tmp_path: Path) -> None:
 
     out = export_subtitle(doc, tmp_path / "out.ass", use_translated=True)
     exported_text = out.read_text(encoding="utf-8")
-    assert "Title: Hikari Test" in exported_text
+    assert "Title: HVSub Test" in exported_text
     assert "0:00:01.00,0:00:03.50,Default,Minh" in exported_text
     assert "Chào buổi sáng!\\NBạn khỏe không?" in exported_text
 

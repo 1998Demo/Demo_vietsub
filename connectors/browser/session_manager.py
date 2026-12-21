@@ -19,7 +19,7 @@ class SessionManager:
             self.app_data_dir = Path(app_data_dir)
         else:
             local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-            self.app_data_dir = Path(local_app_data) / "HikariStudio"
+            self.app_data_dir = Path(local_app_data) / "HVSub"
         self.profiles_root = self.app_data_dir / "browser_profiles"
 
     def profile_dir_for(self, provider_id: str) -> Path:

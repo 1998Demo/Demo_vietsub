@@ -149,4 +149,4 @@ class SettingsView(QWidget):
 
         self.on_theme_changed(theme)
         self.on_settings_saved()
-        QMessageBox.information(self, "Đã lưu", "Đã lưu cấu hình Hikari Studio.")
+        QMessageBox.information(self, "Đã lưu", "Đã lưu cấu hình HVSub.")

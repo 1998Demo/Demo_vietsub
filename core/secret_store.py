@@ -18,7 +18,7 @@ class SecretStore:
     Tuyệt đối không ghi bí mật ra file văn bản hoặc log.
     """
 
-    SERVICE_NAME = "HikariStudio"
+    SERVICE_NAME = "HVSub"
 
     def __init__(self, service_name: str | None = None, backend: KeyringBackendLike | None = None) -> None:
         self.service_name = service_name or self.SERVICE_NAME

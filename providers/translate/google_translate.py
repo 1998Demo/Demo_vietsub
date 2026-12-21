@@ -120,7 +120,7 @@ class GoogleTranslateProvider(TranslateProvider):
             for idx, entry in enumerate(glossary):
                 if not entry.source_term:
                     continue
-                token = f"__HIKARI_TERM_{idx}__"
+                token = f"__HVSUB_TERM_{idx}__"
                 flags = 0 if entry.case_sensitive else re.IGNORECASE
                 if re.search(re.escape(entry.source_term), masked, flags=flags):
                     masked = re.sub(re.escape(entry.source_term), token, masked, flags=flags)

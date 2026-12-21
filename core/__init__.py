@@ -1,1 +1,1 @@
-"""Lớp lõi (core) của Hikari Studio."""
+"""Lớp lõi (core) của HVSub."""

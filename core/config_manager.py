@@ -19,10 +19,10 @@ class ConfigManager:
         elif getattr(sys, "frozen", False):
             # Khi chạy từ file .exe đóng gói bởi PyInstaller:
             # - config/ nằm cạnh bundle (_MEIPASS hoặc thư mục chứa .exe)
-            # - data/ (DB, cache, exports, settings) lưu tại %LOCALAPPDATA%\HikariStudio để không vướng quyền Program Files
+            # - data/ (DB, cache, exports, settings) lưu tại %LOCALAPPDATA%\HVSub để không vướng quyền Program Files
             self.root_dir = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
             local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-            self.data_root = Path(local_app) / "HikariStudio"
+            self.data_root = Path(local_app) / "HVSub"
         else:
             self.root_dir = Path(__file__).resolve().parent.parent
             self.data_root = self.root_dir

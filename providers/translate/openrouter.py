@@ -12,5 +12,5 @@ class OpenRouterTranslateProvider(OpenAICompatibleTranslateProvider):
     def _extra_headers(self) -> dict[str, str]:
         return {
             "HTTP-Referer": "https://github.com/1998Demo/Demo_vietsub",
-            "X-Title": "Hikari Studio",
+            "X-Title": "HVSub",
         }

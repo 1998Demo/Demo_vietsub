@@ -7,14 +7,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from ui.main_window import HikariMainWindow
+from ui.main_window import HVSubMainWindow
 
 
 def test_main_window_smoke_and_navigation(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     # Dùng thư mục root dự án để đọc config/providers.json nhưng tách DB/cache tạm
     project_root = Path(__file__).resolve().parent.parent
-    win = HikariMainWindow(root_dir=project_root)
+    win = HVSubMainWindow(root_dir=project_root)
 
     # Chuyển qua đủ 5 mục thanh bên: Dự án, Dịch, Lồng tiếng, Kết nối, Cài đặt
     for i in range(5):
@@ -27,7 +27,7 @@ def test_main_window_smoke_and_navigation(tmp_path: Path) -> None:
 
     # Kiểm tra nhập SRT thật vào UI
     sample_srt = tmp_path / "smoke.srt"
-    sample_srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello Hikari\n", encoding="utf-8")
+    sample_srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello HVSub\n", encoding="utf-8")
     win.import_subtitle_file(sample_srt)
     assert win.current_project is not None
     assert len(win.current_segments) == 1

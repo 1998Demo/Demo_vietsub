@@ -34,7 +34,7 @@ def test_google_tts_adapter() -> None:
     spec = ProviderSpec(id="google_tts", name="Google TTS", kind="tts", adapter="", implemented=True)
     prov = GoogleTTSProvider(spec=spec, http_client=client)
     assert prov.check_connection().ok is True
-    audio, ext = prov.synthesize("Xin chào Hikari", "vi", SynthesisOptions())
+    audio, ext = prov.synthesize("Xin chào HVSub", "vi", SynthesisOptions())
     assert ext == ".mp3"
     assert audio == b"ID3-gtts"
 
