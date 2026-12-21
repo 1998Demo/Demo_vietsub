@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -55,6 +56,11 @@ class TTSView(QWidget):
         self.btn_synth_all.setProperty("primary", True)
         self.btn_synth_all.clicked.connect(self.on_synthesize_all)
         bar.addWidget(self.btn_synth_all)
+
+        self.btn_open_export = QPushButton("Mở thư mục xuất")
+        self.btn_open_export.clicked.connect(self._open_export_folder)
+        bar.addWidget(self.btn_open_export)
+        self._last_merged_path: Path | None = None
 
         layout.addLayout(bar)
 
@@ -114,10 +120,16 @@ class TTSView(QWidget):
         self._suppress_edit = False
 
     def set_merged_output(self, path: Path | None) -> None:
+        self._last_merged_path = path
         if path and path.exists():
             self.lbl_export_info.setText(f"Đã xuất file ghép hoàn chỉnh: <b>{path}</b>")
         else:
             self.lbl_export_info.setText("Chưa xuất file lồng tiếng.")
+
+    def _open_export_folder(self) -> None:
+        if self._last_merged_path and self._last_merged_path.parent.exists():
+            if hasattr(os, "startfile"):
+                os.startfile(str(self._last_merged_path.parent))  # type: ignore[attr-defined]
 
     def _preview_selected(self) -> None:
         row = self.table.currentRow()

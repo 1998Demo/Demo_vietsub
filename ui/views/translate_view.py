@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -29,6 +31,7 @@ class TranslateView(QWidget):
         on_translate_selected: Callable[[str, str, list[int]], None],
         on_open_glossary: Callable[[], None],
         on_segment_edited: Callable[[int, str], None],
+        on_export_subtitle: Callable[[Path], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -37,6 +40,7 @@ class TranslateView(QWidget):
         self.on_translate_selected = on_translate_selected
         self.on_open_glossary = on_open_glossary
         self.on_segment_edited = on_segment_edited
+        self.on_export_subtitle = on_export_subtitle
         self._segments: list[Segment] = []
         self._suppress_edit_signal = False
 
@@ -73,6 +77,10 @@ class TranslateView(QWidget):
         self.btn_translate_all.setProperty("primary", True)
         self.btn_translate_all.clicked.connect(self._trigger_translate_all)
         bar.addWidget(self.btn_translate_all)
+
+        self.btn_export = QPushButton("Lưu / Xuất SRT...")
+        self.btn_export.clicked.connect(self._pick_export)
+        bar.addWidget(self.btn_export)
 
         layout.addLayout(bar)
 
@@ -162,3 +170,15 @@ class TranslateView(QWidget):
         pid = str(self.provider_combo.currentData() or "")
         mid = str(self.model_combo.currentData() or "")
         self.on_translate_selected(pid, mid, rows)
+
+    def _pick_export(self) -> None:
+        if not self.on_export_subtitle:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Lưu / Xuất phụ đề đã dịch",
+            "output_vi.srt",
+            "SRT (*.srt);;ASS (*.ass);;TXT kịch bản (*.txt)",
+        )
+        if path:
+            self.on_export_subtitle(Path(path))

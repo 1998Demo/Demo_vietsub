@@ -170,6 +170,7 @@ class HVSubMainWindow(QMainWindow):
             on_translate_selected=self.start_translate_selected,
             on_open_glossary=self.open_glossary_dialog,
             on_segment_edited=self.on_translation_edited,
+            on_export_subtitle=self.export_current_subtitle,
         )
         self.tts_view = TTSView(
             on_open_voice_by_id=self.open_voice_by_id_dialog,
