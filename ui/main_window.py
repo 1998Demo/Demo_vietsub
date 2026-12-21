@@ -4,7 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -46,6 +46,7 @@ from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
+from ui.icons import make_svg_icon
 from ui.theme import get_stylesheet
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
@@ -130,26 +131,33 @@ class HVSubMainWindow(QMainWindow):
         sb_layout.addWidget(self.lbl_active_project)
         sb_layout.addSpacing(8)
 
-        self._nav_buttons: list[QPushButton] = []
+        self._nav_buttons: list[tuple[QPushButton, str]] = []
         nav_items = [
-            ("Dự án", 0),
-            ("Dịch", 1),
-            ("Lồng tiếng", 2),
-            ("Kết nối", 3),
-            ("Kho Model", 4),
-            ("Cài đặt", 5),
+            ("Dự án", 0, "projects"),
+            ("Dịch", 1, "translate"),
+            ("Lồng tiếng", 2, "tts"),
+            ("Kết nối", 3, "connections"),
+            ("Kho Model", 4, "models"),
+            ("Cài đặt", 5, "settings"),
         ]
-        for label, idx in nav_items:
-            btn = QPushButton(label)
+        for label, idx, icon_name in nav_items:
+            if idx in (1, 3):
+                div = QFrame()
+                div.setObjectName("SidebarDivider")
+                sb_layout.addWidget(div)
+            btn = QPushButton(f"  {label}")
             btn.setProperty("class", "SidebarBtn")
             btn.setObjectName(f"NavBtn_{idx}")
+            btn.setIconSize(QSize(20, 20))
             btn.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
             sb_layout.addWidget(btn)
-            self._nav_buttons.append(btn)
+            self._nav_buttons.append((btn, icon_name))
 
         sb_layout.addStretch()
 
-        self.btn_toggle_theme = QPushButton("Đổi giao diện Sáng / Tối")
+        self.btn_toggle_theme = QPushButton("  Đổi giao diện Sáng / Tối")
+        self.btn_toggle_theme.setIcon(make_svg_icon("theme", "#c8c0da", 18))
+        self.btn_toggle_theme.setIconSize(QSize(18, 18))
         self.btn_toggle_theme.clicked.connect(self._toggle_theme)
         sb_layout.addWidget(self.btn_toggle_theme)
 
@@ -214,9 +222,12 @@ class HVSubMainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.progress_bar.setFixedWidth(240)
 
-        self.btn_pause = QPushButton("Tạm dừng")
-        self.btn_resume = QPushButton("Chạy tiếp")
-        self.btn_cancel = QPushButton("Hủy")
+        self.btn_pause = QPushButton(" Tạm dừng")
+        self.btn_pause.setIcon(make_svg_icon("pause", "#c8c0da", 15))
+        self.btn_resume = QPushButton(" Chạy tiếp")
+        self.btn_resume.setIcon(make_svg_icon("play", "#c8c0da", 15))
+        self.btn_cancel = QPushButton(" Hủy")
+        self.btn_cancel.setIcon(make_svg_icon("stop", "#fecdd3", 15))
         self.btn_cancel.setProperty("danger", True)
 
         self.btn_pause.setEnabled(False)
@@ -285,8 +296,12 @@ class HVSubMainWindow(QMainWindow):
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for i, btn in enumerate(self._nav_buttons):
-            btn.setProperty("active", i == index)
+        theme = str(self.config.get("theme", "dark"))
+        idle_color = "#4b4466" if theme == "light" else "#c8c0da"
+        for i, (btn, icon_name) in enumerate(self._nav_buttons):
+            is_active = i == index
+            btn.setProperty("active", is_active)
+            btn.setIcon(make_svg_icon(icon_name, color=idle_color, size=20, gradient=is_active))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -294,6 +309,9 @@ class HVSubMainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_stylesheet(theme))
+        idle_color = "#4b4466" if theme == "light" else "#c8c0da"
+        self.btn_toggle_theme.setIcon(make_svg_icon("theme", idle_color, 18))
+        self.switch_page(self.stack.currentIndex())
 
     def _toggle_theme(self) -> None:
         cur = str(self.config.get("theme", "dark"))

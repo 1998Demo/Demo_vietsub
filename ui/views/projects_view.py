@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.models import Project
+from ui.icons import make_svg_icon
 
 
 class ProjectsView(QWidget):
@@ -50,21 +51,26 @@ class ProjectsView(QWidget):
         layout.addWidget(desc)
 
         bar = QHBoxLayout()
-        btn_import = QPushButton("+ Nhập SRT / ASS / TXT...")
+        btn_import = QPushButton(" Nhập SRT / ASS / TXT...")
+        btn_import.setIcon(make_svg_icon("import", "#ffffff", 16))
         btn_import.setProperty("primary", True)
         btn_import.clicked.connect(self._pick_import)
 
-        btn_video_srt = QPushButton("+ Tải video để tách SRT...")
+        btn_video_srt = QPushButton(" Tải video để tách SRT...")
+        btn_video_srt.setIcon(make_svg_icon("video_srt", "#ffffff", 16))
         btn_video_srt.setProperty("primary", True)
         btn_video_srt.clicked.connect(self.on_extract_video_srt)
 
-        btn_open = QPushButton("Mở dự án chọn")
+        btn_open = QPushButton(" Mở dự án chọn")
+        btn_open.setIcon(make_svg_icon("folder", "#c8c0da", 16))
         btn_open.clicked.connect(self._open_selected)
 
-        btn_export = QPushButton("Xuất phụ đề đã dịch...")
+        btn_export = QPushButton(" Xuất phụ đề đã dịch...")
+        btn_export.setIcon(make_svg_icon("export", "#c8c0da", 16))
         btn_export.clicked.connect(self._pick_export)
 
-        btn_delete = QPushButton("Xóa dự án")
+        btn_delete = QPushButton(" Xóa dự án")
+        btn_delete.setIcon(make_svg_icon("trash", "#fecdd3", 16))
         btn_delete.setProperty("danger", True)
         btn_delete.clicked.connect(self._delete_selected)
 

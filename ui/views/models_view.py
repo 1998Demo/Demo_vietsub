@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.model_hub import ModelAsset, ModelHubManager
+from ui.icons import make_svg_icon
 
 
 class ModelsView(QWidget):
@@ -60,16 +61,19 @@ class ModelsView(QWidget):
 
         bar.addStretch()
 
-        btn_download = QPushButton("Tải & Cài đặt model chọn")
+        btn_download = QPushButton(" Tải && Cài đặt model chọn")
+        btn_download.setIcon(make_svg_icon("models", "#ffffff", 16))
         btn_download.setProperty("primary", True)
         btn_download.clicked.connect(self._download_selected)
         bar.addWidget(btn_download)
 
-        btn_open_dir = QPushButton("Mở thư mục")
+        btn_open_dir = QPushButton(" Mở thư mục")
+        btn_open_dir.setIcon(make_svg_icon("folder", "#c8c0da", 16))
         btn_open_dir.clicked.connect(self._open_selected_dir)
         bar.addWidget(btn_open_dir)
 
-        btn_remove = QPushButton("Xóa model")
+        btn_remove = QPushButton(" Xóa model")
+        btn_remove.setIcon(make_svg_icon("trash", "#fecdd3", 16))
         btn_remove.setProperty("danger", True)
         btn_remove.clicked.connect(self._remove_selected)
         bar.addWidget(btn_remove)

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.models import CharacterVoiceConfig, Segment
+from ui.icons import make_svg_icon
 
 
 class TTSView(QWidget):
@@ -42,22 +43,26 @@ class TTSView(QWidget):
         layout.addWidget(QLabel("<h2>Lồng tiếng TTS</h2>"))
 
         bar = QHBoxLayout()
-        btn_voice_cfg = QPushButton("Cấu hình Giọng theo ID...")
+        btn_voice_cfg = QPushButton(" Cấu hình Giọng theo ID...")
+        btn_voice_cfg.setIcon(make_svg_icon("tts", "#c8c0da", 16))
         btn_voice_cfg.clicked.connect(self.on_open_voice_by_id)
         bar.addWidget(btn_voice_cfg)
 
-        btn_preview = QPushButton("Nghe thử dòng chọn")
+        btn_preview = QPushButton(" Nghe thử dòng chọn")
+        btn_preview.setIcon(make_svg_icon("play", "#c8c0da", 15))
         btn_preview.clicked.connect(self._preview_selected)
         bar.addWidget(btn_preview)
 
         bar.addStretch()
 
-        self.btn_synth_all = QPushButton("Tạo giọng hàng loạt & Ghép file")
+        self.btn_synth_all = QPushButton(" Tạo giọng hàng loạt && Ghép file")
+        self.btn_synth_all.setIcon(make_svg_icon("tts", "#ffffff", 16))
         self.btn_synth_all.setProperty("primary", True)
         self.btn_synth_all.clicked.connect(self.on_synthesize_all)
         bar.addWidget(self.btn_synth_all)
 
-        self.btn_open_export = QPushButton("Mở thư mục xuất")
+        self.btn_open_export = QPushButton(" Mở thư mục xuất")
+        self.btn_open_export.setIcon(make_svg_icon("folder", "#c8c0da", 16))
         self.btn_open_export.clicked.connect(self._open_export_folder)
         bar.addWidget(self.btn_open_export)
         self._last_merged_path: Path | None = None

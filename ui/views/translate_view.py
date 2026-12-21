@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from core.models import Segment
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from ui.icons import make_svg_icon
 
 
 class TranslateView(QWidget):
@@ -59,26 +60,31 @@ class TranslateView(QWidget):
         self.model_combo.setMinimumWidth(190)
         bar.addWidget(self.model_combo)
 
-        btn_refresh_models = QPushButton("Tải model")
+        btn_refresh_models = QPushButton(" Tải model")
+        btn_refresh_models.setIcon(make_svg_icon("refresh", "#c8c0da", 15))
         btn_refresh_models.clicked.connect(self.reload_models)
         bar.addWidget(btn_refresh_models)
 
-        btn_glossary = QPushButton("Từ điển && Xưng hô")
+        btn_glossary = QPushButton(" Từ điển && Xưng hô")
+        btn_glossary.setIcon(make_svg_icon("book", "#c8c0da", 16))
         btn_glossary.clicked.connect(self.on_open_glossary)
         bar.addWidget(btn_glossary)
 
         bar.addStretch()
 
-        self.btn_retranslate = QPushButton("Dịch lại dòng chọn")
+        self.btn_retranslate = QPushButton(" Dịch lại dòng chọn")
+        self.btn_retranslate.setIcon(make_svg_icon("refresh", "#c8c0da", 15))
         self.btn_retranslate.clicked.connect(self._trigger_retranslate)
         bar.addWidget(self.btn_retranslate)
 
-        self.btn_translate_all = QPushButton("Dịch toàn bộ")
+        self.btn_translate_all = QPushButton(" Dịch toàn bộ")
+        self.btn_translate_all.setIcon(make_svg_icon("translate", "#ffffff", 16))
         self.btn_translate_all.setProperty("primary", True)
         self.btn_translate_all.clicked.connect(self._trigger_translate_all)
         bar.addWidget(self.btn_translate_all)
 
-        self.btn_export = QPushButton("Lưu / Xuất SRT...")
+        self.btn_export = QPushButton(" Lưu / Xuất SRT...")
+        self.btn_export.setIcon(make_svg_icon("export", "#c8c0da", 16))
         self.btn_export.clicked.connect(self._pick_export)
         bar.addWidget(self.btn_export)
 
