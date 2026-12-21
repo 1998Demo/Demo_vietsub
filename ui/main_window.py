@@ -26,6 +26,7 @@ from core.audio_engine import AudioEngine
 from core.config_manager import ConfigManager
 from core.database import Database
 from core.gpu_manager import GPUManager
+from core.model_hub import ModelAsset, ModelHubManager
 from core.models import (
     CharacterVoiceConfig,
     Project,
@@ -45,6 +46,7 @@ from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
 from ui.theme import get_stylesheet
 from ui.views.connections_view import ConnectionsView
+from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
 from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
@@ -70,6 +72,7 @@ class HVSubMainWindow(QMainWindow):
         self.registry = ProviderRegistry(self.config, self.secrets, self.gpu_manager)
         self.session_manager = SessionManager(self.db, self.secrets)
         self.chrome_connector = ChromeConnector(self.config, self.session_manager)
+        self.model_hub = ModelHubManager(self.config)
         self.cache = TTSCache(self.config.resolve_path("cache_dir"))
         self.audio_engine = AudioEngine(str(self.config.get("ffmpeg_path", "ffmpeg")))
         self.task_manager = BackgroundTaskManager(self)
@@ -123,7 +126,8 @@ class HVSubMainWindow(QMainWindow):
             ("Dịch", 1),
             ("Lồng tiếng", 2),
             ("Kết nối", 3),
-            ("Cài đặt", 4),
+            ("Kho Model", 4),
+            ("Cài đặt", 5),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -167,6 +171,10 @@ class HVSubMainWindow(QMainWindow):
             session_manager=self.session_manager,
             on_connect_browser=self.on_connect_browser_requested,
         )
+        self.models_view = ModelsView(
+            hub=self.model_hub,
+            on_download_asset=self.start_model_download,
+        )
         self.settings_view = SettingsView(
             config=self.config,
             on_theme_changed=self.apply_theme,
@@ -178,6 +186,7 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.translate_view)
         self.stack.addWidget(self.tts_view)
         self.stack.addWidget(self.connections_view)
+        self.stack.addWidget(self.models_view)
         self.stack.addWidget(self.settings_view)
         main_row.addWidget(self.stack, 1)
 
@@ -545,6 +554,19 @@ class HVSubMainWindow(QMainWindow):
                 except Exception:
                     pass
         QMessageBox.information(self, "Tệp âm thanh", f"Đã tạo âm thanh tại:\n{path}")
+
+    # --- Model Hub ---
+    def start_model_download(self, asset: ModelAsset) -> None:
+        def _job(control, progress):
+            return self.model_hub.download_and_extract(asset, control=control, on_progress=progress)
+
+        def _done(_dest):
+            self.models_view.refresh_table()
+
+        try:
+            self.task_manager.submit(f"Tải model {asset.name}", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
 
     # --- Connections ---
     def on_connect_browser_requested(self, spec: ProviderSpec) -> None:

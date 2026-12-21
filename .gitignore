@@ -27,8 +27,9 @@ build/
 .env.local
 .env.*.local
 
-# App runtime data, cache, exports & DB
+# App runtime data, cache, exports, downloaded models & DB
 data/
+models/
 cache/
 exports/
 *.db
