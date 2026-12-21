@@ -39,6 +39,19 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M17 5v14"/>'
         '<path d="M10.5 9.5l4 2.5-4 2.5v-5Z"/>'
     ),
+    "sliders": (
+        '<path d="M4 7h16"/>'
+        '<path d="M4 12h16"/>'
+        '<path d="M4 17h16"/>'
+        '<circle cx="9" cy="7" r="2"/>'
+        '<circle cx="15" cy="12" r="2"/>'
+        '<circle cx="10" cy="17" r="2"/>'
+    ),
+    "music": (
+        '<path d="M9 18V6l11-2v12"/>'
+        '<circle cx="6.5" cy="18" r="2.5"/>'
+        '<circle cx="17.5" cy="16" r="2.5"/>'
+    ),
     "connections": (
         '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13l0-9Z"/>'
     ),

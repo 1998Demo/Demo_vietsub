@@ -290,10 +290,15 @@ class ReviewPhimPipeline:
         video_path: Path,
         script: ReviewScript,
         output_mp4: Path,
+        bgm_path: Path | None = None,
+        bgm_volume: float = 0.30,
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Path:
-        """Cắt ghép các đoạn cảnh tiêu biểu từ video gốc theo mốc thời gian ReviewScene thành file MP4."""
+        """Cắt ghép các đoạn cảnh tiêu biểu từ video gốc theo mốc thời gian ReviewScene thành file MP4.
+
+        Nếu có nhạc nền bổ sung (bgm_path), tự động lặp và trộn nhạc nền ở mức âm lượng bgm_volume (0.0–1.0).
+        """
         ffmpeg_bin = self.audio_engine._resolve_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError("Không tìm thấy FFmpeg để cắt ghép video review.")
@@ -316,7 +321,7 @@ class ReviewPhimPipeline:
                 dur_sec = max(2.0, min(15.0, (sc.end_ms - sc.start_ms) / 1000.0 if sc.end_ms > sc.start_ms else 4.0))
                 clip_out = tmp_dir / f"clip_{i:03d}.mp4"
                 if on_progress:
-                    on_progress(int((i - 1) / total * 80), 100, f"Đang cắt cảnh {i}/{total}: {sc.beat_title}...")
+                    on_progress(int((i - 1) / total * 75), 100, f"Đang cắt cảnh {i}/{total}: {sc.beat_title}...")
                 proc = subprocess.run(
                     [
                         ffmpeg_bin,
@@ -346,12 +351,13 @@ class ReviewPhimPipeline:
                 raise RuntimeError("Không cắt được cảnh nào từ video gốc.")
 
             if on_progress:
-                on_progress(85, 100, "Đang ghép các cảnh thành video Review hoàn chỉnh...")
+                on_progress(82, 100, "Đang ghép các cảnh thành video Review...")
             concat_list = tmp_dir / "concat.txt"
             concat_list.write_text(
                 "\n".join(f"file '{c.resolve().as_posix()}'" for c in clip_files),
                 encoding="utf-8",
             )
+            merged_raw = tmp_dir / "merged_no_bgm.mp4" if (bgm_path and Path(bgm_path).is_file()) else out_p
             proc = subprocess.run(
                 [
                     ffmpeg_bin,
@@ -364,14 +370,50 @@ class ReviewPhimPipeline:
                     str(concat_list),
                     "-c",
                     "copy",
-                    str(out_p),
+                    str(merged_raw),
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            if proc.returncode != 0 or not out_p.exists():
+            if proc.returncode != 0 or not merged_raw.exists():
                 raise RuntimeError(f"Ghép video review thất bại: {proc.stderr.strip()}")
+
+            # Trộn nhạc nền bổ sung nếu người dùng có chọn
+            if bgm_path and Path(bgm_path).is_file():
+                if on_progress:
+                    on_progress(90, 100, f"Đang trộn nhạc nền ({int(round(bgm_volume * 100))}%)...")
+                vol = max(0.0, min(1.0, float(bgm_volume)))
+                mix_proc = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-i",
+                        str(merged_raw),
+                        "-stream_loop",
+                        "-1",
+                        "-i",
+                        str(bgm_path),
+                        "-filter_complex",
+                        f"[1:a]volume={vol:.2f}[bgm];[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "[aout]",
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-shortest",
+                        str(out_p),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if mix_proc.returncode != 0 or not out_p.exists():
+                    raise RuntimeError(f"Trộn nhạc nền thất bại: {mix_proc.stderr.strip()}")
+
             if on_progress:
                 on_progress(100, 100, f"Đã xuất video Review tại {out_p.name}.")
             return out_p

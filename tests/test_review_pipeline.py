@@ -75,3 +75,11 @@ def test_review_pipeline_fallback_without_llm_key() -> None:
     script = pipe.generate_review_script(mock_prov, segs, style="funny", target_minutes=2, movie_title="Tập 9")
     assert len(script.scenes) >= 2
     assert "Tập 9" in script.title
+
+
+def test_review_queue_natural_sort_1_to_9() -> None:
+    from ui.views.review_view import natural_sort_key
+
+    names = ["Tap_10.mp4", "Tap_2.mp4", "Tap_1.mp4", "Tap_9.mp4"]
+    ordered = sorted(names, key=natural_sort_key)
+    assert ordered == ["Tap_1.mp4", "Tap_2.mp4", "Tap_9.mp4", "Tap_10.mp4"]

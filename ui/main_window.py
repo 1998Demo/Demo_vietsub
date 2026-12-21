@@ -707,12 +707,21 @@ class HVSubMainWindow(QMainWindow):
             self.review_pipeline.export_script_txt(script, out_path)
         QMessageBox.information(self, "Đã lưu kịch bản Review", f"Đã lưu tại:\n{out_path}")
 
-    def start_review_video_render(self, video_path: Path, script: ReviewScript, out_mp4: Path) -> None:
+    def start_review_video_render(
+        self,
+        video_path: Path,
+        script: ReviewScript,
+        out_mp4: Path,
+        bgm_path: Path | None = None,
+        bgm_volume: float = 0.30,
+    ) -> None:
         def _job(control, progress):
             return self.review_pipeline.render_review_video(
                 video_path=video_path,
                 script=script,
                 output_mp4=out_mp4,
+                bgm_path=bgm_path,
+                bgm_volume=bgm_volume,
                 control=control,
                 on_progress=progress,
             )
