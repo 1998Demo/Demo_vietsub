@@ -1,7 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path(SPECPATH).resolve().parent
+
+extra_datas = [
+    (str(ROOT / "config"), "config"),
+] + collect_data_files("faster_whisper") + collect_data_files("piper_tts")
 
 hidden_imports = [
     "keyring.backends.Windows",
@@ -33,9 +38,7 @@ a = Analysis(
     [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[
-        (str(ROOT / "config"), "config"),
-    ],
+    datas=extra_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},

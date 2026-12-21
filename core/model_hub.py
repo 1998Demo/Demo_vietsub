@@ -38,7 +38,23 @@ class ModelHubManager:
     ) -> None:
         self.config = config
         self.catalog_path = self.config.root_dir / "config" / "models.json"
-        self.models_root = Path(models_root) if models_root else (self.config.data_root / "models")
+        if models_root is not None:
+            self.models_root = Path(models_root)
+        else:
+            configured = self.config.get("models_dir")
+            if configured:
+                p = Path(str(configured))
+                self.models_root = p if p.is_absolute() else (self.config.data_root / p)
+            else:
+                import sys
+
+                candidates: list[Path] = []
+                if getattr(sys, "frozen", False):
+                    exe_dir = Path(sys.executable).resolve().parent
+                    candidates.extend([exe_dir / "models", exe_dir.parent.parent / "models"])
+                candidates.append(self.config.data_root / "models")
+                found = next((c for c in candidates if c.exists() and any(c.iterdir())), None)
+                self.models_root = found or (self.config.data_root / "models")
         self._client = http_client
         self.hub_url: str = ""
         self._assets: list[ModelAsset] = []
