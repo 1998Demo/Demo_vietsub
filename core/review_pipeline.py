@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from core.audio_engine import AudioEngine
+from core.models import Segment, SubtitleDocument, TranslateContext
+from core.subtitle_io import export_subtitle, ms_to_srt_time
+from core.task_queue import TaskControl
+from providers.translate.base import TranslateProvider
+
+REVIEW_STYLES: list[tuple[str, str]] = [
+    ("youtube_hook", "Cuốn hút YouTube / TikTok (Hook 3s + diễn biến + twist)"),
+    ("funny", "Hài hước, cà khịa duyên dáng"),
+    ("deep_analysis", "Phân tích sâu tâm lý & chi tiết ẩn"),
+    ("shorts_fast", "Ngắn gọn tốc độ cao (Shorts / Reels 60–90s)"),
+]
+
+
+@dataclass
+class ReviewScene:
+    index: int
+    start_ms: int
+    end_ms: int
+    beat_title: str
+    narration: str
+
+
+@dataclass
+class ReviewScript:
+    title: str
+    hook: str
+    style: str
+    scenes: list[ReviewScene] = field(default_factory=list)
+
+    def to_segments(self) -> list[Segment]:
+        """Chuyển kịch bản Review thành danh sách Segment để đẩy thẳng sang Lồng tiếng TTS."""
+        out: list[Segment] = []
+        cursor_ms = 0
+        idx = 1
+        if self.hook.strip():
+            dur = max(2500, int(len(self.hook.strip()) * 65))
+            out.append(
+                Segment(
+                    index=idx,
+                    start_ms=cursor_ms,
+                    end_ms=cursor_ms + dur,
+                    speaker_id="ReviewMC",
+                    source_text=self.hook.strip(),
+                    translated_text=self.hook.strip(),
+                )
+            )
+            cursor_ms += dur + 250
+            idx += 1
+
+        for sc in self.scenes:
+            text = sc.narration.strip()
+            if not text:
+                continue
+            dur = max(2500, int(len(text) * 65))
+            out.append(
+                Segment(
+                    index=idx,
+                    start_ms=cursor_ms,
+                    end_ms=cursor_ms + dur,
+                    speaker_id="ReviewMC",
+                    source_text=text,
+                    translated_text=text,
+                    ass_meta={
+                        "review_video_start_ms": str(sc.start_ms),
+                        "review_video_end_ms": str(sc.end_ms),
+                        "review_beat": sc.beat_title,
+                    },
+                )
+            )
+            cursor_ms += dur + 250
+            idx += 1
+        return out
+
+    def to_plain_text(self) -> str:
+        lines = [f"TIÊU ĐỀ: {self.title}", f"HOOK 3 GIÂY: {self.hook}", ""]
+        for sc in self.scenes:
+            lines.append(
+                f"[{sc.index}] ({ms_to_srt_time(sc.start_ms)} -> {ms_to_srt_time(sc.end_ms)}) {sc.beat_title}"
+            )
+            lines.append(sc.narration.strip())
+            lines.append("")
+        return "\n".join(lines).strip() + "\n"
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    cleaned = raw.strip()
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
+    if m:
+        cleaned = m.group(1).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("Phản hồi AI không phải JSON object hợp lệ.")
+    return data
+
+
+class ReviewPhimPipeline:
+    """Pipeline tạo kịch bản Review Phim AI từ phụ đề & cắt ghép video review bằng FFmpeg."""
+
+    def __init__(self, audio_engine: AudioEngine) -> None:
+        self.audio_engine = audio_engine
+
+    @staticmethod
+    def _build_review_prompt(
+        segments: list[Segment],
+        style_label: str,
+        target_minutes: int,
+        movie_title: str,
+        user_notes: str,
+    ) -> str:
+        # Nén transcript có mốc thời gian để vừa context window của cả model 3B–7B lẫn cloud LLM
+        transcript_lines: list[str] = []
+        for s in segments[:250]:
+            text = (s.translated_text or s.source_text).strip().replace("\n", " ")
+            if text:
+                transcript_lines.append(f"[{s.start_ms}-{s.end_ms}] ({s.speaker_id}) {text}")
+        transcript_block = "\n".join(transcript_lines)
+        scene_count = max(4, min(14, target_minutes * 3))
+
+        return (
+            "Bạn là biên kịch Review Phim tiếng Việt chuyên nghiệp (phong cách kênh review triệu view).\n"
+            f"- Tên phim / tập: {movie_title or 'Chưa đặt tên'}\n"
+            f"- Phong cách: {style_label}\n"
+            f"- Thời lượng đọc mục tiêu: khoảng {target_minutes} phút (~{scene_count} phân cảnh)\n"
+            f"- Ghi chú thêm: {user_notes or 'Không có'}\n\n"
+            "Hãy đọc lời thoại có mốc thời gian [start_ms-end_ms] dưới đây và viết kịch bản Review Phim tiếng Việt tự nhiên, "
+            "giàu nhịp điệu kể chuyện (không liệt kê khô khan).\n"
+            "BẮT BUỘC trả về DUY NHẤT một JSON object theo đúng cấu trúc:\n"
+            '{"title": "Tiêu đề hấp dẫn", "hook": "Câu mở đầu gây tò mò trong 3 giây đầu", '
+            '"scenes": [{"start_ms": 0, "end_ms": 15000, "beat_title": "Mở màn", "narration": "Lời dẫn tiếng Việt..."}]}\n\n'
+            "LỜI THOẠI PHIM:\n"
+            + transcript_block
+        )
+
+    def _call_llm_raw(self, provider: TranslateProvider, prompt: str, model: str) -> str:
+        """Gọi trực tiếp provider LLM có sẵn bằng giao diện translate 1-line hoặc API nội bộ."""
+        # Tái sử dụng trực tiếp provider.translate với 1 segment đặc biệt yêu cầu JSON,
+        # hoặc gọi nhánh chuyên dụng nếu là OpenAI-compat / Gemini / Anthropic / Ollama.
+        pid = provider.provider_id
+        if pid in ("mock_translate", "google_translate"):
+            return ""
+
+        seg = Segment(index=1, start_ms=0, end_ms=1000, source_text=prompt)
+        ctx = TranslateContext(model=model, source_lang="auto", target_lang="vi")
+        out = provider.translate([seg], ctx, [])
+        return out[0] if out else ""
+
+    @staticmethod
+    def _fallback_script(
+        segments: list[Segment],
+        style: str,
+        target_minutes: int,
+        movie_title: str,
+    ) -> ReviewScript:
+        """Tạo kịch bản khung nhanh từ phụ đề khi người dùng chưa cấu hình API key LLM."""
+        non_empty = [s for s in segments if (s.translated_text or s.source_text).strip()]
+        scene_count = max(3, min(8, target_minutes * 2))
+        chunk_size = max(1, len(non_empty) // scene_count) if non_empty else 1
+        scenes: list[ReviewScene] = []
+        idx = 1
+        for i in range(0, len(non_empty), chunk_size):
+            chunk = non_empty[i : i + chunk_size]
+            if not chunk:
+                continue
+            sample_lines = " ".join((s.translated_text or s.source_text).strip() for s in chunk[:3])
+            scenes.append(
+                ReviewScene(
+                    index=idx,
+                    start_ms=chunk[0].start_ms,
+                    end_ms=chunk[-1].end_ms,
+                    beat_title=f"Diễn biến {idx}",
+                    narration=f"Ở phân đoạn này, câu chuyện tiếp nối với chi tiết: {sample_lines}",
+                )
+            )
+            idx += 1
+        title = f"Review {movie_title or 'Phim'} — Tóm tắt nhanh các tình tiết nổi bật"
+        hook = (
+            f"Bạn sẽ không ngờ chuyện gì xảy ra ngay ở những phút đầu của {movie_title or 'tập phim này'}! "
+            "Cùng mình điểm nhanh toàn bộ diễn biến nhé."
+        )
+        return ReviewScript(title=title, hook=hook, style=style, scenes=scenes)
+
+    def generate_review_script(
+        self,
+        provider: TranslateProvider,
+        segments: list[Segment],
+        style: str = "youtube_hook",
+        target_minutes: int = 3,
+        model: str = "",
+        movie_title: str = "",
+        user_notes: str = "",
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> ReviewScript:
+        if not segments:
+            raise ValueError("Chưa có phụ đề để tạo Review Phim AI. Vui lòng mở dự án hoặc tách SRT từ video trước.")
+        if control:
+            control.check_point()
+
+        style_label = dict(REVIEW_STYLES).get(style, style)
+        if on_progress:
+            on_progress(15, 100, f"Đang phân tích {len(segments)} dòng thoại để lên khung Review...")
+
+        if provider.provider_id in ("mock_translate", "google_translate"):
+            script = self._fallback_script(segments, style, target_minutes, movie_title)
+            if on_progress:
+                on_progress(100, 100, f"Đã tạo khung Review nhanh ({len(script.scenes)} phân cảnh). Chọn Gemini/OpenAI/Ollama để AI viết sâu hơn.")
+            return script
+
+        prompt = self._build_review_prompt(segments, style_label, target_minutes, movie_title, user_notes)
+        if on_progress:
+            on_progress(40, 100, f"Đang gửi kịch bản tới {provider.spec.name} ({model or 'mặc định'})...")
+
+        raw = self._call_llm_raw(provider, prompt, model)
+        if control:
+            control.check_point()
+        if on_progress:
+            on_progress(85, 100, "Đang dựng cấu trúc phân cảnh & mốc thời gian...")
+
+        try:
+            data = _extract_json_object(raw)
+            scenes: list[ReviewScene] = []
+            for idx, item in enumerate(data.get("scenes") or [], start=1):
+                scenes.append(
+                    ReviewScene(
+                        index=idx,
+                        start_ms=max(0, int(item.get("start_ms", 0))),
+                        end_ms=max(0, int(item.get("end_ms", 0))),
+                        beat_title=str(item.get("beat_title") or f"Cảnh {idx}"),
+                        narration=str(item.get("narration") or "").strip(),
+                    )
+                )
+            if not scenes:
+                raise ValueError("AI không trả về phân cảnh nào.")
+            script = ReviewScript(
+                title=str(data.get("title") or f"Review {movie_title or 'Phim'}"),
+                hook=str(data.get("hook") or ""),
+                style=style,
+                scenes=scenes,
+            )
+        except Exception:
+            # Nếu LLM trả văn bản tự do thay vì JSON, vẫn gói gọn thành cảnh đầu để người dùng không mất nội dung
+            script = ReviewScript(
+                title=f"Review {movie_title or 'Phim'}",
+                hook="",
+                style=style,
+                scenes=[
+                    ReviewScene(
+                        index=1,
+                        start_ms=segments[0].start_ms,
+                        end_ms=segments[-1].end_ms,
+                        beat_title="Kịch bản Review AI",
+                        narration=raw.strip(),
+                    )
+                ],
+            )
+
+        if on_progress:
+            on_progress(100, 100, f"Hoàn tất kịch bản Review Phim AI ({len(script.scenes)} phân cảnh).")
+        return script
+
+    @staticmethod
+    def export_script_txt(script: ReviewScript, out_path: Path) -> Path:
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(script.to_plain_text(), encoding="utf-8")
+        return p
+
+    @staticmethod
+    def export_script_srt(script: ReviewScript, out_path: Path) -> Path:
+        doc = SubtitleDocument(format="srt", source_path="", segments=script.to_segments())
+        return export_subtitle(doc, out_path, use_translated=True)
+
+    def render_review_video(
+        self,
+        video_path: Path,
+        script: ReviewScript,
+        output_mp4: Path,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> Path:
+        """Cắt ghép các đoạn cảnh tiêu biểu từ video gốc theo mốc thời gian ReviewScene thành file MP4."""
+        ffmpeg_bin = self.audio_engine._resolve_ffmpeg()
+        if not ffmpeg_bin:
+            raise RuntimeError("Không tìm thấy FFmpeg để cắt ghép video review.")
+        vid = Path(video_path)
+        if not vid.is_file():
+            raise FileNotFoundError(f"Không tìm thấy tệp video gốc: {vid}")
+
+        out_p = Path(output_mp4)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = out_p.parent / f"_review_clips_{out_p.stem}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        clip_files: list[Path] = []
+
+        try:
+            total = max(1, len(script.scenes))
+            for i, sc in enumerate(script.scenes, start=1):
+                if control:
+                    control.check_point()
+                start_sec = max(0.0, sc.start_ms / 1000.0)
+                dur_sec = max(2.0, min(15.0, (sc.end_ms - sc.start_ms) / 1000.0 if sc.end_ms > sc.start_ms else 4.0))
+                clip_out = tmp_dir / f"clip_{i:03d}.mp4"
+                if on_progress:
+                    on_progress(int((i - 1) / total * 80), 100, f"Đang cắt cảnh {i}/{total}: {sc.beat_title}...")
+                proc = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-ss",
+                        f"{start_sec:.3f}",
+                        "-i",
+                        str(vid),
+                        "-t",
+                        f"{dur_sec:.3f}",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-c:a",
+                        "aac",
+                        str(clip_out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode == 0 and clip_out.exists():
+                    clip_files.append(clip_out)
+
+            if not clip_files:
+                raise RuntimeError("Không cắt được cảnh nào từ video gốc.")
+
+            if on_progress:
+                on_progress(85, 100, "Đang ghép các cảnh thành video Review hoàn chỉnh...")
+            concat_list = tmp_dir / "concat.txt"
+            concat_list.write_text(
+                "\n".join(f"file '{c.resolve().as_posix()}'" for c in clip_files),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_list),
+                    "-c",
+                    "copy",
+                    str(out_p),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not out_p.exists():
+                raise RuntimeError(f"Ghép video review thất bại: {proc.stderr.strip()}")
+            if on_progress:
+                on_progress(100, 100, f"Đã xuất video Review tại {out_p.name}.")
+            return out_p
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)

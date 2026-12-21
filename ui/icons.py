@@ -33,6 +33,12 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M16 7v10"/>'
         '<path d="M20 10v4"/>'
     ),
+    "review": (
+        '<rect x="3" y="5" width="18" height="14" rx="2.5"/>'
+        '<path d="M7 5v14"/>'
+        '<path d="M17 5v14"/>'
+        '<path d="M10.5 9.5l4 2.5-4 2.5v-5Z"/>'
+    ),
     "connections": (
         '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13l0-9Z"/>'
     ),

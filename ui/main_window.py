@@ -35,6 +35,7 @@ from core.models import (
     SubtitleDocument,
     SynthesisOptions,
 )
+from core.review_pipeline import ReviewPhimPipeline, ReviewScript
 from core.secret_store import SecretStore
 from core.subtitle_io import export_subtitle, load_subtitle
 from core.task_queue import BackgroundTaskManager
@@ -51,6 +52,7 @@ from ui.theme import get_stylesheet
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
+from ui.views.review_view import ReviewView
 from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
@@ -85,6 +87,7 @@ class HVSubMainWindow(QMainWindow):
             gpu_manager=self.gpu_manager,
             models_root=self.model_hub.models_root,
         )
+        self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
         self.task_manager = BackgroundTaskManager(self)
 
         # Trạng thái dự án đang mở
@@ -136,12 +139,13 @@ class HVSubMainWindow(QMainWindow):
             ("Dự án", 0, "projects"),
             ("Dịch", 1, "translate"),
             ("Lồng tiếng", 2, "tts"),
-            ("Kết nối", 3, "connections"),
-            ("Kho Model", 4, "models"),
-            ("Cài đặt", 5, "settings"),
+            ("Review Phim AI", 3, "review"),
+            ("Kết nối", 4, "connections"),
+            ("Kho Model", 5, "models"),
+            ("Cài đặt", 6, "settings"),
         ]
         for label, idx, icon_name in nav_items:
-            if idx in (1, 3):
+            if idx in (1, 4):
                 div = QFrame()
                 div.setObjectName("SidebarDivider")
                 sb_layout.addWidget(div)
@@ -186,6 +190,13 @@ class HVSubMainWindow(QMainWindow):
             on_synthesize_all=self.start_tts_batch,
             on_speaker_edited=self.on_speaker_edited,
         )
+        self.review_view = ReviewView(
+            registry=self.registry,
+            on_generate_review=self.start_review_generation,
+            on_send_to_tts=self.send_review_to_tts,
+            on_export_script=self.export_review_script,
+            on_render_video=self.start_review_video_render,
+        )
         self.connections_view = ConnectionsView(
             registry=self.registry,
             session_manager=self.session_manager,
@@ -205,6 +216,7 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.projects_view)
         self.stack.addWidget(self.translate_view)
         self.stack.addWidget(self.tts_view)
+        self.stack.addWidget(self.review_view)
         self.stack.addWidget(self.connections_view)
         self.stack.addWidget(self.models_view)
         self.stack.addWidget(self.settings_view)
@@ -407,6 +419,7 @@ class HVSubMainWindow(QMainWindow):
         )
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.review_view.set_default_movie_title(self.current_project.name)
         if switch_to_translate:
             self.switch_page(1)
 
@@ -628,6 +641,89 @@ class HVSubMainWindow(QMainWindow):
                 except Exception:
                     pass
         QMessageBox.information(self, "Tệp âm thanh", f"Đã tạo âm thanh tại:\n{path}")
+
+    # --- Review Phim AI ---
+    def start_review_generation(
+        self,
+        provider_id: str,
+        model_id: str,
+        style: str,
+        target_minutes: int,
+        movie_title: str,
+        user_notes: str,
+    ) -> None:
+        if not self.current_segments:
+            QMessageBox.information(self, "Chưa có phụ đề", "Vui lòng mở dự án hoặc tách SRT từ video trước.")
+            return
+        try:
+            provider = self.registry.get_translate_provider(provider_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi nhà cung cấp AI", str(exc))
+            return
+
+        def _job(control, progress):
+            return self.review_pipeline.generate_review_script(
+                provider=provider,
+                segments=self.current_segments,
+                style=style,
+                target_minutes=target_minutes,
+                model=model_id,
+                movie_title=movie_title or (self.current_project.name if self.current_project else ""),
+                user_notes=user_notes,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(script: ReviewScript):
+            self.review_view.set_script(script)
+
+        try:
+            self.task_manager.submit("Tạo kịch bản Review Phim AI", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def send_review_to_tts(self, script: ReviewScript) -> None:
+        segs = script.to_segments()
+        if not segs:
+            return
+        base_name = (self.current_project.name if self.current_project else "Review") + "_ReviewAI"
+        proj = self.db.create_project(Project(name=base_name, source_path="", source_format="srt"))
+        assert proj.id is not None
+        self.db.replace_segments(proj.id, segs)
+        self._refresh_projects()
+        self.open_project(proj.id, switch_to_translate=False)
+        self.switch_page(2)  # Mở thẳng sang mục Lồng tiếng TTS
+        QMessageBox.information(
+            self,
+            "Đã chuyển sang Lồng tiếng TTS",
+            f"Đã tạo dự án '{base_name}' gồm {len(segs)} câu lời dẫn Review.\n"
+            "Bạn có thể chọn giọng ở 'Cấu hình Giọng theo ID...' và bấm 'Tạo giọng hàng loạt & Ghép file'.",
+        )
+
+    def export_review_script(self, script: ReviewScript, out_path: Path) -> None:
+        if out_path.suffix.lower() == ".srt":
+            self.review_pipeline.export_script_srt(script, out_path)
+        else:
+            self.review_pipeline.export_script_txt(script, out_path)
+        QMessageBox.information(self, "Đã lưu kịch bản Review", f"Đã lưu tại:\n{out_path}")
+
+    def start_review_video_render(self, video_path: Path, script: ReviewScript, out_mp4: Path) -> None:
+        def _job(control, progress):
+            return self.review_pipeline.render_review_video(
+                video_path=video_path,
+                script=script,
+                output_mp4=out_mp4,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(saved: Path):
+            QMessageBox.information(self, "Xuất Video Review thành công", f"Đã lưu video Review tại:\n{saved}")
+
+        try:
+            self.task_manager.submit(f"Xuất Video Review ({out_mp4.name})", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
 
     # --- Model Hub ---
     def start_model_download(self, asset: ModelAsset) -> None:

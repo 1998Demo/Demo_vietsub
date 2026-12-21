@@ -16,8 +16,8 @@ def test_main_window_smoke_and_navigation(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parent.parent
     win = HVSubMainWindow(root_dir=project_root)
 
-    # Chuyển qua đủ 6 mục thanh bên: Dự án, Dịch, Lồng tiếng, Kết nối, Kho Model, Cài đặt
-    for i in range(6):
+    # Chuyển qua đủ 7 mục thanh bên: Dự án, Dịch, Lồng tiếng, Review Phim AI, Kết nối, Kho Model, Cài đặt
+    for i in range(7):
         win.switch_page(i)
         assert win.stack.currentIndex() == i
 
