@@ -24,6 +24,7 @@ class ProjectsView(QWidget):
     def __init__(
         self,
         on_import_file: Callable[[Path], None],
+        on_extract_video_srt: Callable[[], None],
         on_open_project: Callable[[int], None],
         on_delete_project: Callable[[int], None],
         on_export_subtitle: Callable[[Path], None],
@@ -31,6 +32,7 @@ class ProjectsView(QWidget):
     ) -> None:
         super().__init__(parent)
         self.on_import_file = on_import_file
+        self.on_extract_video_srt = on_extract_video_srt
         self.on_open_project = on_open_project
         self.on_delete_project = on_delete_project
         self.on_export_subtitle = on_export_subtitle
@@ -52,6 +54,10 @@ class ProjectsView(QWidget):
         btn_import.setProperty("primary", True)
         btn_import.clicked.connect(self._pick_import)
 
+        btn_video_srt = QPushButton("+ Tải video để tách SRT...")
+        btn_video_srt.setProperty("primary", True)
+        btn_video_srt.clicked.connect(self.on_extract_video_srt)
+
         btn_open = QPushButton("Mở dự án chọn")
         btn_open.clicked.connect(self._open_selected)
 
@@ -63,6 +69,7 @@ class ProjectsView(QWidget):
         btn_delete.clicked.connect(self._delete_selected)
 
         bar.addWidget(btn_import)
+        bar.addWidget(btn_video_srt)
         bar.addWidget(btn_open)
         bar.addWidget(btn_export)
         bar.addStretch()

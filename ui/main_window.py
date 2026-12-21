@@ -41,8 +41,10 @@ from core.task_queue import BackgroundTaskManager
 from core.translate_pipeline import TranslatePipeline
 from core.tts_cache import TTSCache
 from core.tts_pipeline import TTSPipeline
+from core.video_stt import VideoSRTExtractor
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.dialogs.glossary_dialog import GlossaryPronounDialog
+from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
 from ui.theme import get_stylesheet
 from ui.views.connections_view import ConnectionsView
@@ -75,6 +77,11 @@ class HVSubMainWindow(QMainWindow):
         self.model_hub = ModelHubManager(self.config)
         self.cache = TTSCache(self.config.resolve_path("cache_dir"))
         self.audio_engine = AudioEngine(str(self.config.get("ffmpeg_path", "ffmpeg")))
+        self.video_extractor = VideoSRTExtractor(
+            audio_engine=self.audio_engine,
+            gpu_manager=self.gpu_manager,
+            models_root=self.model_hub.models_root,
+        )
         self.task_manager = BackgroundTaskManager(self)
 
         # Trạng thái dự án đang mở
@@ -149,6 +156,7 @@ class HVSubMainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.projects_view = ProjectsView(
             on_import_file=self.import_subtitle_file,
+            on_extract_video_srt=self.open_video_extract_srt_dialog,
             on_open_project=self.open_project,
             on_delete_project=self.delete_project,
             on_export_subtitle=self.export_current_subtitle,
@@ -320,6 +328,50 @@ class HVSubMainWindow(QMainWindow):
         self.db.replace_segments(project.id, doc.segments)
         self._refresh_projects()
         self.open_project(project.id, switch_to_translate=True)
+
+    def open_video_extract_srt_dialog(self) -> None:
+        dlg = VideoExtractSRTDialog(self.video_extractor, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        video_path = dlg.selected_video
+        out_srt = self.config.resolve_path("export_dir") / "extracted_srt" / f"{video_path.stem}.srt"
+
+        if dlg.use_embedded:
+            stream_idx = dlg.selected_stream_index
+
+            def _job(control, progress):
+                control.check_point()
+                return self.video_extractor.extract_embedded_srt(video_path, stream_idx, out_srt, on_progress=progress)
+
+            task_title = f"Tách phụ đề nhúng từ {video_path.name}"
+        else:
+            model_ref = dlg.selected_model_ref
+            lang = dlg.selected_language
+
+            def _job(control, progress):
+                return self.video_extractor.transcribe_to_srt(
+                    media_path=video_path,
+                    output_srt=out_srt,
+                    model_ref=model_ref,
+                    language=lang,
+                    control=control,
+                    on_progress=progress,
+                )
+
+            task_title = f"Tách SRT bằng Whisper từ {video_path.name}"
+
+        def _done(srt_path: Path):
+            self.import_subtitle_file(srt_path)
+            QMessageBox.information(
+                self,
+                "Tách SRT thành công",
+                f"Đã tách phụ đề SRT tại:\n{srt_path}\n\nDự án đã được mở sẵn trong mục Dịch.",
+            )
+
+        try:
+            self.task_manager.submit(task_title, _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
 
     def open_project(self, project_id: int, switch_to_translate: bool = True) -> None:
         projects = [p for p in self.db.list_projects() if p.id == project_id]

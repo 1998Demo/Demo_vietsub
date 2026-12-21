@@ -6,6 +6,8 @@ ROOT = Path(SPECPATH).resolve().parent
 hidden_imports = [
     "keyring.backends.Windows",
     "win32ctypes.pywin32",
+    "faster_whisper",
+    "ctranslate2",
     "providers.translate.mock_translate",
     "providers.translate.gemini",
     "providers.translate.ollama",
