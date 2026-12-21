@@ -35,7 +35,7 @@ from core.models import (
     SubtitleDocument,
     SynthesisOptions,
 )
-from core.review_pipeline import ReviewPhimPipeline, ReviewScript
+from core.review_pipeline import ReviewPhimPipeline, ReviewRenderOptions, ReviewScript
 from core.secret_store import SecretStore
 from core.subtitle_io import export_subtitle, load_subtitle
 from core.task_queue import BackgroundTaskManager
@@ -196,6 +196,7 @@ class HVSubMainWindow(QMainWindow):
             on_send_to_tts=self.send_review_to_tts,
             on_export_script=self.export_review_script,
             on_render_video=self.start_review_video_render,
+            on_extract_thumbnail=self.extract_review_thumbnail,
         )
         self.connections_view = ConnectionsView(
             registry=self.registry,
@@ -707,21 +708,26 @@ class HVSubMainWindow(QMainWindow):
             self.review_pipeline.export_script_txt(script, out_path)
         QMessageBox.information(self, "Đã lưu kịch bản Review", f"Đã lưu tại:\n{out_path}")
 
+    def extract_review_thumbnail(self, video_path: Path, out_jpg: Path) -> None:
+        try:
+            saved = self.review_pipeline.extract_thumbnail(video_path, out_jpg)
+            QMessageBox.information(self, "Đã tạo Thumbnail", f"Đã lưu ảnh Thumbnail tại:\n{saved}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi tạo Thumbnail", str(exc))
+
     def start_review_video_render(
         self,
         video_path: Path,
         script: ReviewScript,
         out_mp4: Path,
-        bgm_path: Path | None = None,
-        bgm_volume: float = 0.30,
+        render_options: ReviewRenderOptions | None = None,
     ) -> None:
         def _job(control, progress):
             return self.review_pipeline.render_review_video(
                 video_path=video_path,
                 script=script,
                 output_mp4=out_mp4,
-                bgm_path=bgm_path,
-                bgm_volume=bgm_volume,
+                render_options=render_options,
                 control=control,
                 on_progress=progress,
             )

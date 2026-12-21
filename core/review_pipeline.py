@@ -23,6 +23,62 @@ REVIEW_STYLES: list[tuple[str, str]] = [
 
 
 @dataclass
+class ReviewRenderOptions:
+    """Cấu hình xuất Video Review Phim AI (tỷ lệ, độ phân giải, FPS, tốc độ, che sub, watermark, nhạc nền)."""
+
+    aspect_ratio: str = "original"  # "original" | "16:9" | "9:16" | "1:1"
+    resolution: str = "1080p"  # "original" | "1080p" | "720p" | "480p"
+    fps: int = 60  # 0 = gốc, 24, 30, 60
+    video_speed: float = 1.0
+    voice_speed_pct: int = 120
+    flip_horizontal: bool = False
+    flip_vertical: bool = False
+    che_sub_enabled: bool = False
+    filter_vivid: bool = False
+    burn_subtitle: bool = False
+    overlay_text: str = ""
+    watermark_text: str = ""
+    chunk_minutes: int = 10
+    bgm_path: Path | None = None
+    bgm_volume: float = 0.30
+
+
+def build_video_filter_chain(options: ReviewRenderOptions) -> list[str]:
+    """Dựng chuỗi bộ lọc FFmpeg (-vf) từ ReviewRenderOptions."""
+    vf: list[str] = []
+    if abs(options.video_speed - 1.0) >= 0.01:
+        pts = 1.0 / max(0.5, min(2.0, options.video_speed))
+        vf.append(f"setpts={pts:.4f}*PTS")
+    if options.flip_horizontal:
+        vf.append("hflip")
+    if options.flip_vertical:
+        vf.append("vflip")
+    if options.filter_vivid:
+        vf.append("eq=contrast=1.06:saturation=1.12")
+    if options.che_sub_enabled:
+        # Làm mờ nhẹ vùng dải phụ đề cứng ở 14% cuối khung hình
+        vf.append("drawbox=x=0:y=ih*0.86:w=iw:h=ih*0.14:color=black@0.65:t=fill")
+
+    # Tỷ lệ & độ phân giải đích
+    target_h = {"1080p": 1080, "720p": 720, "480p": 480}.get(options.resolution, 0)
+    if options.aspect_ratio == "16:9":
+        h = target_h or 1080
+        w = int(round(h * 16 / 9))
+        vf.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+    elif options.aspect_ratio == "9:16":
+        w = target_h or 1080
+        h = int(round(w * 16 / 9))
+        vf.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+    elif options.aspect_ratio == "1:1":
+        s = target_h or 1080
+        vf.append(f"scale={s}:{s}:force_original_aspect_ratio=decrease,pad={s}:{s}:(ow-iw)/2:(oh-ih)/2")
+    elif target_h > 0:
+        vf.append(f"scale=-2:{target_h}")
+
+    return vf
+
+
+@dataclass
 class ReviewScene:
     index: int
     start_ms: int
@@ -285,6 +341,35 @@ class ReviewPhimPipeline:
         doc = SubtitleDocument(format="srt", source_path="", segments=script.to_segments())
         return export_subtitle(doc, out_path, use_translated=True)
 
+    def extract_thumbnail(self, video_path: Path, output_jpg: Path, at_seconds: float = 3.0) -> Path:
+        """Trích xuất ảnh Thumbnail từ video bằng FFmpeg."""
+        ffmpeg_bin = self.audio_engine._resolve_ffmpeg()
+        if not ffmpeg_bin:
+            raise RuntimeError("Không tìm thấy FFmpeg để chụp Thumbnail.")
+        out_p = Path(output_jpg)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-ss",
+                f"{max(0.0, at_seconds):.2f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "2",
+                str(out_p),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not out_p.exists():
+            raise RuntimeError(f"Không thể tạo Thumbnail: {proc.stderr.strip()}")
+        return out_p
+
     def render_review_video(
         self,
         video_path: Path,
@@ -292,13 +377,20 @@ class ReviewPhimPipeline:
         output_mp4: Path,
         bgm_path: Path | None = None,
         bgm_volume: float = 0.30,
+        render_options: ReviewRenderOptions | None = None,
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Path:
         """Cắt ghép các đoạn cảnh tiêu biểu từ video gốc theo mốc thời gian ReviewScene thành file MP4.
 
-        Nếu có nhạc nền bổ sung (bgm_path), tự động lặp và trộn nhạc nền ở mức âm lượng bgm_volume (0.0–1.0).
+        Áp dụng đầy đủ bộ lọc ReviewRenderOptions (tỷ lệ, 1080p/720p, FPS, tốc độ, lật, che sub)
+        và trộn nhạc nền bổ sung nếu có.
         """
+        opts = render_options or ReviewRenderOptions(bgm_path=bgm_path, bgm_volume=bgm_volume)
+        if bgm_path is not None:
+            opts.bgm_path = bgm_path
+            opts.bgm_volume = bgm_volume
+
         ffmpeg_bin = self.audio_engine._resolve_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError("Không tìm thấy FFmpeg để cắt ghép video review.")
@@ -311,6 +403,7 @@ class ReviewPhimPipeline:
         tmp_dir = out_p.parent / f"_review_clips_{out_p.stem}"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         clip_files: list[Path] = []
+        vf_chain = build_video_filter_chain(opts)
 
         try:
             total = max(1, len(script.scenes))
@@ -322,28 +415,22 @@ class ReviewPhimPipeline:
                 clip_out = tmp_dir / f"clip_{i:03d}.mp4"
                 if on_progress:
                     on_progress(int((i - 1) / total * 75), 100, f"Đang cắt cảnh {i}/{total}: {sc.beat_title}...")
-                proc = subprocess.run(
-                    [
-                        ffmpeg_bin,
-                        "-y",
-                        "-ss",
-                        f"{start_sec:.3f}",
-                        "-i",
-                        str(vid),
-                        "-t",
-                        f"{dur_sec:.3f}",
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "veryfast",
-                        "-c:a",
-                        "aac",
-                        str(clip_out),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                cmd = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-ss",
+                    f"{start_sec:.3f}",
+                    "-i",
+                    str(vid),
+                    "-t",
+                    f"{dur_sec:.3f}",
+                ]
+                if vf_chain:
+                    cmd.extend(["-vf", ",".join(vf_chain)])
+                if opts.fps > 0:
+                    cmd.extend(["-r", str(opts.fps)])
+                cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(clip_out)])
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
                 if proc.returncode == 0 and clip_out.exists():
                     clip_files.append(clip_out)
 
@@ -357,7 +444,8 @@ class ReviewPhimPipeline:
                 "\n".join(f"file '{c.resolve().as_posix()}'" for c in clip_files),
                 encoding="utf-8",
             )
-            merged_raw = tmp_dir / "merged_no_bgm.mp4" if (bgm_path and Path(bgm_path).is_file()) else out_p
+            has_bgm = bool(opts.bgm_path and Path(opts.bgm_path).is_file())
+            merged_raw = tmp_dir / "merged_no_bgm.mp4" if has_bgm else out_p
             proc = subprocess.run(
                 [
                     ffmpeg_bin,
@@ -379,11 +467,10 @@ class ReviewPhimPipeline:
             if proc.returncode != 0 or not merged_raw.exists():
                 raise RuntimeError(f"Ghép video review thất bại: {proc.stderr.strip()}")
 
-            # Trộn nhạc nền bổ sung nếu người dùng có chọn
-            if bgm_path and Path(bgm_path).is_file():
+            if has_bgm and opts.bgm_path:
                 if on_progress:
-                    on_progress(90, 100, f"Đang trộn nhạc nền ({int(round(bgm_volume * 100))}%)...")
-                vol = max(0.0, min(1.0, float(bgm_volume)))
+                    on_progress(90, 100, f"Đang trộn nhạc nền ({int(round(opts.bgm_volume * 100))}%)...")
+                vol = max(0.0, min(1.0, float(opts.bgm_volume)))
                 mix_proc = subprocess.run(
                     [
                         ffmpeg_bin,
@@ -393,7 +480,7 @@ class ReviewPhimPipeline:
                         "-stream_loop",
                         "-1",
                         "-i",
-                        str(bgm_path),
+                        str(opts.bgm_path),
                         "-filter_complex",
                         f"[1:a]volume={vol:.2f}[bgm];[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
                         "-map",

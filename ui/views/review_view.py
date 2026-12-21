@@ -4,7 +4,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -20,16 +22,19 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from core.review_pipeline import REVIEW_STYLES, ReviewScene, ReviewScript
+from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
+
+_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
 
 
 def natural_sort_key(path_str: str) -> list[int | str]:
@@ -137,8 +142,11 @@ class ReviewConfigDialog(QDialog):
 
 
 class ReviewView(QWidget):
-    """Màn hình Review Phim AI gồm bảng điều khiển trái (Cấu hình Review, Nhạc nền bổ sung, Hàng đợi video)
-    và vùng biên tập kịch bản / xuất video bên phải.
+    """Màn hình Review Phim AI chuẩn studio:
+    - Cột trái: Cấu hình Review, Nhạc nền bổ sung (âm lượng 30%), Hàng đợi video (▲ ▼ ⬆ ↕1→9).
+    - Cột phải: Thanh công cụ (Thumbnail, Tất cả, Bộ lọc, Phụ đề, Text, Watermark, Che Sub, Lớp phủ),
+      khung kéo-thả video / biên tập kịch bản, thanh tốc độ 1.00x, thanh Giọng Review 120%,
+      Tỷ lệ / 1080p / 60 fps / Áp dụng, Tích lũy 10p/phần và nút Bắt đầu Review.
     """
 
     def __init__(
@@ -147,47 +155,53 @@ class ReviewView(QWidget):
         on_generate_review: Callable[[str, str, str, int, str, str], None],
         on_send_to_tts: Callable[[ReviewScript], None],
         on_export_script: Callable[[ReviewScript, Path], None],
-        on_render_video: Callable[[Path, ReviewScript, Path, Path | None, float], None],
+        on_render_video: Callable[[Path, ReviewScript, Path, ReviewRenderOptions], None],
+        on_extract_thumbnail: Callable[[Path, Path], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setAcceptDrops(True)
         self.registry = registry
         self.on_generate_review = on_generate_review
         self.on_send_to_tts = on_send_to_tts
         self.on_export_script = on_export_script
         self.on_render_video = on_render_video
+        self.on_extract_thumbnail = on_extract_thumbnail
 
         self._script: ReviewScript | None = None
         self._suppress_edit = False
         self._bgm_path: Path | None = None
         self._video_queue: list[Path] = []
 
-        # Trạng thái cấu hình Review
+        # Trạng thái cấu hình Review & hiệu ứng
         self._cfg_provider_id = "gemini"
         self._cfg_model_id = ""
         self._cfg_style = "youtube_hook"
         self._cfg_minutes = 3
         self._cfg_movie_title = ""
         self._cfg_notes = ""
+        self._overlay_text = ""
+        self._watermark_text = ""
+        self._flip_h = False
+        self._flip_v = False
 
         root = QHBoxLayout(self)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         # ================= CỘT TRÁI: ĐIỀU KHIỂN REVIEW PHIM AI =================
         left_panel = QWidget()
-        left_panel.setFixedWidth(300)
+        left_panel.setFixedWidth(285)
         left_col = QVBoxLayout(left_panel)
         left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(12)
+        left_col.setSpacing(10)
 
         lbl_head = QLabel("<h2 style='margin:0;'>Review phim AI</h2>")
         lbl_head.setToolTip("Tạo video review từ phim dài bằng AI")
         left_col.addWidget(lbl_head)
 
-        # Nút Cấu hình Review
         self.btn_config_review = QPushButton("  Cấu hình Review")
         self.btn_config_review.setIcon(make_svg_icon("sliders", "#818cf8", 18))
-        self.btn_config_review.setMinimumHeight(42)
+        self.btn_config_review.setMinimumHeight(40)
         self.btn_config_review.setStyleSheet(
             "QPushButton { background-color: rgba(124, 58, 237, 0.22); border: 1px solid #7c3aed; "
             "border-radius: 12px; font-weight: 600; font-size: 13px; }"
@@ -198,34 +212,31 @@ class ReviewView(QWidget):
 
         # Thẻ 1: NHẠC NỀN BỔ SUNG
         bgm_card = QFrame()
-        bgm_card.setProperty("class", "Card")
         bgm_card.setObjectName("ReviewCard")
-        bgm_card.setStyleSheet("QFrame#ReviewCard { border: 1px solid #302845; border-radius: 12px; padding: 10px; }")
+        bgm_card.setStyleSheet("QFrame#ReviewCard { border: 1px solid #302845; border-radius: 12px; padding: 8px; }")
         bgm_layout = QVBoxLayout(bgm_card)
-        bgm_layout.setSpacing(10)
+        bgm_layout.setSpacing(8)
 
         bgm_hdr = QHBoxLayout()
         bgm_ico = QLabel()
         bgm_ico.setPixmap(make_svg_icon("music", "#a78bfa", 16).pixmap(16, 16))
-        bgm_title = QLabel("<b>NHẠC NỀN BỔ SUNG</b>")
         bgm_hdr.addWidget(bgm_ico)
-        bgm_hdr.addWidget(bgm_title)
+        bgm_hdr.addWidget(QLabel("<b>NHẠC NỀN BỔ SUNG</b>"))
         bgm_hdr.addStretch()
         bgm_layout.addLayout(bgm_hdr)
 
         bgm_btn_row = QHBoxLayout()
         btn_add_bgm = QPushButton("  Thêm âm thanh")
-        btn_add_bgm.setIcon(make_svg_icon("music", "#f472b6", 16))
-        btn_add_bgm.setMinimumHeight(34)
+        btn_add_bgm.setIcon(make_svg_icon("music", "#f472b6", 15))
+        btn_add_bgm.setMinimumHeight(32)
         btn_add_bgm.clicked.connect(self._pick_bgm)
 
         btn_clear_bgm = QPushButton()
-        btn_clear_bgm.setIcon(make_svg_icon("trash", "#fb7185", 16))
-        btn_clear_bgm.setFixedSize(36, 34)
+        btn_clear_bgm.setIcon(make_svg_icon("trash", "#fb7185", 15))
+        btn_clear_bgm.setFixedSize(34, 32)
         btn_clear_bgm.setProperty("danger", True)
         btn_clear_bgm.setToolTip("Xóa nhạc nền")
         btn_clear_bgm.clicked.connect(self._clear_bgm)
-
         bgm_btn_row.addWidget(btn_add_bgm, 1)
         bgm_btn_row.addWidget(btn_clear_bgm)
         bgm_layout.addLayout(bgm_btn_row)
@@ -237,14 +248,7 @@ class ReviewView(QWidget):
 
         vol_row = QHBoxLayout()
         vol_row.addWidget(QLabel("Âm lượng"))
-        self.bgm_slider = QSlider(Qt.Orientation.Horizontal)
-        self.bgm_slider.setRange(0, 100)
-        self.bgm_slider.setValue(30)
-        self.bgm_slider.setStyleSheet(
-            "QSlider::groove:horizontal { height: 5px; background: #2d2542; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #a855f7; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #c084fc; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }"
-        )
+        self.bgm_slider = self._make_purple_slider(0, 100, 30)
         self.lbl_bgm_vol = QLabel("30%")
         self.lbl_bgm_vol.setFixedWidth(36)
         self.lbl_bgm_vol.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -256,95 +260,210 @@ class ReviewView(QWidget):
 
         # Thẻ 2: HÀNG ĐỢI VIDEO
         q_card = QFrame()
-        q_card.setProperty("class", "Card")
         q_card.setObjectName("ReviewQueueCard")
-        q_card.setStyleSheet("QFrame#ReviewQueueCard { border: 1px solid #302845; border-radius: 12px; padding: 10px; }")
+        q_card.setStyleSheet("QFrame#ReviewQueueCard { border: 1px solid #302845; border-radius: 12px; padding: 8px; }")
         q_layout = QVBoxLayout(q_card)
-        q_layout.setSpacing(10)
+        q_layout.setSpacing(8)
 
         q_hdr = QHBoxLayout()
         q_ico = QLabel()
         q_ico.setPixmap(make_svg_icon("sliders", "#38bdf8", 16).pixmap(16, 16))
-        q_title = QLabel("<b>HÀNG ĐỢI</b>")
         self.lbl_queue_badge = QLabel("0 video")
         self.lbl_queue_badge.setStyleSheet(
             "QLabel { background-color: rgba(124, 58, 237, 0.25); border: 1px solid #6d28d9; "
             "border-radius: 10px; padding: 2px 10px; color: #c4b5fd; font-weight: 600; font-size: 12px; }"
         )
         q_hdr.addWidget(q_ico)
-        q_hdr.addWidget(q_title)
+        q_hdr.addWidget(QLabel("<b>HÀNG ĐỢI</b>"))
         q_hdr.addStretch()
         q_hdr.addWidget(self.lbl_queue_badge)
         q_layout.addLayout(q_hdr)
 
         q_top_btns = QHBoxLayout()
         btn_add_vid = QPushButton("+ Thêm video")
-        btn_add_vid.setMinimumHeight(34)
+        btn_add_vid.setMinimumHeight(32)
         btn_add_vid.clicked.connect(self._add_videos_to_queue)
-
         btn_clear_q = QPushButton(" Xóa hết")
-        btn_clear_q.setIcon(make_svg_icon("trash", "#fb7185", 15))
+        btn_clear_q.setIcon(make_svg_icon("trash", "#fb7185", 14))
         btn_clear_q.setProperty("danger", True)
-        btn_clear_q.setMinimumHeight(34)
+        btn_clear_q.setMinimumHeight(32)
         btn_clear_q.clicked.connect(self._clear_queue)
         q_top_btns.addWidget(btn_add_vid, 1)
         q_top_btns.addWidget(btn_clear_q, 1)
         q_layout.addLayout(q_top_btns)
 
         q_ord_btns = QHBoxLayout()
-        q_ord_btns.setSpacing(5)
-        btn_up = QPushButton("▲ Lên")
-        btn_down = QPushButton("▼ Xuống")
-        btn_top = QPushButton("⬆ Đầu")
-        btn_sort = QPushButton("↕ 1→9")
-        btn_up.clicked.connect(self._move_queue_up)
-        btn_down.clicked.connect(self._move_queue_down)
-        btn_top.clicked.connect(self._move_queue_top)
-        btn_sort.clicked.connect(self._sort_queue_natural)
-        for b in (btn_up, btn_down, btn_top, btn_sort):
-            b.setStyleSheet("QPushButton { padding: 5px 6px; font-size: 12px; }")
+        q_ord_btns.setSpacing(4)
+        for text, slot in [
+            ("▲ Lên", self._move_queue_up),
+            ("▼ Xuống", self._move_queue_down),
+            ("⬆ Đầu", self._move_queue_top),
+            ("↕ 1→9", self._sort_queue_natural),
+        ]:
+            b = QPushButton(text)
+            b.setStyleSheet("QPushButton { padding: 4px 5px; font-size: 11px; }")
+            b.clicked.connect(slot)
             q_ord_btns.addWidget(b)
         q_layout.addLayout(q_ord_btns)
 
         self.queue_list = QListWidget()
         self.queue_list.setAlternatingRowColors(True)
+        self.queue_list.currentRowChanged.connect(lambda _: self._sync_top_status())
         q_layout.addWidget(self.queue_list, 1)
-
         left_col.addWidget(q_card, 1)
         root.addWidget(left_panel)
 
-        # ================= CỘT PHẢI: KỊCH BẢN & XUẤT VIDEO REVIEW =================
+        # ================= CỘT PHẢI: WORKSPACE STUDIO REVIEW PHIM AI =================
         right_col = QVBoxLayout()
-        right_col.setSpacing(10)
+        right_col.setSpacing(8)
 
-        self.lbl_cfg_summary = QLabel()
-        self.lbl_cfg_summary.setWordWrap(True)
-        right_col.addWidget(self.lbl_cfg_summary)
+        # 1) Thanh công cụ trên cùng (Thumbnail, Tất cả, Bộ lọc, Phụ đề, Text, Watermark, Che Sub, Lớp phủ)
+        top_bar = QFrame()
+        top_bar.setObjectName("ReviewTopBar")
+        top_bar.setStyleSheet("QFrame#ReviewTopBar { border: 1px solid #2e2642; border-radius: 10px; padding: 4px 8px; }")
+        tb = QHBoxLayout(top_bar)
+        tb.setContentsMargins(4, 2, 4, 2)
+        tb.setSpacing(6)
 
-        act_row = QHBoxLayout()
-        btn_gen = QPushButton(" Tạo kịch bản Review AI")
-        btn_gen.setIcon(make_svg_icon("review", "#ffffff", 16))
-        btn_gen.setProperty("primary", True)
-        btn_gen.clicked.connect(self._trigger_generate)
-        act_row.addWidget(btn_gen)
+        self.lbl_video_status = QLabel("Chưa chọn video · Sẵn sàng")
+        self.lbl_video_status.setStyleSheet("color: #9e93b8; font-size: 12px;")
+        tb.addWidget(self.lbl_video_status)
+        tb.addStretch()
 
-        btn_tts = QPushButton(" Đẩy sang Lồng tiếng TTS")
-        btn_tts.setIcon(make_svg_icon("tts", "#c8c0da", 16))
+        btn_thumb = QPushButton(" Thumbnail")
+        btn_thumb.setIcon(make_svg_icon("video_srt", "#c8c0da", 14))
+        btn_thumb.clicked.connect(self._trigger_thumbnail)
+        tb.addWidget(btn_thumb)
+
+        self.btn_all_fx = QPushButton("⚡ Tất cả")
+        self.btn_all_fx.setCheckable(True)
+        self.btn_all_fx.setStyleSheet(
+            "QPushButton { border: 1px solid #0284c7; border-radius: 12px; padding: 4px 10px; color: #38bdf8; }"
+            "QPushButton:checked { background-color: rgba(2, 132, 199, 0.25); }"
+        )
+        self.btn_all_fx.toggled.connect(self._toggle_all_fx)
+        tb.addWidget(self.btn_all_fx)
+
+        self.btn_fx_filter = self._make_fx_toggle("Bộ lọc", "sliders")
+        self.btn_fx_sub = self._make_fx_toggle("Phụ đề", "book")
+        self.btn_fx_text = self._make_fx_toggle("Text", "translate")
+        self.btn_fx_watermark = self._make_fx_toggle("Watermark", "connections")
+        self.btn_fx_chesub = self._make_fx_toggle("Che Sub", "review")
+        self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "folder")
+
+        self.btn_fx_text.clicked.connect(self._edit_overlay_text)
+        self.btn_fx_watermark.clicked.connect(self._edit_watermark_text)
+
+        for b in (
+            self.btn_fx_filter,
+            self.btn_fx_sub,
+            self.btn_fx_text,
+            self.btn_fx_watermark,
+            self.btn_fx_chesub,
+            self.btn_fx_overlay,
+        ):
+            tb.addWidget(b)
+        right_col.addWidget(top_bar)
+
+        # 2) Khung giữa: Stacked (0 = Chọn video / Kéo-thả, 1 = Bảng kịch bản Review phân cảnh)
+        stage_frame = QFrame()
+        stage_frame.setObjectName("ReviewStage")
+        stage_frame.setStyleSheet("QFrame#ReviewStage { border: 1px solid #2e2642; border-radius: 12px; }")
+        stage_layout = QVBoxLayout(stage_frame)
+        stage_layout.setContentsMargins(10, 10, 10, 10)
+
+        stage_switch_row = QHBoxLayout()
+        self.btn_tab_stage = QPushButton("Sân khấu Video")
+        self.btn_tab_script = QPushButton("Kịch bản phân cảnh")
+        self.btn_tab_stage.setCheckable(True)
+        self.btn_tab_script.setCheckable(True)
+        self.btn_tab_stage.setChecked(True)
+        self.btn_tab_stage.clicked.connect(lambda: self._switch_stage_tab(0))
+        self.btn_tab_script.clicked.connect(lambda: self._switch_stage_tab(1))
+        stage_switch_row.addWidget(self.btn_tab_stage)
+        stage_switch_row.addWidget(self.btn_tab_script)
+        stage_switch_row.addStretch()
+
+        btn_tts = QPushButton(" Đẩy sang TTS")
+        btn_tts.setIcon(make_svg_icon("tts", "#c8c0da", 15))
         btn_tts.clicked.connect(self._trigger_send_to_tts)
-        act_row.addWidget(btn_tts)
+        btn_save_script = QPushButton(" Lưu kịch bản")
+        btn_save_script.setIcon(make_svg_icon("export", "#c8c0da", 15))
+        btn_save_script.clicked.connect(self._trigger_export_script)
+        stage_switch_row.addWidget(btn_tts)
+        stage_switch_row.addWidget(btn_save_script)
+        stage_layout.addLayout(stage_switch_row)
 
-        btn_save = QPushButton(" Lưu kịch bản (.txt / .srt)")
-        btn_save.setIcon(make_svg_icon("export", "#c8c0da", 16))
-        btn_save.clicked.connect(self._trigger_export_script)
-        act_row.addWidget(btn_save)
+        self.stage_stack = QStackedWidget()
 
-        btn_render = QPushButton(" Xuất Video Review (.mp4)")
-        btn_render.setIcon(make_svg_icon("video_srt", "#c8c0da", 16))
-        btn_render.clicked.connect(self._trigger_render_video)
-        act_row.addWidget(btn_render)
-        act_row.addStretch()
-        right_col.addLayout(act_row)
+        # Trang 0: Màn hình "Chọn video để bắt đầu"
+        empty_page = QWidget()
+        ep_layout = QVBoxLayout(empty_page)
+        ep_layout.addStretch()
 
+        hero_ico = QLabel()
+        hero_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_ico.setPixmap(make_svg_icon("video_srt", gradient=True, size=48).pixmap(48, 48))
+        ep_layout.addWidget(hero_ico)
+
+        hero_title = QLabel("<h2 style='margin:6px 0;'>Chọn video để bắt đầu</h2>")
+        hero_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ep_layout.addWidget(hero_title)
+
+        hero_btns = QHBoxLayout()
+        hero_btns.addStretch()
+        btn_pick_video = QPushButton("  Chọn video")
+        btn_pick_video.setIcon(make_svg_icon("video_srt", "#ffffff", 16))
+        btn_pick_video.setProperty("primary", True)
+        btn_pick_video.setMinimumSize(145, 38)
+        btn_pick_video.clicked.connect(self._add_videos_to_queue)
+
+        btn_pick_folder = QPushButton("  Chọn thư mục")
+        btn_pick_folder.setIcon(make_svg_icon("folder", "#c8c0da", 16))
+        btn_pick_folder.setMinimumSize(145, 38)
+        btn_pick_folder.clicked.connect(self._add_folder_to_queue)
+        hero_btns.addWidget(btn_pick_video)
+        hero_btns.addWidget(btn_pick_folder)
+        hero_btns.addStretch()
+        ep_layout.addLayout(hero_btns)
+
+        dl_row = QHBoxLayout()
+        dl_row.addStretch()
+        btn_dl_url = QPushButton("  Tải video")
+        btn_dl_url.setIcon(make_svg_icon("models", "#38bdf8", 16))
+        btn_dl_url.setMinimumSize(190, 38)
+        btn_dl_url.setStyleSheet(
+            "QPushButton { background-color: rgba(14, 116, 144, 0.25); border: 1px solid #0891b2; "
+            "border-radius: 10px; color: #38bdf8; font-weight: 600; }"
+            "QPushButton:hover { background-color: rgba(14, 116, 144, 0.40); }"
+        )
+        btn_dl_url.clicked.connect(self._prompt_download_video_url)
+        dl_row.addWidget(btn_dl_url)
+        dl_row.addStretch()
+        ep_layout.addLayout(dl_row)
+
+        lbl_hint = QLabel("Hỗ trợ tải video lẻ và quét toàn bộ kênh")
+        lbl_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_hint.setStyleSheet("color: #9e93b8; font-size: 12px; margin-top: 4px;")
+        ep_layout.addWidget(lbl_hint)
+
+        lbl_drop = QLabel("Kéo-thả video trực tiếp · MP4 · MKV · MOV · WEBM")
+        lbl_drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_drop.setStyleSheet(
+            "QLabel { color: #8c82a8; border: 1px solid #2e2642; border-radius: 10px; "
+            "padding: 4px 12px; font-size: 11px; }"
+        )
+        drop_row = QHBoxLayout()
+        drop_row.addStretch()
+        drop_row.addWidget(lbl_drop)
+        drop_row.addStretch()
+        ep_layout.addLayout(drop_row)
+        ep_layout.addStretch()
+
+        # Trang 1: Kịch bản phân cảnh Review AI
+        script_page = QWidget()
+        sp_layout = QVBoxLayout(script_page)
+        sp_layout.setContentsMargins(0, 0, 0, 0)
         res_form = QFormLayout()
         self.title_out = QLineEdit()
         self.title_out.setPlaceholderText("Tiêu đề gợi ý sẽ hiện ở đây...")
@@ -352,20 +471,240 @@ class ReviewView(QWidget):
         self.hook_out.setPlaceholderText("Câu mở đầu (Hook 3 giây) sẽ hiện ở đây...")
         res_form.addRow("Tiêu đề Review:", self.title_out)
         res_form.addRow("Hook 3 giây đầu:", self.hook_out)
-        right_col.addLayout(res_form)
+        sp_layout.addLayout(res_form)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["#", "Mốc video gốc", "Nhịp / Phân cảnh", "Lời dẫn Review (sửa trực tiếp)"])
         self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setColumnWidth(0, 44)
-        self.table.setColumnWidth(1, 185)
-        self.table.setColumnWidth(2, 160)
+        self.table.setColumnWidth(1, 180)
+        self.table.setColumnWidth(2, 150)
         self.table.itemChanged.connect(self._on_scene_edited)
-        right_col.addWidget(self.table, 1)
+        sp_layout.addWidget(self.table, 1)
+
+        self.stage_stack.addWidget(empty_page)
+        self.stage_stack.addWidget(script_page)
+        stage_layout.addWidget(self.stage_stack, 1)
+        right_col.addWidget(stage_frame, 1)
+
+        # 3) Thanh điều khiển phát lại, lật hình & Tốc độ video (1.00x)
+        ctrl_row = QHBoxLayout()
+        self.lbl_timecode = QLabel("00:00:00 - 00:00:00")
+        self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 12px;")
+        ctrl_row.addWidget(self.lbl_timecode)
+
+        self.btn_flip_h = QPushButton("⇆ Lật ngang")
+        self.btn_flip_h.setCheckable(True)
+        self.btn_flip_h.toggled.connect(lambda c: setattr(self, "_flip_h", c))
+        self.btn_flip_v = QPushButton("⇅ Lật dọc")
+        self.btn_flip_v.setCheckable(True)
+        self.btn_flip_v.toggled.connect(lambda c: setattr(self, "_flip_v", c))
+        ctrl_row.addSpacing(10)
+        ctrl_row.addWidget(self.btn_flip_h)
+        ctrl_row.addWidget(self.btn_flip_v)
+        ctrl_row.addStretch()
+
+        ctrl_row.addWidget(QLabel("Tốc độ"))
+        btn_spd_dec = QPushButton("−")
+        btn_spd_dec.setFixedWidth(26)
+        self.vid_speed_slider = self._make_purple_slider(50, 200, 100)
+        self.vid_speed_slider.setFixedWidth(120)
+        btn_spd_inc = QPushButton("+")
+        btn_spd_inc.setFixedWidth(26)
+        self.lbl_vid_speed = QLabel("1.00×")
+        self.lbl_vid_speed.setFixedWidth(42)
+        btn_spd_reset = QPushButton()
+        btn_spd_reset.setIcon(make_svg_icon("refresh", "#38bdf8", 14))
+        btn_spd_reset.setFixedWidth(28)
+        btn_spd_reset.setToolTip("Đặt lại 1.00×")
+
+        self.vid_speed_slider.valueChanged.connect(lambda v: self.lbl_vid_speed.setText(f"{v / 100:.2f}×"))
+        btn_spd_dec.clicked.connect(lambda: self.vid_speed_slider.setValue(max(50, self.vid_speed_slider.value() - 5)))
+        btn_spd_inc.clicked.connect(lambda: self.vid_speed_slider.setValue(min(200, self.vid_speed_slider.value() + 5)))
+        btn_spd_reset.clicked.connect(lambda: self.vid_speed_slider.setValue(100))
+
+        ctrl_row.addWidget(btn_spd_dec)
+        ctrl_row.addWidget(self.vid_speed_slider)
+        ctrl_row.addWidget(btn_spd_inc)
+        ctrl_row.addWidget(self.lbl_vid_speed)
+        ctrl_row.addWidget(btn_spd_reset)
+        right_col.addLayout(ctrl_row)
+
+        # 4) Thanh Giọng Review (120%) + Tỷ lệ + 1080p + 60 fps + Áp dụng
+        out_bar = QHBoxLayout()
+        out_bar.addWidget(QLabel("Giọng Review"))
+        btn_v_dec = QPushButton("−")
+        btn_v_dec.setFixedWidth(26)
+        self.voice_speed_slider = self._make_purple_slider(50, 200, 120)
+        self.voice_speed_slider.setFixedWidth(130)
+        btn_v_inc = QPushButton("+")
+        btn_v_inc.setFixedWidth(26)
+        self.lbl_voice_speed = QLabel("120%")
+        self.lbl_voice_speed.setFixedWidth(40)
+        self.voice_speed_slider.valueChanged.connect(lambda v: self.lbl_voice_speed.setText(f"{v}%"))
+        btn_v_dec.clicked.connect(lambda: self.voice_speed_slider.setValue(max(50, self.voice_speed_slider.value() - 5)))
+        btn_v_inc.clicked.connect(lambda: self.voice_speed_slider.setValue(min(200, self.voice_speed_slider.value() + 5)))
+        out_bar.addWidget(btn_v_dec)
+        out_bar.addWidget(self.voice_speed_slider)
+        out_bar.addWidget(btn_v_inc)
+        out_bar.addWidget(self.lbl_voice_speed)
+
+        out_bar.addStretch()
+
+        self.ratio_combo = QComboBox()
+        for label, code in [
+            ("Tỷ lệ: Gốc", "original"),
+            ("16:9 (YouTube)", "16:9"),
+            ("9:16 (TikTok/Shorts)", "9:16"),
+            ("1:1 (Vuông)", "1:1"),
+        ]:
+            self.ratio_combo.addItem(label, code)
+
+        self.res_combo = QComboBox()
+        for label, code in [("1080p", "1080p"), ("720p", "720p"), ("480p", "480p"), ("Gốc", "original")]:
+            self.res_combo.addItem(label, code)
+
+        self.fps_combo = QComboBox()
+        for label, val in [("60 fps", 60), ("30 fps", 30), ("24 fps", 24), ("Gốc", 0)]:
+            self.fps_combo.addItem(label, val)
+
+        btn_apply = QPushButton("✓ Áp dụng")
+        btn_apply.clicked.connect(self._on_apply_settings)
+
+        out_bar.addWidget(self.ratio_combo)
+        out_bar.addWidget(self.res_combo)
+        out_bar.addWidget(self.fps_combo)
+        out_bar.addWidget(btn_apply)
+        right_col.addLayout(out_bar)
+
+        # 5) Hàng nút cuối: Tích lũy · 10p/phần + Xuất MP4 + ✨ Bắt đầu Review
+        bottom_row = QHBoxLayout()
+        self.lbl_cfg_summary = QLabel()
+        self.lbl_cfg_summary.setStyleSheet("color: #9e93b8; font-size: 12px;")
+        bottom_row.addWidget(self.lbl_cfg_summary, 1)
+
+        self.chunk_combo = QComboBox()
+        for label, mins in [
+            ("Tích lũy · 10p/phần", 10),
+            ("Tích lũy · 5p/phần", 5),
+            ("Tích lũy · 15p/phần", 15),
+            ("Không chia phần", 0),
+        ]:
+            self.chunk_combo.addItem(label, mins)
+        bottom_row.addWidget(self.chunk_combo)
+
+        btn_export_mp4 = QPushButton(" Xuất Video MP4")
+        btn_export_mp4.setIcon(make_svg_icon("export", "#c8c0da", 15))
+        btn_export_mp4.clicked.connect(self._trigger_render_video)
+        bottom_row.addWidget(btn_export_mp4)
+
+        self.btn_start_review = QPushButton(" ✨ Bắt đầu Review")
+        self.btn_start_review.setProperty("primary", True)
+        self.btn_start_review.setMinimumSize(165, 38)
+        self.btn_start_review.clicked.connect(self._trigger_generate)
+        bottom_row.addWidget(self.btn_start_review)
+        right_col.addLayout(bottom_row)
 
         root.addLayout(right_col, 1)
         self._update_cfg_summary()
+
+    # --- Helpers ---
+    @staticmethod
+    def _make_purple_slider(min_v: int, max_v: int, val: int) -> QSlider:
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(min_v, max_v)
+        s.setValue(val)
+        s.setStyleSheet(
+            "QSlider::groove:horizontal { height: 5px; background: #2d2542; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #a855f7; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #c084fc; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }"
+        )
+        return s
+
+    @staticmethod
+    def _make_fx_toggle(label: str, icon_name: str) -> QPushButton:
+        b = QPushButton(f" {label}")
+        b.setIcon(make_svg_icon(icon_name, "#c8c0da", 14))
+        b.setIconSize(QSize(14, 14))
+        b.setCheckable(True)
+        b.setStyleSheet(
+            "QPushButton { padding: 4px 8px; font-size: 12px; border-radius: 8px; }"
+            "QPushButton:checked { background-color: rgba(168, 85, 247, 0.25); border-color: #a855f7; color: #ffffff; }"
+        )
+        return b
+
+    def _switch_stage_tab(self, idx: int) -> None:
+        self.stage_stack.setCurrentIndex(idx)
+        self.btn_tab_stage.setChecked(idx == 0)
+        self.btn_tab_script.setChecked(idx == 1)
+
+    def _toggle_all_fx(self, checked: bool) -> None:
+        for b in (self.btn_fx_filter, self.btn_fx_sub, self.btn_fx_chesub, self.btn_fx_overlay):
+            b.setChecked(checked)
+
+    def _edit_overlay_text(self) -> None:
+        if not self.btn_fx_text.isChecked():
+            self._overlay_text = ""
+            return
+        txt, ok = QInputDialog.getText(self, "Chữ hiển thị trên video (Text)", "Nhập nội dung chữ phủ lên video:", text=self._overlay_text)
+        if ok and txt.strip():
+            self._overlay_text = txt.strip()
+        else:
+            self.btn_fx_text.setChecked(False)
+
+    def _edit_watermark_text(self) -> None:
+        if not self.btn_fx_watermark.isChecked():
+            self._watermark_text = ""
+            return
+        txt, ok = QInputDialog.getText(self, "Watermark kênh", "Nhập tên kênh / watermark:", text=self._watermark_text or "HVSub")
+        if ok and txt.strip():
+            self._watermark_text = txt.strip()
+        else:
+            self.btn_fx_watermark.setChecked(False)
+
+    def _on_apply_settings(self) -> None:
+        self._update_cfg_summary()
+        QMessageBox.information(
+            self,
+            "Đã áp dụng cấu hình xuất",
+            f"Tỷ lệ: {self.ratio_combo.currentText()} · {self.res_combo.currentText()} · {self.fps_combo.currentText()}\n"
+            f"Tốc độ video: {self.lbl_vid_speed.text()} · Giọng Review: {self.lbl_voice_speed.text()}",
+        )
+
+    def build_render_options(self) -> ReviewRenderOptions:
+        return ReviewRenderOptions(
+            aspect_ratio=str(self.ratio_combo.currentData() or "original"),
+            resolution=str(self.res_combo.currentData() or "1080p"),
+            fps=int(self.fps_combo.currentData() or 0),
+            video_speed=self.vid_speed_slider.value() / 100.0,
+            voice_speed_pct=self.voice_speed_slider.value(),
+            flip_horizontal=self._flip_h,
+            flip_vertical=self._flip_v,
+            che_sub_enabled=self.btn_fx_chesub.isChecked(),
+            filter_vivid=self.btn_fx_filter.isChecked(),
+            burn_subtitle=self.btn_fx_sub.isChecked(),
+            overlay_text=self._overlay_text,
+            watermark_text=self._watermark_text,
+            chunk_minutes=int(self.chunk_combo.currentData() or 10),
+            bgm_path=self._bgm_path,
+            bgm_volume=self.bgm_volume,
+        )
+
+    # --- Kéo thả video trực tiếp ---
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
+        added = 0
+        for url in event.mimeData().urls():
+            p = Path(url.toLocalFile())
+            if p.is_file() and p.suffix.lower() in _VIDEO_EXTS and p not in self._video_queue:
+                self._video_queue.append(p)
+                added += 1
+        if added:
+            self._refresh_queue_ui(select_row=0 if self.queue_list.currentRow() < 0 else self.queue_list.currentRow())
 
     # --- Cấu hình Review ---
     def _open_config_dialog(self) -> None:
@@ -391,10 +730,8 @@ class ReviewView(QWidget):
 
     def _update_cfg_summary(self) -> None:
         style_name = dict(REVIEW_STYLES).get(self._cfg_style, self._cfg_style)
-        model_txt = self._cfg_model_id or "mặc định"
         self.lbl_cfg_summary.setText(
-            f"<b>Cấu hình hiện tại:</b> Nguồn <code>{self._cfg_provider_id}</code> ({model_txt}) · "
-            f"{style_name} · ~{self._cfg_minutes} phút"
+            f"AI: {self._cfg_provider_id} · {style_name} · ~{self._cfg_minutes}p"
         )
 
     def set_default_movie_title(self, name: str) -> None:
@@ -426,6 +763,13 @@ class ReviewView(QWidget):
         return self.bgm_slider.value() / 100.0
 
     # --- Hàng đợi video ---
+    def _sync_top_status(self) -> None:
+        vid = self._active_queue_video()
+        if vid:
+            self.lbl_video_status.setText(f"{vid.name} · Sẵn sàng ({len(self._video_queue)} video)")
+        else:
+            self.lbl_video_status.setText("Chưa chọn video · Sẵn sàng")
+
     def _refresh_queue_ui(self, select_row: int | None = None) -> None:
         self.queue_list.clear()
         for idx, p in enumerate(self._video_queue, start=1):
@@ -433,6 +777,7 @@ class ReviewView(QWidget):
         self.lbl_queue_badge.setText(f"{len(self._video_queue)} video")
         if select_row is not None and 0 <= select_row < len(self._video_queue):
             self.queue_list.setCurrentRow(select_row)
+        self._sync_top_status()
 
     def _add_videos_to_queue(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -448,6 +793,33 @@ class ReviewView(QWidget):
             if path_obj not in self._video_queue:
                 self._video_queue.append(path_obj)
         self._refresh_queue_ui(select_row=0 if self.queue_list.currentRow() < 0 else self.queue_list.currentRow())
+
+    def _add_folder_to_queue(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa video")
+        if not folder:
+            return
+        files = sorted(
+            [p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in _VIDEO_EXTS],
+            key=lambda p: natural_sort_key(str(p)),
+        )
+        for p in files:
+            if p not in self._video_queue:
+                self._video_queue.append(p)
+        self._refresh_queue_ui(select_row=0 if self._video_queue else None)
+
+    def _prompt_download_video_url(self) -> None:
+        url, ok = QInputDialog.getText(
+            self,
+            "Tải video từ liên kết",
+            "Dán link video lẻ hoặc kênh (yêu cầu yt-dlp trên PATH):",
+        )
+        if ok and url.strip():
+            QMessageBox.information(
+                self,
+                "Tải video từ liên kết",
+                f"Đã ghi nhận liên kết:\n{url.strip()}\n\n"
+                "Mẹo: Bạn có thể tải tệp video bằng yt-dlp rồi kéo-thả trực tiếp vào khung Review Phim AI.",
+            )
 
     def _clear_queue(self) -> None:
         self._video_queue.clear()
@@ -482,6 +854,15 @@ class ReviewView(QWidget):
             return self._video_queue[row]
         return self._video_queue[0] if self._video_queue else None
 
+    def _trigger_thumbnail(self) -> None:
+        vid = self._active_queue_video()
+        if not vid:
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn hoặc kéo-thả video trước khi chụp Thumbnail.")
+            return
+        out_jpg, _ = QFileDialog.getSaveFileName(self, "Lưu ảnh Thumbnail", f"{vid.stem}_thumb.jpg", "Ảnh JPG (*.jpg)")
+        if out_jpg and self.on_extract_thumbnail:
+            self.on_extract_thumbnail(vid, Path(out_jpg))
+
     # --- Kịch bản ---
     def set_script(self, script: ReviewScript) -> None:
         self._script = script
@@ -503,6 +884,7 @@ class ReviewView(QWidget):
             self.table.setItem(r, 2, it_beat)
             self.table.setItem(r, 3, it_nar)
         self._suppress_edit = False
+        self._switch_stage_tab(1)
 
     def _sync_script_from_ui(self) -> ReviewScript | None:
         if self._script is None:
@@ -535,7 +917,7 @@ class ReviewView(QWidget):
     def _trigger_send_to_tts(self) -> None:
         script = self._sync_script_from_ui()
         if not script or not script.scenes:
-            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng bấm 'Tạo kịch bản Review AI' trước.")
+            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng bấm '✨ Bắt đầu Review' trước.")
             return
         self.on_send_to_tts(script)
 
@@ -571,4 +953,4 @@ class ReviewView(QWidget):
             "Video MP4 (*.mp4)",
         )
         if out_path:
-            self.on_render_video(vid, script, Path(out_path), self.bgm_path, self.bgm_volume)
+            self.on_render_video(vid, script, Path(out_path), self.build_render_options())

@@ -83,3 +83,23 @@ def test_review_queue_natural_sort_1_to_9() -> None:
     names = ["Tap_10.mp4", "Tap_2.mp4", "Tap_1.mp4", "Tap_9.mp4"]
     ordered = sorted(names, key=natural_sort_key)
     assert ordered == ["Tap_1.mp4", "Tap_2.mp4", "Tap_9.mp4", "Tap_10.mp4"]
+
+
+def test_review_render_filter_chain() -> None:
+    from core.review_pipeline import ReviewRenderOptions, build_video_filter_chain
+
+    opts = ReviewRenderOptions(
+        aspect_ratio="9:16",
+        resolution="1080p",
+        fps=60,
+        video_speed=1.25,
+        flip_horizontal=True,
+        che_sub_enabled=True,
+        filter_vivid=True,
+    )
+    vf = build_video_filter_chain(opts)
+    joined = ",".join(vf)
+    assert "setpts=0.8000*PTS" in joined
+    assert "hflip" in joined
+    assert "drawbox=" in joined
+    assert "scale=1080:1920" in joined
