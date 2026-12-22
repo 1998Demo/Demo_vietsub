@@ -131,16 +131,11 @@ class GeminiWebBridge:
                 page = await self.session.ensure_browser(headless=False)
 
                 # a) Mở/tái sử dụng trang new_chat (giữ nguyên model mặc định đang chọn trên web)
-                await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=40_000)
-                await asyncio.sleep(1.2)
+                await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
 
-                # Kiểm tra phiên Google còn sống trước khi gửi
-                logged = await self.session.check_logged_in(navigate_if_needed=False)
-                if not logged:
-                    raise GoogleSessionExpiredError(
-                        "Phiên đăng nhập Google AI Studio đã hết hạn hoặc chưa đăng nhập. "
-                        "Vui lòng bấm 'Đăng nhập Google' để đăng nhập lại."
-                    )
+                # Chờ Angular SPA của Google AI Studio tải xong & hiện ô nhập prompt (tối đa 25s)
+                prompt_box = await self._wait_for_prompt_box(page, wait_sec=25.0)
+                self.session._save_login_flag(True, str(page.url or ""))
 
                 # Đếm số khối phản hồi model hiện có trước khi gửi
                 prev_turns = await self._count_model_turns(page)
@@ -157,7 +152,7 @@ class GeminiWebBridge:
                     await self._upload_images(page, upload_paths)
 
                 # c) Nhập prompt dịch vào ô nhập liệu
-                await self._fill_prompt(page, prompt)
+                await self._fill_prompt(page, prompt, target=prompt_box)
 
                 # d) Bấm nút Run / nhấn Ctrl+Enter
                 await self._trigger_run(page)
@@ -194,23 +189,55 @@ class GeminiWebBridge:
         await file_input.set_input_files(file_paths)
         await asyncio.sleep(1.2)
 
-    async def _fill_prompt(self, page: Any, prompt: str) -> None:
+    async def _wait_for_prompt_box(self, page: Any, wait_sec: float = 25.0) -> Any:
+        """Chờ Angular SPA của Google AI Studio render xong và trả về locator ô nhập prompt hiển thị."""
         selectors = [
             'ms-prompt-input-wrapper textarea',
+            'ms-autosize-textarea textarea',
             'textarea[aria-label*="prompt" i]',
-            'textarea[placeholder*="Type something" i]',
+            'textarea[placeholder*="Type" i]',
+            'textarea[placeholder*="Start typing" i]',
+            'textarea[placeholder*="Enter" i]',
+            'textarea.textarea',
             'textarea',
-            '[contenteditable="true"][role="textbox"]',
+            'div[contenteditable="true"][role="textbox"]',
+            '[contenteditable="true"]',
+            '[role="textbox"]',
         ]
-        target = None
-        for sel in selectors:
-            loc = page.locator(sel).first
-            if await loc.count() > 0 and await loc.is_visible():
-                target = loc
-                break
-        if target is None:
-            raise GeminiBridgeError("Không tìm thấy ô nhập prompt trên Google AI Studio (có thể trang chưa tải xong hoặc đã đổi giao diện).")
+        deadline = time.monotonic() + wait_sec
+        while time.monotonic() < deadline:
+            url = str(page.url or "").lower()
+            if "accounts.google.com" in url or "/signin" in url or "servicelogin" in url:
+                self.session._save_login_flag(False, url)
+                raise GoogleSessionExpiredError(
+                    "Phiên đăng nhập Google AI Studio đã hết hạn hoặc chưa đăng nhập. "
+                    "Vui lòng bấm 'Mở cửa sổ đăng nhập Google AI Studio' để đăng nhập lại."
+                )
 
+            for sel in selectors:
+                loc = page.locator(sel)
+                try:
+                    cnt = await loc.count()
+                    for i in range(cnt):
+                        cand = loc.nth(i)
+                        if await cand.is_visible():
+                            # Bỏ qua ô tìm kiếm nhỏ ở sidebar hoặc ô bị khóa
+                            box = await cand.bounding_box()
+                            if box and box.get("width", 0) >= 120 and box.get("height", 0) >= 18:
+                                return cand
+                except Exception:
+                    continue
+
+            await asyncio.sleep(0.35)
+
+        raise GeminiBridgeError(
+            "Không tìm thấy ô nhập prompt trên Google AI Studio sau 25 giây "
+            f"(URL hiện tại: {page.url}). Hãy kiểm tra cửa sổ Chrome xem bạn đã đăng nhập xong hoặc có hộp thoại xác nhận nào cần bấm chưa."
+        )
+
+    async def _fill_prompt(self, page: Any, prompt: str, target: Any = None) -> None:
+        if target is None:
+            target = await self._wait_for_prompt_box(page, wait_sec=15.0)
         await target.click()
         try:
             await target.fill(prompt)
