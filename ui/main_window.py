@@ -27,6 +27,14 @@ from connectors.browser.session_manager import SessionManager
 from core.audio_engine import AudioEngine
 from core.config_manager import ConfigManager
 from core.database import Database
+from core.dubbing import (
+    DubAudioParams,
+    DubExportOptions,
+    DubExporter,
+    DubMixConfig,
+    SmartDubbingEngine,
+    VocalSeparatorAndMixer,
+)
 from core.gpu_manager import GPUManager
 from core.model_hub import ModelAsset, ModelHubManager
 from core.models import (
@@ -222,7 +230,7 @@ class HVSubMainWindow(QMainWindow):
         nav_items = [
             ("Dự án", 0, "projects", ("#FF0033", "#FF4455")),
             ("Dịch thuật", 1, "translate", ("#FF0033", "#FF4455")),
-            ("Lồng tiếng", 2, "tts", ("#FF0033", "#FF4455")),
+            ("Lồng tiếng AI", 2, "dubbing", ("#FF0033", "#FF4455")),
             ("Video Editor & Review AI", 3, "review", ("#FF0033", "#FF4455")),
             ("Kết nối AI", 4, "connections", ("#FF0033", "#FF4455")),
             ("Tài nguyên", 5, "models", ("#FF0033", "#FF4455")),
@@ -273,7 +281,18 @@ class HVSubMainWindow(QMainWindow):
             on_preview_row=self.preview_tts_row,
             on_synthesize_all=self.start_tts_batch,
             on_speaker_edited=self.on_speaker_edited,
+            registry=self.registry,
         )
+        self.tts_view.import_srt_requested.connect(self.import_subtitle_for_dubbing)
+        self.tts_view.sync_from_translate_requested.connect(self.sync_translate_to_dubbing)
+        self.tts_view.segment_text_edited.connect(self.on_dub_segment_text_edited)
+        self.tts_view.voice_map_updated.connect(self.on_dub_voice_map_updated)
+        self.tts_view.dub_selected_requested.connect(self.start_dub_selected)
+        self.tts_view.dub_all_requested.connect(self.start_dub_all)
+        self.tts_view.dub_failed_requested.connect(self.start_dub_failed)
+        self.tts_view.clone_voice_save_requested.connect(self.on_save_clone_voice)
+        self.tts_view.separate_vocals_requested.connect(self.start_separate_vocals)
+        self.tts_view.export_dub_requested.connect(self.start_dub_export)
         self.review_view = ReviewView(
             registry=self.registry,
             on_generate_review=self.start_review_generation,
@@ -430,6 +449,8 @@ class HVSubMainWindow(QMainWindow):
         self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
         self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
         self.review_view.video_player.tracks_widget.canvas.update()
+        if hasattr(self.tts_view, "video_player"):
+            self.tts_view.video_player.tracks_widget.canvas.update()
         self.switch_page(self.stack.currentIndex())
 
     def _open_exports_root(self) -> None:
@@ -767,6 +788,238 @@ class HVSubMainWindow(QMainWindow):
 
         try:
             self.task_manager.submit("Tạo giọng lồng tiếng hàng loạt", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    # --- LỒNG TIẾNG AI STUDIO ---
+    def import_subtitle_for_dubbing(self, path: Path) -> None:
+        self.import_subtitle_file(path)
+        self.switch_page(2)
+
+    def sync_translate_to_dubbing(self) -> None:
+        if not self.current_segments:
+            QMessageBox.information(self, "Chưa có bản dịch", "Chưa có dữ liệu từ module Dịch thuật. Hãy mở dự án hoặc nhập SRT trước.")
+            return
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.lbl_task_status.setText(f"Đã đồng bộ {len(self.current_segments)} câu thoại sang Lồng tiếng AI.")
+
+    def on_dub_segment_text_edited(self, row: int, text: str) -> None:
+        if 0 <= row < len(self.current_segments):
+            seg = self.current_segments[row]
+            seg.translated_text = text
+            self.db.update_segment(seg)
+            self.translate_view.set_segments(self.current_segments)
+
+    def on_dub_voice_map_updated(self, voice_map: dict[str, CharacterVoiceConfig]) -> None:
+        self.current_voice_map = dict(voice_map)
+        if self.current_project and self.current_project.id is not None:
+            for cfg in self.current_voice_map.values():
+                self.db.save_character_voice(self.current_project.id, cfg)
+
+    def _run_smart_dubbing(self, params: DubAudioParams, target_indices: list[int] | None = None, only_failed: bool = False) -> None:
+        if not self.current_project or not self.current_segments:
+            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề hoặc lấy bản dịch trước.")
+            return
+
+        export_root = self.config.resolve_path("export_dir") / self.current_project.name
+        lines_dir = export_root / "dub_lines"
+        merged_path = export_root / f"{self.current_project.name}_dubbed.wav"
+        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        compute_mode = str(self.config.get("compute_mode", "gpu"))
+
+        engine = SmartDubbingEngine(
+            cache=self.cache,
+            audio_engine=self.audio_engine,
+            speed_min=float(self.config.get("tts_speed_min", 0.5)),
+            speed_max=float(self.config.get("tts_speed_max", 2.0)),
+        )
+
+        run_indices = target_indices
+        if only_failed:
+            run_indices = [
+                i for i, s in enumerate(self.current_segments)
+                if (s.duration_warning or "").startswith("LỖI") or not (s.tts_audio_path and Path(s.tts_audio_path).is_file())
+            ]
+            if not run_indices:
+                QMessageBox.information(self, "Không có dòng lỗi", "Tất cả các câu thoại đã được tạo giọng thành công.")
+                return
+
+        def _on_line_saved(seg: Segment) -> None:
+            try:
+                self.db.update_segment(seg)
+            except Exception:
+                pass
+
+        def _job(control, progress):
+            stats = engine.synthesize_batch_resilient(
+                provider_resolver=self.registry.get_tts_provider,
+                segments=self.current_segments,
+                voice_map=self.current_voice_map,
+                default_voice=default_voice,
+                params=params,
+                output_dir=lines_dir,
+                indices=run_indices,
+                compute_mode=compute_mode,
+                clone_consent_confirmed=self.clone_consent_confirmed,
+                control=control,
+                on_progress=progress,
+                on_line_saved=_on_line_saved,
+            )
+            clips = [
+                (s.start_ms, Path(s.tts_audio_path))
+                for s in self.current_segments
+                if s.tts_audio_path and Path(s.tts_audio_path).is_file()
+            ]
+            out_merged: Path | None = None
+            if clips:
+                out_merged = self.audio_engine.merge_segments_to_timeline(clips, merged_path)
+            return stats, out_merged
+
+        def _done(result):
+            stats, out_merged = result
+            for s in self.current_segments:
+                self.db.update_segment(s)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            if out_merged is not None:
+                self.tts_view.set_merged_output(out_merged)
+            if stats.failed > 0:
+                QMessageBox.warning(
+                    self,
+                    "Hoàn tất có câu lỗi",
+                    f"Đã tạo thành công {stats.completed}/{stats.total} câu, có {stats.failed} câu lỗi.\n"
+                    "Bạn có thể bấm 'Chạy lại dòng lỗi' để thử lại các câu bị lỗi mà không mất câu đã xong.",
+                )
+
+        title = "Lồng tiếng AI toàn bộ" if target_indices is None and not only_failed else "Tạo giọng AI theo lựa chọn"
+        try:
+            self.task_manager.submit(title, _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def start_dub_selected(self, rows: list[int], params: DubAudioParams) -> None:
+        self._run_smart_dubbing(params=params, target_indices=rows, only_failed=False)
+
+    def start_dub_all(self, params: DubAudioParams) -> None:
+        self._run_smart_dubbing(params=params, target_indices=None, only_failed=False)
+
+    def start_dub_failed(self, params: DubAudioParams) -> None:
+        self._run_smart_dubbing(params=params, target_indices=None, only_failed=True)
+
+    def on_save_clone_voice(
+        self,
+        name: str,
+        src_path: Path,
+        trim_start: float,
+        trim_end: float,
+        denoise: bool,
+        consent_confirmed: bool,
+    ) -> None:
+        if self.tts_view.voice_lib is None:
+            return
+        try:
+            profile = self.tts_view.voice_lib.save_custom_voice(
+                name=name,
+                source_audio=src_path,
+                audio_engine=self.audio_engine,
+                trim_start_sec=trim_start,
+                trim_end_sec=trim_end,
+                denoise=denoise,
+                owner_consent=consent_confirmed,
+            )
+            self.clone_consent_confirmed = True
+            self.db.record_clone_consent(profile.voice_id, profile.sample_path)
+            self.tts_view._refresh_voice_library()
+            QMessageBox.information(self, "Đã lưu giọng Clone", f"Đã lưu mẫu giọng cá nhân '{profile.name}' vào thư viện.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể lưu giọng Clone", str(exc))
+
+    def start_separate_vocals(self, video_path: Path) -> None:
+        out_dir = self.config.resolve_path("export_dir") / (self.current_project.name if self.current_project else "dubbing") / "separated"
+        mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
+
+        def _job(_control, progress):
+            vocals_wav, bgm_wav, note = mixer.separate_vocals_and_bgm(video_path, out_dir, on_progress=progress)
+            return vocals_wav, bgm_wav, note
+
+        def _done(res):
+            vocals_wav, bgm_wav, note = res
+            self.tts_view.set_separated_tracks(str(vocals_wav), str(bgm_wav))
+            QMessageBox.information(
+                self,
+                "Tách giọng gốc hoàn tất",
+                f"{note}\n"
+                f"• Nhạc nền (BGM): {bgm_wav}\n"
+                f"• Giọng gốc (Vocals): {vocals_wav}",
+            )
+
+        try:
+            self.task_manager.submit("Tách giọng gốc & giữ nhạc nền", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def start_dub_export(
+        self,
+        video_path: Path | None,
+        mix_cfg: DubMixConfig,
+        export_opts: DubExportOptions,
+        out_path: Path,
+    ) -> None:
+        proj_name = self.current_project.name if self.current_project else "dubbing"
+        export_root = self.config.resolve_path("export_dir") / proj_name
+        merged_dub = self.tts_view._merged_output or (export_root / f"{proj_name}_dubbed.wav")
+        mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
+        exporter = DubExporter(audio_engine=self.audio_engine)
+
+        def _job(_control, progress):
+            progress(10, 100, "Đang chuẩn bị dữ liệu xuất lồng tiếng...")
+            final_dub_wav = merged_dub
+            if export_opts.export_format not in {"srt", "lines_folder"}:
+                if not final_dub_wav or not Path(final_dub_wav).is_file():
+                    clips = [
+                        (s.start_ms, Path(s.tts_audio_path))
+                        for s in self.current_segments
+                        if s.tts_audio_path and Path(s.tts_audio_path).is_file()
+                    ]
+                    if not clips:
+                        raise RuntimeError("Chưa có âm thanh lồng tiếng nào được tạo. Hãy bấm 'Lồng tiếng toàn bộ' trước.")
+                    final_dub_wav = export_root / f"{proj_name}_dubbed.wav"
+                    self.audio_engine.merge_segments_to_timeline(clips, final_dub_wav)
+
+                progress(40, 100, "Đang phối âm (Original / BGM / Dub / Ducking / Limiter)...")
+                mixed_wav = export_root / f"{proj_name}_mixed_final.wav"
+                final_audio = mixer.mix_final_audio(
+                    dub_wav=Path(final_dub_wav),
+                    output_wav=mixed_wav,
+                    mix=mix_cfg,
+                    video_path=video_path,
+                    normalize=export_opts.normalize_audio,
+                )
+            else:
+                final_audio = Path(final_dub_wav) if final_dub_wav else export_root / "empty.wav"
+
+            progress(75, 100, f"Đang xuất định dạng {export_opts.export_format}...")
+            if export_opts.export_format == "mp4_with_sub" and self.current_segments:
+                srt_path = export_root / f"{proj_name}_burn.srt"
+                export_subtitle(
+                    SubtitleDocument(source_path=str(srt_path), format="srt", segments=self.current_segments),
+                    srt_path,
+                )
+                export_opts.subtitle_srt_path = str(srt_path)
+            res = exporter.export(
+                mixed_wav=final_audio,
+                output_path=out_path,
+                options=export_opts,
+                video_path=video_path,
+                segments=self.current_segments,
+            )
+            progress(100, 100, "Xuất lồng tiếng hoàn tất.")
+            return res
+
+        def _done(res: Path):
+            QMessageBox.information(self, "Xuất lồng tiếng thành công", f"Đã xuất tới:\n{res}")
+
+        try:
+            self.task_manager.submit("Xuất Video / Âm thanh Lồng tiếng AI", _job, on_finished=_done)
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 

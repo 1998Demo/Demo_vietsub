@@ -31,6 +31,12 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M12 16.5v4"/>'
         '<path d="M9 20.5h6"/>'
     ),
+    "dubbing": (
+        '<rect x="8.5" y="3.5" width="5" height="9.5" rx="2.5"/>'
+        '<path d="M6 10a5 5 0 0 0 10 0"/>'
+        '<path d="M11 15v5M8.5 20h5"/>'
+        '<path d="M18.5 8v5M21 6.5v8"/>'
+    ),
     "voice_clone": (
         '<path d="M4 10v4"/>'
         '<path d="M8 7v10"/>'
