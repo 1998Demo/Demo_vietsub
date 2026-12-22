@@ -707,9 +707,11 @@ class TextStudioPanel(QWidget):
 
     def _on_text_edited(self) -> None:
         txt = self.text_edit.toPlainText()
-        # Tự mở rộng nhẹ ô nhập theo số dòng (64px..108px)
+        # Chỉ cập nhật chiều cao khi số dòng thực sự thay đổi để tránh relayout và giật con trỏ khi gõ
         lines = max(2, txt.count("\n") + 1)
-        self.text_edit.setFixedHeight(min(108, max(64, 24 + lines * 18)))
+        target_h = min(108, max(64, 24 + lines * 18))
+        if self.text_edit.height() != target_h:
+            self.text_edit.setFixedHeight(target_h)
         if not self._suppress:
             self._mutate(lambda ly: setattr(ly, "text", txt))
 

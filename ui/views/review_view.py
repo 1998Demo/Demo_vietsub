@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -217,6 +217,7 @@ class ReviewView(QWidget):
         self._watermark_text = ""
         self._flip_h = False
         self._flip_v = False
+        self._active_panel: str | None = None  # Nguồn trạng thái duy nhất: None | "filter" | "text" | "coverSub"
 
         root = QHBoxLayout(self)
         root.setContentsMargins(2, 2, 2, 2)
@@ -395,10 +396,10 @@ class ReviewView(QWidget):
         self.btn_fx_chesub = self._make_fx_toggle("Che Sub", "review")
         self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "folder")
 
-        self.btn_fx_filter.clicked.connect(self._toggle_color_filter_panel)
-        self.btn_fx_text.clicked.connect(self._edit_overlay_text)
+        self.btn_fx_filter.clicked.connect(lambda: self.toggle_panel("filter"))
+        self.btn_fx_text.clicked.connect(lambda: self.toggle_panel("text"))
         self.btn_fx_watermark.clicked.connect(self._edit_watermark_text)
-        self.btn_fx_chesub.clicked.connect(self._toggle_sub_mask_panel)
+        self.btn_fx_chesub.clicked.connect(lambda: self.toggle_panel("coverSub"))
 
         for b in (
             self.btn_fx_filter,
@@ -582,11 +583,18 @@ class ReviewView(QWidget):
         self.stage_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.stage_splitter.addWidget(stage_frame)
         self.stage_splitter.addWidget(self.right_tool_stack)
+        self.stage_splitter.setCollapsible(0, False)
+        self.stage_splitter.setCollapsible(1, False)
         self.stage_splitter.setStretchFactor(0, 7)
         self.stage_splitter.setStretchFactor(1, 3)
         self.stage_splitter.splitterMoved.connect(self._save_layout_preferences)
         self.stage_splitter.handle_double_clicked.connect(self._reset_text_panel_width)
         right_col.addWidget(self.stage_splitter, 1)
+
+        # Phím ESC đóng bảng điều khiển bên phải (chỉ khi đang mở)
+        self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._esc_shortcut.activated.connect(self._on_escape_pressed)
 
         # 3) Khung chân trang siêu gọn: Lật hình + Tốc độ + Giọng Review + Tỷ lệ/1080p/60fps/Áp dụng + Bắt đầu xử lý
         footer_box = QFrame()
@@ -774,7 +782,7 @@ class ReviewView(QWidget):
         b.setCheckable(True)
         b.setStyleSheet(
             "QPushButton { padding: 4px 8px; font-size: 12px; border-radius: 8px; }"
-            "QPushButton:checked { background-color: rgba(168, 85, 247, 0.25); border-color: #a855f7; color: #ffffff; }"
+            "QPushButton:checked { background-color: rgba(255, 23, 68, 0.24); border-color: #FF1744; color: #ffffff; }"
         )
         return b
 
@@ -834,8 +842,78 @@ class ReviewView(QWidget):
         self.video_player.stop()
 
     def _toggle_all_fx(self, checked: bool) -> None:
-        for b in (self.btn_fx_filter, self.btn_fx_sub, self.btn_fx_chesub, self.btn_fx_overlay):
+        # Không động vào 3 nút mở Panel (Bộ lọc / Text / Che Sub) để tránh lệch trạng thái đóng/mở Panel
+        for b in (self.btn_fx_sub, self.btn_fx_overlay):
             b.setChecked(checked)
+
+    # ------------------------------------------------------------------
+    # Quản lý trạng thái Panel duy nhất: None | "filter" | "text" | "coverSub"
+    # ------------------------------------------------------------------
+
+    @property
+    def active_panel(self) -> str | None:
+        return self._active_panel
+
+    def _sync_panel_buttons(self) -> None:
+        mapping = {
+            "filter": self.btn_fx_filter,
+            "text": self.btn_fx_text,
+            "coverSub": self.btn_fx_chesub,
+        }
+        for key, btn in mapping.items():
+            btn.blockSignals(True)
+            btn.setChecked(self._active_panel == key)
+            btn.blockSignals(False)
+
+    def _on_escape_pressed(self) -> None:
+        if self._active_panel is not None:
+            self.set_active_panel(None)
+
+    def toggle_panel(self, panel: str) -> None:
+        """Nhấn nút đang mở -> đóng; nhấn nút khác -> chuyển trực tiếp sang panel đó."""
+        if self._active_panel == panel:
+            self.set_active_panel(None)
+        else:
+            self.set_active_panel(panel)
+
+    def set_active_panel(self, panel: str | None) -> None:
+        """Nguồn trạng thái duy nhất điều khiển đóng/mở 3 Panel: Bộ lọc, Text, Che Sub."""
+        if panel not in (None, "filter", "text", "coverSub"):
+            return
+        prev = self._active_panel
+        self._active_panel = panel
+        self._sync_panel_buttons()
+        self.video_player.video_canvas.set_mask_edit_active(panel == "coverSub")
+
+        if panel is None:
+            if self.right_tool_stack.isVisible():
+                self.right_tool_stack.hide()
+            return
+
+        target_map = {
+            "filter": self.color_filter_panel,
+            "text": self.text_studio_panel,
+            "coverSub": self.sub_mask_panel,
+        }
+        target_widget = target_map[panel]
+        was_visible = self.right_tool_stack.isVisible()
+
+        if self.right_tool_stack.currentWidget() is not target_widget:
+            self.right_tool_stack.setCurrentWidget(target_widget)
+
+        if panel == "text" and not self.text_studio_panel.layers():
+            self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+        elif panel == "coverSub" and not self.sub_mask_panel.all_regions():
+            self.sub_mask_panel.add_region()
+
+        if self.stage_stack.currentIndex() != 1:
+            self._switch_stage_tab(1)
+
+        if not was_visible:
+            self.right_tool_stack.show()
+            self._open_right_panel_at_340()
+        elif prev is None:
+            self._open_right_panel_at_340()
 
     def _wire_text_studio(self) -> None:
         """Đồng bộ 2 chiều giữa TextStudioPanel, VideoPreviewCanvas và TracksTimelineWidget."""
@@ -880,8 +958,7 @@ class ReviewView(QWidget):
                 break
 
     def _close_text_studio(self) -> None:
-        self.right_tool_stack.hide()
-        self.btn_fx_text.setChecked(False)
+        self.set_active_panel(None)
 
     def _wire_sub_mask_studio(self) -> None:
         """Đồng bộ 2 chiều giữa SubMaskPanel, VideoPreviewCanvas và Track CHE SUB trên Timeline."""
@@ -913,9 +990,7 @@ class ReviewView(QWidget):
         canvas.mask_undo_requested.connect(panel.undo)
 
     def _close_sub_mask_panel(self) -> None:
-        self.right_tool_stack.hide()
-        self.btn_fx_chesub.setChecked(False)
-        self.video_player.video_canvas.set_mask_edit_active(False)
+        self.set_active_panel(None)
 
     def _open_right_panel_at_340(self) -> None:
         total_w = max(760, self.stage_splitter.width())
@@ -928,20 +1003,7 @@ class ReviewView(QWidget):
         self.stage_splitter.setSizes([target_left, panel_w])
 
     def _toggle_sub_mask_panel(self) -> None:
-        show = self.btn_fx_chesub.isChecked()
-        self.video_player.video_canvas.set_mask_edit_active(show)
-        if show:
-            self.btn_fx_text.setChecked(False)
-            self.btn_fx_filter.setChecked(False)
-            self.right_tool_stack.setCurrentWidget(self.sub_mask_panel)
-            self.right_tool_stack.show()
-            self._switch_stage_tab(1)
-            if not self.sub_mask_panel.all_regions():
-                self.sub_mask_panel.add_region()
-            self._open_right_panel_at_340()
-        else:
-            if self.right_tool_stack.currentWidget() is self.sub_mask_panel:
-                self.right_tool_stack.hide()
+        self.toggle_panel("coverSub")
 
     def _apply_sub_mask_studio(self) -> None:
         cur = self.video_queue_panel.active_item()
@@ -1024,22 +1086,10 @@ class ReviewView(QWidget):
         canvas.color_picked.connect(panel.select_hsl_from_hex)
 
     def _close_color_filter_panel(self) -> None:
-        self.right_tool_stack.hide()
-        self.btn_fx_filter.setChecked(False)
+        self.set_active_panel(None)
 
     def _toggle_color_filter_panel(self) -> None:
-        show = self.btn_fx_filter.isChecked()
-        if show:
-            self.btn_fx_text.setChecked(False)
-            self.btn_fx_chesub.setChecked(False)
-            self.video_player.video_canvas.set_mask_edit_active(False)
-            self.right_tool_stack.setCurrentWidget(self.color_filter_panel)
-            self.right_tool_stack.show()
-            self._switch_stage_tab(1)
-            self._open_right_panel_at_340()
-        else:
-            if self.right_tool_stack.currentWidget() is self.color_filter_panel:
-                self.right_tool_stack.hide()
+        self.toggle_panel("filter")
 
     def _apply_color_filter(self, scope: str) -> None:
         st_dict = self.color_filter_panel.stack().to_dict()
@@ -1166,20 +1216,7 @@ class ReviewView(QWidget):
 
     def _edit_overlay_text(self) -> None:
         """Mở / ẩn bảng TEXT Compact UI tích hợp trực tiếp vào nút TEXT."""
-        show = self.btn_fx_text.isChecked()
-        if show:
-            self.btn_fx_chesub.setChecked(False)
-            self.btn_fx_filter.setChecked(False)
-            self.video_player.video_canvas.set_mask_edit_active(False)
-            self.right_tool_stack.setCurrentWidget(self.text_studio_panel)
-            self.right_tool_stack.show()
-            self._switch_stage_tab(1)
-            if not self.text_studio_panel.layers():
-                self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
-            self._open_right_panel_at_340()
-        else:
-            if self.right_tool_stack.currentWidget() is self.text_studio_panel:
-                self.right_tool_stack.hide()
+        self.toggle_panel("text")
 
     def _edit_watermark_text(self) -> None:
         if not self.btn_fx_watermark.isChecked():
@@ -1212,8 +1249,8 @@ class ReviewView(QWidget):
             voice_speed_pct=self.voice_speed_slider.value(),
             flip_horizontal=self._flip_h,
             flip_vertical=self._flip_v,
-            che_sub_enabled=self.btn_fx_chesub.isChecked(),
-            filter_vivid=self.btn_fx_filter.isChecked(),
+            che_sub_enabled=bool(self.sub_mask_panel.regions()),
+            filter_vivid=self.color_filter_panel.stack().enabled and self.color_filter_panel.stack().has_any_active_change(),
             burn_subtitle=self.btn_fx_sub.isChecked(),
             overlay_text=self._overlay_text,
             watermark_text=self._watermark_text,
@@ -1315,9 +1352,9 @@ class ReviewView(QWidget):
             chunk_minutes=int(self.chunk_combo.currentData() or 10),
             flip_h=self._flip_h,
             flip_v=self._flip_v,
-            fx_filter=self.btn_fx_filter.isChecked(),
+            fx_filter=self.color_filter_panel.stack().enabled and self.color_filter_panel.stack().has_any_active_change(),
             fx_sub=self.btn_fx_sub.isChecked(),
-            fx_chesub=self.btn_fx_chesub.isChecked(),
+            fx_chesub=bool(self.sub_mask_panel.regions()),
             fx_overlay=self.btn_fx_overlay.isChecked(),
             watermark_text=self._watermark_text,
             overlay_text=self._overlay_text,
@@ -1351,10 +1388,9 @@ class ReviewView(QWidget):
                 cmb.setCurrentIndex(idx)
         self.btn_flip_h.setChecked(cfg.flip_h)
         self.btn_flip_v.setChecked(cfg.flip_v)
-        self.btn_fx_filter.setChecked(cfg.fx_filter)
         self.btn_fx_sub.setChecked(cfg.fx_sub)
-        self.btn_fx_chesub.setChecked(cfg.fx_chesub)
         self.btn_fx_overlay.setChecked(cfg.fx_overlay)
+        self._sync_panel_buttons()
         self._watermark_text = cfg.watermark_text
         self._overlay_text = cfg.overlay_text
         self.btn_fx_watermark.setChecked(bool(cfg.watermark_text))
