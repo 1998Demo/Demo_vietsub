@@ -14,26 +14,26 @@ class Animated3DButton(QPushButton):
         self,
         text: str = "",
         icon_name: str = "projects",
-        accent: tuple[str, str] = ("#f43f5e", "#a855f7"),
-        base_icon_size: int = 20,
-        glow_color: str = "#c026d3",
+        accent: tuple[str, str] = ("#FF0033", "#FF4455"),
+        base_icon_size: int = 24,
+        glow_color: str = "#FF1744",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(text, parent)
         self._icon_name = icon_name
         self._accent = accent
         self._base_size = base_icon_size
-        self._hover_size = base_icon_size + 4
-        self._press_size = max(12, base_icon_size - 2)
+        self._hover_size = base_icon_size + 2
+        self._press_size = max(12, base_icon_size - 1)
         self._glow_color = glow_color
 
-        self.setIcon(make_3d_icon(icon_name, accent[0], accent[1], size=base_icon_size + 6))
+        self.setIcon(make_3d_icon(icon_name, accent[0], accent[1], size=base_icon_size + 4))
         self.setIconSize(QSize(base_icon_size, base_icon_size))
 
-        # Hoạt họa kích thước icon mượt theo đường cong OutBack
+        # Hoạt họa phóng nhẹ ~5–8% mượt mà (160ms OutCubic)
         self._size_anim = QVariantAnimation(self)
-        self._size_anim.setDuration(150)
-        self._size_anim.setEasingCurve(QEasingCurve.Type.OutBack)
+        self._size_anim.setDuration(160)
+        self._size_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._size_anim.valueChanged.connect(self._apply_icon_size)
 
     def set_3d_icon(self, icon_name: str, accent: tuple[str, str] | None = None) -> None:

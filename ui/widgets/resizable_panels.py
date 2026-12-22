@@ -64,14 +64,14 @@ class ProSplitterHandle(QSplitterHandle):
         r = self.rect()
 
         if self._dragging:
-            bg = QColor("#a855f7")
-            grip = QColor("#ffffff")
+            bg = QColor("#FF1744")
+            grip = QColor("#FFFFFF")
         elif self._hovered:
-            bg = QColor("#8b5cf6")
-            grip = QColor("#f3e8ff")
+            bg = QColor("#D9002B")
+            grip = QColor("#FFE4E8")
         else:
-            bg = QColor("#251f38")
-            grip = QColor("#6d5b99")
+            bg = QColor("#1B1B1F")
+            grip = QColor("#4A4A54")
 
         p.fillRect(r, bg)
         # Vẽ vạch nắm tinh tế ở giữa thanh phân cách
@@ -166,7 +166,7 @@ class CornerResizeHandle(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        col = QColor("#c084fc") if (self._hovered or self._dragging) else QColor("#6b5a94")
+        col = QColor("#FF405F") if (self._hovered or self._dragging) else QColor("#686870")
         p.setPen(QPen(col, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         if self._mode == "nwse":
             p.drawLine(w - 4, h - 12, w - 12, h - 4)

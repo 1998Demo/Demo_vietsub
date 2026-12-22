@@ -13,10 +13,9 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M18.5 3.5l.6 1.9 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6.6-1.9Z"/>'
     ),
     "video_srt": (
-        '<rect x="6" y="5" width="12" height="14" rx="3"/>'
-        '<path d="M2.5 8v8"/>'
-        '<path d="M21.5 8v8"/>'
-        '<path d="M10.5 9.5l4 2.5-4 2.5v-5Z"/>'
+        '<path d="M6 3.5h8.5L19 8v11.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19.5V5A1.5 1.5 0 0 1 6.5 3.5Z"/>'
+        '<path d="M14 3.5V8h5"/>'
+        '<path d="M8 12h8M8 15.5h5.5"/>'
     ),
     "translate": (
         '<path d="M4 6h9"/>'
@@ -27,6 +26,12 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M14.7 16.5h4.1"/>'
     ),
     "tts": (
+        '<rect x="9" y="3.5" width="6" height="10" rx="3"/>'
+        '<path d="M6 10.5a6 6 0 0 0 12 0"/>'
+        '<path d="M12 16.5v4"/>'
+        '<path d="M9 20.5h6"/>'
+    ),
+    "voice_clone": (
         '<path d="M4 10v4"/>'
         '<path d="M8 7v10"/>'
         '<path d="M12 4v16"/>'
@@ -34,10 +39,21 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M20 10v4"/>'
     ),
     "review": (
-        '<rect x="3" y="5" width="18" height="14" rx="2.5"/>'
-        '<path d="M7 5v14"/>'
-        '<path d="M17 5v14"/>'
-        '<path d="M10.5 9.5l4 2.5-4 2.5v-5Z"/>'
+        '<rect x="3" y="5.5" width="13.5" height="13" rx="2.5"/>'
+        '<path d="M16.5 10l4.5-2.5v9L16.5 14"/>'
+        '<path d="M8 9.5l4 2.5-4 2.5v-5Z"/>'
+    ),
+    "gemini": (
+        '<path d="M12 2.5C12.8 7.8 16.2 11.2 21.5 12C16.2 12.8 12.8 16.2 12 21.5C11.2 16.2 7.8 12.8 2.5 12C7.8 11.2 11.2 7.8 12 2.5Z"/>'
+    ),
+    "history": (
+        '<circle cx="12" cy="12" r="8.5"/>'
+        '<path d="M12 7.5V12l3.2 2"/>'
+    ),
+    "queue": (
+        '<rect x="4" y="4.5" width="16" height="4" rx="1.5"/>'
+        '<rect x="4" y="10.2" width="16" height="4" rx="1.5"/>'
+        '<rect x="4" y="16" width="16" height="4" rx="1.5"/>'
     ),
     "sliders": (
         '<path d="M4 7h16"/>'
@@ -56,9 +72,9 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13l0-9Z"/>'
     ),
     "models": (
-        '<path d="M12 4v11"/>'
-        '<path d="M7.5 10.5L12 15l4.5-4.5"/>'
-        '<path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>'
+        '<path d="M12 3L4.5 7.2v9.6L12 21l7.5-4.2V7.2L12 3Z"/>'
+        '<path d="M4.5 7.2L12 11.5l7.5-4.3"/>'
+        '<path d="M12 11.5V21"/>'
     ),
     "settings": (
         '<circle cx="12" cy="12" r="3"/>'
@@ -188,8 +204,8 @@ _SVG_PATHS: dict[str, str] = {
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
 
 
-def make_svg_icon(name: str, color: str = "#c8c0da", size: int = 20, gradient: bool = False) -> QIcon:
-    """Tạo QIcon sắc nét từ SVG vector (hỗ trợ màu đơn hoặc gradient hồng-tím khi đang chọn)."""
+def make_svg_icon(name: str, color: str = "#D4D4D8", size: int = 20, gradient: bool = False) -> QIcon:
+    """Tạo QIcon sắc nét từ SVG vector (màu đơn bạc/trắng hoặc gradient đỏ tươi #FF0033 -> #FF4455)."""
     cache_key = (name, "grad" if gradient else color, size)
     if cache_key in _ICON_CACHE:
         return _ICON_CACHE[cache_key]
@@ -199,9 +215,8 @@ def make_svg_icon(name: str, color: str = "#c8c0da", size: int = 20, gradient: b
         defs = (
             '<defs>'
             '<linearGradient id="hvGrad" x1="0%" y1="0%" x2="100%" y2="100%">'
-            '<stop offset="0%" stop-color="#f43f5e"/>'
-            '<stop offset="55%" stop-color="#c026d3"/>'
-            '<stop offset="100%" stop-color="#818cf8"/>'
+            '<stop offset="0%" stop-color="#FF0033"/>'
+            '<stop offset="100%" stop-color="#FF4455"/>'
             '</linearGradient>'
             '</defs>'
         )
@@ -217,7 +232,6 @@ def make_svg_icon(name: str, color: str = "#c8c0da", size: int = 20, gradient: b
     )
 
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    # Render 2x để hiển thị sắc nét trên màn hình HiDPI Windows
     px = size * 2
     pixmap = QPixmap(px, px)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -233,43 +247,46 @@ def make_svg_icon(name: str, color: str = "#c8c0da", size: int = 20, gradient: b
 
 def make_3d_icon(
     name: str,
-    grad_start: str = "#f43f5e",
-    grad_end: str = "#a855f7",
-    size: int = 24,
+    grad_start: str = "#FF0033",
+    grad_end: str = "#FF4455",
+    size: int = 26,
 ) -> QIcon:
-    """Tạo icon 3D nổi khối có đổ bóng chiều sâu, gradient mặt trước và ánh sáng phản chiếu kính."""
+    """Tạo icon 3D Soft-Depth chất liệu kim loại & kính mờ (bo mềm, chiều sâu, bóng đổ nhẹ, sắc nét 2x HiDPI)."""
     cache_key = (f"3d:{name}", f"{grad_start}:{grad_end}", size)
     if cache_key in _ICON_CACHE:
         return _ICON_CACHE[cache_key]
 
     body = _SVG_PATHS.get(name, _SVG_PATHS["projects"])
     svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="{size}" height="{size}">'
         '<defs>'
+        '<linearGradient id="gGlass" x1="0%" y1="0%" x2="100%" y2="100%">'
+        '<stop offset="0%" stop-color="#292930" stop-opacity="0.92"/>'
+        '<stop offset="100%" stop-color="#121216" stop-opacity="0.96"/>'
+        '</linearGradient>'
+        '<linearGradient id="gRim" x1="0%" y1="0%" x2="0%" y2="100%">'
+        '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>'
+        '<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>'
+        '</linearGradient>'
         f'<linearGradient id="gFront" x1="0%" y1="0%" x2="100%" y2="100%">'
         f'<stop offset="0%" stop-color="{grad_start}"/>'
         f'<stop offset="100%" stop-color="{grad_end}"/>'
         '</linearGradient>'
         '<linearGradient id="gHighlight" x1="0%" y1="0%" x2="0%" y2="100%">'
-        '<stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>'
-        '<stop offset="60%" stop-color="#ffffff" stop-opacity="0.0"/>'
+        '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>'
+        '<stop offset="58%" stop-color="#FFFFFF" stop-opacity="0.0"/>'
         '</linearGradient>'
         '</defs>'
-        # Lớp đế nổi 3D (đổ bóng đậm lệch xuống phải)
-        '<g transform="translate(1.1, 1.5)" fill="none" stroke="#090712" stroke-opacity="0.65" '
+        '<rect x="2.2" y="3.0" width="24" height="24" rx="7" fill="#000000" fill-opacity="0.45"/>'
+        '<rect x="1.5" y="1.5" width="24.5" height="24.5" rx="7" fill="url(#gGlass)" stroke="url(#gRim)" stroke-width="1"/>'
+        '<g transform="translate(4.6, 5.1) scale(0.78)" fill="none" stroke="#000000" stroke-opacity="0.65" '
         'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">'
         f"{body}</g>"
-        # Lớp chiều sâu màu tím tối tạo khối 3D
-        '<g transform="translate(0.55, 0.8)" fill="none" stroke="#3b1d5e" stroke-opacity="0.85" '
-        'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<g transform="translate(4.0, 4.2) scale(0.78)" fill="url(#gFront)" fill-opacity="0.16" '
+        'stroke="url(#gFront)" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">'
         f"{body}</g>"
-        # Mặt trước gradient rực rỡ
-        '<g fill="none" stroke="url(#gFront)" stroke-width="2.0" '
-        'stroke-linecap="round" stroke-linejoin="round">'
-        f"{body}</g>"
-        # Lớp viền bóng kính (specular sheen) phía trên trái
-        '<g transform="translate(-0.35, -0.45)" fill="none" stroke="url(#gHighlight)" '
-        'stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round">'
+        '<g transform="translate(3.8, 3.8) scale(0.78)" fill="none" stroke="url(#gHighlight)" '
+        'stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round">'
         f"{body}</g>"
         "</svg>"
     )

@@ -63,12 +63,12 @@ class RangeHighlightBar(QWidget):
             end_ratio = min(1.0, (self._out_ms if self._out_ms > self._in_ms else self._duration_ms) / self._duration_ms)
             x1 = int(start_ratio * w)
             x2 = max(x1 + 2, int(end_ratio * w))
-            painter.setBrush(QColor("#a855f7"))
+            painter.setBrush(QColor("#FF1744"))
             painter.drawRoundedRect(x1, 2, x2 - x1, h - 4, 3, 3)
 
             # Vạch vị trí đầu phát (playhead)
             px = int(min(1.0, self._position_ms / self._duration_ms) * w)
-            painter.setBrush(QColor("#f43f5e"))
+            painter.setBrush(QColor("#FF0033"))
             painter.drawRect(max(0, px - 1), 0, 3, h)
 
         painter.end()
@@ -132,9 +132,9 @@ class VideoTimelinePlayer(QWidget):
         self.timeline_slider.setRange(0, 0)
         self.timeline_slider.setFixedHeight(14)
         self.timeline_slider.setStyleSheet(
-            "QSlider::groove:horizontal { height: 4px; background: #2d2542; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #f43f5e, stop:1 #a855f7); border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #ffffff; border: 2px solid #a855f7; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
+            "QSlider::groove:horizontal { height: 4px; background: #303035; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #FF0033, stop:1 #FF4455); border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #FFFFFF; border: 2px solid #FF1744; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
         )
         self.timeline_slider.sliderPressed.connect(self._on_slider_pressed)
         self.timeline_slider.sliderReleased.connect(self._on_slider_released)

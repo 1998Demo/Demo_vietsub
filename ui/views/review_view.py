@@ -242,15 +242,14 @@ class ReviewView(QWidget):
         self.btn_config_review = Animated3DButton(
             "  Cấu hình Review",
             icon_name="sliders",
-            accent=("#818cf8", "#c084fc"),
-            base_icon_size=17,
-            glow_color="#8b5cf6",
+            accent=("#FF0033", "#FF4455"),
+            base_icon_size=18,
         )
         self.btn_config_review.setMinimumHeight(38)
         self.btn_config_review.setStyleSheet(
-            "QPushButton { background-color: rgba(124, 58, 237, 0.22); border: 1px solid #7c3aed; "
-            "border-radius: 11px; font-weight: 600; font-size: 12px; }"
-            "QPushButton:hover { background-color: rgba(124, 58, 237, 0.36); }"
+            "QPushButton { background-color: rgba(255, 23, 68, 0.14); border: 1px solid #FF1744; "
+            "border-radius: 8px; font-weight: 600; font-size: 12px; color: #F5F5F5; }"
+            "QPushButton:hover { background-color: rgba(255, 23, 68, 0.24); border-color: #FF405F; }"
         )
         self.btn_config_review.clicked.connect(self._open_config_dialog)
         left_col.addWidget(self.btn_config_review)
@@ -258,19 +257,19 @@ class ReviewView(QWidget):
         # Thẻ 1: PHỤ ĐỀ & NHẠC NỀN (bố cục logic theo ảnh mẫu)
         bgm_card = QFrame()
         bgm_card.setObjectName("ReviewCard")
-        bgm_card.setStyleSheet("QFrame#ReviewCard { border: 1px solid #302845; border-radius: 12px; padding: 8px; }")
+        bgm_card.setStyleSheet("QFrame#ReviewCard { background-color: #151517; border: 1px solid #303035; border-radius: 10px; padding: 8px; }")
         bgm_layout = QVBoxLayout(bgm_card)
         bgm_layout.setSpacing(7)
 
         bgm_hdr = QHBoxLayout()
         bgm_ico = QLabel()
-        bgm_ico.setPixmap(make_3d_icon("book", "#c084fc", "#60a5fa", 16).pixmap(16, 16))
+        bgm_ico.setPixmap(make_3d_icon("book", "#F5F5F5", "#A1A1AA", 18).pixmap(18, 18))
         bgm_hdr.addWidget(bgm_ico)
         bgm_hdr.addWidget(QLabel("<b>Phụ đề & Nhạc nền</b>"))
         bgm_hdr.addStretch()
         bgm_layout.addLayout(bgm_hdr)
 
-        btn_imp_srt = Animated3DButton(" Nhập SRT/TXT", "import", ("#60a5fa", "#a855f7"), base_icon_size=14, glow_color="#6366f1")
+        btn_imp_srt = Animated3DButton(" Nhập SRT/TXT", "import", ("#F5F5F5", "#A1A1AA"), base_icon_size=17)
         btn_imp_srt.setMinimumHeight(30)
         btn_imp_srt.clicked.connect(self._pick_subtitle_file)
         bgm_layout.addWidget(btn_imp_srt)
@@ -298,7 +297,7 @@ class ReviewView(QWidget):
         bgm_layout.addLayout(sub_grid)
 
         bgm_btn_row = QHBoxLayout()
-        btn_add_bgm = Animated3DButton(" Thêm âm thanh", "music", ("#f472b6", "#a855f7"), base_icon_size=14, glow_color="#ec4899")
+        btn_add_bgm = Animated3DButton(" Thêm âm thanh", "music", ("#FF0033", "#FF4455"), base_icon_size=17)
         btn_add_bgm.setMinimumHeight(30)
         btn_add_bgm.clicked.connect(self._pick_bgm)
 
@@ -768,9 +767,9 @@ class ReviewView(QWidget):
         s.setRange(min_v, max_v)
         s.setValue(val)
         s.setStyleSheet(
-            "QSlider::groove:horizontal { height: 5px; background: #2d2542; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #a855f7; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #c084fc; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }"
+            "QSlider::groove:horizontal { height: 4px; background: #303035; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #FF1744; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #FF1744; border: 1.5px solid #F5F5F5; width: 12px; height: 12px; margin: -5px 0; border-radius: 7px; }"
         )
         return s
 
