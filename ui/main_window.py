@@ -893,13 +893,18 @@ class HVSubMainWindow(QMainWindow):
                 on_line_saved=_on_line_saved,
             )
             clips = [
-                (s.start_ms, Path(s.tts_audio_path))
+                (s.start_ms, Path(s.tts_audio_path), s.index)
                 for s in self.current_segments
                 if s.tts_audio_path and Path(s.tts_audio_path).is_file()
             ]
             out_merged: Path | None = None
             if clips:
-                out_merged = self.audio_engine.merge_segments_to_timeline(clips, merged_path)
+                out_merged = self.audio_engine.merge_segments_to_timeline(
+                    clips,
+                    merged_path,
+                    control=control,
+                    on_progress=progress,
+                )
             return stats, out_merged
 
         def _done(result):
@@ -1003,14 +1008,19 @@ class HVSubMainWindow(QMainWindow):
             if export_opts.export_format not in {"srt", "lines_folder"}:
                 if not final_dub_wav or not Path(final_dub_wav).is_file():
                     clips = [
-                        (s.start_ms, Path(s.tts_audio_path))
+                        (s.start_ms, Path(s.tts_audio_path), s.index)
                         for s in self.current_segments
                         if s.tts_audio_path and Path(s.tts_audio_path).is_file()
                     ]
                     if not clips:
                         raise RuntimeError("Chưa có âm thanh lồng tiếng nào được tạo. Hãy bấm 'Lồng tiếng toàn bộ' trước.")
                     final_dub_wav = export_root / f"{proj_name}_dubbed.wav"
-                    self.audio_engine.merge_segments_to_timeline(clips, final_dub_wav)
+                    self.audio_engine.merge_segments_to_timeline(
+                        clips,
+                        final_dub_wav,
+                        control=_control,
+                        on_progress=progress,
+                    )
 
                 progress(40, 100, "Đang phối âm (Original / BGM / Dub / Ducking / Limiter)...")
                 mixed_wav = export_root / f"{proj_name}_mixed_final.wav"
