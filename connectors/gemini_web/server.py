@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from connectors.gemini_web.browser_session import GoogleBrowserSession
 from connectors.gemini_web.gemini_web_bridge import (
     GeminiBridgeError,
+    GeminiPermissionDeniedError,
+    GeminiRateLimitError,
     GeminiTimeoutError,
     GeminiWebBridge,
     GoogleSessionExpiredError,
@@ -36,16 +38,16 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage] = Field(default_factory=list)
     temperature: float | None = None
     max_tokens: int | None = None
-    timeout_sec: float | None = 90.0
+    timeout_sec: float | None = 120.0
 
 
 def create_app(
     session: GoogleBrowserSession | None = None,
     bridge: GeminiWebBridge | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="HVSub Gemini AI Studio Web Bridge", version="1.0.0")
+    app = FastAPI(title="HVSub Gemini AI Studio Web Bridge", version="1.1.0")
     browser_session = session or GoogleBrowserSession()
-    web_bridge = bridge or GeminiWebBridge(browser_session, timeout_sec=90.0, stable_sec=1.5)
+    web_bridge = bridge or GeminiWebBridge(browser_session, timeout_sec=120.0, stable_sec=1.5)
 
     app.state.session = browser_session
     app.state.bridge = web_bridge
@@ -55,8 +57,19 @@ def create_app(
         if browser_session.is_running and not browser_session.is_busy:
             await browser_session.check_logged_in(navigate_if_needed=False)
         st = browser_session.get_status()
+        st["verified_ready"] = bool(getattr(web_bridge, "_verified_ready", False))
+        st["last_working_model"] = web_bridge.get_last_working_model()
         st["tos_warning"] = TOS_WARNING_VI
         return st
+
+    @app.get("/api/models")
+    async def api_models() -> dict[str, Any]:
+        models = await web_bridge.list_live_models()
+        return {"models": models}
+
+    @app.post("/api/verify")
+    async def api_verify() -> dict[str, Any]:
+        return await web_bridge.verify_connection(timeout_sec=45.0)
 
     @app.post("/api/login")
     async def api_login() -> dict[str, Any]:
@@ -82,10 +95,18 @@ def create_app(
             answer = await web_bridge.send_prompt(
                 prompt=prompt_text,
                 image_urls=image_urls or None,
-                timeout_sec=req.timeout_sec or 90.0,
+                timeout_sec=req.timeout_sec or 120.0,
             )
         except GoogleSessionExpiredError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GeminiPermissionDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except GeminiRateLimitError as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(int(max(1, exc.retry_after_sec)))},
+            ) from exc
         except GeminiTimeoutError as exc:
             raise HTTPException(status_code=504, detail=str(exc)) from exc
         except GeminiBridgeError as exc:

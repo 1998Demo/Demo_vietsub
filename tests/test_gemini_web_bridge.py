@@ -13,6 +13,8 @@ from PySide6.QtWidgets import QApplication
 
 from connectors.gemini_web.browser_session import GoogleBrowserSession
 from connectors.gemini_web.gemini_web_bridge import (
+    GeminiPermissionDeniedError,
+    GeminiRateLimitError,
     GeminiTimeoutError,
     GeminiWebBridge,
     GoogleSessionExpiredError,
@@ -45,8 +47,12 @@ class _FakeBridge(GeminiWebBridge):
                 self.calls.append((prompt, image_urls))
                 if self.mode == "expired":
                     raise GoogleSessionExpiredError("Phiên Google đã hết hạn")
+                if self.mode == "forbidden":
+                    raise GeminiPermissionDeniedError("Permission denied (403)")
+                if self.mode == "rate_limit":
+                    raise GeminiRateLimitError("Quota exceeded (429)", retry_after_sec=12.0)
                 if self.mode == "timeout":
-                    raise GeminiTimeoutError("Quá 90 giây")
+                    raise GeminiTimeoutError("Quá 120 giây")
                 img_note = f" [+{len(image_urls)} ảnh]" if image_urls else ""
                 return f"Bản dịch sạch{img_note}: {prompt[:40]}"
             finally:
@@ -121,6 +127,24 @@ def test_fastapi_endpoints_openai_format_and_error_codes(tmp_path: Path) -> None
     r401 = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "test"}]})
     assert r401.status_code == 401
 
+    # 3b. 403 khi Permission Denied (không map nhầm sang 502!)
+    bridge.mode = "forbidden"
+    r403 = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "test"}]})
+    assert r403.status_code == 403
+
+    # 3c. 429 khi đạt giới hạn + có header Retry-After
+    bridge.mode = "rate_limit"
+    r429 = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "test"}]})
+    assert r429.status_code == 429
+    assert int(r429.headers.get("retry-after", "0")) >= 10
+
+    # 3d. POST /api/verify và GET /api/models
+    bridge.mode = "ok"
+    v_ok = client.post("/api/verify")
+    assert v_ok.status_code == 200 and v_ok.json()["code"] == "ready"
+    m_res = client.get("/api/models")
+    assert m_res.status_code == 200 and len(m_res.json()["models"]) >= 1
+
     # 4. 504 khi quá timeout
     bridge.mode = "timeout"
     r504 = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "test"}]})
@@ -159,7 +183,7 @@ def test_gemini_web_registered_in_hvsub_provider_registry() -> None:
     assert spec.kind == "translate"
     prov = reg.get_translate_provider("gemini_web")
     models = prov.list_models()
-    assert len(models) == 1 and models[0].id == "gemini-web-default"
+    assert len(models) == 1 and models[0].id == "gemini-web-active"
 
     # Kiểm tra _build_batch_prompt với đầy đủ TranslateContext / GlossaryEntry / PronounRule thật
     from core.models import GlossaryEntry, PronounRule, Segment, TranslateContext
@@ -173,3 +197,49 @@ def test_gemini_web_registered_in_hvsub_provider_registry() -> None:
     )
     prompt = prov._build_batch_prompt(segs, ctx, [GlossaryEntry(source_term="秦小姐", target_term="Cô Tần")])
     assert "Tiếng Việt" in prompt and "Cô Tần" in prompt and "ta/ngươi" in prompt and "Chào" in prompt
+
+
+def test_pipeline_no_retry_on_403_autosaves_and_resumes_cleanly() -> None:
+    """Kiểm chứng: lô 1 tự lưu, lô 2 gặp 403 dừng ngay (không retry), và tiếp tục dịch không dịch lại lô 1."""
+    import pytest
+    from core.models import ConnectionCheckResult, ConnectionStatus, ModelInfo, ProviderSpec, Segment
+    from core.translate_pipeline import TranslatePipeline
+    from providers.translate.base import TranslateProvider
+    from providers.translate.gemini_web_adapter import TranslatePermissionError
+
+    class _StepProvider(TranslateProvider):
+        def __init__(self) -> None:
+            super().__init__(ProviderSpec(id="p", name="p", kind="translate", adapter="x:y"))
+            self.calls = 0
+            self.fail_on_call = 2
+
+        def check_connection(self) -> ConnectionCheckResult:
+            return ConnectionCheckResult(ConnectionStatus.CONNECTED, "ok")
+
+        def list_models(self) -> list[ModelInfo]:
+            return [ModelInfo(id="m", name="m")]
+
+        def translate(self, segments, context, glossary) -> list[str]:
+            self.calls += 1
+            if self.calls == self.fail_on_call:
+                raise TranslatePermissionError("Permission denied (HTTP 403)")
+            return [f"VI:{s.source_text}" for s in segments]
+
+    segs = [Segment(index=i, start_ms=i * 1000, end_ms=(i + 1) * 1000, source_text=f"L{i}") for i in range(1, 5)]
+    saved_ids: list[int] = []
+    pipe = TranslatePipeline(batch_size=2, max_retries=2)
+    prov = _StepProvider()
+
+    # Lần 1: lô 1 (L1, L2) thành công & tự lưu; lô 2 gặp 403 -> dừng ngay (calls == 2, KHÔNG retry!)
+    with pytest.raises(TranslatePermissionError):
+        pipe.translate_segments(prov, segs, skip_completed=True, on_batch_saved=lambda bs: saved_ids.extend(s.index for s in bs))
+    assert prov.calls == 2
+    assert saved_ids == [1, 2]
+    assert segs[0].translated_text == "VI:L1" and segs[1].translated_text == "VI:L2"
+    assert segs[2].translated_text == "" and segs[3].translated_text == ""
+
+    # Lần 2 (Tiếp tục dịch): bỏ qua L1, L2 đã dịch, chỉ dịch tiếp L3, L4 (chỉ thêm 1 lần gọi!)
+    prov.fail_on_call = -1
+    pipe.translate_segments(prov, segs, skip_completed=True, on_batch_saved=lambda bs: saved_ids.extend(s.index for s in bs))
+    assert prov.calls == 3
+    assert [s.translated_text for s in segs] == ["VI:L1", "VI:L2", "VI:L3", "VI:L4"]

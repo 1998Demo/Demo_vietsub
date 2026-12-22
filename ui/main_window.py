@@ -576,6 +576,10 @@ class HVSubMainWindow(QMainWindow):
             max_retries=int(self.config.get("translate_max_retries", 2)),
         )
 
+        def _save_batch(saved_segs: list[Segment]) -> None:
+            for s in saved_segs:
+                self.db.update_segment(s)
+
         def _job(control, progress):
             return pipeline.translate_segments(
                 provider=provider,
@@ -584,8 +588,10 @@ class HVSubMainWindow(QMainWindow):
                 pronouns=pronouns,
                 model=model_id,
                 indices=indices,
+                skip_completed=(indices is None),
                 control=control,
                 on_progress=progress,
+                on_batch_saved=_save_batch,
             )
 
         def _done(_segs):
@@ -593,9 +599,41 @@ class HVSubMainWindow(QMainWindow):
                 self.db.update_segment(s)
             self.translate_view.set_segments(self.current_segments)
             self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            self.translate_view.set_connection_badge("ready", "Đã hoàn tất dịch thuật.")
+
+        def _failed(err_msg: str):
+            # Lọc bỏ stacktrace kỹ thuật khi hiển thị cho người dùng
+            clean_msg = err_msg.split("\nTraceback (most recent call last):")[0].strip()
+            # Cập nhật lại bảng để giữ nguyên tất cả các dòng đã dịch thành công ở các lô trước
+            self.translate_view.set_segments(self.current_segments)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            low = clean_msg.lower()
+            if "403" in low or "permission denied" in low:
+                self.translate_view.set_connection_badge("permission_denied", clean_msg)
+                QMessageBox.warning(
+                    self,
+                    "Tạm dừng dịch — Không có quyền sử dụng model (HTTP 403)",
+                    f"{clean_msg}\n\n"
+                    "✔ Toàn bộ các dòng đã dịch trước đó đã được tự động lưu.\n"
+                    "Sau khi chọn lại model/Project hợp lệ trên Google AI Studio, bấm 'Dịch toàn bộ' để tiếp tục từ dòng chưa dịch.",
+                )
+            elif "401" in low or "hết hạn" in low or "chưa đăng nhập" in low:
+                self.translate_view.set_connection_badge("logged_out", clean_msg)
+                QMessageBox.warning(
+                    self,
+                    "Tạm dừng dịch — Cần đăng nhập lại Google (HTTP 401)",
+                    f"{clean_msg}\n\n"
+                    "✔ Các dòng đã dịch thành công đã được giữ nguyên. Bấm 'Gemini Web' để đăng nhập lại rồi tiếp tục dịch.",
+                )
+            elif "429" in low or "giới hạn" in low or "quota" in low:
+                self.translate_view.set_connection_badge("rate_limited", clean_msg)
+                QMessageBox.warning(self, "Tạm dừng dịch — Đạt giới hạn yêu cầu (HTTP 429)", clean_msg)
+            else:
+                self.translate_view.set_connection_badge("bridge_offline", clean_msg)
+                QMessageBox.warning(self, "Tác vụ dịch bị gián đoạn", f"{clean_msg}\n\n✔ Các dòng đã dịch thành công đã được lưu lại.")
 
         try:
-            self.task_manager.submit("Dịch phụ đề", _job, on_finished=_done)
+            self.task_manager.submit("Dịch phụ đề", _job, on_finished=_done, on_failed=_failed)
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 

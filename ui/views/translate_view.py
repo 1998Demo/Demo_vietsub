@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -16,10 +16,34 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.models import Segment
+from core.models import ConnectionStatus, Segment
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
+
+
+class _ConnCheckWorker(QObject):
+    finished = Signal(dict)
+
+    def __init__(self, provider) -> None:
+        super().__init__()
+        self._provider = provider
+
+    def run(self) -> None:
+        try:
+            if hasattr(self._provider, "verify_live_connection"):
+                res = self._provider.verify_live_connection()
+                self.finished.emit(res)
+                return
+            chk = self._provider.check_connection()
+            if chk.status == ConnectionStatus.CONNECTED:
+                self.finished.emit({"ok": True, "code": "ready", "message": chk.message})
+            elif chk.status == ConnectionStatus.EXPIRED:
+                self.finished.emit({"ok": False, "code": "logged_out", "message": chk.message})
+            else:
+                self.finished.emit({"ok": False, "code": "bridge_offline", "message": chk.message})
+        except Exception as exc:
+            self.finished.emit({"ok": False, "code": "bridge_offline", "message": str(exc)})
 
 
 class TranslateView(QWidget):
@@ -44,6 +68,7 @@ class TranslateView(QWidget):
         self.on_export_subtitle = on_export_subtitle
         self._segments: list[Segment] = []
         self._suppress_edit_signal = False
+        self._check_threads: list[QThread] = []
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h2>Dịch thuật</h2>"))
@@ -65,6 +90,12 @@ class TranslateView(QWidget):
         btn_refresh_models.clicked.connect(self.reload_models)
         bar.addWidget(btn_refresh_models)
 
+        self.btn_check_conn = QPushButton(" Kiểm tra kết nối")
+        self.btn_check_conn.setIcon(make_svg_icon("connections", "#38bdf8", 15))
+        self.btn_check_conn.setToolTip("Xác minh kết nối thực tế, đăng nhập và quyền sử dụng model trước khi dịch")
+        self.btn_check_conn.clicked.connect(self.check_active_connection)
+        bar.addWidget(self.btn_check_conn)
+
         btn_glossary = QPushButton(" Từ điển && Xưng hô")
         btn_glossary.setIcon(make_svg_icon("book", "#c8c0da", 16))
         btn_glossary.clicked.connect(self.on_open_glossary)
@@ -80,6 +111,7 @@ class TranslateView(QWidget):
         self.btn_translate_all = QPushButton(" Dịch toàn bộ")
         self.btn_translate_all.setIcon(make_svg_icon("translate", "#ffffff", 16))
         self.btn_translate_all.setProperty("primary", True)
+        self.btn_translate_all.setToolTip("Dịch các dòng chưa có bản dịch (tự lưu từng lô và tiếp tục nếu bị gián đoạn)")
         self.btn_translate_all.clicked.connect(self._trigger_translate_all)
         bar.addWidget(self.btn_translate_all)
 
@@ -89,6 +121,15 @@ class TranslateView(QWidget):
         bar.addWidget(self.btn_export)
 
         layout.addLayout(bar)
+
+        # Dòng trạng thái kết nối 6 cấp (chỉ báo 'Sẵn sàng dịch' sau khi xác minh thành công!)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 2)
+        self.lbl_conn_status = QLabel("⚪ Chưa kiểm tra kết nối · Bấm 'Kiểm tra kết nối' trước khi dịch.")
+        self.lbl_conn_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
+        status_row.addWidget(self.lbl_conn_status)
+        status_row.addStretch()
+        layout.addLayout(status_row)
 
         # Bảng 2 cột Gốc / Dịch (kèm #, Mốc thời gian, Nhân vật)
         self.table = QTableWidget(0, 5)
@@ -120,6 +161,7 @@ class TranslateView(QWidget):
         provider_id = self.provider_combo.currentData()
         if not provider_id:
             return
+        self.set_connection_badge("idle", "Chưa kiểm tra kết nối · Bấm 'Kiểm tra kết nối' trước khi dịch.")
         try:
             provider = self.registry.get_translate_provider(provider_id)
             models = provider.list_models()
@@ -131,6 +173,58 @@ class TranslateView(QWidget):
             self.model_combo.addItem(str(exc), "")
         except Exception as exc:
             self.model_combo.addItem(f"Lỗi: {exc}", "")
+
+    def set_connection_badge(self, code: str, detail: str = "") -> None:
+        presets = {
+            "ready": ("🟢 Đã kết nối – Sẵn sàng dịch", "#4ade80"),
+            "checking": ("🟡 Đang kiểm tra kết nối...", "#facc15"),
+            "logged_out": ("🔴 Chưa đăng nhập", "#f87171"),
+            "permission_denied": ("🔴 Không có quyền sử dụng model", "#f87171"),
+            "bridge_offline": ("🔴 Mất kết nối Web Bridge", "#f87171"),
+            "rate_limited": ("🟠 Đã đạt giới hạn sử dụng", "#fb923c"),
+            "idle": ("⚪ Chưa kiểm tra kết nối", "#A1A1AA"),
+        }
+        title, color = presets.get(code, ("🔴 Lỗi kết nối", "#f87171"))
+        short_detail = (detail or "").splitlines()[0].strip()
+        txt = f"{title}" if (not short_detail or short_detail in title) else f"{title} · {short_detail}"
+        self.lbl_conn_status.setText(txt)
+        self.lbl_conn_status.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
+        if detail:
+            self.lbl_conn_status.setToolTip(detail)
+
+    def check_active_connection(self) -> None:
+        provider_id = str(self.provider_combo.currentData() or "")
+        if not provider_id:
+            return
+        try:
+            provider = self.registry.get_translate_provider(provider_id)
+        except Exception as exc:
+            self.set_connection_badge("bridge_offline", str(exc))
+            return
+
+        self.btn_check_conn.setEnabled(False)
+        self.set_connection_badge("checking", "Đang xác minh phiên đăng nhập và quyền chạy model...")
+
+        th = QThread(self)
+        worker = _ConnCheckWorker(provider)
+        worker.moveToThread(th)
+        th.started.connect(worker.run)
+
+        def _done(res: dict) -> None:
+            self.btn_check_conn.setEnabled(True)
+            code = str(res.get("code") or ("ready" if res.get("ok") else "bridge_offline"))
+            self.set_connection_badge(code, str(res.get("message") or ""))
+            if code == "ready" and res.get("model"):
+                self.reload_models()
+                self.set_connection_badge("ready", f"Model đang dùng: {res.get('model')}")
+            th.quit()
+            worker.deleteLater()
+            if th in self._check_threads:
+                self._check_threads.remove(th)
+
+        worker.finished.connect(_done)
+        self._check_threads.append(th)
+        th.start()
 
     def set_segments(self, segments: list[Segment]) -> None:
         self._segments = segments

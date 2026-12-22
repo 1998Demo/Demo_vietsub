@@ -15,15 +15,27 @@ logger = logging.getLogger(__name__)
 
 
 class GeminiBridgeError(RuntimeError):
-    """Lỗi chung từ cầu nối Google AI Studio."""
+    """Lỗi kết nối/tạm thời từ cầu nối Google AI Studio (HTTP 502/503)."""
 
 
 class GoogleSessionExpiredError(GeminiBridgeError):
-    """Phiên đăng nhập Google đã hết hạn hoặc bị đăng xuất."""
+    """Phiên đăng nhập Google đã hết hạn hoặc bị đăng xuất (HTTP 401)."""
+
+
+class GeminiPermissionDeniedError(GeminiBridgeError):
+    """Tài khoản Google / Project / Model không có quyền truy cập (HTTP 403 — KHÔNG retry)."""
+
+
+class GeminiRateLimitError(GeminiBridgeError):
+    """Đạt giới hạn tần suất / hạn mức Google AI Studio (HTTP 429)."""
+
+    def __init__(self, message: str, retry_after_sec: float = 15.0) -> None:
+        super().__init__(message)
+        self.retry_after_sec = float(retry_after_sec)
 
 
 class GeminiTimeoutError(GeminiBridgeError):
-    """Quá thời gian chờ phản hồi từ Gemini trên Google AI Studio."""
+    """Quá thời gian chờ phản hồi từ Gemini trên Google AI Studio (HTTP 504)."""
 
 
 _UI_NOISE_PATTERNS = (
@@ -32,33 +44,36 @@ _UI_NOISE_PATTERNS = (
     re.compile(r"\n?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?\s*[·•]\s*[\d.]+s\s*$", re.IGNORECASE | re.MULTILINE),
 )
 
-_AI_STUDIO_ERROR_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(r"permission denied|check your account permissions|project settings", re.IGNORECASE),
-        "Google AI Studio báo lỗi 'Permission denied' (tài khoản Google hoặc Project chưa có quyền chạy model đang chọn). "
-        "Hãy bấm nút 'Gemini Web' → 'Mở cửa sổ đăng nhập Google AI Studio', chọn lại model miễn phí (như Gemini 2.5 Flash) "
-        "hoặc chọn/tạo lại Google Cloud Project hợp lệ rồi thử gửi 1 câu trực tiếp trên web để xác nhận.",
-    ),
-    (
-        re.compile(r"quota exceeded|resource has been exhausted|rate limit|too many requests", re.IGNORECASE),
-        "Google AI Studio báo hết hạn mức (Quota exceeded / Rate limit). Vui lòng đợi vài phút hoặc đổi model/tài khoản Google khác.",
-    ),
-    (
-        re.compile(r"an internal error has occurred|model is overloaded|service unavailable", re.IGNORECASE),
-        "Máy chủ Google AI Studio đang quá tải hoặc gặp lỗi tạm thời. Vui lòng thử lại sau ít phút.",
-    ),
-]
+_PERM_PAT = re.compile(r"permission denied|check your account permissions|project settings|caller does not have permission", re.IGNORECASE)
+_RATE_PAT = re.compile(r"quota exceeded|resource has been exhausted|rate limit|too many requests|429", re.IGNORECASE)
+_TEMP_PAT = re.compile(r"an internal error has occurred|model is overloaded|service unavailable|bad gateway", re.IGNORECASE)
+
+
+def classify_ai_studio_error(text: str) -> GeminiBridgeError | None:
+    """Phân loại chính xác lỗi trả về trong khung chat Google AI Studio (403 / 429 / 503)."""
+    sample = (text or "").strip()
+    if len(sample) > 500:
+        return None
+    if _PERM_PAT.search(sample):
+        return GeminiPermissionDeniedError(
+            "Google AI Studio báo lỗi 'Permission denied' (HTTP 403) — tài khoản Google, Google Cloud Project hoặc model đang chọn chưa có quyền sử dụng.\n"
+            "Cách xử lý: Bấm 'Gemini Web' → 'Mở cửa sổ đăng nhập Google AI Studio', chọn model miễn phí hợp lệ (vd: Gemini 2.5 Flash) "
+            "và kiểm tra/chọn lại Project trên tài khoản Google của bạn.\n"
+            f"(Phản hồi gốc: {sample})"
+        )
+    if _RATE_PAT.search(sample):
+        return GeminiRateLimitError(
+            f"Google AI Studio đạt giới hạn yêu cầu (HTTP 429). Vui lòng chờ rồi tiếp tục.\n(Phản hồi gốc: {sample})",
+            retry_after_sec=15.0,
+        )
+    if _TEMP_PAT.search(sample):
+        return GeminiBridgeError(f"Máy chủ Google AI Studio gặp lỗi tạm thời (HTTP 503): {sample}")
+    return None
 
 
 def detect_ai_studio_error(text: str) -> str | None:
-    """Phát hiện thông báo lỗi trả về trực tiếp trong khung chat Google AI Studio."""
-    sample = (text or "").strip()
-    if len(sample) > 400:
-        return None
-    for pat, msg_vi in _AI_STUDIO_ERROR_PATTERNS:
-        if pat.search(sample):
-            return f"{msg_vi}\n(Chi tiết gốc: {sample})"
-    return None
+    err = classify_ai_studio_error(text)
+    return str(err) if err is not None else None
 
 
 def clean_gemini_response(raw_text: str) -> str:
@@ -134,13 +149,116 @@ class GeminiWebBridge:
     def __init__(
         self,
         session: GoogleBrowserSession,
-        timeout_sec: float = 90.0,
+        timeout_sec: float = 120.0,
         stable_sec: float = 1.5,
     ) -> None:
         self.session = session
         self.timeout_sec = float(timeout_sec)
         self.stable_sec = float(stable_sec)
         self._lock = asyncio.Lock()
+        self._last_model_file = self.session.profile_dir.parent / "gemini_web_last_model.json"
+        self._verified_ready: bool = False
+
+    def get_last_working_model(self) -> str:
+        try:
+            if self._last_model_file.is_file():
+                import json
+
+                return str(json.loads(self._last_model_file.read_text(encoding="utf-8")).get("model_name", "")).strip()
+        except Exception:
+            pass
+        return ""
+
+    def _save_last_working_model(self, model_name: str) -> None:
+        if not model_name.strip():
+            return
+        try:
+            import json
+
+            self._last_model_file.parent.mkdir(parents=True, exist_ok=True)
+            self._last_model_file.write_text(
+                json.dumps({"model_name": model_name.strip(), "updated_at": time.time()}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    async def detect_active_model_name(self, page: Any) -> str:
+        """Đọc tên model thực tế đang chọn trên giao diện Google AI Studio (không hardcode)."""
+        js = """
+        () => {
+            const sels = [
+                'ms-model-selector button',
+                '[data-test-id="model-selector"]',
+                'button[aria-label*="model" i]',
+                '.model-selector-card',
+                '.model-name'
+            ];
+            for (const s of sels) {
+                const el = document.querySelector(s);
+                if (el) {
+                    const t = (el.innerText || el.textContent || '').trim().split('\\n')[0].trim();
+                    if (t && t.length >= 3 && t.length <= 80) return t;
+                }
+            }
+            return '';
+        }
+        """
+        try:
+            return str(await page.evaluate(js) or "").strip()
+        except Exception:
+            return ""
+
+    async def list_live_models(self) -> list[dict[str, str]]:
+        """Lấy model thực tế đang chọn trên AI Studio + model hoạt động gần nhất (không hardcode model cũ)."""
+        models: list[dict[str, str]] = []
+        active_name = ""
+        if self.session.is_running and not self.session.is_busy:
+            active_name = await self.detect_active_model_name(self.session._page)
+        last_ok = self.get_last_working_model()
+        label = active_name or last_ok or "Model đang chọn trên Google AI Studio"
+        models.append(
+            {
+                "id": "gemini-web-active",
+                "name": f"{label} (Web AI Studio)",
+                "description": "Sử dụng đúng model hiện đang chọn trên phiên Google AI Studio của bạn (không tự đổi sang model trả phí).",
+            }
+        )
+        return models
+
+    async def verify_connection(self, timeout_sec: float = 45.0) -> dict[str, Any]:
+        """Kiểm tra thực tế: phiên đăng nhập + khả năng gửi 1 yêu cầu ngắn (xác minh quyền model/Project)."""
+        try:
+            ans = await self.send_prompt("Chỉ trả về đúng 2 chữ: OK", timeout_sec=timeout_sec)
+            self._verified_ready = True
+            active_model = ""
+            if self.session.is_running:
+                active_model = await self.detect_active_model_name(self.session._page)
+            if active_model:
+                self._save_last_working_model(active_model)
+            return {
+                "ok": True,
+                "code": "ready",
+                "http_status": 200,
+                "model": active_model or self.get_last_working_model(),
+                "message": "Đã kết nối – Sẵn sàng dịch.",
+                "sample": ans[:60],
+            }
+        except GoogleSessionExpiredError as exc:
+            self._verified_ready = False
+            return {"ok": False, "code": "logged_out", "http_status": 401, "message": str(exc)}
+        except GeminiPermissionDeniedError as exc:
+            self._verified_ready = False
+            return {"ok": False, "code": "permission_denied", "http_status": 403, "message": str(exc)}
+        except GeminiRateLimitError as exc:
+            self._verified_ready = False
+            return {"ok": False, "code": "rate_limited", "http_status": 429, "message": str(exc), "retry_after_sec": exc.retry_after_sec}
+        except GeminiTimeoutError as exc:
+            self._verified_ready = False
+            return {"ok": False, "code": "timeout", "http_status": 504, "message": str(exc)}
+        except Exception as exc:
+            self._verified_ready = False
+            return {"ok": False, "code": "bridge_error", "http_status": 502, "message": str(exc)}
 
     async def send_prompt(
         self,
@@ -192,9 +310,14 @@ class GeminiWebBridge:
                 cleaned = clean_gemini_response(answer)
                 if not cleaned:
                     raise GeminiBridgeError("Gemini trả về nội dung trống.")
-                err_msg = detect_ai_studio_error(cleaned)
-                if err_msg:
-                    raise GeminiBridgeError(err_msg)
+                err_exc = classify_ai_studio_error(cleaned)
+                if err_exc is not None:
+                    self._verified_ready = False
+                    raise err_exc
+                self._verified_ready = True
+                active_model = await self.detect_active_model_name(page)
+                if active_model:
+                    self._save_last_working_model(active_model)
                 return cleaned
             finally:
                 self.session.set_busy(False)

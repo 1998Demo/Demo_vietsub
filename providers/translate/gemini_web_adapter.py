@@ -23,6 +23,44 @@ from providers.translate.base import TranslateProvider
 DEFAULT_BRIDGE_URL = "http://127.0.0.1:2052"
 
 
+class TranslateProviderError(RuntimeError):
+    """Lỗi có phân loại HTTP rõ ràng từ nhà cung cấp dịch thuật."""
+
+    def __init__(self, message: str, http_status: int = 500, retryable: bool = False, retry_after_sec: float = 0.0) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.retryable = retryable
+        self.retry_after_sec = retry_after_sec
+
+
+class TranslateAuthError(TranslateProviderError):
+    """HTTP 401 — Phiên đăng nhập hết hạn, cần đăng nhập lại (KHÔNG retry)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, http_status=401, retryable=False)
+
+
+class TranslatePermissionError(TranslateProviderError):
+    """HTTP 403 / Permission Denied — Thiếu quyền tài khoản / Project / model (KHÔNG retry, tạm dừng tác vụ)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, http_status=403, retryable=False)
+
+
+class TranslateRateLimitError(TranslateProviderError):
+    """HTTP 429 — Đạt giới hạn yêu cầu, cần chờ theo Retry-After."""
+
+    def __init__(self, message: str, retry_after_sec: float = 15.0) -> None:
+        super().__init__(message, http_status=429, retryable=True, retry_after_sec=retry_after_sec)
+
+
+class TranslateTemporaryError(TranslateProviderError):
+    """HTTP 500/502/503/504 — Lỗi kết nối hoặc máy chủ tạm thời (chỉ retry khi tạm thời)."""
+
+    def __init__(self, message: str, http_status: int = 502) -> None:
+        super().__init__(message, http_status=http_status, retryable=True)
+
+
 class GeminiWebTranslateProvider(TranslateProvider):
     """Adapter dịch thuật chuẩn HVSub kết nối tới Local Gemini AI Studio Web Bridge (:2052)."""
 
@@ -41,11 +79,18 @@ class GeminiWebTranslateProvider(TranslateProvider):
     def _base_url(self) -> str:
         return str(self.spec.default_options.get("base_url") or DEFAULT_BRIDGE_URL).rstrip("/")
 
+    def _timeout_sec(self) -> float:
+        try:
+            val = float(self.config.get("gemini_web_timeout_sec", 120.0))
+            return max(30.0, min(300.0, val))
+        except Exception:
+            return 120.0
+
     def check_connection(self) -> ConnectionCheckResult:
         try:
             from connectors.gemini_web.server import start_background_server
 
-            start_background_server(wait_ready_sec=1.5)
+            start_background_server(wait_ready_sec=2.0)
         except Exception:
             pass
         try:
@@ -54,35 +99,69 @@ class GeminiWebTranslateProvider(TranslateProvider):
                 if r.status_code != 200:
                     return ConnectionCheckResult(
                         status=ConnectionStatus.ERROR,
-                        message=f"Local API Server (:2052) trả lỗi HTTP {r.status_code}.",
+                        message=f"Mất kết nối Web Bridge (HTTP {r.status_code}).",
                     )
                 st = r.json()
-                if st.get("logged_in"):
+                if st.get("logged_in") and st.get("verified_ready"):
                     return ConnectionCheckResult(
                         status=ConnectionStatus.CONNECTED,
-                        message="Đã đăng nhập Google AI Studio (Phiên Web sẵn sàng).",
+                        message="Đã kết nối – Sẵn sàng dịch.",
                     )
-                if st.get("browser_running"):
+                if st.get("logged_in"):
                     return ConnectionCheckResult(
                         status=ConnectionStatus.DISCONNECTED,
-                        message="Đã mở Chrome · Vui lòng hoàn tất đăng nhập Google AI Studio.",
+                        message="Đã có phiên đăng nhập · Bấm 'Kiểm tra kết nối' để xác minh quyền chạy model.",
                     )
                 return ConnectionCheckResult(
                     status=ConnectionStatus.DISCONNECTED,
-                    message="Chưa đăng nhập · Bấm 'Kết nối' để mở cửa sổ đăng nhập Google AI Studio.",
+                    message="Chưa đăng nhập · Bấm 'Gemini Web' để đăng nhập Google AI Studio.",
                 )
         except Exception:
             return ConnectionCheckResult(
-                status=ConnectionStatus.DISCONNECTED,
-                message="Local API Server (127.0.0.1:2052) chưa chạy hoặc đang khởi động.",
+                status=ConnectionStatus.ERROR,
+                message="Mất kết nối Web Bridge (127.0.0.1:2052).",
             )
 
+    def verify_live_connection(self) -> dict[str, Any]:
+        """Xác minh kết nối thực tế bằng 1 yêu cầu ngắn (phân biệt rõ 200 / 401 / 403 / 429 / 502)."""
+        try:
+            from connectors.gemini_web.server import start_background_server
+
+            if not start_background_server(wait_ready_sec=3.0):
+                return {"ok": False, "code": "bridge_offline", "http_status": 502, "message": "Mất kết nối Web Bridge (127.0.0.1:2052)."}
+        except Exception:
+            pass
+        try:
+            with httpx.Client(timeout=55.0) as cli:
+                r = cli.post(f"{self._base_url()}/api/verify", json={})
+                if r.status_code == 200:
+                    return r.json()
+                return {"ok": False, "code": "bridge_offline", "http_status": r.status_code, "message": f"Web Bridge lỗi HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "code": "bridge_offline", "http_status": 502, "message": f"Mất kết nối Web Bridge: {exc}"}
+
     def list_models(self) -> list[ModelInfo]:
+        try:
+            with httpx.Client(timeout=2.5) as cli:
+                r = cli.get(f"{self._base_url()}/api/models")
+                if r.status_code == 200:
+                    items = r.json().get("models") or []
+                    if items:
+                        return [
+                            ModelInfo(
+                                id=str(m.get("id", "gemini-web-active")),
+                                name=str(m.get("name", "Model đang chọn trên Google AI Studio")),
+                                description=str(m.get("description", "")),
+                            )
+                            for m in items
+                        ]
+        except Exception:
+            pass
         return [
             ModelInfo(
-                id="gemini-web-default",
-                name="Gemini AI Studio (Model mặc định trên Web)",
-                description="Giữ nguyên model đang chọn trên Google AI Studio (không cần API key).",
+                id="gemini-web-active",
+                name="Model đang chọn trên Google AI Studio (Web)",
+                description="Dùng đúng model hiện hành trên AI Studio của bạn (không hardcode model cũ, không tự chuyển sang model trả phí).",
             )
         ]
 
@@ -97,25 +176,40 @@ class GeminiWebTranslateProvider(TranslateProvider):
 
         from connectors.gemini_web.server import start_background_server
 
-        start_background_server(wait_ready_sec=3.0)
+        if not start_background_server(wait_ready_sec=4.0):
+            raise TranslateTemporaryError("Mất kết nối Web Bridge (127.0.0.1:2052).", http_status=502)
+
+        t_sec = self._timeout_sec()
         prompt = self._build_batch_prompt(segments, context, glossary)
         payload: dict[str, Any] = {
-            "model": context.model or "gemini-web-default",
+            "model": context.model or "gemini-web-active",
             "messages": [{"role": "user", "content": prompt}],
-            "timeout_sec": 95.0,
+            "timeout_sec": t_sec,
         }
-        with httpx.Client(timeout=115.0) as cli:
-            resp = cli.post(f"{self._base_url()}/v1/chat/completions", json=payload)
-            if resp.status_code == 401:
-                raise RuntimeError("Phiên đăng nhập Google AI Studio đã hết hạn. Vui lòng bấm 'Kết nối' để đăng nhập lại.")
-            if resp.status_code >= 400:
-                try:
-                    detail = resp.json().get("detail", resp.text)
-                except Exception:
-                    detail = resp.text
-                raise RuntimeError(f"Gemini Web Bridge lỗi HTTP {resp.status_code}: {detail}")
-            data = resp.json()
+        try:
+            with httpx.Client(timeout=t_sec + 20.0) as cli:
+                resp = cli.post(f"{self._base_url()}/v1/chat/completions", json=payload)
+        except httpx.TimeoutException as exc:
+            raise TranslateTemporaryError(f"Quá thời gian chờ phản hồi ({int(t_sec)} giây).", http_status=504) from exc
+        except httpx.HTTPError as exc:
+            raise TranslateTemporaryError(f"Mất kết nối Web Bridge: {exc}", http_status=502) from exc
 
+        if resp.status_code >= 400:
+            try:
+                detail = str(resp.json().get("detail", resp.text))
+            except Exception:
+                detail = resp.text
+            low = detail.lower()
+            if resp.status_code == 401:
+                raise TranslateAuthError(detail)
+            if resp.status_code == 403 or "permission denied" in low or "account permissions" in low:
+                raise TranslatePermissionError(detail)
+            if resp.status_code == 429 or "quota" in low or "rate limit" in low:
+                retry_after = float(resp.headers.get("Retry-After", "15") or 15)
+                raise TranslateRateLimitError(detail, retry_after_sec=retry_after)
+            raise TranslateTemporaryError(f"Gemini Web Bridge lỗi HTTP {resp.status_code}: {detail}", http_status=resp.status_code)
+
+        data = resp.json()
         raw_content = str(data["choices"][0]["message"]["content"] or "").strip()
         return self._parse_batch_response(raw_content, len(segments))
 
