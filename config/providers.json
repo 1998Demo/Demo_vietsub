@@ -23,6 +23,21 @@
       "description": "Dịch thuật qua Gemini API chính thức (lấy danh sách model trực tiếp từ API)."
     },
     {
+      "id": "gemini_web",
+      "name": "Google AI Studio (Gemini Phiên Web · :2052)",
+      "adapter": "providers.translate.gemini_web_adapter:GeminiWebTranslateProvider",
+      "implemented": true,
+      "stage": 2,
+      "auth_type": "browser_session",
+      "api_key_url": "https://aistudio.google.com/prompts/new_chat",
+      "uses_local_gpu": false,
+      "default_options": {
+        "base_url": "http://127.0.0.1:2052",
+        "login_url": "https://aistudio.google.com/prompts/new_chat"
+      },
+      "description": "Đăng nhập Google nội bộ qua Chrome riêng (./data/google_profile) -> Gửi văn bản/ảnh lên Google AI Studio dịch qua Local API :2052."
+    },
+    {
       "id": "ollama",
       "name": "Ollama (Local 3B–7B Q4_K_M)",
       "adapter": "providers.translate.ollama:OllamaTranslateProvider",

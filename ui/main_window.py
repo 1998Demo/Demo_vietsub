@@ -152,6 +152,11 @@ class HVSubMainWindow(QMainWindow):
         btn_hdr_settings.setProperty("class", "HeaderPill")
         btn_hdr_settings.clicked.connect(lambda: self.switch_page(6))
 
+        btn_hdr_gemini_web = Animated3DButton(" Gemini Web", "translate", ("#38bdf8", "#a855f7"), base_icon_size=14, glow_color="#38bdf8")
+        btn_hdr_gemini_web.setProperty("class", "HeaderPill")
+        btn_hdr_gemini_web.setToolTip("Mở nhanh cửa sổ Đăng nhập Google AI Studio & Dịch văn bản / ảnh (:2052)")
+        btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
+
         btn_hdr_ai = Animated3DButton(" HVSub AI", "connections", ("#f43f5e", "#a855f7"), base_icon_size=14, glow_color="#e879f9")
         btn_hdr_ai.setProperty("primary", True)
         btn_hdr_ai.clicked.connect(lambda: self.switch_page(4))
@@ -163,6 +168,7 @@ class HVSubMainWindow(QMainWindow):
             btn_hdr_exports,
             btn_hdr_models,
             btn_hdr_settings,
+            btn_hdr_gemini_web,
             btn_hdr_ai,
         ):
             th_layout.addWidget(hb)
@@ -963,8 +969,43 @@ class HVSubMainWindow(QMainWindow):
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 
-    # --- Connections ---
+    # --- Connections & Gemini Web Bridge (:2052) ---
+    def _ensure_gemini_web_server_started(self) -> None:
+        from connectors.gemini_web.test_app import _ensure_local_server_running
+
+        _ensure_local_server_running()
+
+    def open_gemini_web_bridge_window(self) -> None:
+        self._ensure_gemini_web_server_started()
+        from connectors.gemini_web.test_app import GeminiBridgeTestWindow
+
+        win = getattr(self, "_gemini_web_win", None)
+        if win is None:
+            win = GeminiBridgeTestWindow()
+            self._gemini_web_win = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
     def on_connect_browser_requested(self, spec: ProviderSpec) -> None:
+        if spec.id == "gemini_web":
+            import threading
+            import httpx
+
+            self._ensure_gemini_web_server_started()
+            self.lbl_task_status.setText("Đang mở cửa sổ đăng nhập Google AI Studio (./data/google_profile)...")
+
+            def _trigger_login() -> None:
+                try:
+                    with httpx.Client(timeout=45.0) as cli:
+                        cli.post("http://127.0.0.1:2052/api/login", json={})
+                except Exception:
+                    pass
+                self._browser_closed_signal.emit()
+
+            threading.Thread(target=_trigger_login, daemon=True).start()
+            return
+
         try:
             profile_dir = self.chrome_connector.open_for_provider(
                 spec,
@@ -980,10 +1021,24 @@ class HVSubMainWindow(QMainWindow):
         self.review_view.save_queue_state()
         self.review_view.stop_playback()
         self.chrome_connector.close_all()
+        if getattr(self, "_gemini_web_win", None) is not None:
+            try:
+                self._gemini_web_win.close()
+            except Exception:
+                pass
         super().closeEvent(event)
 
 
 def run_app() -> int:
+    import os
+
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        try:
+            from connectors.gemini_web.test_app import _ensure_local_server_running
+
+            _ensure_local_server_running()
+        except Exception:
+            pass
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("HVSub")
     win = HVSubMainWindow()

@@ -144,3 +144,19 @@ def test_test_app_window_renders_cleanly() -> None:
     win.close()
     win.deleteLater()
     app.processEvents()
+
+
+def test_gemini_web_registered_in_hvsub_provider_registry() -> None:
+    from core.config_manager import ConfigManager
+    from core.gpu_manager import GPUManager
+    from core.secret_store import SecretStore
+    from providers.registry import ProviderRegistry
+
+    cfg = ConfigManager()
+    reg = ProviderRegistry(cfg, SecretStore(), GPUManager())
+    spec = reg.get_spec("gemini_web")
+    assert spec.implemented is True
+    assert spec.kind == "translate"
+    prov = reg.get_translate_provider("gemini_web")
+    models = prov.list_models()
+    assert len(models) == 1 and models[0].id == "gemini-web-default"
