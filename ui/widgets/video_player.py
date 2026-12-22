@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icons import make_svg_icon
+from ui.widgets.tracks_timeline import TracksTimelineWidget
 
 
 def format_hms(ms: int) -> str:
@@ -182,6 +183,11 @@ class VideoTimelinePlayer(QWidget):
 
         layout.addLayout(bar)
 
+        # Bảng điều khiển & hiển thị Tracks đa lớp (T1 Phụ đề, V1 Video, A1 Audio)
+        self.tracks_widget = TracksTimelineWidget()
+        self.tracks_widget.playhead_seeked.connect(self.seek_ms)
+        layout.addWidget(self.tracks_widget)
+
         # Kết nối tín hiệu QMediaPlayer
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
@@ -199,6 +205,7 @@ class VideoTimelinePlayer(QWidget):
             self.player.play()
         else:
             self.player.pause()
+        self.tracks_widget.load_video_clip(p.name, self._duration_ms or 30_000)
         self._update_trim_label()
 
     def stop(self) -> None:
@@ -276,6 +283,7 @@ class VideoTimelinePlayer(QWidget):
             self.timeline_slider.blockSignals(False)
             self.lbl_time.setText(f"{format_hms(pos)} / {format_hms(self._duration_ms)}")
             self.range_bar.set_state(self._duration_ms, pos, *self.trim_range_ms())
+            self.tracks_widget.set_playhead_ms(pos)
         self.time_updated.emit(pos, self._duration_ms)
 
     def _on_duration_changed(self, dur: int) -> None:
@@ -283,6 +291,10 @@ class VideoTimelinePlayer(QWidget):
         self.timeline_slider.setRange(0, self._duration_ms)
         if self._out_ms == 0:
             self._out_ms = self._duration_ms
+        if self._video_path is not None and self._duration_ms > 0:
+            self.tracks_widget.load_video_clip(self._video_path.name, self._duration_ms)
+        else:
+            self.tracks_widget.set_duration_ms(self._duration_ms)
         self.lbl_time.setText(f"{format_hms(self.current_position_ms())} / {format_hms(self._duration_ms)}")
         self._update_trim_label()
         self.time_updated.emit(self.current_position_ms(), self._duration_ms)

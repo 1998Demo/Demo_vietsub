@@ -956,6 +956,9 @@ class ReviewView(QWidget):
             self.table.setItem(r, 2, it_beat)
             self.table.setItem(r, 3, it_nar)
         self._suppress_edit = False
+        self.video_player.tracks_widget.load_subtitle_clips(
+            [(sc.start_ms, sc.end_ms, sc.beat_title or sc.narration) for sc in script.scenes]
+        )
         self._switch_stage_tab(2)
 
     def _sync_script_from_ui(self) -> ReviewScript | None:
