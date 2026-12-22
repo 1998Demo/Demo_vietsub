@@ -808,6 +808,32 @@ class TracksTimelineWidget(QWidget):
         ]
         self.canvas.sync_size()
 
+    def load_fx_clips(self, effects: list[object]) -> None:
+        """Tạo/cập nhật Track FX trên Timeline khi có hiệu ứng hình ảnh theo thời gian."""
+        others = [t for t in self.tracks if t.kind != "F"]
+        if not effects:
+            if len(others) != len(self.tracks):
+                self.tracks = others
+                self.canvas.tracks = self.tracks
+                self._rebuild_headers()
+                self.canvas.sync_size()
+            return
+        clips = [
+            TimelineClip(
+                clip_id=str(getattr(fx, "fx_uid", f"fx_{i}")),
+                label=str(getattr(fx, "name", f"FX {i + 1}")),
+                start_ms=int(getattr(fx, "start_ms", 0)),
+                end_ms=max(int(getattr(fx, "start_ms", 0)) + 200, int(getattr(fx, "end_ms", self.canvas.duration_ms))),
+                muted=not bool(getattr(fx, "enabled", True)),
+            )
+            for i, fx in enumerate(effects)
+        ]
+        fx_track = TimelineTrack(track_id="F1", kind="F", name="FX Hiệu ứng", clips=clips)
+        self.tracks = [fx_track] + others
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
+
     def load_sub_mask_regions(self, regions: list[object]) -> None:
         """Tạo/cập nhật Track riêng tên CHE SUB trên Timeline khi có vùng che phụ đề."""
         others = [t for t in self.tracks if t.kind != "M"]

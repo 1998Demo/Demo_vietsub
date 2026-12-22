@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.color_grade import ColorGradeStack
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
 from core.sub_mask import SubMaskRegion
@@ -39,6 +40,7 @@ from core.video_queue import VideoItemConfig, VideoQueueItem
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.widgets.animated_button import Animated3DButton
+from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
@@ -393,6 +395,7 @@ class ReviewView(QWidget):
         self.btn_fx_chesub = self._make_fx_toggle("Che Sub", "review")
         self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "folder")
 
+        self.btn_fx_filter.clicked.connect(self._toggle_color_filter_panel)
         self.btn_fx_text.clicked.connect(self._edit_overlay_text)
         self.btn_fx_watermark.clicked.connect(self._edit_watermark_text)
         self.btn_fx_chesub.clicked.connect(self._toggle_sub_mask_panel)
@@ -552,18 +555,27 @@ class ReviewView(QWidget):
         self.stage_stack.addWidget(script_page)
         stage_layout.addWidget(self.stage_stack, 1)
 
-        # Bộ chia ngang tích hợp bảng Text Studio Pro & Che Sub Pro bên phải vùng xem video
+        # Bộ chia ngang tích hợp bảng Text Studio Pro, Che Sub Pro & Bộ lọc màu Pro bên phải vùng xem video
         self.text_studio_panel = TextStudioPanel(renderer=self.video_player.video_canvas.renderer)
         mask_preset_path = (Path(self.config.data_root) / "data" / "sub_mask_presets.json") if self.config is not None else None
         self.sub_mask_panel = SubMaskPanel(preset_storage=mask_preset_path)
+        color_preset_path = (Path(self.config.data_root) / "data" / "color_presets.json") if self.config is not None else None
+        lut_lib_path = (Path(self.config.data_root) / "data" / "lut_library.json") if self.config is not None else None
+        self.color_filter_panel = ColorFilterPanel(
+            engine=self.video_player.video_canvas.color_engine,
+            preset_storage=color_preset_path,
+            lut_storage=lut_lib_path,
+        )
 
         self.right_tool_stack = QStackedWidget()
         self.right_tool_stack.addWidget(self.text_studio_panel)  # index 0: Text Studio Pro
         self.right_tool_stack.addWidget(self.sub_mask_panel)  # index 1: Che Sub Pro
+        self.right_tool_stack.addWidget(self.color_filter_panel)  # index 2: Bộ lọc & Chỉnh màu Pro
         self.right_tool_stack.hide()
 
         self._wire_text_studio()
         self._wire_sub_mask_studio()
+        self._wire_color_filter_studio()
 
         self.stage_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.stage_splitter.addWidget(stage_frame)
@@ -779,6 +791,7 @@ class ReviewView(QWidget):
         self.lbl_timecode.setText(f"{format_hms(pos_ms)} - {format_hms(dur_ms)}")
         self.text_studio_panel.set_playback_context(pos_ms, dur_ms)
         self.sub_mask_panel.set_playback_context(pos_ms, dur_ms)
+        self.color_filter_panel.set_playback_context(pos_ms, dur_ms)
 
     def _on_queue_selection_changed(self, _row: int) -> None:
         self._sync_top_status()
@@ -976,6 +989,66 @@ class ReviewView(QWidget):
 
     def sub_mask_regions(self) -> list[SubMaskRegion]:
         return self.sub_mask_panel.regions()
+
+    def color_grade_stack(self) -> ColorGradeStack:
+        return self.color_filter_panel.stack()
+
+    def _wire_color_filter_studio(self) -> None:
+        """Đồng bộ 2 chiều giữa ColorFilterPanel, VideoPreviewCanvas, Track FX và Hàng đợi."""
+        canvas = self.video_player.video_canvas
+        tracks = self.video_player.tracks_widget
+        panel = self.color_filter_panel
+
+        def _sync_color() -> None:
+            st = panel.stack()
+            canvas.set_color_stack(st)
+            tracks.load_fx_clips(st.effects)
+
+        panel.stack_changed.connect(_sync_color)
+        panel.close_requested.connect(self._close_color_filter_panel)
+        panel.apply_clicked.connect(self._apply_color_filter)
+        panel.preview_3s_requested.connect(self._trigger_preview_3s_sub_mask)
+        panel.eyedropper_requested.connect(lambda: canvas.set_eyedropper_mode(True))
+        canvas.frame_sampled.connect(panel.set_sample_frame)
+        canvas.color_picked.connect(panel.select_hsl_from_hex)
+
+    def _close_color_filter_panel(self) -> None:
+        self.right_tool_stack.hide()
+        self.btn_fx_filter.setChecked(False)
+
+    def _toggle_color_filter_panel(self) -> None:
+        show = self.btn_fx_filter.isChecked()
+        if show:
+            self.btn_fx_text.setChecked(False)
+            self.btn_fx_chesub.setChecked(False)
+            self.video_player.video_canvas.set_mask_edit_active(False)
+            self.right_tool_stack.setCurrentWidget(self.color_filter_panel)
+            self.right_tool_stack.show()
+            self._switch_stage_tab(1)
+            total_w = max(800, self.stage_splitter.width())
+            panel_w = max(360, min(420, int(total_w * 0.36)))
+            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+        else:
+            if self.right_tool_stack.currentWidget() is self.color_filter_panel:
+                self.right_tool_stack.hide()
+
+    def _apply_color_filter(self, scope: str) -> None:
+        st_dict = self.color_filter_panel.stack().to_dict()
+        if scope == "all_queue":
+            count = 0
+            for it in self.video_queue_panel.items():
+                it.config.color_grade = dict(st_dict)
+                it.config.fx_filter = True
+                it.config_saved = True
+                count += 1
+            self.video_queue_panel.save_now()
+            self.video_queue_panel._rebuild_cards()
+            QMessageBox.information(self, "Áp dụng Bộ lọc hàng loạt", f"Đã áp dụng cấu hình Bộ lọc cho toàn bộ {count} video trong Hàng đợi.")
+        else:
+            cur = self.video_queue_panel.active_item()
+            if cur:
+                self._capture_item_config(cur.item_id, mark_saved=True)
+            self.lbl_video_status.setText(f"Đã áp dụng Bộ lọc: {self.color_filter_panel.stack().preset_name or 'Tùy chỉnh'}")
 
     def _apply_text_studio(self) -> None:
         if self.on_save_text_layers:
@@ -1243,6 +1316,7 @@ class ReviewView(QWidget):
             overlay_text=self._overlay_text,
             text_layers=[ly.to_dict() for ly in self.text_studio_panel.layers()],
             sub_masks=[r.to_dict() for r in self.sub_mask_panel.all_regions()],
+            color_grade=self.color_filter_panel.stack().to_dict(),
             cfg_provider_id=self._cfg_provider_id,
             cfg_model_id=self._cfg_model_id,
             cfg_style=self._cfg_style,
@@ -1288,6 +1362,8 @@ class ReviewView(QWidget):
         self.text_studio_panel.set_layers(layers)
         masks = [SubMaskRegion.from_dict(d) for d in cfg.sub_masks] if cfg.sub_masks else []
         self.sub_mask_panel.set_regions(masks)
+        c_stack = ColorGradeStack.from_dict(cfg.color_grade) if cfg.color_grade else ColorGradeStack()
+        self.color_filter_panel.set_stack(c_stack)
 
     def _on_queue_item_switched(self, prev_id: str, new_id: str) -> None:
         if prev_id:
@@ -1514,14 +1590,16 @@ class ReviewView(QWidget):
 
         layers = self.text_studio_panel.layers()
         masks = self.sub_mask_panel.regions()
+        c_stack = self.color_filter_panel.stack()
+        has_color = c_stack.enabled and c_stack.has_any_active_change()
         script = self._sync_script_from_ui()
 
-        # Nếu có lớp Text Studio hoặc vùng Che Sub (kể cả chưa tạo kịch bản Review), xuất trực tiếp!
-        if (layers or masks) and self.on_export_text_video and (not script or not script.scenes):
+        # Nếu có lớp Text Studio, Che Sub hoặc Bộ lọc màu (kể cả chưa tạo kịch bản Review), xuất trực tiếp!
+        if (layers or masks or has_color) and self.on_export_text_video and (not script or not script.scenes):
             out_path, _ = QFileDialog.getSaveFileName(
                 self,
-                "Xuất Video kèm Che Sub & Text Studio",
-                f"{vid.stem}_chesub.mp4",
+                "Xuất Video kèm Bộ lọc, Che Sub & Text Studio",
+                f"{vid.stem}_graded.mp4",
                 "Video MP4 (*.mp4)",
             )
             if out_path:
@@ -1529,7 +1607,7 @@ class ReviewView(QWidget):
             return
 
         if not script or not script.scenes:
-            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review, thêm Text Studio hoặc vùng Che Sub trước khi xuất.")
+            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review, thêm Text Studio, Che Sub hoặc Bộ lọc trước khi xuất.")
             return
         out_path, _ = QFileDialog.getSaveFileName(
             self,
@@ -1538,7 +1616,7 @@ class ReviewView(QWidget):
             "Video MP4 (*.mp4)",
         )
         if out_path:
-            if (layers or masks) and self.on_export_text_video:
+            if (layers or masks or has_color) and self.on_export_text_video:
                 self.on_export_text_video(vid, layers, Path(out_path), self.build_render_options())
             else:
                 self.on_render_video(vid, script, Path(out_path), self.build_render_options())

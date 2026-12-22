@@ -17,6 +17,8 @@ from PySide6.QtGui import (
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QTextEdit, QWidget
 
+from core.color_grade.engine import ColorGradeEngine
+from core.color_grade.models import ColorGradeStack
 from core.sub_mask.engine import SubMaskEngine
 from core.sub_mask.models import SubMaskRegion
 from core.text_engine.models import TextLayer
@@ -47,6 +49,7 @@ class VideoPreviewCanvas(QWidget):
     mask_delete_requested = Signal(str)
     mask_duplicate_requested = Signal(str)
     mask_undo_requested = Signal()
+    frame_sampled = Signal(object)  # QImage mẫu cho lưới thumbnail 84 Preset & Scopes
 
     _HANDLE_R = 5.5
     _ROTATE_OFFSET = 26.0
@@ -60,10 +63,15 @@ class VideoPreviewCanvas(QWidget):
 
         self.renderer = renderer or TextRenderer()
         self.mask_engine = SubMaskEngine()
+        self.color_engine = ColorGradeEngine()
         self.video_sink = QVideoSink(self)
         self.video_sink.videoFrameChanged.connect(self._on_video_frame)
 
         self._current_frame: QImage = QImage()
+        self._frame_sample_emitted: bool = False
+        self._color_stack: ColorGradeStack = ColorGradeStack()
+        self._ba_holding_original: bool = False
+        self._ba_dragging_split: bool = False
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
         self._mask_regions: list[SubMaskRegion] = []
@@ -129,6 +137,11 @@ class VideoPreviewCanvas(QWidget):
 
     def clear_frame(self) -> None:
         self._current_frame = QImage()
+        self._frame_sample_emitted = False
+        self.update()
+
+    def set_color_stack(self, stack: ColorGradeStack) -> None:
+        self._color_stack = stack
         self.update()
 
     # --- API Che Sub Pro ---
@@ -168,6 +181,9 @@ class VideoPreviewCanvas(QWidget):
             img = frame.toImage()
             if not img.isNull():
                 self._current_frame = img
+                if not self._frame_sample_emitted:
+                    self._frame_sample_emitted = True
+                    self.frame_sampled.emit(img)
                 self.update()
 
     def _video_rect(self) -> QRectF:
@@ -218,14 +234,61 @@ class VideoPreviewCanvas(QWidget):
         painter.fillRect(self.rect(), QColor("#0b0912"))
         vrect = self._video_rect()
 
-        # 1. Lớp 1 (Video gốc) -> Lớp 2 & 3 (Vùng Che Sub / AI Inpaint + phụ đề Việt liên kết)
+        # 1. Thứ tự 14 bước chuẩn: Video gốc -> Che Sub / AI Inpaint -> Bộ lọc màu (với Before/After)
         if not self._current_frame.isNull():
-            img = self._current_frame
+            raw_img = self._current_frame
             if self._flip_h or self._flip_v:
-                img = img.mirrored(self._flip_h, self._flip_v)
-            if self._mask_regions:
-                img = self.mask_engine.apply_masks_to_qimage(img, self._mask_regions, self._time_ms)
-            painter.drawImage(vrect, img)
+                raw_img = raw_img.mirrored(self._flip_h, self._flip_v)
+            masked_img = self.mask_engine.apply_masks_to_qimage(raw_img, self._mask_regions, self._time_ms) if self._mask_regions else raw_img
+            has_grade = self._color_stack.enabled and self._color_stack.has_any_active_change()
+            graded_img = self.color_engine.apply_to_qimage(masked_img, self._color_stack, self._time_ms, use_proxy=True) if has_grade else masked_img
+
+            ba = self._color_stack.before_after_mode
+            if ba == "hold" and self._ba_holding_original:
+                painter.drawImage(vrect, masked_img)
+            elif ba == "split_h" and has_grade:
+                sx = vrect.left() + vrect.width() * self._color_stack.split_pos
+                painter.save()
+                painter.setClipRect(QRectF(vrect.left(), vrect.top(), sx - vrect.left(), vrect.height()))
+                painter.drawImage(vrect, masked_img)
+                painter.restore()
+                painter.save()
+                painter.setClipRect(QRectF(sx, vrect.top(), vrect.right() - sx, vrect.height()))
+                painter.drawImage(vrect, graded_img)
+                painter.restore()
+                painter.setPen(QPen(QColor("#FF1744"), 2.0))
+                painter.drawLine(QPointF(sx, vrect.top()), QPointF(sx, vrect.bottom()))
+            elif ba == "split_v" and has_grade:
+                sy = vrect.top() + vrect.height() * self._color_stack.split_pos
+                painter.save()
+                painter.setClipRect(QRectF(vrect.left(), vrect.top(), vrect.width(), sy - vrect.top()))
+                painter.drawImage(vrect, masked_img)
+                painter.restore()
+                painter.save()
+                painter.setClipRect(QRectF(vrect.left(), sy, vrect.width(), vrect.bottom() - sy))
+                painter.drawImage(vrect, graded_img)
+                painter.restore()
+                painter.setPen(QPen(QColor("#FF1744"), 2.0))
+                painter.drawLine(QPointF(vrect.left(), sy), QPointF(vrect.right(), sy))
+            elif ba == "side_by_side" and has_grade:
+                half_w = vrect.width() * 0.5
+                painter.drawImage(QRectF(vrect.left(), vrect.top(), half_w - 1, vrect.height()), masked_img)
+                painter.drawImage(QRectF(vrect.left() + half_w + 1, vrect.top(), half_w - 1, vrect.height()), graded_img)
+                painter.setPen(QPen(QColor("#FF1744"), 2.0))
+                painter.drawLine(QPointF(vrect.left() + half_w, vrect.top()), QPointF(vrect.left() + half_w, vrect.bottom()))
+            else:
+                painter.drawImage(vrect, graded_img)
+
+            # Nhãn tên bộ lọc đang sử dụng (nếu có)
+            if has_grade and (self._color_stack.preset_name or ba != "off"):
+                badge_txt = f"Bộ lọc: {self._color_stack.preset_name or 'Tùy chỉnh'}" + (f" · {ba}" if ba != "off" else "")
+                br = QRectF(vrect.left() + 8, vrect.top() + 8, min(280.0, vrect.width() - 16), 20.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(17, 17, 19, 195))
+                painter.drawRoundedRect(br, 5, 5)
+                painter.setPen(QColor("#ff8a9e"))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(br.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, badge_txt)
         else:
             painter.fillRect(vrect, QColor("#120e1e"))
             painter.setPen(QPen(QColor("#2c2345"), 1))
@@ -417,6 +480,21 @@ class VideoPreviewCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        # Chế độ So sánh Trước/Sau (Nhấn giữ xem gốc hoặc kéo thanh chia)
+        ba = self._color_stack.before_after_mode
+        if ba == "hold" and vrect.contains(pos):
+            self._ba_holding_original = True
+            self.update()
+            return
+        if ba in {"split_h", "split_v"} and vrect.contains(pos):
+            self._ba_dragging_split = True
+            if ba == "split_h":
+                self._color_stack.split_pos = max(0.05, min(0.95, (pos.x() - vrect.left()) / max(1.0, vrect.width())))
+            else:
+                self._color_stack.split_pos = max(0.05, min(0.95, (pos.y() - vrect.top()) / max(1.0, vrect.height())))
+            self.update()
+            return
+
         # Chế độ vẽ trực tiếp vùng Che Sub bằng chuột
         if self._mask_draw_mode and vrect.contains(pos):
             self._mask_draw_origin = pos
@@ -497,6 +575,14 @@ class VideoPreviewCanvas(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         pos = event.position()
+        if self._ba_dragging_split:
+            vrect = self._video_rect()
+            if self._color_stack.before_after_mode == "split_h":
+                self._color_stack.split_pos = max(0.05, min(0.95, (pos.x() - vrect.left()) / max(1.0, vrect.width())))
+            else:
+                self._color_stack.split_pos = max(0.05, min(0.95, (pos.y() - vrect.top()) / max(1.0, vrect.height())))
+            self.update()
+            return
         if self._mask_draw_origin is not None:
             self._mask_draw_cur = pos
             self.update()
@@ -625,6 +711,11 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event: QMouseEvent) -> None:  # type: ignore[override]
+        if self._ba_holding_original or self._ba_dragging_split:
+            self._ba_holding_original = False
+            self._ba_dragging_split = False
+            self.update()
+            return
         if self._mask_draw_origin is not None and self._mask_draw_cur is not None:
             vrect = self._video_rect()
             dr = QRectF(self._mask_draw_origin, self._mask_draw_cur).normalized()

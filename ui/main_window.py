@@ -37,6 +37,7 @@ from core.models import (
 )
 from core.review_pipeline import ReviewPhimPipeline, ReviewRenderOptions, ReviewScript
 from core.secret_store import SecretStore
+from core.color_grade import export_video_with_full_pipeline
 from core.subtitle_io import export_subtitle, load_subtitle
 from core.sub_mask import SubMaskRegion, detect_subtitle_regions_in_video, export_video_with_sub_masks
 from core.task_queue import BackgroundTaskManager
@@ -842,16 +843,20 @@ class HVSubMainWindow(QMainWindow):
         # Lưu tự động trước khi xuất
         self.save_text_layers_to_db(layers)
         sub_masks = self.review_view.sub_mask_regions()
+        color_stack = self.review_view.color_grade_stack()
+        has_color = color_stack.enabled and color_stack.has_any_active_change()
 
         def _job(control, progress):
-            if sub_masks:
-                return export_video_with_sub_masks(
+            if sub_masks or has_color:
+                return export_video_with_full_pipeline(
                     video_path=video_path,
-                    regions=sub_masks,
                     output_mp4=out_mp4,
+                    color_stack=color_stack if has_color else None,
+                    sub_masks=sub_masks,
                     text_layers=layers,
                     options=export_opts,
                     audio_engine=self.audio_engine,
+                    color_engine=self.review_view.video_player.video_canvas.color_engine,
                     mask_engine=self.review_view.video_player.video_canvas.mask_engine,
                     text_renderer=self.review_view.video_player.video_canvas.renderer,
                     control=control,
@@ -915,14 +920,18 @@ class HVSubMainWindow(QMainWindow):
         )
         out_prev = self.config.data_root / "data" / "cache" / "sub_mask_preview_4s.mp4"
 
+        color_stack = self.review_view.color_grade_stack()
+
         def _job(control, progress):
-            return export_video_with_sub_masks(
+            return export_video_with_full_pipeline(
                 video_path=video_path,
-                regions=regions,
                 output_mp4=out_prev,
+                color_stack=color_stack if (color_stack.enabled and color_stack.has_any_active_change()) else None,
+                sub_masks=regions,
                 text_layers=text_layers,
                 options=export_opts,
                 audio_engine=self.audio_engine,
+                color_engine=self.review_view.video_player.video_canvas.color_engine,
                 mask_engine=self.review_view.video_player.video_canvas.mask_engine,
                 text_renderer=self.review_view.video_player.video_canvas.renderer,
                 preview_start_sec=start_sec,
