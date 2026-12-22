@@ -111,6 +111,15 @@ class Database:
                     speaker_label TEXT NOT NULL,
                     confirmed_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS text_layers (
+                    project_id INTEGER NOT NULL,
+                    layer_id TEXT NOT NULL,
+                    z_index INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, layer_id)
+                );
                 """
             )
 
@@ -376,3 +385,34 @@ class Database:
                 """,
                 (reference_hash, speaker_label, _utc_now()),
             )
+
+    # --- Text Studio Layers (project_id = 0 cho bản nháp toàn cục khi chưa mở dự án) ---
+    def save_text_layers(self, project_id: int, layers: list[object]) -> None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM text_layers WHERE project_id = ?", (int(project_id),))
+            for idx, layer in enumerate(layers):
+                data = layer.to_dict() if hasattr(layer, "to_dict") else dict(layer)  # type: ignore[arg-type]
+                layer_id = str(data.get("layer_id") or f"txt_{idx}")
+                z_idx = int(data.get("z_index", idx))
+                conn.execute(
+                    """
+                    INSERT INTO text_layers (project_id, layer_id, z_index, payload_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (int(project_id), layer_id, z_idx, json.dumps(data, ensure_ascii=False), now),
+                )
+
+    def load_text_layers(self, project_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM text_layers WHERE project_id = ? ORDER BY z_index ASC, layer_id ASC",
+                (int(project_id),),
+            ).fetchall()
+        out: list[dict] = []
+        for row in rows:
+            try:
+                out.append(json.loads(row["payload_json"]))
+            except Exception:
+                continue
+        return out

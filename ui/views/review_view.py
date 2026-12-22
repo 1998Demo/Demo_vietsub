@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -32,9 +33,11 @@ from PySide6.QtWidgets import (
 
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
+from core.text_engine.models import TextLayer
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.widgets.animated_button import Animated3DButton
+from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
@@ -164,6 +167,9 @@ class ReviewView(QWidget):
         on_open_translate: Callable[[], None] | None = None,
         on_open_glossary: Callable[[], None] | None = None,
         on_open_voices: Callable[[], None] | None = None,
+        on_save_text_layers: Callable[[list[TextLayer]], None] | None = None,
+        on_export_text_video: Callable[[Path, list[TextLayer], Path, ReviewRenderOptions], None] | None = None,
+        on_get_project_subtitles: Callable[[], list[Any]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -178,6 +184,9 @@ class ReviewView(QWidget):
         self.on_open_translate = on_open_translate
         self.on_open_glossary = on_open_glossary
         self.on_open_voices = on_open_voices
+        self.on_save_text_layers = on_save_text_layers
+        self.on_export_text_video = on_export_text_video
+        self.on_get_project_subtitles = on_get_project_subtitles
 
         self._script: ReviewScript | None = None
         self._suppress_edit = False
@@ -560,7 +569,19 @@ class ReviewView(QWidget):
         self.stage_stack.addWidget(self.video_player)
         self.stage_stack.addWidget(script_page)
         stage_layout.addWidget(self.stage_stack, 1)
-        right_col.addWidget(stage_frame, 1)
+
+        # Bộ chia ngang tích hợp bảng Text Studio Pro bên phải vùng xem video (kéo chỉnh rộng, thu gọn, ẩn)
+        self.text_studio_panel = TextStudioPanel(renderer=self.video_player.video_canvas.renderer)
+        self.text_studio_panel.hide()
+        self._wire_text_studio()
+
+        self.stage_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.stage_splitter.setHandleWidth(6)
+        self.stage_splitter.addWidget(stage_frame)
+        self.stage_splitter.addWidget(self.text_studio_panel)
+        self.stage_splitter.setStretchFactor(0, 7)
+        self.stage_splitter.setStretchFactor(1, 3)
+        right_col.addWidget(self.stage_splitter, 1)
 
         # 3) Khung chân trang siêu gọn: Lật hình + Tốc độ + Giọng Review + Tỷ lệ/1080p/60fps/Áp dụng + Bắt đầu xử lý
         footer_box = QFrame()
@@ -583,10 +604,10 @@ class ReviewView(QWidget):
 
         self.btn_flip_h = QPushButton("⇆ Lật ngang")
         self.btn_flip_h.setCheckable(True)
-        self.btn_flip_h.toggled.connect(lambda c: setattr(self, "_flip_h", c))
+        self.btn_flip_h.toggled.connect(lambda c: (setattr(self, "_flip_h", c), self.video_player.video_canvas.set_flip(c, self._flip_v)))
         self.btn_flip_v = QPushButton("⇅ Lật dọc")
         self.btn_flip_v.setCheckable(True)
-        self.btn_flip_v.toggled.connect(lambda c: setattr(self, "_flip_v", c))
+        self.btn_flip_v.toggled.connect(lambda c: (setattr(self, "_flip_v", c), self.video_player.video_canvas.set_flip(self._flip_h, c)))
         ctrl_row.addWidget(self.btn_flip_h)
         ctrl_row.addWidget(self.btn_flip_v)
 
@@ -641,15 +662,30 @@ class ReviewView(QWidget):
             ("16:9 (YouTube)", "16:9"),
             ("9:16 (TikTok/Shorts)", "9:16"),
             ("1:1 (Vuông)", "1:1"),
+            ("4:5 (Instagram)", "4:5"),
         ]:
             self.ratio_combo.addItem(label, code)
 
         self.res_combo = QComboBox()
-        for label, code in [("1080p", "1080p"), ("720p", "720p"), ("480p", "480p"), ("Gốc", "original")]:
+        for label, code in [
+            ("1080p", "1080p"),
+            ("2K (1440p)", "2K"),
+            ("4K (2160p)", "4K"),
+            ("720p", "720p"),
+            ("480p", "480p"),
+            ("Gốc", "original"),
+        ]:
             self.res_combo.addItem(label, code)
 
         self.fps_combo = QComboBox()
-        for label, val in [("60 fps", 60), ("30 fps", 30), ("24 fps", 24), ("Gốc", 0)]:
+        for label, val in [
+            ("60 fps", 60),
+            ("50 fps", 50),
+            ("30 fps", 30),
+            ("25 fps", 25),
+            ("24 fps", 24),
+            ("Gốc", 0),
+        ]:
             self.fps_combo.addItem(label, val)
 
         btn_apply = QPushButton("✓ Áp dụng")
@@ -739,6 +775,7 @@ class ReviewView(QWidget):
 
     def _on_player_time_updated(self, pos_ms: int, dur_ms: int) -> None:
         self.lbl_timecode.setText(f"{format_hms(pos_ms)} - {format_hms(dur_ms)}")
+        self.text_studio_panel.set_playback_context(pos_ms, dur_ms)
 
     def _on_queue_selection_changed(self, _row: int) -> None:
         self._sync_top_status()
@@ -782,15 +819,102 @@ class ReviewView(QWidget):
         for b in (self.btn_fx_filter, self.btn_fx_sub, self.btn_fx_chesub, self.btn_fx_overlay):
             b.setChecked(checked)
 
-    def _edit_overlay_text(self) -> None:
-        if not self.btn_fx_text.isChecked():
-            self._overlay_text = ""
+    def _wire_text_studio(self) -> None:
+        """Đồng bộ 2 chiều giữa TextStudioPanel, VideoPreviewCanvas và TracksTimelineWidget."""
+        canvas = self.video_player.video_canvas
+        tracks = self.video_player.tracks_widget
+        panel = self.text_studio_panel
+
+        def _sync_all() -> None:
+            layers = panel.layers()
+            sel_ly = panel.selected_layer()
+            canvas.set_layers(layers, sel_ly.layer_id if sel_ly else "")
+            tracks.load_text_layers(layers)
+
+        panel.layers_changed.connect(_sync_all)
+        panel.selection_changed.connect(canvas.set_selected_layer)
+        panel.close_requested.connect(self._close_text_studio)
+        panel.apply_clicked.connect(self._apply_text_studio)
+        panel.eyedropper_requested.connect(lambda: canvas.set_eyedropper_mode(True))
+        panel.safe_area_toggled.connect(canvas.set_safe_area_visible)
+        panel.seek_requested.connect(self.video_player.seek_ms)
+        panel.convert_subtitles_requested.connect(self._convert_project_subtitles_to_text)
+
+        canvas.layer_selected.connect(panel.select_layer)
+        canvas.layer_changed.connect(lambda _lid: (panel._sync_ui_from_selected(), tracks.load_text_layers(panel.layers())))
+        canvas.layer_delete_requested.connect(panel.delete_layer)
+        canvas.layer_duplicate_requested.connect(panel.duplicate_layer)
+        canvas.undo_requested.connect(panel.undo)
+        canvas.redo_requested.connect(panel.redo)
+        canvas.color_picked.connect(panel.apply_eyedropper_color)
+
+        tracks.canvas.clip_selected.connect(lambda _tid, cid: panel.select_layer(cid))
+        tracks.canvas.clip_timing_changed.connect(self._on_timeline_text_clip_moved)
+
+    def _on_timeline_text_clip_moved(self, clip_id: str, start_ms: int, end_ms: int) -> None:
+        for ly in self.text_studio_panel.layers():
+            if ly.layer_id == clip_id:
+                ly.start_ms = start_ms
+                ly.end_ms = end_ms
+                self.video_player.video_canvas.update()
+                if self.text_studio_panel.selected_layer() is ly:
+                    self.text_studio_panel._sync_ui_from_selected()
+                break
+
+    def _close_text_studio(self) -> None:
+        self.text_studio_panel.hide()
+        self.btn_fx_text.setChecked(False)
+
+    def _apply_text_studio(self) -> None:
+        if self.on_save_text_layers:
+            self.on_save_text_layers(self.text_studio_panel.layers())
+        self.lbl_video_status.setText(f"Đã lưu {len(self.text_studio_panel.layers())} lớp văn bản Text Studio")
+
+    def _convert_project_subtitles_to_text(self) -> None:
+        if not self.on_get_project_subtitles:
             return
-        txt, ok = QInputDialog.getText(self, "Chữ hiển thị trên video (Text)", "Nhập nội dung chữ phủ lên video:", text=self._overlay_text)
-        if ok and txt.strip():
-            self._overlay_text = txt.strip()
-        else:
-            self.btn_fx_text.setChecked(False)
+        segs = self.on_get_project_subtitles()
+        if not segs:
+            QMessageBox.information(self, "Chưa có phụ đề", "Dự án hiện tại chưa có dòng phụ đề nào để chuyển đổi.")
+            return
+        new_layers = list(self.text_studio_panel.layers())
+        base_z = len(new_layers)
+        for idx, seg in enumerate(segs):
+            txt = (getattr(seg, "translated_text", "") or getattr(seg, "source_text", "")).strip()
+            if not txt:
+                continue
+            new_layers.append(
+                TextLayer(
+                    name=f"Phụ đề #{idx + 1}",
+                    text=txt,
+                    start_ms=int(getattr(seg, "start_ms", 0)),
+                    end_ms=max(int(getattr(seg, "start_ms", 0)) + 400, int(getattr(seg, "end_ms", 2000))),
+                    track_id="T1",
+                    z_index=base_z + idx + 1,
+                    pos_x=0.5,
+                    pos_y=0.86,
+                    font_size=46.0,
+                )
+            )
+        self.text_studio_panel.set_layers(new_layers)
+
+    def text_layers(self) -> list[TextLayer]:
+        return self.text_studio_panel.layers()
+
+    def set_text_layers(self, layers: list[TextLayer]) -> None:
+        self.text_studio_panel.set_layers(layers)
+
+    def _edit_overlay_text(self) -> None:
+        """Mở / ẩn trình chỉnh sửa văn bản chuyên nghiệp Text Studio Pro tích hợp trực tiếp vào nút TEXT."""
+        show = self.btn_fx_text.isChecked()
+        self.text_studio_panel.setVisible(show)
+        if show:
+            self._switch_stage_tab(1)
+            if not self.text_studio_panel.layers():
+                self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+            total_w = max(800, self.stage_splitter.width())
+            panel_w = max(340, min(440, int(total_w * 0.34)))
+            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
 
     def _edit_watermark_text(self) -> None:
         if not self.btn_fx_watermark.isChecked():
@@ -1091,15 +1215,30 @@ class ReviewView(QWidget):
             self.on_export_script(script, Path(path))
 
     def _trigger_render_video(self) -> None:
-        script = self._sync_script_from_ui()
-        if not script or not script.scenes:
-            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review trước.")
-            return
         vid = self._active_queue_video()
         if vid is None:
             self._add_videos_to_queue()
             vid = self._active_queue_video()
         if vid is None:
+            return
+
+        layers = self.text_studio_panel.layers()
+        script = self._sync_script_from_ui()
+
+        # Nếu có lớp Text Studio Pro (kể cả khi chưa tạo kịch bản Review), xuất trực tiếp bằng TextExporter hợp nhất!
+        if layers and self.on_export_text_video and (not script or not script.scenes):
+            out_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Xuất Video kèm hiệu ứng Text Studio",
+                f"{vid.stem}_text.mp4",
+                "Video MP4 (*.mp4)",
+            )
+            if out_path:
+                self.on_export_text_video(vid, layers, Path(out_path), self.build_render_options())
+            return
+
+        if not script or not script.scenes:
+            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review hoặc thêm lớp Text Studio trước khi xuất.")
             return
         out_path, _ = QFileDialog.getSaveFileName(
             self,
@@ -1108,4 +1247,7 @@ class ReviewView(QWidget):
             "Video MP4 (*.mp4)",
         )
         if out_path:
-            self.on_render_video(vid, script, Path(out_path), self.build_render_options())
+            if layers and self.on_export_text_video:
+                self.on_export_text_video(vid, layers, Path(out_path), self.build_render_options())
+            else:
+                self.on_render_video(vid, script, Path(out_path), self.build_render_options())

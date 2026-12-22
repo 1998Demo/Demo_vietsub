@@ -53,6 +53,7 @@ class _TracksCanvas(QWidget):
 
     playhead_moved = Signal(int)
     clip_selected = Signal(str, str)
+    clip_timing_changed = Signal(str, int, int)  # (clip_id, start_ms, end_ms)
     track_selected = Signal(str)
 
     RULER_H = 18
@@ -213,6 +214,7 @@ class _TracksCanvas(QWidget):
                         break
             clip.start_ms = new_start
             clip.end_ms = new_start + dur
+            self.clip_timing_changed.emit(clip.clip_id, clip.start_ms, clip.end_ms)
             self.update()
 
     def mouseReleaseEvent(self, _event: QMouseEvent) -> None:  # type: ignore[override]
@@ -225,6 +227,8 @@ class TracksTimelineWidget(QWidget):
 
     playhead_seeked = Signal(int)
     tracks_changed = Signal()
+    text_clip_selected = Signal(str)  # layer_id
+    text_clip_timing_changed = Signal(str, int, int)  # (layer_id, start_ms, end_ms)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -597,6 +601,38 @@ class TracksTimelineWidget(QWidget):
             track.muted = not track.muted
         self._rebuild_headers()
         self.canvas.update()
+
+    def load_text_layers(self, layers: list[object]) -> None:
+        """Đồng bộ danh sách TextLayer từ Text Studio lên các làn T1, T2, T3... màu tím trên Timeline."""
+        # Giữ nguyên các track Video / Audio hiện có, cập nhật các track Text (kind == 'T')
+        non_text = [t for t in self.tracks if t.kind != "T"]
+        by_tid: dict[str, list[TimelineClip]] = {}
+        for idx, ly in enumerate(layers):
+            tid = str(getattr(ly, "track_id", "") or "T1")
+            if not tid.startswith("T"):
+                tid = "T1"
+            snippet = str(getattr(ly, "text", "") or getattr(ly, "name", f"Text {idx + 1}")).replace("\n", " ")[:28]
+            by_tid.setdefault(tid, []).append(
+                TimelineClip(
+                    clip_id=str(getattr(ly, "layer_id", f"txt_{idx}")),
+                    label=snippet or f"Text {idx + 1}",
+                    start_ms=int(getattr(ly, "start_ms", 0)),
+                    end_ms=max(int(getattr(ly, "start_ms", 0)) + 200, int(getattr(ly, "end_ms", 5000))),
+                    muted=not bool(getattr(ly, "visible", True)),
+                    group_id=str(getattr(ly, "group_id", "")),
+                )
+            )
+        if not by_tid:
+            by_tid["T1"] = []
+
+        text_tracks = [
+            TimelineTrack(track_id=tid, kind="T", name=f"{tid} Văn bản", clips=clips)
+            for tid, clips in sorted(by_tid.items())
+        ]
+        self.tracks = text_tracks + non_text
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
 
     def delete_selected_clip(self) -> bool:
         track, clip = self._selected_track_and_clip()

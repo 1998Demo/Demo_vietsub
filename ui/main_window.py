@@ -39,6 +39,7 @@ from core.review_pipeline import ReviewPhimPipeline, ReviewRenderOptions, Review
 from core.secret_store import SecretStore
 from core.subtitle_io import export_subtitle, load_subtitle
 from core.task_queue import BackgroundTaskManager
+from core.text_engine import TextExportOptions, TextLayer, export_video_with_text_layers
 from core.translate_pipeline import TranslatePipeline
 from core.tts_cache import TTSCache
 from core.tts_pipeline import TTSPipeline
@@ -246,6 +247,9 @@ class HVSubMainWindow(QMainWindow):
             on_open_translate=lambda: self.switch_page(1),
             on_open_glossary=self.open_glossary_dialog,
             on_open_voices=self.open_voice_by_id_dialog,
+            on_save_text_layers=self.save_text_layers_to_db,
+            on_export_text_video=self.start_text_video_export,
+            on_get_project_subtitles=lambda: list(self.current_segments),
         )
         self.connections_view = ConnectionsView(
             registry=self.registry,
@@ -479,6 +483,7 @@ class HVSubMainWindow(QMainWindow):
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
         self.review_view.set_default_movie_title(self.current_project.name)
+        self._load_text_layers_for_project(project_id)
         if switch_to_translate:
             self.switch_page(1)
 
@@ -795,6 +800,61 @@ class HVSubMainWindow(QMainWindow):
 
         try:
             self.task_manager.submit(f"Xuất Video Review ({out_mp4.name})", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    # --- Text Studio Pro (SQLite + FFmpeg Export) ---
+    def _active_text_project_id(self) -> int:
+        return int(self.current_project.id) if (self.current_project and self.current_project.id is not None) else 0
+
+    def _load_text_layers_for_project(self, project_id: int) -> None:
+        raw_list = self.db.load_text_layers(project_id)
+        layers = [TextLayer.from_dict(item) for item in raw_list]
+        self.review_view.set_text_layers(layers)
+
+    def save_text_layers_to_db(self, layers: list[TextLayer]) -> None:
+        pid = self._active_text_project_id()
+        self.db.save_text_layers(pid, layers)
+        self.lbl_task_status.setText(f"Đã lưu {len(layers)} lớp văn bản Text Studio vào dự án.")
+
+    def start_text_video_export(
+        self,
+        video_path: Path,
+        layers: list[TextLayer],
+        out_mp4: Path,
+        render_options: ReviewRenderOptions | None = None,
+    ) -> None:
+        opts = render_options or ReviewRenderOptions()
+        export_opts = TextExportOptions(
+            resolution=opts.resolution if opts.resolution != "original" else "1080p",
+            fps=opts.fps if opts.fps in {24, 25, 30, 50, 60} else 30,
+            aspect_ratio=opts.aspect_ratio if opts.aspect_ratio != "original" else "source",
+            bgm_path=opts.bgm_path,
+            bgm_volume=opts.bgm_volume,
+            flip_h=opts.flip_horizontal,
+            flip_v=opts.flip_vertical,
+            prefer_gpu=str(self.config.get("compute_mode", "gpu")) != "cpu",
+        )
+        # Lưu tự động trước khi xuất
+        self.save_text_layers_to_db(layers)
+
+        def _job(control, progress):
+            return export_video_with_text_layers(
+                video_path=video_path,
+                layers=layers,
+                output_mp4=out_mp4,
+                options=export_opts,
+                audio_engine=self.audio_engine,
+                renderer=self.review_view.video_player.video_canvas.renderer,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(saved: Path):
+            QMessageBox.information(self, "Xuất Video Text Studio thành công", f"Đã xuất video hoàn chỉnh tại:\n{saved}")
+
+        try:
+            self.task_manager.submit(f"Xuất Video Text Studio ({out_mp4.name})", _job, on_finished=_done)
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 

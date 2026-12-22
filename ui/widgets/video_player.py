@@ -5,7 +5,6 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icons import make_svg_icon
+from ui.widgets.text_studio.preview_overlay import VideoPreviewCanvas
 from ui.widgets.tracks_timeline import TracksTimelineWidget
 
 
@@ -106,11 +106,10 @@ class VideoTimelinePlayer(QWidget):
             "QSplitter::handle:vertical:hover { background-color: #a855f7; }"
         )
 
-        # Phần trên: Khung hiển thị Video lớn (~80% chiều cao)
-        self.video_widget = QVideoWidget()
-        self.video_widget.setMinimumHeight(140)
-        self.video_widget.setStyleSheet("background-color: #0b0912; border-radius: 8px;")
-        self.player.setVideoOutput(self.video_widget)
+        # Phần trên: Khung hiển thị Video + Lớp phủ Text Studio tương tác trực tiếp (~80% chiều cao)
+        self.video_canvas = VideoPreviewCanvas()
+        self.video_widget = self.video_canvas  # Giữ bí danh tương thích ngược
+        self.player.setVideoSink(self.video_canvas.video_sink)
 
         # Phần dưới: Toàn bộ bảng điều khiển (Thanh kéo cao/thấp + Timeline + Play + Tracks) thu nhỏ 60%
         self.controls_dock = QWidget()
@@ -365,8 +364,10 @@ class VideoTimelinePlayer(QWidget):
     def _on_slider_moved(self, value: int) -> None:
         self.lbl_time.setText(f"{format_hms(value)} / {format_hms(self._duration_ms)}")
         self.range_bar.set_state(self._duration_ms, value, *self.trim_range_ms())
+        self.video_canvas.set_time_ms(value)
 
     def _on_position_changed(self, pos: int) -> None:
+        self.video_canvas.set_time_ms(pos)
         if not self._seeking:
             self.timeline_slider.blockSignals(True)
             self.timeline_slider.setValue(pos)
