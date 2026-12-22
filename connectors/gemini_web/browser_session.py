@@ -28,6 +28,7 @@ class GoogleBrowserSession:
         self._pw: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._headless: bool = False
         self._busy: bool = False
         self._logged_in: bool = self._load_saved_login_flag()
         self._last_checked_at: float = 0.0
@@ -83,10 +84,22 @@ class GoogleBrowserSession:
             return True
 
     async def ensure_browser(self, headless: bool = False) -> Any:
-        """Khởi động (hoặc tái sử dụng) cửa sổ trình duyệt với profile riêng `./data/google_profile`."""
+        """Khởi động (hoặc tái sử dụng) trình duyệt với profile riêng `./data/google_profile`.
+
+        - `headless=False`: hiện cửa sổ Chrome để người dùng tự đăng nhập & xử lý 2FA.
+        - `headless=True`: chạy ẩn hoàn toàn dưới nền khi dịch (không bật cửa sổ đè màn hình).
+        """
         async with self._lifecycle_lock:
             if self.is_running:
-                return self._page
+                if self._headless == headless:
+                    return self._page
+                # Chuyển chế độ hiển thị <-> ẩn: đóng context cũ để lưu cookie rồi mở lại đúng chế độ
+                try:
+                    await self._context.close()
+                except Exception:
+                    pass
+                self._context = None
+                self._page = None
 
             self.profile_dir.mkdir(parents=True, exist_ok=True)
             if "google\\chrome\\user data" in str(self.profile_dir.resolve()).lower():
@@ -97,15 +110,19 @@ class GoogleBrowserSession:
             if self._pw is None:
                 self._pw = await async_playwright().start()
 
+            args = [
+                "--disable-blink-features=AutomationControlled",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ]
+            if headless:
+                args.append("--window-size=1366,900")
+
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(self.profile_dir),
                 "headless": headless,
-                "viewport": None,
-                "args": [
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                ],
+                "viewport": {"width": 1366, "height": 900} if headless else None,
+                "args": args,
             }
             try:
                 self._context = await self._pw.chromium.launch_persistent_context(
@@ -116,6 +133,7 @@ class GoogleBrowserSession:
                 logger.warning("Không mở được Google Chrome (channel='chrome'), chuyển sang Chromium: %s", exc)
                 self._context = await self._pw.chromium.launch_persistent_context(**launch_kwargs)
 
+            self._headless = headless
             self._context.on("close", self._on_context_closed)
             pages = self._context.pages
             self._page = pages[0] if pages else await self._context.new_page()

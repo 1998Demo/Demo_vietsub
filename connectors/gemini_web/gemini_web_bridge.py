@@ -128,7 +128,8 @@ class GeminiWebBridge:
             self.session.set_busy(True)
             temp_files: list[Path] = []
             try:
-                page = await self.session.ensure_browser(headless=False)
+                # Chạy ẩn hoàn toàn dưới nền khi dịch (không bật cửa sổ Chrome đè màn hình)
+                page = await self.session.ensure_browser(headless=True)
 
                 # a) Mở/tái sử dụng trang new_chat (giữ nguyên model mặc định đang chọn trên web)
                 await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
