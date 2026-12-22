@@ -160,3 +160,16 @@ def test_gemini_web_registered_in_hvsub_provider_registry() -> None:
     prov = reg.get_translate_provider("gemini_web")
     models = prov.list_models()
     assert len(models) == 1 and models[0].id == "gemini-web-default"
+
+    # Kiểm tra _build_batch_prompt với đầy đủ TranslateContext / GlossaryEntry / PronounRule thật
+    from core.models import GlossaryEntry, PronounRule, Segment, TranslateContext
+
+    segs = [Segment(index=1, start_ms=0, end_ms=1000, source_text="你好")]
+    ctx = TranslateContext(
+        before_segments=[Segment(index=0, start_ms=0, end_ms=500, source_text="嗨", translated_text="Chào")],
+        after_segments=[Segment(index=2, start_ms=1000, end_ms=2000, source_text="再见")],
+        pronouns=[PronounRule(speaker="A", listener="B", self_pronoun="ta", other_pronoun="ngươi")],
+        target_lang="vi",
+    )
+    prompt = prov._build_batch_prompt(segs, ctx, [GlossaryEntry(source_term="秦小姐", target_term="Cô Tần")])
+    assert "Tiếng Việt" in prompt and "Cô Tần" in prompt and "ta/ngươi" in prompt and "Chào" in prompt

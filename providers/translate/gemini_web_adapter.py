@@ -125,20 +125,27 @@ class GeminiWebTranslateProvider(TranslateProvider):
         context: TranslateContext,
         glossary: list[GlossaryEntry],
     ) -> str:
+        target_lang = getattr(context, "target_lang", "vi") or "vi"
+        lang_label = "Tiếng Việt" if target_lang.lower().startswith("vi") else target_lang
         lines: list[str] = [
-            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch các dòng sau sang {context.target_language} tự nhiên, mượt mà.",
+            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch các dòng sau sang {lang_label} tự nhiên, mượt mà.",
             f"BẮT BUỘC trả về DUY NHẤT một mảng JSON gồm đúng {len(segments)} chuỗi tương ứng theo đúng thứ tự, không giải thích thêm.",
         ]
         if glossary:
-            g_str = "; ".join(f"{g.source} -> {g.target}" for g in glossary[:40])
+            g_str = "; ".join(f"{g.source_term} -> {g.target_term}" for g in glossary[:40])
             lines.append(f"Từ điển bắt buộc: {g_str}")
         if context.pronouns:
-            p_str = "; ".join(f"{p.speaker} gọi {p.listener}: {p.pronoun_self}/{p.pronoun_other}" for p in context.pronouns[:25])
+            p_str = "; ".join(
+                f"{p.speaker} gọi {p.listener}: {p.self_pronoun}/{p.other_pronoun}"
+                for p in context.pronouns[:25]
+            )
             lines.append(f"Bảng xưng hô: {p_str}")
-        if context.before_lines:
-            lines.append("Ngữ cảnh trước:\n" + "\n".join(context.before_lines[-3:]))
-        if context.after_lines:
-            lines.append("Ngữ cảnh sau:\n" + "\n".join(context.after_lines[:3]))
+        if context.before_segments:
+            before_txt = "\n".join(s.translated_text or s.source_text for s in context.before_segments[-3:])
+            lines.append("Ngữ cảnh trước:\n" + before_txt)
+        if context.after_segments:
+            after_txt = "\n".join(s.source_text for s in context.after_segments[:3])
+            lines.append("Ngữ cảnh sau:\n" + after_txt)
 
         src_list = [s.source_text for s in segments]
         lines.append("Danh sách câu cần dịch (JSON):\n" + json.dumps(src_list, ensure_ascii=False))
