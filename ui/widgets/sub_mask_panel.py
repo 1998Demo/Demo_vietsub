@@ -59,6 +59,7 @@ class SubMaskPanel(QWidget):
     def __init__(self, preset_storage: Path | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("CompactPanelRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(COMPACT_PANEL_QSS)
         self.setMinimumWidth(300)
         self.setMaximumWidth(450)

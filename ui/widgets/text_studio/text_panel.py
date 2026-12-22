@@ -148,6 +148,7 @@ class TextStudioPanel(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("CompactPanelRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(COMPACT_PANEL_QSS)
         self.setMinimumWidth(300)
         self.setMaximumWidth(450)
@@ -236,6 +237,8 @@ class TextStudioPanel(QWidget):
         fr1.setSpacing(5)
         self.font_combo = QComboBox()
         self.font_combo.setFixedHeight(26)
+        self.font_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.font_combo.setMinimumContentsLength(10)
         self._populate_font_combo()
         self.font_combo.currentIndexChanged.connect(self._on_font_selected)
 

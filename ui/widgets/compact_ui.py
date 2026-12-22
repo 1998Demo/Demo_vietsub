@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -336,6 +337,7 @@ class AccordionSection(QWidget):
         self._key = section_key
         saved = _load_accordion_state().get(self._key, None)
         self._open = default_open if saved is None else bool(saved)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -375,6 +377,7 @@ class AccordionSection(QWidget):
         root.addWidget(hdr_w)
 
         self.content = QWidget()
+        self.content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.content_layout = QVBoxLayout(self.content)
         self.content_layout.setContentsMargins(0, 2, 0, 6)
         self.content_layout.setSpacing(5)

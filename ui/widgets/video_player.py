@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -238,6 +238,8 @@ class VideoTimelinePlayer(QWidget):
         self.splitter.setStretchFactor(0, 8)
         self.splitter.setStretchFactor(1, 2)
         self._did_initial_split = False
+        self._applying_split = False
+        self._pending_ratio_apply = False
         layout.addWidget(self.splitter, 1)
 
         # Kết nối tín hiệu QMediaPlayer
@@ -249,12 +251,24 @@ class VideoTimelinePlayer(QWidget):
         super().showEvent(event)
         if not self._did_initial_split:
             self._did_initial_split = True
-            self._apply_video_ratio(self._video_ratio)
+            self._schedule_ratio_apply()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
-        if self._did_initial_split:
-            self._apply_video_ratio(self._video_ratio)
+        if self._did_initial_split and not self._applying_split:
+            self._schedule_ratio_apply()
+
+    def _schedule_ratio_apply(self) -> None:
+        if self._pending_ratio_apply:
+            return
+        self._pending_ratio_apply = True
+        QTimer.singleShot(0, self._flush_ratio_apply)
+
+    def _flush_ratio_apply(self) -> None:
+        self._pending_ratio_apply = False
+        if not self.isVisible() or self._applying_split:
+            return
+        self._apply_video_ratio(self._video_ratio)
 
     def set_video_ratio(self, ratio: float, emit_signal: bool = False) -> None:
         clamped = max(self.MIN_VIDEO_RATIO, min(self.MAX_VIDEO_RATIO, float(ratio)))
@@ -271,6 +285,8 @@ class VideoTimelinePlayer(QWidget):
         self.set_video_ratio(self.DEFAULT_VIDEO_RATIO, emit_signal=True)
 
     def _apply_video_ratio(self, ratio: float) -> None:
+        if self._applying_split:
+            return
         total_h = max(240, self.splitter.height() or self.height() or 600)
         handle_w = self.splitter.handleWidth()
         usable = max(200, total_h - handle_w)
@@ -280,9 +296,14 @@ class VideoTimelinePlayer(QWidget):
         max_video = max(min_video, max_video)
         video_h = max(min_video, min(max_video, int(round(usable * ratio))))
         dock_h = max(self.MIN_TIMELINE_H, usable - video_h)
+        cur = self.splitter.sizes()
+        if len(cur) == 2 and abs(cur[0] - video_h) <= 2 and abs(cur[1] - dock_h) <= 2:
+            return
         self._applying_split = True
-        self.splitter.setSizes([video_h, dock_h])
-        self._applying_split = False
+        try:
+            self.splitter.setSizes([video_h, dock_h])
+        finally:
+            self._applying_split = False
 
     def _on_vertical_splitter_moved(self, _pos: int, _index: int) -> None:
         if self._applying_split:

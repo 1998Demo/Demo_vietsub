@@ -60,6 +60,7 @@ class VideoPreviewCanvas(QWidget):
         self.setMinimumHeight(140)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         self.renderer = renderer or TextRenderer()
         self.mask_engine = SubMaskEngine()
@@ -68,6 +69,12 @@ class VideoPreviewCanvas(QWidget):
         self.video_sink.videoFrameChanged.connect(self._on_video_frame)
 
         self._current_frame: QImage = QImage()
+        self._frame_rev: int = 0
+        self._cache_key: tuple | None = None
+        self._cached_masked: QImage = QImage()
+        self._cached_graded: QImage = QImage()
+        self._color_rev: int = 0
+        self._mask_rev: int = 0
         self._frame_sample_emitted: bool = False
         self._color_stack: ColorGradeStack = ColorGradeStack()
         self._ba_holding_original: bool = False
@@ -133,20 +140,27 @@ class VideoPreviewCanvas(QWidget):
     def set_flip(self, flip_h: bool, flip_v: bool) -> None:
         self._flip_h = bool(flip_h)
         self._flip_v = bool(flip_v)
+        self._cache_key = None
         self.update()
 
     def clear_frame(self) -> None:
         self._current_frame = QImage()
+        self._frame_rev += 1
+        self._cache_key = None
         self._frame_sample_emitted = False
         self.update()
 
     def set_color_stack(self, stack: ColorGradeStack) -> None:
         self._color_stack = stack
+        self._color_rev += 1
+        self._cache_key = None
         self.update()
 
     # --- API Che Sub Pro ---
     def set_mask_regions(self, regions: list[SubMaskRegion], selected_id: str | None = None) -> None:
         self._mask_regions = regions
+        self._mask_rev += 1
+        self._cache_key = None
         if selected_id is not None:
             self._selected_mask_id = selected_id
         self.update()
@@ -177,14 +191,23 @@ class VideoPreviewCanvas(QWidget):
     # ------------------------------------------------------------------
 
     def _on_video_frame(self, frame: QVideoFrame) -> None:
-        if frame.isValid():
-            img = frame.toImage()
-            if not img.isNull():
-                self._current_frame = img
-                if not self._frame_sample_emitted:
-                    self._frame_sample_emitted = True
-                    self.frame_sampled.emit(img)
-                self.update()
+        if not frame.isValid():
+            return
+        img = frame.toImage()
+        if img.isNull():
+            return
+        # Tách bản sao CPU định dạng RGB32/ARGB32_Premultiplied ổn định để tránh nhấp nháy khi GPU tái sử dụng buffer
+        if img.format() != QImage.Format.Format_ARGB32_Premultiplied:
+            img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        else:
+            img = img.copy()
+        self._current_frame = img
+        self._frame_rev += 1
+        self._cache_key = None
+        if not self._frame_sample_emitted:
+            self._frame_sample_emitted = True
+            self.frame_sampled.emit(img)
+        self.update()
 
     def _video_rect(self) -> QRectF:
         """Tính hình chữ nhật hiển thị video giữ đúng tỷ lệ gốc (mặc định 16:9 nếu chưa nạp video)."""
@@ -234,14 +257,23 @@ class VideoPreviewCanvas(QWidget):
         painter.fillRect(self.rect(), QColor("#0b0912"))
         vrect = self._video_rect()
 
-        # 1. Thứ tự 14 bước chuẩn: Video gốc -> Che Sub / AI Inpaint -> Bộ lọc màu (với Before/After)
+        # 1. Thứ tự 14 bước chuẩn: Video gốc -> Che Sub / AI Inpaint -> Bộ lọc màu (với Before/After + cache khung hình)
         if not self._current_frame.isNull():
-            raw_img = self._current_frame
-            if self._flip_h or self._flip_v:
-                raw_img = raw_img.mirrored(self._flip_h, self._flip_v)
-            masked_img = self.mask_engine.apply_masks_to_qimage(raw_img, self._mask_regions, self._time_ms) if self._mask_regions else raw_img
             has_grade = self._color_stack.enabled and self._color_stack.has_any_active_change()
-            graded_img = self.color_engine.apply_to_qimage(masked_img, self._color_stack, self._time_ms, use_proxy=True) if has_grade else masked_img
+            time_bucket = (self._time_ms // 40) if (self._mask_regions or (has_grade and self._color_stack.basic.grain > 0)) else 0
+            key = (self._frame_rev, self._mask_rev, self._color_rev, self._flip_h, self._flip_v, has_grade, time_bucket)
+            if self._cache_key != key:
+                raw_img = self._current_frame
+                if self._flip_h or self._flip_v:
+                    raw_img = raw_img.mirrored(self._flip_h, self._flip_v)
+                masked_img = self.mask_engine.apply_masks_to_qimage(raw_img, self._mask_regions, self._time_ms) if self._mask_regions else raw_img
+                graded_img = self.color_engine.apply_to_qimage(masked_img, self._color_stack, self._time_ms, use_proxy=True) if has_grade else masked_img
+                self._cached_masked = masked_img
+                self._cached_graded = graded_img
+                self._cache_key = key
+            else:
+                masked_img = self._cached_masked
+                graded_img = self._cached_graded
 
             ba = self._color_stack.before_after_mode
             if ba == "hold" and self._ba_holding_original:

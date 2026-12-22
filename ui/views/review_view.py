@@ -921,7 +921,11 @@ class ReviewView(QWidget):
         total_w = max(760, self.stage_splitter.width())
         saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
         panel_w = max(300, min(450, saved_pw)) if 300 <= saved_pw <= 450 else 340
-        self.stage_splitter.setSizes([max(380, total_w - panel_w), panel_w])
+        target_left = max(380, total_w - panel_w)
+        cur = self.stage_splitter.sizes()
+        if len(cur) == 2 and cur[1] >= 300 and abs(cur[1] - panel_w) <= 2:
+            return
+        self.stage_splitter.setSizes([target_left, panel_w])
 
     def _toggle_sub_mask_panel(self) -> None:
         show = self.btn_fx_chesub.isChecked()
