@@ -15,6 +15,7 @@ from core.models import (
     Segment,
     TranslateContext,
 )
+from core.provider_setup import ensure_ollama_running
 from providers.translate.base import TranslateProvider
 from providers.translate.prompt_utils import (
     build_translation_system_prompt,
@@ -68,7 +69,19 @@ class OllamaTranslateProvider(TranslateProvider):
     def check_connection(self) -> ConnectionCheckResult:
         t0 = time.perf_counter()
         try:
-            models = self.list_models()
+            try:
+                models = self.list_models()
+            except httpx.ConnectError:
+                # Tự động khởi động dịch vụ Ollama khi gặp WinError 10061 tại cổng 11434
+                ok_start, start_msg = ensure_ollama_running(self.base_url, timeout_s=10.0)
+                if not ok_start:
+                    return ConnectionCheckResult(
+                        ok=False,
+                        status=ConnectionStatus.DISCONNECTED if "Chưa cài đặt" in start_msg else ConnectionStatus.ERROR,
+                        message=start_msg,
+                    )
+                models = self.list_models()
+
             latency = round((time.perf_counter() - t0) * 1000, 1)
             if not models:
                 return ConnectionCheckResult(
@@ -86,7 +99,7 @@ class OllamaTranslateProvider(TranslateProvider):
         except Exception as exc:
             return ConnectionCheckResult(
                 ok=False,
-                status=ConnectionStatus.DISCONNECTED,
+                status=ConnectionStatus.ERROR,
                 message=f"Không kết nối được Ollama tại {self.base_url} (hãy đảm bảo Ollama đã cài và đang chạy): {exc}",
             )
 

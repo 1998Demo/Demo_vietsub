@@ -322,6 +322,7 @@ class HVSubMainWindow(QMainWindow):
             session_manager=self.session_manager,
             on_connect_browser=self.on_connect_browser_requested,
         )
+        self.connections_view.models_synced.connect(self.translate_view.reload_models)
         self.models_view = ModelsView(
             hub=self.model_hub,
             on_download_asset=self.start_model_download,
