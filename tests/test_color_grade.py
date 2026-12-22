@@ -129,20 +129,40 @@ def test_hsl_curves_wheels_lut_beauty_fx_mask_keyframes_and_scopes(qapp, tmp_pat
     assert len(HSL_BANDS) == 8 and len(BLEND_MODES) == 9 and len(MOTION_FX_CATALOG) >= 40
 
 
-def test_filter_panel_undo_fx_track_and_real_ffmpeg_export(qapp, tmp_path: Path):
-    panel = ColorFilterPanel(preset_storage=tmp_path / "cp.json", lut_storage=tmp_path / "luts.json")
-    tracks = TracksTimelineWidget()
-    panel.stack_changed.connect(lambda: tracks.load_fx_clips(panel.stack().effects))
+def test_filter_panel_15_sliders_group_reset_undo_and_real_ffmpeg_export(qapp, tmp_path: Path):
+    panel = ColorFilterPanel()
+    # Đúng 15 thông số, tất cả mặc định bằng 0
+    assert len(panel._rows) == 15
+    assert all(r.value() == 0 for r in panel._rows.values())
+    assert panel.stack().basic.is_neutral() is True
 
-    panel._add_fx_item()
-    assert len(panel.stack().effects) == 1
-    assert any(t.kind == "F" for t in tracks.tracks)
+    # Thiết lập đúng giá trị ảnh mẫu: Sắc nét +38, Độ rõ +27, Hạt phim +25, Làm mềm 0, Viền tối 0
+    panel._rows["temperature"].setValue(18, emit_signal=True)
+    panel._rows["exposure"].setValue(-12, emit_signal=True)
+    panel._rows["sharpen"].setValue(38, emit_signal=True)
+    panel._rows["clarity"].setValue(27, emit_signal=True)
+    panel._rows["grain"].setValue(25, emit_signal=True)
+    panel._rows["softness"].setValue(20, emit_signal=True)
+    panel._rows["vignette"].setValue(30, emit_signal=True)
+
+    assert panel._rows["sharpen"].val_edit.text() == "+38"
+    assert panel._rows["clarity"].val_edit.text() == "+27"
+    assert panel._rows["grain"].val_edit.text() == "+25"
+    assert panel._rows["exposure"].val_edit.text() == "-12"
+
+    # Reset riêng nhóm HIỆU ỨNG -> KHÔNG ảnh hưởng MÀU SẮC và ÁNH SÁNG
+    panel.reset_group(["sharpen", "clarity", "grain", "softness", "vignette"])
+    assert panel._rows["sharpen"].value() == 0
+    assert panel._rows["temperature"].value() == 18
+    assert panel._rows["exposure"].value() == -12
+
+    # Undo khôi phục lại nhóm HIỆU ỨNG
     panel.undo()
-    assert len(panel.stack().effects) == 0
+    assert panel._rows["sharpen"].value() == 38
     panel.redo()
-    assert len(panel.stack().effects) == 1
+    assert panel._rows["sharpen"].value() == 0
 
-    # Xuất video MP4 thật với toàn bộ chuỗi 14 bước (Che Sub + Bộ lọc Đen trắng + Phụ đề vàng KHÔNG bị đổi màu!)
+    # Xuất video MP4 thật với thông số ảnh mẫu (Sắc nét +38, Độ rõ +27, Hạt phim +25) + Chữ vàng giữ nguyên màu
     eng = AudioEngine()
     ffmpeg = Path(eng._resolve_ffmpeg())
     src = tmp_path / "src_color.mp4"
@@ -155,16 +175,16 @@ def test_filter_panel_undo_fx_track_and_real_ffmpeg_export(qapp, tmp_path: Path)
         capture_output=True,
         check=True,
     )
-    bw_stack = ColorGradeStack(enabled=True, preset_id="bw_01", preset_intensity=100.0)
-    mask_reg = SubMaskRegion(x=0.1, y=0.8, w=0.8, h=0.15, mode="dark_translucent")
+    panel._rows["sharpen"].setValue(38, emit_signal=True)
+    panel._rows["clarity"].setValue(27, emit_signal=True)
+    panel._rows["grain"].setValue(25, emit_signal=True)
     vi_text = TextLayer(name="Sub", text="CHỮ VÀNG GIỮ NGUYÊN MÀU", start_ms=0, end_ms=1000, pos_x=0.5, pos_y=0.5, font_family="Arial", font_size=80, color1="#fde047")
 
-    out_mp4 = tmp_path / "out_full_14step.mp4"
+    out_mp4 = tmp_path / "out_15params.mp4"
     export_video_with_full_pipeline(
         video_path=src,
         output_mp4=out_mp4,
-        color_stack=bw_stack,
-        sub_masks=[mask_reg],
+        color_stack=panel.stack(),
         text_layers=[vi_text],
         options=TextExportOptions(resolution="720p", fps=24, aspect_ratio="16:9", prefer_gpu=False),
         audio_engine=eng,

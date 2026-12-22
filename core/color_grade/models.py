@@ -109,8 +109,9 @@ class BasicAdjustments:
     sharpen: float = 0.0  # 0..100
     dehaze: float = 0.0  # 0..100
     fade: float = 0.0  # 0..100
-    vignette: float = 0.0  # -100..100
+    vignette: float = 0.0  # 0..100 (hoặc -100..100 tương thích ngược)
     grain: float = 0.0  # 0..100
+    softness: float = 0.0  # 0..100 (Làm mềm)
     denoise: float = 0.0  # 0..100
 
     def is_neutral(self) -> bool:
@@ -120,7 +121,8 @@ class BasicAdjustments:
             and abs(self.tint) < 0.01 and abs(self.highlights) < 0.01 and abs(self.shadows) < 0.01
             and abs(self.whites) < 0.01 and abs(self.blacks) < 0.01 and abs(self.gamma - 1.0) < 0.01
             and abs(self.clarity) < 0.01 and self.sharpen < 0.01 and self.dehaze < 0.01
-            and self.fade < 0.01 and abs(self.vignette) < 0.01 and self.grain < 0.01 and self.denoise < 0.01
+            and self.fade < 0.01 and abs(self.vignette) < 0.01 and self.grain < 0.01
+            and self.softness < 0.01 and self.denoise < 0.01
         )
 
 

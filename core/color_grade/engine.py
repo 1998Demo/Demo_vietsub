@@ -147,9 +147,10 @@ def _apply_basic_adjustments(img: np.ndarray, b: BasicAdjustments, time_ms: int 
         w = min(0.85, b.denoise / 100.0)
         out = out * (1.0 - w) + sm * w
 
-    # 2. Exposure (EV) & Brightness
+    # 2. Exposure (-100..+100 -> EV tương đương -2..+2) & Brightness / Brilliance
     if abs(b.exposure) > 0.01:
-        out = out * (2.0 ** (b.exposure * 0.5))
+        ev = (b.exposure / 50.0) if abs(b.exposure) > 5.0 else b.exposure
+        out = out * (2.0 ** (ev * 0.5))
     if abs(b.brightness) > 0.05:
         out = out + (b.brightness / 250.0)
 
@@ -209,8 +210,8 @@ def _apply_basic_adjustments(img: np.ndarray, b: BasicAdjustments, time_ms: int 
 
     out = np.clip(out, 0.0, 1.0)
 
-    # 8. Clarity & Sharpen (Unsharp Mask)
-    if abs(b.clarity) > 0.5 or b.sharpen > 0.5:
+    # 8. Clarity, Sharpen & Softness (Làm mềm)
+    if abs(b.clarity) > 0.5 or b.sharpen > 0.5 or b.softness > 0.5:
         u8 = (out * 255.0).astype(np.uint8)
         if abs(b.clarity) > 0.5:
             low = _box_blur_rgb(u8, 8).astype(np.float32) / 255.0
@@ -218,22 +219,25 @@ def _apply_basic_adjustments(img: np.ndarray, b: BasicAdjustments, time_ms: int 
         if b.sharpen > 0.5:
             low_s = _box_blur_rgb(u8, 2).astype(np.float32) / 255.0
             out = np.clip(out + (out - low_s) * (b.sharpen / 70.0), 0.0, 1.0)
+        if b.softness > 0.5:
+            srad = max(1, int(round((b.softness / 100.0) * 6.0)))
+            soft = _gaussian_blur_rgb(u8, srad).astype(np.float32) / 255.0
+            sw = min(0.85, (b.softness / 100.0) * 0.85)
+            out = np.clip(out * (1.0 - sw) + soft * sw, 0.0, 1.0)
 
     # 9. Fade (Matte black lift)
     if b.fade > 0.5:
         f = (b.fade / 100.0) * 0.22
         out = out * (1.0 - f) + f
 
-    # 10. Vignette
+    # 10. Vignette (0..100 làm tối góc mượt mà theo ảnh mẫu)
     if abs(b.vignette) > 0.5:
         H, W, _ = out.shape
         yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
         dist = np.sqrt(((xx / max(1.0, W - 1.0) - 0.5) * 2.0) ** 2 + ((yy / max(1.0, H - 1.0) - 0.5) * 2.0) ** 2)
         vig = np.clip((dist - 0.45) / 0.95, 0.0, 1.0) ** 2
-        if b.vignette < 0:
-            out = out * (1.0 - vig[:, :, None] * (abs(b.vignette) / 100.0) * 0.85)
-        else:
-            out = out + vig[:, :, None] * (b.vignette / 100.0) * 0.45
+        strength = (abs(b.vignette) / 100.0) * 0.85
+        out = out * (1.0 - vig[:, :, None] * strength)
 
     # 11. Deterministic Film Grain
     if b.grain > 0.5:
