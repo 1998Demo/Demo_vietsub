@@ -39,6 +39,7 @@ from core.text_engine.models import TextLayer
 from core.video_queue import VideoItemConfig, VideoQueueItem
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
+from ui.theme import get_theme_manager
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.resizable_panels import ProSplitter
@@ -246,13 +247,9 @@ class ReviewView(QWidget):
             base_icon_size=18,
         )
         self.btn_config_review.setMinimumHeight(38)
-        self.btn_config_review.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 23, 68, 0.14); border: 1px solid #FF1744; "
-            "border-radius: 8px; font-weight: 600; font-size: 12px; color: #F5F5F5; }"
-            "QPushButton:hover { background-color: rgba(255, 23, 68, 0.24); border-color: #FF405F; }"
-        )
         self.btn_config_review.clicked.connect(self._open_config_dialog)
         left_col.addWidget(self.btn_config_review)
+        get_theme_manager().theme_changed.connect(self._apply_review_theme_tokens)
 
         # Thẻ 1: PHỤ ĐỀ & NHẠC NỀN (bố cục logic theo ảnh mẫu)
         bgm_card = QFrame()
@@ -760,17 +757,21 @@ class ReviewView(QWidget):
         self._restore_layout_preferences()
         self._update_cfg_summary()
 
+    def _apply_review_theme_tokens(self, tok=None) -> None:
+        t = tok or get_theme_manager().tokens()
+        self.btn_config_review.set_3d_icon("sliders", (t.grad_start, t.grad_end))
+        self.btn_config_review.setStyleSheet(
+            f"QPushButton {{ background-color: rgba({t.accent_rgb}, 0.14); border: 1px solid {t.accent}; "
+            f"border-radius: 8px; font-weight: 600; font-size: 12px; color: {t.text_primary}; }}"
+            f"QPushButton:hover {{ background-color: rgba({t.accent_rgb}, 0.24); border-color: {t.accent_hover}; }}"
+        )
+
     # --- Helpers ---
     @staticmethod
     def _make_purple_slider(min_v: int, max_v: int, val: int) -> QSlider:
         s = QSlider(Qt.Orientation.Horizontal)
         s.setRange(min_v, max_v)
         s.setValue(val)
-        s.setStyleSheet(
-            "QSlider::groove:horizontal { height: 4px; background: #303035; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #FF1744; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #FF1744; border: 1.5px solid #F5F5F5; width: 12px; height: 12px; margin: -5px 0; border-radius: 7px; }"
-        )
         return s
 
     @staticmethod

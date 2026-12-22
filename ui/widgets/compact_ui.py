@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icons import make_svg_icon
+from ui.theme import get_theme_manager
 
 # Bảng màu Premium Dark Mode thống nhất cho cả 3 module (BỘ LỌC · TEXT · CHE SUB)
 PALETTE = {
@@ -131,7 +132,8 @@ class CompactToggleSwitch(QCheckBox):
     def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bg = QColor("#FF1744") if self.isChecked() else QColor("#36363B")
+        t = get_theme_manager().tokens()
+        bg = QColor(t.accent) if self.isChecked() else QColor("#36363B")
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(bg)
         p.drawRoundedRect(QRectF(0, 1, 36, 18), 9.0, 9.0)
@@ -148,12 +150,17 @@ class _CompactTrackSlider(QSlider):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.setRange(minimum, maximum)
         self.setFixedHeight(22)
+        self._apply_style()
+        get_theme_manager().theme_changed.connect(lambda _t: self._apply_style())
+
+    def _apply_style(self) -> None:
+        t = get_theme_manager().tokens()
         self.setStyleSheet(
             "QSlider::groove:horizontal { height: 4px; background: #36363B; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #FF1744; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #FF1744; border: 1.5px solid #F5F5F5; "
+            f"QSlider::sub-page:horizontal {{ background: {t.accent}; border-radius: 2px; }}"
+            f"QSlider::handle:horizontal {{ background: {t.accent}; border: 1.5px solid #F5F5F5; "
             "width: 11px; height: 11px; margin: -4px 0; border-radius: 6px; }"
-            "QSlider::handle:horizontal:hover { background: #FF405F; }"
+            f"QSlider::handle:horizontal:hover {{ background: {t.accent_hover}; }}"
         )
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
@@ -466,15 +473,21 @@ class CompactPanelFooter(QFrame):
         self.btn_apply = QPushButton(" ✓ Áp dụng")
         self.btn_apply.setFixedHeight(30)
         self.btn_apply.setToolTip("Lưu và áp dụng cấu hình hiện tại")
-        self.btn_apply.setStyleSheet(
-            "QPushButton { background-color: #FF1744; border: none; border-radius: 7px; color: #FFFFFF; font-size: 12px; font-weight: 700; padding: 0 18px; }"
-            "QPushButton:hover { background-color: #FF405F; }"
-        )
+        self._apply_footer_theme()
+        get_theme_manager().theme_changed.connect(lambda _t: self._apply_footer_theme())
         self.btn_apply.clicked.connect(self.apply_clicked.emit)
 
         lay.addWidget(self.btn_reset)
         lay.addStretch()
         lay.addWidget(self.btn_apply)
+
+    def _apply_footer_theme(self) -> None:
+        t = get_theme_manager().tokens()
+        self.btn_apply.setStyleSheet(
+            f"QPushButton {{ background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {t.grad_start}, stop:1 {t.grad_end}); "
+            f"border: none; border-radius: 7px; color: {t.text_on_accent}; font-size: 12px; font-weight: 700; padding: 0 18px; }}"
+            f"QPushButton:hover {{ background-color: {t.accent_hover}; }}"
+        )
 
 
 def make_compact_scroll(inner: QWidget) -> QScrollArea:

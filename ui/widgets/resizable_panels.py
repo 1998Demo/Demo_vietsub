@@ -4,6 +4,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QSplitter, QSplitterHandle, QWidget
 
+from ui.theme import get_theme_manager
+
 
 class ProSplitterHandle(QSplitterHandle):
     """Thanh phân cách chuyên nghiệp rộng 7px:
@@ -63,14 +65,15 @@ class ProSplitterHandle(QSplitterHandle):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect()
 
+        t = get_theme_manager().tokens()
         if self._dragging:
-            bg = QColor("#FF1744")
+            bg = QColor(t.accent)
             grip = QColor("#FFFFFF")
         elif self._hovered:
-            bg = QColor("#D9002B")
-            grip = QColor("#FFE4E8")
+            bg = QColor(t.accent_active)
+            grip = QColor("#FFF4E6")
         else:
-            bg = QColor("#1B1B1F")
+            bg = QColor(t.bg_card)
             grip = QColor("#4A4A54")
 
         p.fillRect(r, bg)
@@ -166,7 +169,8 @@ class CornerResizeHandle(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        col = QColor("#FF405F") if (self._hovered or self._dragging) else QColor("#686870")
+        t = get_theme_manager().tokens()
+        col = QColor(t.accent_hover) if (self._hovered or self._dragging) else QColor("#686870")
         p.setPen(QPen(col, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         if self._mode == "nwse":
             p.drawLine(w - 4, h - 12, w - 12, h - 4)

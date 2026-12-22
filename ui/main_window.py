@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -51,7 +53,7 @@ from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
 from ui.icons import make_3d_icon, make_svg_icon
-from ui.theme import get_stylesheet
+from ui.theme import get_stylesheet, get_theme_manager
 from ui.widgets.animated_button import Animated3DButton
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
@@ -136,9 +138,29 @@ class HVSubMainWindow(QMainWindow):
         th_layout.addWidget(self.lbl_active_project)
         th_layout.addStretch()
 
-        self.btn_toggle_theme = Animated3DButton(" Đen Đỏ", "theme", ("#E4E4E7", "#9CA3AF"), base_icon_size=18)
+        self.btn_toggle_theme = Animated3DButton(" Giao diện", "palette", ("#FF0033", "#FF4455"), base_icon_size=18)
         self.btn_toggle_theme.setProperty("class", "HeaderPill")
-        self.btn_toggle_theme.clicked.connect(self._toggle_theme)
+        self.btn_toggle_theme.setToolTip("Chọn giao diện (Black Red – Đen Đỏ / Black Orange – Đen Cam / Sáng)")
+        self._theme_menu = QMenu(self)
+        self._theme_actions: dict[str, QAction] = {}
+        theme_grp = QActionGroup(self)
+        theme_grp.setExclusive(True)
+        for tok in get_theme_manager().list_themes():
+            sw_pm = QPixmap(14, 14)
+            sw_pm.fill(Qt.GlobalColor.transparent)
+            sp = QPainter(sw_pm)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            sp.setBrush(QColor(tok.swatch_hex))
+            sp.setPen(QColor("#FFFFFF"))
+            sp.drawRoundedRect(1, 1, 12, 12, 3, 3)
+            sp.end()
+            act = QAction(QIcon(sw_pm), tok.name, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, tid=tok.id: self._select_theme(tid))
+            theme_grp.addAction(act)
+            self._theme_menu.addAction(act)
+            self._theme_actions[tok.id] = act
+        self.btn_toggle_theme.setMenu(self._theme_menu)
 
         btn_hdr_tools = Animated3DButton(" Tách SRT", "video_srt", ("#F5F5F5", "#A1A1AA"), base_icon_size=18)
         btn_hdr_tools.setProperty("class", "HeaderPill")
@@ -160,10 +182,11 @@ class HVSubMainWindow(QMainWindow):
         btn_hdr_settings.setProperty("class", "HeaderPill")
         btn_hdr_settings.clicked.connect(lambda: self.switch_page(6))
 
-        btn_hdr_gemini_web = Animated3DButton(" Gemini Web", "gemini", ("#FF0033", "#FF4455"), base_icon_size=18)
-        btn_hdr_gemini_web.setProperty("class", "HeaderPill")
-        btn_hdr_gemini_web.setToolTip("Mở nhanh cửa sổ Đăng nhập Google AI Studio & Dịch văn bản / ảnh (:2052)")
-        btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
+        self.btn_hdr_gemini_web = Animated3DButton(" Gemini Web", "gemini", ("#FF0033", "#FF4455"), base_icon_size=18)
+        self.btn_hdr_gemini_web.setProperty("class", "HeaderPill")
+        self.btn_hdr_gemini_web.setToolTip("Mở nhanh cửa sổ Đăng nhập Google AI Studio & Dịch văn bản / ảnh (:2052)")
+        self.btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
+        btn_hdr_gemini_web = self.btn_hdr_gemini_web
 
         btn_hdr_ai = Animated3DButton(" HVSub AI", "connections", ("#FFFFFF", "#FFD1D9"), base_icon_size=18)
         btn_hdr_ai.setProperty("primary", True)
@@ -380,22 +403,33 @@ class HVSubMainWindow(QMainWindow):
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for i, (btn, icon_name, label, accent) in enumerate(self._nav_buttons):
+        tok = get_theme_manager().tokens()
+        active_grad = (tok.grad_start, tok.grad_end)
+        for i, (btn, icon_name, label, _accent) in enumerate(self._nav_buttons):
             is_active = i == index
             btn.setProperty("active", is_active)
             if is_active:
-                btn.set_3d_icon(icon_name, accent)
-                self.lbl_header_mode.setText(f"<b style='font-size:14px; color:#F5F5F5;'>HVSub · {label}</b>")
+                btn.set_3d_icon(icon_name, active_grad)
+                self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>HVSub · {label}</b>")
             else:
                 btn.set_3d_icon(icon_name, ("#D4D4D8", "#8A8A96"))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
+    def _select_theme(self, theme_id: str) -> None:
+        self.config.set("theme", theme_id)
+        self.apply_theme(theme_id)
+
     def apply_theme(self, theme: str) -> None:
+        tok = get_theme_manager().set_theme(theme)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(get_stylesheet(theme))
-        self.btn_toggle_theme.setText(" Sáng" if theme == "light" else " Đen Đỏ")
+            app.setStyleSheet(get_stylesheet(tok.id))
+        for tid, act in self._theme_actions.items():
+            act.setChecked(tid == tok.id)
+        self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
+        self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
+        self.review_view.video_player.tracks_widget.canvas.update()
         self.switch_page(self.stack.currentIndex())
 
     def _open_exports_root(self) -> None:
@@ -407,10 +441,10 @@ class HVSubMainWindow(QMainWindow):
             os.startfile(str(exp))  # type: ignore[attr-defined]
 
     def _toggle_theme(self) -> None:
-        cur = str(self.config.get("theme", "dark"))
-        nxt = "light" if cur == "dark" else "dark"
-        self.config.set("theme", nxt)
-        self.apply_theme(nxt)
+        order = ["dark", "black_orange", "light"]
+        cur = get_theme_manager().current_theme_id()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "black_orange"
+        self._select_theme(nxt)
 
     def _apply_runtime_settings(self) -> None:
         self.gpu_manager.set_compute_mode(str(self.config.get("compute_mode", "gpu")))

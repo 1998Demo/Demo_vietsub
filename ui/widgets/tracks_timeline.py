@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from core.timeline_media import TimelineMediaData, TimelineMediaLoader
 from ui.icons import make_svg_icon
+from ui.theme import get_theme_manager
 from ui.widgets.resizable_panels import ProSplitter
 
 
@@ -214,10 +215,11 @@ class _TracksCanvas(QWidget):
 
             cur_y += rh
 
-        # 3. Playhead màu đỏ #FF1744 có đầu kéo hình tam giác ngược
+        # 3. Playhead theo màu điểm nhấn Theme hiện tại có đầu kéo hình tam giác ngược
+        accent_c = QColor(get_theme_manager().tokens().accent)
         px = float(self._ms_to_x(self.playhead_ms))
         if vis_left - 12 <= px <= vis_right + 12:
-            p.setPen(QPen(QColor("#FF1744"), 1.8))
+            p.setPen(QPen(accent_c, 1.8))
             p.drawLine(QPointF(px, 8.0), QPointF(px, float(h)))
             tri = QPolygonF([
                 QPointF(px - 6.5, 1.0),
@@ -225,7 +227,7 @@ class _TracksCanvas(QWidget):
                 QPointF(px, 12.0),
             ])
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#FF1744"))
+            p.setBrush(accent_c)
             p.drawPolygon(tri)
 
         p.end()
@@ -315,8 +317,8 @@ class _TracksCanvas(QWidget):
 
         p.restore()
 
-        # Viền clip: Đỏ #FF1744 khi được chọn, xám tối khi bình thường, bo góc 4px
-        border_col = QColor("#FF1744") if is_sel else QColor("#383b4d")
+        # Viền clip: màu điểm nhấn Theme khi được chọn, xám tối khi bình thường, bo góc 4px
+        border_col = QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#383b4d")
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(border_col, 2.0 if is_sel else 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
@@ -348,7 +350,7 @@ class _TracksCanvas(QWidget):
         p.restore()
 
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor("#FF1744") if is_sel else QColor("#1e3a4c"), 2.0 if is_sel else 1.0))
+        p.setPen(QPen(QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#1e3a4c"), 2.0 if is_sel else 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
 
     def _paint_waveform_strip(
@@ -397,7 +399,7 @@ class _TracksCanvas(QWidget):
     def _paint_text_clip(self, p: QPainter, clip: TimelineClip, rect: QRectF, is_sel: bool, is_muted: bool) -> None:
         fill = QColor("#363345") if is_muted else (QColor("#b91c1c") if clip.clip_id.startswith("mask_") else QColor("#7c3aed"))
         p.setBrush(fill)
-        p.setPen(QPen(QColor("#FF1744") if is_sel else QColor("#4a4563"), 2.0 if is_sel else 1.0))
+        p.setPen(QPen(QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#4a4563"), 2.0 if is_sel else 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
         p.setPen(QColor("#ffffff"))
         p.setFont(QFont("Segoe UI", 8))
