@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -11,10 +11,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
+
+from ui.icons import make_svg_icon
 
 
 @dataclass
@@ -46,14 +49,13 @@ def _fmt_ruler_sec(sec: int) -> str:
 
 
 class _TracksCanvas(QWidget):
-    """Vùng vẽ thước thời gian (ruler), các làn Track, clip và đầu phát (playhead) đỏ-trắng."""
+    """Vùng vẽ thước thời gian (ruler), các làn Track (tinh chỉnh được độ cao), clip và playhead đỏ-trắng."""
 
     playhead_moved = Signal(int)
-    clip_selected = Signal(str, str)  # (track_id, clip_id)
+    clip_selected = Signal(str, str)
     track_selected = Signal(str)
 
-    RULER_H = 26
-    TRACK_H = 44
+    RULER_H = 24
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -61,18 +63,19 @@ class _TracksCanvas(QWidget):
         self.duration_ms: int = 30_000
         self.playhead_ms: int = 0
         self.px_per_sec: float = 42.0
+        self.track_h: int = 34  # Tinh chỉnh được từ 26px → 64px
         self.snap_enabled: bool = True
         self.markers_ms: list[int] = []
         self.active_track_id: str = ""
         self.selected_clip_id: str = ""
         self._dragging_playhead = False
         self._dragging_clip: tuple[TimelineTrack, TimelineClip, int] | None = None
-        self.setMinimumHeight(self.RULER_H + self.TRACK_H * 3 + 6)
+        self.setMinimumHeight(self.RULER_H + self.track_h * 3 + 4)
 
     def sync_size(self) -> None:
         total_sec = max(30, int(self.duration_ms / 1000) + 5)
-        w = max(700, int(total_sec * self.px_per_sec) + 40)
-        h = self.RULER_H + max(3, len(self.tracks)) * self.TRACK_H + 6
+        w = max(680, int(total_sec * self.px_per_sec) + 40)
+        h = self.RULER_H + max(3, len(self.tracks)) * self.track_h + 6
         self.setMinimumSize(w, h)
         self.resize(w, h)
         self.update()
@@ -85,7 +88,7 @@ class _TracksCanvas(QWidget):
 
     def _clip_color(self, kind: str, muted: bool) -> QColor:
         if muted:
-            return QColor("#3f3a4d")
+            return QColor("#363345")
         return {
             "T": QColor("#7c3aed"),
             "V": QColor("#2563eb"),
@@ -97,65 +100,65 @@ class _TracksCanvas(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
 
-        # Nền tổng thể
-        p.fillRect(0, 0, w, h, QColor("#181920"))
+        p.fillRect(0, 0, w, h, QColor("#15161d"))
 
-        # Thước thời gian (Ruler)
-        p.fillRect(0, 0, w, self.RULER_H, QColor("#14151b"))
-        p.setPen(QColor("#2c2f3b"))
+        # Thước thời gian
+        p.fillRect(0, 0, w, self.RULER_H, QColor("#111218"))
+        p.setPen(QColor("#272a36"))
         p.drawLine(0, self.RULER_H - 1, w, self.RULER_H - 1)
 
         step_sec = 1 if self.px_per_sec >= 32 else (2 if self.px_per_sec >= 16 else 5)
         total_sec = max(30, int(self.duration_ms / 1000) + 5)
-        font = QFont("Consolas", 8)
-        p.setFont(font)
+        p.setFont(QFont("Consolas", 8))
         for sec in range(0, total_sec + 1, step_sec):
             x = self._ms_to_x(sec * 1000)
-            p.setPen(QColor("#3c4050"))
-            p.drawLine(x, self.RULER_H - 7, x, self.RULER_H - 1)
-            p.setPen(QColor("#9aa0b4"))
-            p.drawText(x + 3, 15, _fmt_ruler_sec(sec))
+            p.setPen(QColor("#383c4d"))
+            p.drawLine(x, self.RULER_H - 6, x, self.RULER_H - 1)
+            p.setPen(QColor("#8e95ab"))
+            p.drawText(x + 3, 14, _fmt_ruler_sec(sec))
 
-        # Markers trên thước
         for m_ms in self.markers_ms:
             mx = self._ms_to_x(m_ms)
             p.setBrush(QColor("#f59e0b"))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(mx - 3, self.RULER_H - 9, 6, 6)
+            p.drawEllipse(mx - 3, self.RULER_H - 8, 6, 6)
 
-        # Vẽ từng Track & Clip
-        clip_font = QFont("Segoe UI", 9)
-        p.setFont(clip_font)
+        # Các làn Track & Clip
+        p.setFont(QFont("Segoe UI", 8))
         for idx, track in enumerate(self.tracks):
-            y = self.RULER_H + idx * self.TRACK_H
-            row_bg = QColor("#1f212a") if track.track_id == self.active_track_id else QColor("#1a1c24")
-            p.fillRect(0, y, w, self.TRACK_H, row_bg)
-            p.setPen(QColor("#2a2d3a"))
-            p.drawLine(0, y + self.TRACK_H - 1, w, y + self.TRACK_H - 1)
+            y = self.RULER_H + idx * self.track_h
+            row_bg = QColor("#1c1e28") if track.track_id == self.active_track_id else QColor("#171922")
+            p.fillRect(0, y, w, self.track_h, row_bg)
+            p.setPen(QColor("#262936"))
+            p.drawLine(0, y + self.track_h - 1, w, y + self.track_h - 1)
 
+            pad_y = max(3, min(6, self.track_h // 8))
             for clip in track.clips:
                 x1 = self._ms_to_x(clip.start_ms)
                 x2 = max(x1 + 14, self._ms_to_x(clip.end_ms))
-                rect = QRect(x1, y + 6, x2 - x1, self.TRACK_H - 12)
+                rect = QRect(x1, y + pad_y, x2 - x1, max(12, self.track_h - pad_y * 2))
                 is_sel = clip.clip_id == self.selected_clip_id
                 fill = self._clip_color(track.kind, clip.muted or track.muted)
                 p.setBrush(fill)
-                p.setPen(QPen(QColor("#f43f5e") if is_sel else QColor("#4c4663"), 2 if is_sel else 1))
-                p.drawRoundedRect(rect, 6, 6)
+                p.setPen(QPen(QColor("#f43f5e") if is_sel else QColor("#4a4563"), 2 if is_sel else 1))
+                p.drawRoundedRect(rect, 5, 5)
 
                 p.setPen(QColor("#ffffff"))
-                title = f"🔇 {clip.label}" if (clip.muted or track.muted) else clip.label
-                if clip.group_id:
-                    title = f"📦 {title}"
-                p.drawText(rect.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+                prefix = "[M] " if (clip.muted or track.muted) else ""
+                grp = "[G] " if clip.group_id else ""
+                p.drawText(
+                    rect.adjusted(6, 0, -6, 0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    f"{grp}{prefix}{clip.label}",
+                )
 
-        # Playhead đỏ-trắng xuyên suốt các track
+        # Playhead đỏ-trắng
         px = self._ms_to_x(self.playhead_ms)
-        p.setPen(QPen(QColor("#ffffff"), 1.5))
-        p.drawLine(px, self.RULER_H - 6, px, h)
+        p.setPen(QPen(QColor("#f8fafc"), 1.5))
+        p.drawLine(px, self.RULER_H - 5, px, h)
         p.setBrush(QColor("#f43f5e"))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(px - 5, self.RULER_H - 13, 10, 11, 2, 2)
+        p.drawRoundedRect(px - 4, self.RULER_H - 12, 9, 10, 2, 2)
         p.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
@@ -168,7 +171,7 @@ class _TracksCanvas(QWidget):
             self.update()
             return
 
-        track_idx = int((y - self.RULER_H) // self.TRACK_H)
+        track_idx = int((y - self.RULER_H) // self.track_h)
         if 0 <= track_idx < len(self.tracks):
             track = self.tracks[track_idx]
             self.active_track_id = track.track_id
@@ -200,7 +203,6 @@ class _TracksCanvas(QWidget):
             dur = clip.duration_ms
             new_start = max(0, self._x_to_ms(x) - grab_offset)
             if self.snap_enabled:
-                # Bám dính vào đầu phát hoặc mép các clip lân cận trong khoảng ±250ms
                 snap_targets = [0, self.playhead_ms]
                 for other in track.clips:
                     if other.clip_id != clip.clip_id:
@@ -219,7 +221,7 @@ class _TracksCanvas(QWidget):
 
 
 class TracksTimelineWidget(QWidget):
-    """Bảng điều khiển & hiển thị Tracks đa lớp (T1 Phụ đề, V1 Video, A1 Audio) đồng bộ VideoTimelinePlayer."""
+    """Bảng điều khiển & hiển thị Tracks đa lớp nhỏ gọn, hiện đại bằng icon SVG, tinh chỉnh được to/nhỏ & cao/thấp."""
 
     playhead_seeked = Signal(int)
     tracks_changed = Signal()
@@ -239,143 +241,132 @@ class TracksTimelineWidget(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(4)
+        root.setSpacing(3)
 
-        # ===== THANH CÔNG CỤ ĐIỀU KHIỂN TRACKS (đúng thứ tự ảnh mẫu) =====
+        # ===== THANH CÔNG CỤ NHỎ GỌN HIỆN ĐẠI (ICON SVG) =====
         tb_frame = QFrame()
         tb_frame.setObjectName("TracksToolbar")
+        tb_frame.setFixedHeight(32)
         tb_frame.setStyleSheet(
-            "QFrame#TracksToolbar { background-color: #16171e; border: 1px solid #2a2d3a; border-radius: 8px; padding: 3px 6px; }"
-            "QPushButton { background-color: #222430; border: 1px solid #323546; border-radius: 6px; padding: 4px 8px; font-size: 11px; color: #e2e4f0; }"
-            "QPushButton:hover { background-color: #2d3040; border-color: #525773; }"
-            "QPushButton:checked { background-color: rgba(244, 63, 94, 0.25); border-color: #f43f5e; color: #ffffff; }"
+            "QFrame#TracksToolbar { background-color: #14151c; border: 1px solid #262936; border-radius: 7px; }"
+            "QPushButton { background-color: #1d1f2b; border: 1px solid #2c2f40; border-radius: 5px; "
+            "padding: 2px 6px; font-size: 11px; color: #d5d8e8; min-height: 20px; max-height: 22px; }"
+            "QPushButton:hover { background-color: #292c3d; border-color: #6366f1; color: #ffffff; }"
+            "QPushButton:checked { background-color: rgba(244, 63, 94, 0.22); border-color: #f43f5e; color: #ffffff; }"
         )
         tb = QHBoxLayout(tb_frame)
-        tb.setContentsMargins(2, 2, 2, 2)
-        tb.setSpacing(4)
+        tb.setContentsMargins(5, 2, 5, 2)
+        tb.setSpacing(3)
 
-        btn_undo = QPushButton("↶")
-        btn_undo.setToolTip("Hoàn tác (Undo)")
-        btn_undo.clicked.connect(self.undo)
+        def _div() -> QFrame:
+            d = QFrame()
+            d.setFixedSize(1, 16)
+            d.setStyleSheet("background-color: #2c2f40;")
+            return d
 
-        btn_redo = QPushButton("↷")
-        btn_redo.setToolTip("Làm lại (Redo)")
-        btn_redo.clicked.connect(self.redo)
+        def _btn(
+            text: str,
+            icon_name: str | None = None,
+            color: str = "#cbd0e6",
+            tip: str = "",
+            checkable: bool = False,
+            checked: bool = False,
+            danger: bool = False,
+            slot=None,
+        ) -> QPushButton:
+            b = QPushButton(f" {text}" if (text and icon_name) else text)
+            if icon_name:
+                b.setIcon(make_svg_icon(icon_name, color, 13))
+                b.setIconSize(QSize(13, 13))
+            if not text:
+                b.setFixedWidth(24)
+            if tip:
+                b.setToolTip(tip)
+            if checkable:
+                b.setCheckable(True)
+                b.setChecked(checked)
+            if danger:
+                b.setStyleSheet(
+                    "QPushButton { background-color: rgba(190, 18, 60, 0.22); border: 1px solid #be123c; "
+                    "border-radius: 5px; padding: 2px 5px; min-height: 20px; max-height: 22px; }"
+                    "QPushButton:hover { background-color: rgba(225, 29, 72, 0.42); }"
+                )
+            if slot is not None:
+                if checkable:
+                    b.toggled.connect(slot)
+                else:
+                    b.clicked.connect(slot)
+            return b
 
-        btn_split = QPushButton("✂ Tách")
-        btn_split.setToolTip("Tách clip đang chọn tại vị trí đầu phát")
-        btn_split.clicked.connect(self.split_selected_clip)
+        tb.addWidget(_btn("", "undo", "#b9bed4", "Hoàn tác (Undo)", slot=self.undo))
+        tb.addWidget(_btn("", "redo", "#b9bed4", "Làm lại (Redo)", slot=self.redo))
+        tb.addWidget(_div())
 
-        btn_dup = QPushButton("Nhân đôi")
-        btn_dup.setToolTip("Nhân đôi clip đang chọn")
-        btn_dup.clicked.connect(self.duplicate_selected_clip)
+        tb.addWidget(_btn("Tách", "scissors", "#f472b6", "Tách clip tại đầu phát", slot=self.split_selected_clip))
+        tb.addWidget(_btn("Nhân đôi", "copy", "#a78bfa", "Nhân đôi clip đang chọn", slot=self.duplicate_selected_clip))
+        tb.addWidget(_btn("", "clipboard", "#93c5fd", "Sao chép / Dán clip tại đầu phát", slot=self.copy_or_paste_clip))
+        tb.addWidget(_btn("", "pin", "#fbbf24", "Đánh dấu mốc tại đầu phát", slot=self.add_marker_at_playhead))
+        tb.addWidget(_btn("Gộp", "group", "#c4b5fd", "Gộp các clip trên track", slot=self.group_active_track_clips))
+        tb.addWidget(_btn("Tách nhóm", "ungroup", "#cbd0e6", "Tách nhóm clip", slot=self.ungroup_active_track_clips))
+        tb.addWidget(_btn("Khép trống", "close_gaps", "#38bdf8", "Khép toàn bộ khoảng trống giữa clip", slot=self.close_gaps_active_track))
+        tb.addWidget(_btn("Tắt âm", "volume_off", "#fca5a5", "Tắt / bật âm thanh", slot=self.toggle_mute_selected))
+        tb.addWidget(_btn("", "trash", "#fb7185", "Xóa clip đang chọn", danger=True, slot=self.delete_selected_clip))
+        tb.addWidget(_div())
 
-        btn_paste = QPushButton("📋")
-        btn_paste.setToolTip("Sao chép / Dán clip tại đầu phát")
-        btn_paste.clicked.connect(self.copy_or_paste_clip)
-
-        btn_marker = QPushButton("📌")
-        btn_marker.setToolTip("Đánh dấu mốc tại vị trí đầu phát")
-        btn_marker.clicked.connect(self.add_marker_at_playhead)
-
-        btn_group = QPushButton("Gộp")
-        btn_group.setToolTip("Gộp các clip trên track đang chọn")
-        btn_group.clicked.connect(self.group_active_track_clips)
-
-        btn_ungroup = QPushButton("Tách nhóm")
-        btn_ungroup.setToolTip("Tách nhóm clip")
-        btn_ungroup.clicked.connect(self.ungroup_active_track_clips)
-
-        btn_ripple = QPushButton("⇥ Khép trống")
-        btn_ripple.setToolTip("Xóa toàn bộ khoảng trống giữa các clip trên track đang chọn")
-        btn_ripple.clicked.connect(self.close_gaps_active_track)
-
-        btn_mute = QPushButton("🔇 Tắt âm")
-        btn_mute.setToolTip("Tắt/bật tiếng clip hoặc track đang chọn")
-        btn_mute.clicked.connect(self.toggle_mute_selected)
-
-        btn_del = QPushButton("🗑")
-        btn_del.setToolTip("Xóa clip đang chọn")
-        btn_del.setStyleSheet(
-            "QPushButton { background-color: rgba(190, 18, 60, 0.25); border: 1px solid #be123c; color: #fda4af; border-radius: 6px; padding: 4px 8px; }"
-            "QPushButton:hover { background-color: rgba(190, 18, 60, 0.45); }"
-        )
-        btn_del.clicked.connect(self.delete_selected_clip)
-
-        btn_add_v = QPushButton("+V")
-        btn_add_v.setToolTip("Thêm track Video mới")
-        btn_add_v.clicked.connect(lambda: self.add_track("V"))
-
-        btn_add_a = QPushButton("+A")
-        btn_add_a.setToolTip("Thêm track Audio mới")
-        btn_add_a.clicked.connect(lambda: self.add_track("A"))
-
-        btn_add_t = QPushButton("+T")
-        btn_add_t.setToolTip("Thêm track Phụ đề / Text mới")
-        btn_add_t.clicked.connect(lambda: self.add_track("T"))
-
-        self.btn_snap = QPushButton("🧲")
-        self.btn_snap.setCheckable(True)
-        self.btn_snap.setChecked(True)
-        self.btn_snap.setToolTip("Bật/tắt chế độ bám dính (Magnetic Snap)")
-        self.btn_snap.toggled.connect(self._on_snap_toggled)
-
-        for b in (
-            btn_undo,
-            btn_redo,
-            btn_split,
-            btn_dup,
-            btn_paste,
-            btn_marker,
-            btn_group,
-            btn_ungroup,
-            btn_ripple,
-            btn_mute,
-            btn_del,
-            btn_add_v,
-            btn_add_a,
-            btn_add_t,
-            self.btn_snap,
-        ):
-            tb.addWidget(b)
+        tb.addWidget(_btn("+V", None, tip="Thêm track Video", slot=lambda: self.add_track("V")))
+        tb.addWidget(_btn("+A", None, tip="Thêm track Audio", slot=lambda: self.add_track("A")))
+        tb.addWidget(_btn("+T", None, tip="Thêm track Phụ đề", slot=lambda: self.add_track("T")))
+        self.btn_snap = _btn("", "magnet", "#f43f5e", "Bật/tắt bám dính từ tính", checkable=True, checked=True, slot=self._on_snap_toggled)
+        tb.addWidget(self.btn_snap)
 
         tb.addStretch()
 
-        btn_fit = QPushButton("Fit")
-        btn_fit.setToolTip("Thu gọn toàn bộ thời lượng vừa khung nhìn")
-        btn_fit.clicked.connect(self.fit_to_view)
+        # Điều chỉnh Cao / Thấp từng làn Track
+        tb.addWidget(_btn("", "height_resize", "#a78bfa", "Thu nhỏ chiều cao làn Track", slot=lambda: self.adjust_track_height(-6)))
+        self.height_slider = QSlider(Qt.Orientation.Horizontal)
+        self.height_slider.setRange(26, 64)
+        self.height_slider.setValue(34)
+        self.height_slider.setFixedWidth(56)
+        self.height_slider.setToolTip("Tinh chỉnh độ cao làn Track (26px – 64px)")
+        self.height_slider.setStyleSheet(
+            "QSlider::groove:horizontal { height: 3px; background: #2c2f40; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #a855f7; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #c084fc; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
+        )
+        self.height_slider.valueChanged.connect(self.set_track_height)
+        tb.addWidget(self.height_slider)
+        tb.addWidget(_div())
 
-        btn_z_out = QPushButton("−")
-        btn_z_out.setFixedWidth(24)
+        # Fit & Zoom ngang (To / Nhỏ timeline)
+        tb.addWidget(_btn("Fit", "fit_view", "#cbd0e6", "Thu gọn vừa khung nhìn", slot=self.fit_to_view))
+        btn_z_out = _btn("−", None, tip="Thu nhỏ timeline", slot=lambda: self.zoom_slider.setValue(max(10, self.zoom_slider.value() - 8)))
+        btn_z_out.setFixedWidth(20)
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(10, 120)
         self.zoom_slider.setValue(42)
-        self.zoom_slider.setFixedWidth(95)
+        self.zoom_slider.setFixedWidth(74)
+        self.zoom_slider.setToolTip("Phóng to / Thu nhỏ thang thời gian")
         self.zoom_slider.setStyleSheet(
-            "QSlider::groove:horizontal { height: 4px; background: #2c2f3b; border-radius: 2px; }"
+            "QSlider::groove:horizontal { height: 3px; background: #2c2f40; border-radius: 2px; }"
             "QSlider::sub-page:horizontal { background: #f43f5e; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #f43f5e; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }"
+            "QSlider::handle:horizontal { background: #f43f5e; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
         )
-        btn_z_in = QPushButton("+")
-        btn_z_in.setFixedWidth(24)
-
         self.zoom_slider.valueChanged.connect(self._on_zoom_changed)
-        btn_z_out.clicked.connect(lambda: self.zoom_slider.setValue(max(10, self.zoom_slider.value() - 8)))
-        btn_z_in.clicked.connect(lambda: self.zoom_slider.setValue(min(120, self.zoom_slider.value() + 8)))
+        btn_z_in = _btn("+", None, tip="Phóng to timeline", slot=lambda: self.zoom_slider.setValue(min(120, self.zoom_slider.value() + 8)))
+        btn_z_in.setFixedWidth(20)
 
-        tb.addWidget(btn_fit)
         tb.addWidget(btn_z_out)
         tb.addWidget(self.zoom_slider)
         tb.addWidget(btn_z_in)
         root.addWidget(tb_frame)
 
-        # ===== KHU VỰC HIỂN THỊ TRACK HEADERS (TRÁI) + TIMELINE CANVAS (PHẢI) =====
+        # ===== KHU VỰC TRACK HEADERS (TRÁI) + TIMELINE CANVAS (PHẢI) =====
         body_row = QHBoxLayout()
         body_row.setSpacing(0)
 
         self.headers_panel = QFrame()
-        self.headers_panel.setFixedWidth(138)
-        self.headers_panel.setStyleSheet("QFrame { background-color: #14151b; border: 1px solid #2a2d3a; }")
+        self.headers_panel.setFixedWidth(134)
+        self.headers_panel.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #262936; }")
         self.headers_layout = QVBoxLayout(self.headers_panel)
         self.headers_layout.setContentsMargins(0, 0, 0, 0)
         self.headers_layout.setSpacing(0)
@@ -388,18 +379,33 @@ class TracksTimelineWidget(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
-        self.scroll.setFixedHeight(176)
+        self.scroll.setMinimumHeight(96)
+        self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.scroll.setWidget(self.canvas)
-        self.scroll.setStyleSheet("QScrollArea { border: 1px solid #2a2d3a; background-color: #181920; }")
+        self.scroll.setStyleSheet("QScrollArea { border: 1px solid #262936; background-color: #15161d; }")
 
         body_row.addWidget(self.headers_panel)
         body_row.addWidget(self.scroll, 1)
-        root.addLayout(body_row)
+        root.addLayout(body_row, 1)
 
         self._rebuild_headers()
         self.canvas.sync_size()
 
-    # --- Quản lý trạng thái Undo/Redo ---
+    # --- Chiều cao track (Cao / Thấp) ---
+    def set_track_height(self, px: int) -> None:
+        clamped = max(26, min(64, int(px)))
+        self.canvas.track_h = clamped
+        if self.height_slider.value() != clamped:
+            self.height_slider.blockSignals(True)
+            self.height_slider.setValue(clamped)
+            self.height_slider.blockSignals(False)
+        self._rebuild_headers()
+        self.canvas.sync_size()
+
+    def adjust_track_height(self, delta: int) -> None:
+        self.set_track_height(self.canvas.track_h + delta)
+
+    # --- Undo / Redo ---
     def _push_undo(self) -> None:
         self._undo_stack.append(copy.deepcopy(self.tracks))
         if len(self._undo_stack) > 40:
@@ -456,7 +462,7 @@ class TracksTimelineWidget(QWidget):
         ]
         self.canvas.sync_size()
 
-    # --- Các thao tác nút điều khiển Tracks ---
+    # --- Thao tác clip & track ---
     def _next_clip_id(self) -> str:
         cid = f"clip_{self._clip_counter}"
         self._clip_counter += 1
@@ -661,36 +667,43 @@ class TracksTimelineWidget(QWidget):
 
         hdr_top = QLabel("  Tracks")
         hdr_top.setFixedHeight(_TracksCanvas.RULER_H)
-        hdr_top.setStyleSheet("color: #9aa0b4; font-weight: 600; font-size: 11px; border-bottom: 1px solid #2a2d3a;")
+        hdr_top.setStyleSheet("color: #8e95ab; font-weight: 600; font-size: 11px; border-bottom: 1px solid #262936;")
         self.headers_layout.addWidget(hdr_top)
 
         for idx, tr in enumerate(self.tracks):
             row = QFrame()
-            row.setFixedHeight(_TracksCanvas.TRACK_H)
+            row.setFixedHeight(self.canvas.track_h)
             is_act = tr.track_id == self.canvas.active_track_id
-            bg = "rgba(190, 18, 60, 0.22)" if is_act else "#16171e"
+            bg = "rgba(244, 63, 94, 0.14)" if is_act else "#14151c"
             border_l = "3px solid #f43f5e" if is_act else "3px solid transparent"
             row.setStyleSheet(
-                f"QFrame {{ background-color: {bg}; border-left: {border_l}; border-bottom: 1px solid #2a2d3a; }}"
+                f"QFrame {{ background-color: {bg}; border-left: {border_l}; border-bottom: 1px solid #262936; }}"
             )
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(6, 2, 4, 2)
-            rl.setSpacing(2)
+            rl.setContentsMargins(6, 0, 3, 0)
+            rl.setSpacing(1)
 
             lbl = QLabel(f"• {tr.name}")
-            lbl.setStyleSheet("color: #f43f5e; font-size: 11px; font-weight: 600; border: none; background: transparent;")
+            lbl.setStyleSheet(
+                "color: #fb7185; font-size: 11px; font-weight: 600; border: none; background: transparent;"
+            )
             rl.addWidget(lbl, 1)
 
-            for txt, tip, fn in [
-                ("🔇" if tr.muted else "🔊", "Tắt/bật tiếng track", lambda _=False, i=idx: self._toggle_track_mute(i)),
-                ("↑", "Đưa track lên", lambda _=False, i=idx: self._move_track(i, -1)),
-                ("↓", "Đưa track xuống", lambda _=False, i=idx: self._move_track(i, 1)),
-                ("×", "Xóa track", lambda _=False, i=idx: self._remove_track(i)),
+            for ico_name, ico_col, tip, fn in [
+                ("volume_off" if tr.muted else "volume_on", "#fb7185" if tr.muted else "#8e95ab", "Tắt/bật tiếng track", lambda _=False, i=idx: self._toggle_track_mute(i)),
+                ("arrow_up", "#8e95ab", "Đưa track lên", lambda _=False, i=idx: self._move_track(i, -1)),
+                ("arrow_down", "#8e95ab", "Đưa track xuống", lambda _=False, i=idx: self._move_track(i, 1)),
+                ("close_x", "#8e95ab", "Xóa track", lambda _=False, i=idx: self._remove_track(i)),
             ]:
-                b = QPushButton(txt)
+                b = QPushButton()
+                b.setIcon(make_svg_icon(ico_name, ico_col, 11))
+                b.setIconSize(QSize(11, 11))
                 b.setToolTip(tip)
-                b.setFixedSize(18, 18)
-                b.setStyleSheet("QPushButton { border: none; background: transparent; color: #8c92a8; font-size: 10px; padding: 0; } QPushButton:hover { color: #ffffff; }")
+                b.setFixedSize(17, 17)
+                b.setStyleSheet(
+                    "QPushButton { border: none; background: transparent; padding: 0; border-radius: 3px; }"
+                    "QPushButton:hover { background-color: #292c3d; }"
+                )
                 b.clicked.connect(fn)
                 rl.addWidget(b)
 

@@ -52,10 +52,14 @@ def test_tracks_timeline_split_duplicate_close_gaps_and_undo() -> None:
     w.redo()
     assert any(t.track_id == "V2" for t in w.tracks)
 
-    # Xóa clip & Fit
+    # Xóa clip, tinh chỉnh chiều cao Track & Fit
     w.canvas.active_track_id = "V1"
     before = len(w._find_track("V1").clips)
     assert w.delete_selected_clip() is True
     assert len(w._find_track("V1").clips) == before - 1
+    w.set_track_height(52)
+    assert w.canvas.track_h == 52
+    w.adjust_track_height(-100)
+    assert w.canvas.track_h == 26
     w.fit_to_view()
     app.processEvents()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSlider,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -94,51 +95,66 @@ class VideoTimelinePlayer(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
 
-        # Khung hiển thị video
+        # Bộ chia dọc (QSplitter) cho phép kéo thả tinh chỉnh cao/thấp giữa khung Video và bảng Tracks
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setHandleWidth(5)
+        self.splitter.setStyleSheet(
+            "QSplitter::handle:vertical { background-color: #262936; border-radius: 2px; margin: 1px 0; }"
+            "QSplitter::handle:vertical:hover { background-color: #a855f7; }"
+        )
+
+        # Phần trên: Khung Video + thanh tua + nút Play/Trim
+        top_box = QWidget()
+        top_layout = QVBoxLayout(top_box)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(5)
+
         self.video_widget = QVideoWidget()
-        self.video_widget.setMinimumHeight(260)
+        self.video_widget.setMinimumHeight(140)
         self.video_widget.setStyleSheet("background-color: #0b0912; border-radius: 8px;")
         self.player.setVideoOutput(self.video_widget)
-        layout.addWidget(self.video_widget, 1)
+        top_layout.addWidget(self.video_widget, 1)
 
-        # Thanh hiển thị dải đoạn chọn In → Out
         self.range_bar = RangeHighlightBar()
-        layout.addWidget(self.range_bar)
+        top_layout.addWidget(self.range_bar)
 
-        # Thanh timeline tua mượt
         self.timeline_slider = QSlider(Qt.Orientation.Horizontal)
         self.timeline_slider.setRange(0, 0)
         self.timeline_slider.setStyleSheet(
-            "QSlider::groove:horizontal { height: 6px; background: #2d2542; border-radius: 3px; }"
+            "QSlider::groove:horizontal { height: 5px; background: #2d2542; border-radius: 3px; }"
             "QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #f43f5e, stop:1 #a855f7); border-radius: 3px; }"
-            "QSlider::handle:horizontal { background: #ffffff; border: 2px solid #a855f7; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }"
+            "QSlider::handle:horizontal { background: #ffffff; border: 2px solid #a855f7; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }"
         )
         self.timeline_slider.sliderPressed.connect(self._on_slider_pressed)
         self.timeline_slider.sliderReleased.connect(self._on_slider_released)
         self.timeline_slider.sliderMoved.connect(self._on_slider_moved)
-        layout.addWidget(self.timeline_slider)
+        top_layout.addWidget(self.timeline_slider)
 
-        # Thanh nút Play / Pause / Tua ±5s / Đặt điểm In-Out / Âm lượng
         bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar.setSpacing(5)
 
         self.lbl_time = QLabel("00:00:00 / 00:00:00")
-        self.lbl_time.setStyleSheet("color: #d8d0ec; font-family: Consolas, monospace; font-size: 12px;")
+        self.lbl_time.setStyleSheet("color: #d8d0ec; font-family: Consolas, monospace; font-size: 11px;")
         bar.addWidget(self.lbl_time)
 
-        btn_back5 = QPushButton("‹ -5s")
+        btn_back5 = QPushButton(" -5s")
+        btn_back5.setIcon(make_svg_icon("skip_back", "#cbd0e6", 13))
+        btn_back5.setIconSize(QSize(13, 13))
         btn_back5.setToolTip("Lùi 5 giây")
         btn_back5.clicked.connect(lambda: self.seek_relative(-5000))
 
         self.btn_play = QPushButton(" Phát")
-        self.btn_play.setIcon(make_svg_icon("play", "#ffffff", 15))
+        self.btn_play.setIcon(make_svg_icon("play", "#ffffff", 13))
+        self.btn_play.setIconSize(QSize(13, 13))
         self.btn_play.setProperty("primary", True)
-        self.btn_play.setMinimumWidth(86)
+        self.btn_play.setMinimumWidth(78)
         self.btn_play.clicked.connect(self.toggle_play)
 
-        btn_fwd5 = QPushButton("+5s ›")
+        btn_fwd5 = QPushButton(" +5s")
+        btn_fwd5.setIcon(make_svg_icon("skip_fwd", "#cbd0e6", 13))
+        btn_fwd5.setIconSize(QSize(13, 13))
         btn_fwd5.setToolTip("Tua tới 5 giây")
         btn_fwd5.clicked.connect(lambda: self.seek_relative(5000))
 
@@ -146,7 +162,7 @@ class VideoTimelinePlayer(QWidget):
         bar.addWidget(self.btn_play)
         bar.addWidget(btn_fwd5)
 
-        bar.addSpacing(8)
+        bar.addSpacing(6)
         btn_set_in = QPushButton("[ Điểm đầu")
         btn_set_in.setToolTip("Đặt mốc bắt đầu (In) tại vị trí đang xem")
         btn_set_in.clicked.connect(self.mark_in_at_current)
@@ -155,13 +171,15 @@ class VideoTimelinePlayer(QWidget):
         btn_set_out.setToolTip("Đặt mốc kết thúc (Out) tại vị trí đang xem")
         btn_set_out.clicked.connect(self.mark_out_at_current)
 
-        btn_reset_trim = QPushButton("↺")
+        btn_reset_trim = QPushButton()
+        btn_reset_trim.setIcon(make_svg_icon("refresh", "#93c5fd", 13))
+        btn_reset_trim.setIconSize(QSize(13, 13))
         btn_reset_trim.setToolTip("Đặt lại đoạn chọn toàn bộ video")
-        btn_reset_trim.setFixedWidth(30)
+        btn_reset_trim.setFixedWidth(26)
         btn_reset_trim.clicked.connect(self.reset_trim)
 
         self.lbl_trim = QLabel("Đoạn: Toàn bộ")
-        self.lbl_trim.setStyleSheet("color: #c4b5fd; font-size: 12px;")
+        self.lbl_trim.setStyleSheet("color: #c4b5fd; font-size: 11px;")
 
         bar.addWidget(btn_set_in)
         bar.addWidget(btn_set_out)
@@ -169,24 +187,30 @@ class VideoTimelinePlayer(QWidget):
         bar.addWidget(self.lbl_trim)
         bar.addStretch()
 
-        self.btn_mute = QPushButton("🔊")
+        self.btn_mute = QPushButton()
+        self.btn_mute.setIcon(make_svg_icon("volume_on", "#cbd0e6", 14))
+        self.btn_mute.setIconSize(QSize(14, 14))
         self.btn_mute.setCheckable(True)
-        self.btn_mute.setFixedWidth(34)
+        self.btn_mute.setFixedWidth(28)
         self.btn_mute.toggled.connect(self._on_mute_toggled)
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(85)
-        self.vol_slider.setFixedWidth(75)
+        self.vol_slider.setFixedWidth(68)
         self.vol_slider.valueChanged.connect(lambda v: self.audio_output.setVolume(v / 100.0))
         bar.addWidget(self.btn_mute)
         bar.addWidget(self.vol_slider)
 
-        layout.addLayout(bar)
+        top_layout.addLayout(bar)
 
-        # Bảng điều khiển & hiển thị Tracks đa lớp (T1 Phụ đề, V1 Video, A1 Audio)
+        # Phần dưới: Bảng điều khiển & hiển thị Tracks đa lớp (kéo splitter để tinh chỉnh cao/thấp)
         self.tracks_widget = TracksTimelineWidget()
         self.tracks_widget.playhead_seeked.connect(self.seek_ms)
-        layout.addWidget(self.tracks_widget)
+
+        self.splitter.addWidget(top_box)
+        self.splitter.addWidget(self.tracks_widget)
+        self.splitter.setSizes([280, 155])
+        layout.addWidget(self.splitter, 1)
 
         # Kết nối tín hiệu QMediaPlayer
         self.player.positionChanged.connect(self._on_position_changed)
@@ -309,4 +333,4 @@ class VideoTimelinePlayer(QWidget):
 
     def _on_mute_toggled(self, muted: bool) -> None:
         self.audio_output.setMuted(muted)
-        self.btn_mute.setText("🔇" if muted else "🔊")
+        self.btn_mute.setIcon(make_svg_icon("volume_off" if muted else "volume_on", "#fb7185" if muted else "#cbd0e6", 14))

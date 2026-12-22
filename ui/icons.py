@@ -104,6 +104,85 @@ _SVG_PATHS: dict[str, str] = {
         '<circle cx="12" cy="12" r="4"/>'
         '<path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
     ),
+    "undo": (
+        '<path d="M9 14L4 9l5-5"/>'
+        '<path d="M20 20v-5a6 6 0 0 0-6-6H4"/>'
+    ),
+    "redo": (
+        '<path d="M15 14l5-5-5-5"/>'
+        '<path d="M4 20v-5a6 6 0 0 1 6-6h10"/>'
+    ),
+    "scissors": (
+        '<circle cx="6" cy="6" r="2.5"/>'
+        '<circle cx="6" cy="18" r="2.5"/>'
+        '<path d="M20 4L8.2 15.8"/>'
+        '<path d="M14.5 14.5L20 20"/>'
+        '<path d="M8.2 8.2L12 12"/>'
+    ),
+    "copy": (
+        '<rect x="9" y="9" width="11" height="11" rx="2"/>'
+        '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
+    ),
+    "clipboard": (
+        '<rect x="8" y="2.5" width="8" height="3.5" rx="1"/>'
+        '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
+    ),
+    "pin": (
+        '<path d="M12 17v5"/>'
+        '<path d="M9 4h6l1 6 2 2v2H6v-2l2-2 1-6Z"/>'
+    ),
+    "group": (
+        '<rect x="3" y="4" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="4" width="7" height="7" rx="1.5"/>'
+        '<rect x="8.5" y="13" width="7" height="7" rx="1.5"/>'
+        '<path d="M10 7.5h4"/>'
+    ),
+    "ungroup": (
+        '<rect x="3" y="4" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="13" width="7" height="7" rx="1.5"/>'
+        '<path d="M15 4l5 5M20 4l-5 5"/>'
+    ),
+    "close_gaps": (
+        '<path d="M3 12h6"/>'
+        '<path d="M6.5 9.5L9 12l-2.5 2.5"/>'
+        '<path d="M21 12h-6"/>'
+        '<path d="M17.5 9.5L15 12l2.5 2.5"/>'
+        '<path d="M12 5v14"/>'
+    ),
+    "volume_on": (
+        '<path d="M11 5L6 9H3v6h3l5 4V5Z"/>'
+        '<path d="M15.5 8.5a5 5 0 0 1 0 7"/>'
+        '<path d="M18.5 5.5a9 9 0 0 1 0 13"/>'
+    ),
+    "volume_off": (
+        '<path d="M11 5L6 9H3v6h3l5 4V5Z"/>'
+        '<path d="M16 9l5 6"/>'
+        '<path d="M21 9l-5 6"/>'
+    ),
+    "magnet": (
+        '<path d="M6 4v7a6 6 0 0 0 12 0V4"/>'
+        '<path d="M6 4h3v4H6Z"/>'
+        '<path d="M15 4h3v4h-3Z"/>'
+    ),
+    "arrow_up": '<path d="M12 18V6M7 11l5-5 5 5"/>',
+    "arrow_down": '<path d="M12 6v12M7 13l5 5 5-5"/>',
+    "close_x": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "fit_view": (
+        '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'
+    ),
+    "height_resize": (
+        '<path d="M12 4v16"/>'
+        '<path d="M8.5 7.5L12 4l3.5 3.5"/>'
+        '<path d="M8.5 16.5L12 20l3.5-3.5"/>'
+    ),
+    "skip_back": (
+        '<path d="M11 17l-5-5 5-5"/>'
+        '<path d="M18 17l-5-5 5-5"/>'
+    ),
+    "skip_fwd": (
+        '<path d="M13 17l5-5-5-5"/>'
+        '<path d="M6 17l5-5-5-5"/>'
+    ),
 }
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
