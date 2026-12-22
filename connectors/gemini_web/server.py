@@ -192,13 +192,21 @@ def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: 
                 srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
                 try:
                     loop.run_until_complete(srv.serve())
+                except BaseException:
+                    # Bỏ qua lỗi xung đột cổng (Errno 10048) hoặc tắt luồng nền để không làm sập ứng dụng chính
+                    pass
                 finally:
-                    loop.close()
+                    try:
+                        loop.close()
+                    except Exception:
+                        pass
 
             _SERVER_THREAD = threading.Thread(target=_serve, name="HVSubGeminiWebServer", daemon=True)
             _SERVER_THREAD.start()
 
-    deadline = time.monotonic() + max(0.5, wait_ready_sec)
+    if wait_ready_sec <= 0.0:
+        return _port_open()
+    deadline = time.monotonic() + wait_ready_sec
     while time.monotonic() < deadline:
         if _port_open():
             return True

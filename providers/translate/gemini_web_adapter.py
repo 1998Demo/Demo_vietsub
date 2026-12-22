@@ -142,7 +142,7 @@ class GeminiWebTranslateProvider(TranslateProvider):
 
     def list_models(self) -> list[ModelInfo]:
         try:
-            with httpx.Client(timeout=2.5) as cli:
+            with httpx.Client(timeout=0.35) as cli:
                 r = cli.get(f"{self._base_url()}/api/models")
                 if r.status_code == 200:
                     items = r.json().get("models") or []

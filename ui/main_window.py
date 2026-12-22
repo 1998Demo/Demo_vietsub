@@ -1091,16 +1091,24 @@ class HVSubMainWindow(QMainWindow):
 
 def run_app() -> int:
     import os
+    from PySide6.QtCore import QTimer
 
-    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-        try:
-            from connectors.gemini_web.test_app import _ensure_local_server_running
-
-            _ensure_local_server_running()
-        except Exception:
-            pass
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("HVSub")
     win = HVSubMainWindow()
     win.show()
+
+    # Khởi chạy Local Gemini Web Bridge (:2052) bất đồng bộ SAU khi cửa sổ chính đã hiển thị
+    # để lỗi mạng / xung đột cổng không bao giờ chặn khởi động giao diện chính!
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        def _boot_bridge_async() -> None:
+            try:
+                from connectors.gemini_web.server import start_background_server
+
+                start_background_server(wait_ready_sec=0.0)
+            except Exception:
+                pass
+
+        QTimer.singleShot(500, _boot_bridge_async)
+
     return app.exec()
