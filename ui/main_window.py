@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -59,6 +60,7 @@ from core.tts_pipeline import TTSPipeline
 from core.video_stt import VideoSRTExtractor
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.dialogs.glossary_dialog import GlossaryPronounDialog
+from ui.dialogs.system_tools_dialogs import AccountInfoDialog, DiskCleanupDialog, SupportDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
 from ui.icons import make_3d_icon, make_svg_icon
@@ -69,6 +71,7 @@ from ui.theme import (
     get_theme_manager,
 )
 from ui.widgets.animated_button import Animated3DButton
+from ui.widgets.sidebar_nav import HVSubSidebar
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
@@ -222,64 +225,29 @@ class HVSubMainWindow(QMainWindow):
             th_layout.addWidget(hb)
         outer.addWidget(top_header)
 
-        main_row = QHBoxLayout()
-        main_row.setContentsMargins(0, 0, 0, 0)
-        main_row.setSpacing(0)
-        outer.addLayout(main_row, 1)
+        # ===== BỐ CỤC CHÍNH: SIDEBAR HVSUB STUDIO (240px / 64px, kéo 200-300px) + VÙNG NỘI DUNG =====
+        self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._main_splitter.setHandleWidth(4)
+        self._main_splitter.setChildrenCollapsible(False)
+        self._main_splitter.setStyleSheet("QSplitter { background: transparent; } QSplitter::handle { background: transparent; }")
+        outer.addWidget(self._main_splitter, 1)
 
-        # ===== THANH BÊN FLAT 2D VECTOR (thu gọn 72px / mở rộng 192px) =====
-        self._sidebar = QFrame()
-        self._sidebar.setObjectName("Sidebar")
-        self._sidebar.setFixedWidth(72)
-        self._sidebar_expanded = False
-        sb_layout = QVBoxLayout(self._sidebar)
-        sb_layout.setContentsMargins(10, 12, 10, 12)
-        sb_layout.setSpacing(10)
+        app_ver = str(load_app_version(self.config.root_dir).get("version", "2.4.0"))
+        self._sidebar = HVSubSidebar(config=self.config, app_version=app_ver, parent=self)
+        self._sidebar.action_triggered.connect(self._handle_sidebar_action)
+        self._sidebar.collapse_toggled.connect(self._on_sidebar_collapse_toggled)
+        self._main_splitter.addWidget(self._sidebar)
 
-        self._nav_buttons: list[tuple[Animated3DButton, str, str, tuple[str, str]]] = []
-        nav_items = [
-            ("Trang chủ", 0, "house", ("#FF1744", "#FF4565")),
-            ("Dịch thuật", 1, "languages", ("#FF1744", "#FF4565")),
-            ("Lồng tiếng AI", 2, "mic", ("#FF1744", "#FF4565")),
-            ("Video Editor & Review AI", 3, "clapperboard", ("#FF1744", "#FF4565")),
-            ("Kết nối nhà cung cấp", 4, "cable", ("#FF1744", "#FF4565")),
-            ("Tài nguyên", 5, "package", ("#FF1744", "#FF4565")),
-            ("Cài đặt", 6, "settings", ("#FF1744", "#FF4565")),
+        # Ánh xạ tương thích ngược _nav_buttons theo trang 0..6
+        self._nav_buttons = [
+            (self._sidebar._main_buttons["extract_sub"], "captions", "Dự án", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["translate_srt"], "languages", "Dịch thuật", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["ai_dubbing"], "mic", "Lồng tiếng AI", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["review_ai"], "clapperboard", "Review Phim AI", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["provider_connections"], "cable", "Kết nối nhà cung cấp", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["resource_manager"], "package", "Quản lý tài nguyên", ("#FF1744", "#FF4565")),
+            (self._sidebar._main_buttons["general_settings"], "settings", "Cài đặt chung", ("#FF1744", "#FF4565")),
         ]
-        for label, idx, icon_name, accent in nav_items:
-            if idx in (1, 4):
-                div = QFrame()
-                div.setObjectName("SidebarDivider")
-                sb_layout.addWidget(div)
-            btn = Animated3DButton(
-                "",
-                icon_name=icon_name,
-                accent=("#A1A1AA", "#FFFFFF"),
-                base_icon_size=24,
-            )
-            btn.setProperty("class", "RailBtn")
-            btn.setObjectName(f"NavBtn_{idx}")
-            btn.setToolTip(label)
-            btn.setFixedSize(46, 46)
-            btn.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
-            sb_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
-            self._nav_buttons.append((btn, icon_name, label, accent))
-
-        sb_layout.addStretch()
-
-        self._btn_toggle_sidebar = Animated3DButton(
-            "",
-            icon_name="panel_left",
-            accent=("#A1A1AA", "#FFFFFF"),
-            base_icon_size=20,
-        )
-        self._btn_toggle_sidebar.setProperty("class", "RailBtn")
-        self._btn_toggle_sidebar.setToolTip("Mở rộng / Thu gọn thanh bên")
-        self._btn_toggle_sidebar.setFixedSize(46, 42)
-        self._btn_toggle_sidebar.clicked.connect(self._toggle_sidebar_width)
-        sb_layout.addWidget(self._btn_toggle_sidebar, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        main_row.addWidget(self._sidebar)
 
         # Vùng nội dung chính
         self.stack = QStackedWidget()
@@ -363,7 +331,13 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.connections_view)
         self.stack.addWidget(self.models_view)
         self.stack.addWidget(self.settings_view)
-        main_row.addWidget(self.stack, 1)
+        self._main_splitter.addWidget(self.stack)
+        self._main_splitter.setStretchFactor(0, 0)
+        self._main_splitter.setStretchFactor(1, 1)
+        saved_sb_w = int(self.config.get("sidebar_width", 240))
+        init_w = 64 if self._sidebar.is_collapsed() else max(200, min(300, saved_sb_w))
+        self._main_splitter.setSizes([init_w, 1000])
+        self._main_splitter.splitterMoved.connect(self._on_sidebar_resized)
 
         # Thanh tác vụ nền (tiến độ, Tạm dừng, Chạy tiếp, Hủy)
         task_bar = QFrame()
@@ -449,39 +423,88 @@ class HVSubMainWindow(QMainWindow):
             if paused:
                 self.lbl_task_status.setText("Đang tạm dừng...")
 
+    def _on_sidebar_resized(self, pos: int, _idx: int) -> None:
+        if not self._sidebar.is_collapsed() and 200 <= pos <= 300:
+            self.config.set("sidebar_width", pos, save=True)
+
+    def _on_sidebar_collapse_toggled(self, collapsed: bool) -> None:
+        w = 64 if collapsed else max(200, min(300, int(self.config.get("sidebar_width", 240))))
+        self._main_splitter.setSizes([w, max(600, self.width() - w)])
+
     def _toggle_sidebar_width(self) -> None:
-        self._sidebar_expanded = not self._sidebar_expanded
-        if self._sidebar_expanded:
-            self._sidebar.setFixedWidth(196)
-            for btn, _icon_name, label, _accent in self._nav_buttons:
-                btn.setFixedSize(176, 44)
-                btn.setText(f"  {label}")
-                btn.setStyleSheet("text-align: left; padding-left: 12px;")
-            self._btn_toggle_sidebar.setFixedSize(176, 40)
-            self._btn_toggle_sidebar.setText("  Thu gọn")
-        else:
-            self._sidebar.setFixedWidth(72)
-            for btn, _icon_name, _label, _accent in self._nav_buttons:
-                btn.setFixedSize(46, 46)
-                btn.setText("")
-                btn.setStyleSheet("")
-            self._btn_toggle_sidebar.setFixedSize(46, 42)
-            self._btn_toggle_sidebar.setText("")
+        self._sidebar.toggle_collapsed()
+
+    def _handle_sidebar_action(self, item_id: str) -> None:
+        """Điều hướng tập trung từ Menu Registry của HVSubSidebar sang đúng module thực tế."""
+        if item_id in ("ai_dubbing", "vt_tts", "vt_voices", "vt_clone", "vt_sep", "vt_export"):
+            self.switch_page(2)
+            tab_map = {"vt_voices": 0, "vt_clone": 2, "vt_sep": 3}
+            if item_id in tab_map and hasattr(self.tts_view, "right_tabs"):
+                self.tts_view.right_tabs.setCurrentIndex(tab_map[item_id])
+            elif item_id == "vt_export":
+                self.tts_view._open_export_dialog()
+        elif item_id in ("review_ai", "cut_editor", "cut_speed", "cut_extract_audio", "auto_queue"):
+            self.switch_page(3)
+        elif item_id == "tiktok_threads":
+            self.switch_page(3)
+            if hasattr(self.review_view, "aspect_combo"):
+                idx = self.review_view.aspect_combo.findData("9:16")
+                if idx >= 0:
+                    self.review_view.aspect_combo.setCurrentIndex(idx)
+        elif item_id == "cut_filter":
+            self.switch_page(3)
+            self.review_view.toggle_panel("filter")
+        elif item_id == "cut_text":
+            self.switch_page(3)
+            self.review_view.toggle_panel("text")
+        elif item_id == "cut_chesub":
+            self.switch_page(3)
+            self.review_view.toggle_panel("coverSub")
+        elif item_id == "cut_watermark":
+            self.switch_page(3)
+            self.review_view._edit_watermark_text()
+        elif item_id == "cut_thumb":
+            self.switch_page(3)
+            self.review_view._trigger_thumbnail()
+        elif item_id == "translate_srt":
+            self.switch_page(1)
+        elif item_id in ("extract_sub", "vt_stt"):
+            self.switch_page(0)
+            self.open_video_extract_srt_dialog()
+        elif item_id == "resource_manager":
+            self.switch_page(5)
+        elif item_id == "provider_connections":
+            self.switch_page(4)
+        elif item_id == "general_settings":
+            self.switch_page(6)
+        elif item_id == "disk_cleanup":
+            DiskCleanupDialog(self.config, parent=self).exec()
+        elif item_id == "support_contact":
+            SupportDialog(self.config, parent=self).exec()
+        elif item_id == "account":
+            AccountInfoDialog(
+                self.config,
+                registry=self.registry,
+                session_manager=self.session_manager,
+                on_open_connections=lambda: self.switch_page(4),
+                parent=self,
+            ).exec()
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         tok = get_theme_manager().tokens()
-        active_pair = (tok.accent, tok.accent_hover)
-        for i, (btn, icon_name, label, _accent) in enumerate(self._nav_buttons):
-            is_active = i == index
-            btn.setProperty("active", is_active)
-            if is_active:
-                btn.set_3d_icon(icon_name, active_pair)
-                self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>HVSub · {label}</b>")
-            else:
-                btn.set_3d_icon(icon_name, ("#A1A1AA", "#FFFFFF"))
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+        page_to_sidebar = {
+            0: ("extract_sub", "Dự án"),
+            1: ("translate_srt", "Dịch SRT đa ngôn ngữ"),
+            2: ("ai_dubbing", "Lồng tiếng AI"),
+            3: ("review_ai", "Review Phim AI"),
+            4: ("provider_connections", "Kết nối nhà cung cấp"),
+            5: ("resource_manager", "Quản lý tài nguyên"),
+            6: ("general_settings", "Cài đặt chung"),
+        }
+        sb_id, label = page_to_sidebar.get(index, ("review_ai", "HVSub Studio"))
+        self._sidebar.set_active_item(sb_id)
+        self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>HVSub · {label}</b>")
 
     def _select_theme(self, theme_id: str) -> None:
         self.config.set("theme", theme_id)
@@ -516,6 +539,8 @@ class HVSubMainWindow(QMainWindow):
             self.settings_view._syncing_ui = False
         self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
         self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
+        if hasattr(self, "_sidebar"):
+            self._sidebar.apply_theme_refresh()
         self.review_view.video_player.tracks_widget.canvas.update()
         if hasattr(self.tts_view, "video_player"):
             self.tts_view.video_player.tracks_widget.canvas.update()

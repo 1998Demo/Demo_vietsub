@@ -63,15 +63,51 @@ def test_expandable_sidebar_in_mainwindow():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     from ui.main_window import HVSubMainWindow
+    from ui.widgets.sidebar_nav import SIDEBAR_MENU_REGISTRY, strip_vi_accents
+
+    assert len(SIDEBAR_MENU_REGISTRY) == 18
+    assert strip_vi_accents("Lồng tiếng AI") == "long tieng ai"
 
     app = QApplication.instance() or QApplication([])
     win = HVSubMainWindow()
     try:
-        assert win._sidebar.width() == 72
-        win._toggle_sidebar_width()
-        assert win._sidebar.width() == 196
-        win._toggle_sidebar_width()
-        assert win._sidebar.width() == 72
+        sb = win._sidebar
+        # Collapse & expand toggle
+        was_collapsed = sb.is_collapsed()
+        sb.toggle_collapsed()
+        assert sb.is_collapsed() is (not was_collapsed)
+        if sb.is_collapsed():
+            assert sb.maximumWidth() == 64
+        else:
+            assert sb.minimumWidth() == 200 and sb.maximumWidth() == 300
+        # Restore state
+        sb.toggle_collapsed()
+        assert sb.is_collapsed() is was_collapsed
+
+        # Ensure unimplemented items are honestly disabled with badge
+        assert sb._main_buttons["download_video"].isEnabled() is False
+        assert sb._main_buttons["download_video"].badge_text == "Đang phát triển"
+
+        # Quick search (Vietnamese without accents) finds submenu item "Che Sub"
+        if sb.is_collapsed():
+            sb.toggle_collapsed()
+        sb.edt_search.setText("che sub")
+        assert not sb._sub_containers["cut_merge"].isHidden()
+        assert not sb._sub_buttons["cut_chesub"].isHidden()
+        assert sb._main_buttons["translate_srt"].isHidden()
+        sb._clear_search()
+
+        # Navigation routing
+        sb._trigger_item("ai_dubbing")
+        assert win.stack.currentIndex() == 2
+        sb._trigger_item("translate_srt")
+        assert win.stack.currentIndex() == 1
+        sb._trigger_item("resource_manager")
+        assert win.stack.currentIndex() == 5
+        sb._trigger_item("provider_connections")
+        assert win.stack.currentIndex() == 4
+        sb._trigger_item("general_settings")
+        assert win.stack.currentIndex() == 6
     finally:
         win.close()
         app.processEvents()
