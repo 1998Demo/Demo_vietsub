@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from connectors.gemini_web.browser_session import GoogleBrowserSession
+from connectors.gemini_web.gemini_web_bridge import (
+    GeminiBridgeError,
+    GeminiTimeoutError,
+    GeminiWebBridge,
+    GoogleSessionExpiredError,
+    extract_prompt_and_images_from_messages,
+)
+
+HOST = "127.0.0.1"
+PORT = 2052
+
+TOS_WARNING_VI = (
+    "Lưu ý: Chế độ cầu nối phiên web Google AI Studio hoạt động bằng trình duyệt riêng do bạn tự đăng nhập "
+    "(không lưu mật khẩu, không vượt 2FA/CAPTCHA). Việc tự động hóa giao diện web có thể chịu giới hạn "
+    "theo Điều khoản dịch vụ của Google; ưu tiên dùng Gemini API chính thức cho sản xuất quy mô lớn."
+)
+
+
+class ChatMessage(BaseModel):
+    role: str = "user"
+    content: Any
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str = "gemini-web-default"
+    messages: list[ChatMessage] = Field(default_factory=list)
+    temperature: float | None = None
+    max_tokens: int | None = None
+    timeout_sec: float | None = 90.0
+
+
+def create_app(
+    session: GoogleBrowserSession | None = None,
+    bridge: GeminiWebBridge | None = None,
+) -> FastAPI:
+    app = FastAPI(title="HVSub Gemini AI Studio Web Bridge", version="1.0.0")
+    browser_session = session or GoogleBrowserSession()
+    web_bridge = bridge or GeminiWebBridge(browser_session, timeout_sec=90.0, stable_sec=1.5)
+
+    app.state.session = browser_session
+    app.state.bridge = web_bridge
+
+    @app.get("/api/status")
+    async def api_status() -> dict[str, Any]:
+        if browser_session.is_running and not browser_session.is_busy:
+            await browser_session.check_logged_in(navigate_if_needed=False)
+        st = browser_session.get_status()
+        st["tos_warning"] = TOS_WARNING_VI
+        return st
+
+    @app.post("/api/login")
+    async def api_login() -> dict[str, Any]:
+        try:
+            st = await browser_session.open_login_window()
+            return {"ok": True, "status": st}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Không thể mở cửa sổ đăng nhập Google: {exc}") from exc
+
+    @app.post("/api/close")
+    async def api_close() -> dict[str, Any]:
+        await browser_session.close()
+        return {"ok": True, "status": browser_session.get_status()}
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(req: ChatCompletionRequest) -> dict[str, Any]:
+        raw_msgs = [m.model_dump() for m in req.messages]
+        prompt_text, image_urls = extract_prompt_and_images_from_messages(raw_msgs)
+        if not prompt_text and not image_urls:
+            raise HTTPException(status_code=400, detail="Thiếu nội dung messages (văn bản hoặc ảnh).")
+
+        try:
+            answer = await web_bridge.send_prompt(
+                prompt=prompt_text,
+                image_urls=image_urls or None,
+                timeout_sec=req.timeout_sec or 90.0,
+            )
+        except GoogleSessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GeminiTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except GeminiBridgeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Lỗi xử lý Gemini Web Bridge: {exc}") from exc
+
+        now_ts = int(time.time())
+        return {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+            "object": "chat.completion",
+            "created": now_ts,
+            "model": req.model or "gemini-web-default",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": answer,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": max(1, len(prompt_text) // 4),
+                "completion_tokens": max(1, len(answer) // 4),
+                "total_tokens": max(2, (len(prompt_text) + len(answer)) // 4),
+            },
+        }
+
+    return app
+
+
+app = create_app()
+
+
+def run_server(host: str = HOST, port: int = PORT) -> None:
+    import uvicorn
+
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    run_server()
