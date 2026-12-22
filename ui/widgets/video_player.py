@@ -230,6 +230,7 @@ class VideoTimelinePlayer(QWidget):
 
         self.tracks_widget = TracksTimelineWidget()
         self.tracks_widget.playhead_seeked.connect(self.seek_ms)
+        self.tracks_widget.clip_volume_changed.connect(lambda vol: self.audio_output.setVolume(max(0.0, min(1.0, vol))))
         dock_layout.addWidget(self.tracks_widget, 1)
 
         self.splitter.addWidget(self.video_widget)
@@ -326,7 +327,7 @@ class VideoTimelinePlayer(QWidget):
             self.player.play()
         else:
             self.player.pause()
-        self.tracks_widget.load_video_clip(p.name, self._duration_ms or 30_000)
+        self.tracks_widget.load_video_clip(p.name, self._duration_ms or 30_000, video_path=p)
         self._update_trim_label()
 
     def stop(self) -> None:
@@ -339,7 +340,9 @@ class VideoTimelinePlayer(QWidget):
             self.player.play()
 
     def set_playback_rate(self, rate: float) -> None:
-        self.player.setPlaybackRate(max(0.25, min(4.0, float(rate))))
+        r = max(0.25, min(4.0, float(rate)))
+        self.player.setPlaybackRate(r)
+        self.tracks_widget.set_video_speed(r)
 
     def seek_ms(self, ms: int) -> None:
         clamped = max(0, min(self._duration_ms or ms, int(ms)))
@@ -415,7 +418,7 @@ class VideoTimelinePlayer(QWidget):
         if self._out_ms == 0:
             self._out_ms = self._duration_ms
         if self._video_path is not None and self._duration_ms > 0:
-            self.tracks_widget.load_video_clip(self._video_path.name, self._duration_ms)
+            self.tracks_widget.load_video_clip(self._video_path.name, self._duration_ms, video_path=self._video_path)
         else:
             self.tracks_widget.set_duration_ms(self._duration_ms)
         self.lbl_time.setText(f"{format_hms(self.current_position_ms())} / {format_hms(self._duration_ms)}")
