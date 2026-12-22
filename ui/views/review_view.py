@@ -1295,6 +1295,7 @@ class ReviewView(QWidget):
         dlg = ReviewConfigProDialog(
             registry=self.registry,
             config=cfg,
+            session_manager=getattr(self.window(), "session_manager", None),
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
