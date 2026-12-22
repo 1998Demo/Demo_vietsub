@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.models import Segment, SubtitleDocument, TranslateContext
 from core.subtitle_io import export_subtitle, ms_to_srt_time
 from core.task_queue import TaskControl
@@ -365,6 +366,7 @@ class ReviewPhimPipeline:
             capture_output=True,
             text=True,
             check=False,
+            **no_window_kwargs(),
         )
         if proc.returncode != 0 or not out_p.exists():
             raise RuntimeError(f"Không thể tạo Thumbnail: {proc.stderr.strip()}")
@@ -430,7 +432,7 @@ class ReviewPhimPipeline:
                 if opts.fps > 0:
                     cmd.extend(["-r", str(opts.fps)])
                 cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(clip_out)])
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
                 if proc.returncode == 0 and clip_out.exists():
                     clip_files.append(clip_out)
 
@@ -463,6 +465,7 @@ class ReviewPhimPipeline:
                 capture_output=True,
                 text=True,
                 check=False,
+                **no_window_kwargs(),
             )
             if proc.returncode != 0 or not merged_raw.exists():
                 raise RuntimeError(f"Ghép video review thất bại: {proc.stderr.strip()}")
@@ -497,6 +500,7 @@ class ReviewPhimPipeline:
                     capture_output=True,
                     text=True,
                     check=False,
+                    **no_window_kwargs(),
                 )
                 if mix_proc.returncode != 0 or not out_p.exists():
                     raise RuntimeError(f"Trộn nhạc nền thất bại: {mix_proc.stderr.strip()}")

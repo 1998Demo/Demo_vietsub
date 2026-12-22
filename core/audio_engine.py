@@ -7,6 +7,8 @@ import subprocess
 import wave
 from pathlib import Path
 
+from core.subprocess_utils import no_window_kwargs
+
 
 def _discover_winget_binary(exe_name: str) -> str | None:
     local_app = os.environ.get("LOCALAPPDATA")
@@ -83,6 +85,7 @@ class AudioEngine:
                 capture_output=True,
                 text=True,
                 check=False,
+                **no_window_kwargs(),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 try:
@@ -129,6 +132,7 @@ class AudioEngine:
                 capture_output=True,
                 text=True,
                 check=False,
+                **no_window_kwargs(),
             )
             if proc.returncode == 0 and out_p.exists():
                 return out_p
@@ -195,7 +199,7 @@ class AudioEngine:
             )
             filter_complex = ";".join(filter_parts + [mix])
             cmd.extend(["-filter_complex", filter_complex, "-map", "[out]", "-ar", str(sample_rate), "-ac", "1", str(out_p)])
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
             if proc.returncode == 0 and out_p.exists():
                 return out_p
 

@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.color_grade.lut import CubeLUT3D, load_lut_file
 from core.color_grade.models import (
     HSL_BANDS,
@@ -815,8 +816,8 @@ def export_video_with_full_pipeline(
         enc_cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
     enc_cmd.extend(["-movflags", "+faststart", "-shortest", str(output_mp4)])
 
-    dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **no_window_kwargs())
+    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **no_window_kwargs())
     assert dec.stdout is not None and enc.stdin is not None and enc.stderr is not None
 
     err_chunks: list[bytes] = []

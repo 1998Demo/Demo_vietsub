@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.gpu_manager import GPUManager
 from core.models import Segment, SubtitleDocument
 from core.subtitle_io import export_subtitle
@@ -90,6 +91,7 @@ class VideoSRTExtractor:
             capture_output=True,
             text=True,
             check=False,
+            **no_window_kwargs(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return []
@@ -144,6 +146,7 @@ class VideoSRTExtractor:
             capture_output=True,
             text=True,
             check=False,
+            **no_window_kwargs(),
         )
         if proc.returncode != 0 or not out_p.exists():
             raise RuntimeError(f"FFmpeg không thể tách phụ đề nhúng: {proc.stderr.strip()}")
@@ -175,6 +178,7 @@ class VideoSRTExtractor:
             capture_output=True,
             text=True,
             check=False,
+            **no_window_kwargs(),
         )
         if proc.returncode != 0 or not out_p.exists():
             raise RuntimeError(f"FFmpeg trích xuất âm thanh thất bại: {proc.stderr.strip()}")

@@ -698,6 +698,7 @@ class HVSubMainWindow(QMainWindow):
                         [ff, "-y", "-i", str(play_path), "-ar", "24000", "-ac", "1", str(wav_tmp)],
                         capture_output=True,
                         check=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
                     )
                     if proc.returncode == 0 and wav_tmp.exists():
                         play_path = wav_tmp

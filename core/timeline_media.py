@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QImage
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def _extract_waveform_peaks(ffmpeg_exe: Path, video_path: Path, target_bins: int
         "s16le",
         "pipe:1",
     ]
-    res = subprocess.run(cmd, capture_output=True, check=False, timeout=90)
+    res = subprocess.run(cmd, capture_output=True, check=False, timeout=90, **no_window_kwargs())
     pcm_bytes = res.stdout or b""
     if len(pcm_bytes) < 4:
         return []
@@ -158,7 +159,7 @@ def _extract_filmstrip_thumbs(
                 out_pattern,
             ]
         )
-        res = subprocess.run(cmd, capture_output=True, check=False, timeout=120)
+        res = subprocess.run(cmd, capture_output=True, check=False, timeout=120, **no_window_kwargs())
         files = sorted(thumbs_dir.glob("f_*.jpg"))
         if res.returncode == 0 and files:
             return interval_ms, files

@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtGui import QImage
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.sub_mask.models import SubMaskRegion
 
 logger = logging.getLogger(__name__)
@@ -187,7 +188,7 @@ def detect_subtitle_regions_in_video(
         "4",
         str(frames_dir / "s_%04d.jpg"),
     ]
-    subprocess.run(cmd, capture_output=True, check=False, timeout=90)
+    subprocess.run(cmd, capture_output=True, check=False, timeout=90, **no_window_kwargs())
     frame_files = sorted(frames_dir.glob("s_*.jpg"))
 
     boxes: list[tuple[float, float, float, float]] = []

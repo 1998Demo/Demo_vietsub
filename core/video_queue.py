@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,7 @@ def _probe_video_duration_ms(ffmpeg: Path, video_path: Path) -> int:
             text=True,
             check=False,
             timeout=10,
+            **no_window_kwargs(),
         )
         try:
             sec = float((res.stdout or "").strip().splitlines()[0])
@@ -195,7 +197,7 @@ def extract_smart_thumbnail(
         "4",
         str(out_jpg),
     ]
-    res = subprocess.run(cmd, capture_output=True, check=False, timeout=25)
+    res = subprocess.run(cmd, capture_output=True, check=False, timeout=25, **no_window_kwargs())
     if res.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size < 100:
         # Dự phòng nếu video rất ngắn (< 24 frames): lấy ngay frame đầu không dùng thumbnail=24
         cmd_fb = [
@@ -214,7 +216,7 @@ def extract_smart_thumbnail(
             "4",
             str(out_jpg),
         ]
-        subprocess.run(cmd_fb, capture_output=True, check=False, timeout=25)
+        subprocess.run(cmd_fb, capture_output=True, check=False, timeout=25, **no_window_kwargs())
 
     if out_jpg.exists() and out_jpg.stat().st_size > 100:
         try:

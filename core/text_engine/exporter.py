@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.task_queue import TaskControl
 from core.text_engine.models import TextLayer
 from core.text_engine.renderer import TextRenderer
@@ -95,7 +96,7 @@ def probe_video_info(audio_engine: AudioEngine, video_path: Path) -> tuple[int, 
         "default=noprint_wrappers=1:nokey=1",
         str(video_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
     lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
     w, h, fps, dur = 1920, 1080, 30.0, 10.0
     try:
@@ -118,7 +119,7 @@ def probe_video_info(audio_engine: AudioEngine, video_path: Path) -> tuple[int, 
 
 def _has_nvenc(ffmpeg_path: Path) -> bool:
     try:
-        res = subprocess.run([str(ffmpeg_path), "-hide_banner", "-encoders"], capture_output=True, text=True, check=False, timeout=5)
+        res = subprocess.run([str(ffmpeg_path), "-hide_banner", "-encoders"], capture_output=True, text=True, check=False, timeout=5, **no_window_kwargs())
         return "h264_nvenc" in (res.stdout or "")
     except Exception:
         return False
@@ -219,6 +220,7 @@ def export_video_with_text_layers(
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            **no_window_kwargs(),
         )
         assert proc.stdin is not None
         assert proc.stderr is not None

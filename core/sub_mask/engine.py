@@ -13,6 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from core.audio_engine import AudioEngine
+from core.subprocess_utils import no_window_kwargs
 from core.sub_mask.models import SubMaskRegion
 from core.task_queue import TaskControl
 from core.text_engine.exporter import TextExportOptions, _has_nvenc, _resolve_ffmpeg_path, probe_video_info, resolve_target_dimensions
@@ -494,8 +495,8 @@ def export_video_with_sub_masks(
         enc_cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
     enc_cmd.extend(["-movflags", "+faststart", "-shortest", str(output_mp4)])
 
-    dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **no_window_kwargs())
+    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **no_window_kwargs())
     assert dec.stdout is not None and enc.stdin is not None and enc.stderr is not None
 
     err_chunks: list[bytes] = []
