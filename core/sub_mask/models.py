@@ -49,31 +49,31 @@ class SubMaskRegion:
     """Một vùng che phụ đề độc lập với tọa độ chuẩn hóa (0..1) theo khung hình video gốc."""
 
     region_id: str = field(default_factory=lambda: f"mask_{uuid.uuid4().hex[:8]}")
-    name: str = "Vùng che Sub 1"
+    name: str = "Vùng che 01"
     enabled: bool = True
     visible: bool = True
     locked: bool = False
 
-    # Tọa độ & kích thước chuẩn hóa theo video gốc (0..1)
-    x: float = 0.08
-    y: float = 0.82
-    w: float = 0.84
-    h: float = 0.14
+    # Tọa độ & kích thước chuẩn hóa theo video gốc (0..1): mặc định rộng 85%, cao 12%, cách mép dưới 8%
+    x: float = 0.075
+    y: float = 0.80
+    w: float = 0.85
+    h: float = 0.12
     rotation: float = 0.0  # -180..180 độ
     shape: str = "rounded_rect"  # rect | rounded_rect | ellipse | polygon
 
     # Phương pháp & thông số chi tiết
     mode: str = "gaussian_blur"
     blur_strength: float = 65.0  # 0..100%
-    opacity: float = 95.0  # 0..100%
+    opacity: float = 100.0  # 0..100%
     feather: float = 12.0  # 0..100px (tổng)
     feather_top: float = 12.0
     feather_bottom: float = 12.0
-    feather_left: float = 10.0
-    feather_right: float = 10.0
-    corner_radius: float = 10.0  # 0..100px
-    padding: float = 4.0  # 0..100px
-    mosaic_size: int = 14  # 2..64px
+    feather_left: float = 12.0
+    feather_right: float = 12.0
+    corner_radius: float = 8.0  # 0..100px
+    padding: float = 0.0  # 0..100px
+    mosaic_size: int = 14  # 2..100px
 
     # Màu sắc & Chỉnh ảnh
     color1: str = "#0d0d12"
@@ -85,10 +85,12 @@ class SubMaskRegion:
     png_path: str = ""
     ai_quality: str = "balanced"  # fast | balanced | high
 
-    # Thời gian áp dụng & Tự động ẩn khi không có phụ đề
+    # Thời gian áp dụng & Fade In/Out
     start_ms: int = 0
     end_ms: int = 600_000
     apply_full_video: bool = True
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
     only_when_detected: bool = False
     detected_intervals: list[list[int]] = field(default_factory=list)  # [[s_ms, e_ms], ...]
 
@@ -132,12 +134,17 @@ class SubMaskRegion:
         return default
 
     def evaluated_rect_and_opacity(self, time_ms: int) -> tuple[float, float, float, float, float]:
-        """Trả về (x, y, w, h, opacity_0_1) sau khi nội suy Keyframe tại time_ms."""
+        """Trả về (x, y, w, h, opacity_0_1) sau khi nội suy Keyframe & Fade In/Out tại time_ms."""
         ex = max(0.0, min(0.98, self._interp("x", time_ms, self.x)))
         ey = max(0.0, min(0.98, self._interp("y", time_ms, self.y)))
         ew = max(0.02, min(1.0 - ex, self._interp("w", time_ms, self.w)))
         eh = max(0.02, min(1.0 - ey, self._interp("h", time_ms, self.h)))
         op = max(0.0, min(1.0, self._interp("opacity", time_ms, self.opacity) / 100.0))
+        if not self.apply_full_video:
+            if self.fade_in_ms > 0 and time_ms < self.start_ms + self.fade_in_ms:
+                op *= max(0.0, min(1.0, (time_ms - self.start_ms) / float(self.fade_in_ms)))
+            if self.fade_out_ms > 0 and time_ms > self.end_ms - self.fade_out_ms:
+                op *= max(0.0, min(1.0, (self.end_ms - time_ms) / float(self.fade_out_ms)))
         return ex, ey, ew, eh, op
 
     def to_dict(self) -> dict[str, Any]:

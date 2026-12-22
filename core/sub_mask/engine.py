@@ -61,7 +61,7 @@ def _gaussian_blur_rgb(arr: np.ndarray, radius: int) -> np.ndarray:
 
 
 def _pixelate_rgb(arr: np.ndarray, block: int, mosaic_grid: bool = False) -> np.ndarray:
-    b = max(2, min(64, int(block)))
+    b = max(2, min(100, int(block)))
     h, w, _ = arr.shape
     sh = max(1, h // b)
     sw = max(1, w // b)
@@ -123,15 +123,19 @@ def _build_shape_alpha(
         dist = np.sqrt(dx * dx + dy * dy)
         alpha = np.clip(rad - dist + 0.5, 0.0, 1.0)
 
-    # Làm mềm mép độc lập 4 cạnh (Feather Top / Bottom / Left / Right)
+    # Làm mềm mép độc lập 4 cạnh theo đường cong smoothstep giúp hòa vào nền video tự nhiên, không lộ viền cứng
+    def _smooth(t: np.ndarray) -> np.ndarray:
+        c = np.clip(t, 0.0, 1.0)
+        return c * c * (3.0 - 2.0 * c)
+
     if ft > 0.5:
-        alpha *= np.clip((yy + 1.0) / ft, 0.0, 1.0)
+        alpha *= _smooth((yy + 1.0) / ft)
     if fb > 0.5:
-        alpha *= np.clip((h - yy) / fb, 0.0, 1.0)
+        alpha *= _smooth((h - yy) / fb)
     if fl > 0.5:
-        alpha *= np.clip((xx + 1.0) / fl, 0.0, 1.0)
+        alpha *= _smooth((xx + 1.0) / fl)
     if fr > 0.5:
-        alpha *= np.clip((w - xx) / fr, 0.0, 1.0)
+        alpha *= _smooth((w - xx) / fr)
 
     return np.clip(alpha, 0.0, 1.0)
 

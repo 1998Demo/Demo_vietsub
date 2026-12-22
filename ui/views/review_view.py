@@ -866,6 +866,11 @@ class ReviewView(QWidget):
             btn.blockSignals(False)
 
     def _on_escape_pressed(self) -> None:
+        # Nếu đang ở chế độ vẽ vùng che thủ công -> ESC chỉ hủy thao tác vẽ, KHÔNG đóng Panel!
+        if self.video_player.video_canvas.is_mask_draw_mode():
+            self.video_player.video_canvas.set_mask_draw_mode(False)
+            self.sub_mask_panel.btn_draw.setChecked(False)
+            return
         if self._active_panel is not None:
             self.set_active_panel(None)
 
@@ -988,6 +993,8 @@ class ReviewView(QWidget):
         canvas.mask_delete_requested.connect(panel.delete_region)
         canvas.mask_duplicate_requested.connect(panel.duplicate_region)
         canvas.mask_undo_requested.connect(panel.undo)
+        canvas.mask_quick_action.connect(panel.handle_quick_action)
+        canvas.frame_sampled.connect(panel.set_sample_frame)
 
     def _close_sub_mask_panel(self) -> None:
         self.set_active_panel(None)
@@ -995,7 +1002,8 @@ class ReviewView(QWidget):
     def _open_right_panel_at_340(self) -> None:
         total_w = max(760, self.stage_splitter.width())
         saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
-        panel_w = max(300, min(450, saved_pw)) if 300 <= saved_pw <= 450 else 340
+        default_pw = 350 if self._active_panel == "coverSub" else 340
+        panel_w = max(300, min(450, saved_pw)) if 300 <= saved_pw <= 450 else default_pw
         target_left = max(380, total_w - panel_w)
         cur = self.stage_splitter.sizes()
         if len(cur) == 2 and cur[1] >= 300 and abs(cur[1] - panel_w) <= 2:

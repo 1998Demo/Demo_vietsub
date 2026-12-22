@@ -15,7 +15,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QTextEdit, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QTextEdit, QWidget
 
 from core.color_grade.engine import ColorGradeEngine
 from core.color_grade.models import ColorGradeStack
@@ -49,6 +49,7 @@ class VideoPreviewCanvas(QWidget):
     mask_delete_requested = Signal(str)
     mask_duplicate_requested = Signal(str)
     mask_undo_requested = Signal()
+    mask_quick_action = Signal(str, str)  # (region_id, action: cycle_mode|blur_dec|blur_inc|toggle_lock|toggle_vis)
     frame_sampled = Signal(object)  # QImage mẫu cho lưới thumbnail 84 Preset & Scopes
 
     _HANDLE_R = 5.5
@@ -95,11 +96,58 @@ class VideoPreviewCanvas(QWidget):
 
         # Trạng thái kéo thả Transform Box
         self._drag_mode: str = ""  # "" | move | rotate | tl|t|tr|r|br|b|bl|l
+        self._hover_handle: str = ""
         self._drag_start_pos: QPointF = QPointF()
         self._orig_state: dict[str, Any] = {}
         self._snap_v: float | None = None
         self._snap_h: float | None = None
         self._hud_text: str = ""
+
+        # Thanh công cụ nổi (Floating Toolbar) cho vùng Che Sub đang chọn (không xuất ra video)
+        self._mask_toolbar = QFrame(self)
+        self._mask_toolbar.setObjectName("MaskFloatingBar")
+        self._mask_toolbar.setStyleSheet(
+            "QFrame#MaskFloatingBar { background-color: rgba(16, 16, 18, 232); border: 1px solid #343438; border-radius: 8px; }"
+            "QFrame#MaskFloatingBar QPushButton { background: transparent; border: none; color: #F5F5F5; "
+            "border-radius: 5px; padding: 2px 5px; font-size: 11px; min-height: 22px; }"
+            "QFrame#MaskFloatingBar QPushButton:hover { background-color: rgba(255, 23, 68, 0.25); color: #FFFFFF; }"
+            "QFrame#MaskFloatingBar QLabel { color: #A1A1AA; font-size: 10px; background: transparent; }"
+        )
+        tb_lay = QHBoxLayout(self._mask_toolbar)
+        tb_lay.setContentsMargins(6, 3, 6, 3)
+        tb_lay.setSpacing(3)
+
+        self._ftb_mode = QPushButton("✦ Kiểu")
+        self._ftb_mode.setToolTip("Đổi nhanh kiểu che (Gaussian / Mosaic / Pixelate / Màu đơn / Kính mờ / Sao chép nền)")
+        self._ftb_mode.clicked.connect(lambda: self._emit_mask_quick("cycle_mode"))
+        self._ftb_bdec = QPushButton("−")
+        self._ftb_bdec.setFixedWidth(20)
+        self._ftb_bdec.setToolTip("Giảm nhanh cường độ làm mờ")
+        self._ftb_bdec.clicked.connect(lambda: self._emit_mask_quick("blur_dec"))
+        self._ftb_bval = QLabel("65%")
+        self._ftb_bval.setFixedWidth(28)
+        self._ftb_bval.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._ftb_binc = QPushButton("+")
+        self._ftb_binc.setFixedWidth(20)
+        self._ftb_binc.setToolTip("Tăng nhanh cường độ làm mờ")
+        self._ftb_binc.clicked.connect(lambda: self._emit_mask_quick("blur_inc"))
+        self._ftb_dup = QPushButton("⧉")
+        self._ftb_dup.setToolTip("Nhân bản vùng che (Ctrl+D)")
+        self._ftb_dup.clicked.connect(lambda: self._selected_mask_id and self.mask_duplicate_requested.emit(self._selected_mask_id))
+        self._ftb_lock = QPushButton("🔒")
+        self._ftb_lock.setToolTip("Khóa / Mở khóa vị trí")
+        self._ftb_lock.clicked.connect(lambda: self._emit_mask_quick("toggle_lock"))
+        self._ftb_vis = QPushButton("👁")
+        self._ftb_vis.setToolTip("Ẩn / Hiện vùng che")
+        self._ftb_vis.clicked.connect(lambda: self._emit_mask_quick("toggle_vis"))
+        self._ftb_del = QPushButton("🗑")
+        self._ftb_del.setToolTip("Xóa vùng che (Delete)")
+        self._ftb_del.clicked.connect(lambda: self._selected_mask_id and self.mask_delete_requested.emit(self._selected_mask_id))
+
+        for w_tb in (self._ftb_mode, self._ftb_bdec, self._ftb_bval, self._ftb_binc, self._ftb_dup, self._ftb_lock, self._ftb_vis, self._ftb_del):
+            tb_lay.addWidget(w_tb)
+        self._mask_toolbar.adjustSize()
+        self._mask_toolbar.hide()
 
         # Trình sửa chữ trực tiếp khi nhấp đúp lên preview
         self._inline_editor = QTextEdit(self)
@@ -163,17 +211,61 @@ class VideoPreviewCanvas(QWidget):
         self._cache_key = None
         if selected_id is not None:
             self._selected_mask_id = selected_id
+        self._sync_mask_floating_toolbar()
         self.update()
 
     def set_selected_mask(self, region_id: str) -> None:
         self._selected_mask_id = region_id
+        self._sync_mask_floating_toolbar()
         self.update()
 
     def set_mask_edit_active(self, active: bool) -> None:
         self._mask_edit_active = bool(active)
         if not active:
             self._mask_draw_mode = False
+            self._mask_toolbar.hide()
+        else:
+            self._sync_mask_floating_toolbar()
         self.update()
+
+    def is_mask_draw_mode(self) -> bool:
+        return bool(self._mask_draw_mode)
+
+    def _emit_mask_quick(self, action: str) -> None:
+        if self._selected_mask_id:
+            self.mask_quick_action.emit(self._selected_mask_id, action)
+
+    def _sync_mask_floating_toolbar(self) -> None:
+        if not self._mask_edit_active or self._drag_mode or self._mask_draw_mode:
+            self._mask_toolbar.hide()
+            return
+        sm = self._selected_mask()
+        if sm is None or not sm.visible:
+            self._mask_toolbar.hide()
+            return
+        vrect = self._video_rect()
+        if vrect.width() < 80 or vrect.height() < 60:
+            self._mask_toolbar.hide()
+            return
+        ex, ey, ew, eh, _ = sm.evaluated_rect_and_opacity(self._time_ms)
+        mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+        self._ftb_bval.setText(f"{int(round(sm.blur_strength))}%")
+        self._ftb_lock.setText("🔓" if sm.locked else "🔒")
+        self._mask_toolbar.adjustSize()
+        tw, th = self._mask_toolbar.width(), self._mask_toolbar.height()
+        # Đặt ngay phía trên khung (tự lật xuống dưới nếu sát mép trên) và luôn nằm trong Video Preview
+        tx = mbox.center().x() - tw * 0.5
+        tx = max(vrect.left() + 6.0, min(vrect.right() - tw - 6.0, tx))
+        ty = mbox.top() - th - 10.0
+        if ty < vrect.top() + 6.0:
+            ty = min(vrect.bottom() - th - 6.0, mbox.bottom() + 10.0)
+        self._mask_toolbar.move(int(round(tx)), int(round(ty)))
+        self._mask_toolbar.show()
+        self._mask_toolbar.raise_()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._sync_mask_floating_toolbar()
 
     def set_mask_draw_mode(self, enabled: bool) -> None:
         self._mask_draw_mode = bool(enabled)
@@ -409,34 +501,44 @@ class VideoPreviewCanvas(QWidget):
                 painter.drawText(hud_rect, Qt.AlignmentFlag.AlignCenter, self._hud_text)
             painter.restore()
 
-        # 5b. Khung chọn 8 điểm kéo + nút xoay cho Vùng Che Sub đang chọn (khi bật Che Sub)
+        # 5b. Transform Box hiện đại (CapCut/Premiere): viền trắng 1.5px, 4 tròn góc, 4 thanh cạnh, điểm xoay, hover đỏ
         if self._mask_edit_active:
             sm = self._selected_mask()
             if sm is not None and sm.visible:
                 ex, ey, ew, eh, _op = sm.evaluated_rect_and_opacity(self._time_ms)
                 mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
                 painter.save()
-                m_col = QColor("#f59e0b") if sm.locked else QColor("#FF1744")
-                painter.setPen(QPen(m_col, 1.8, Qt.PenStyle.SolidLine))
+                border_col = QColor("#f59e0b") if sm.locked else QColor("#FFFFFF")
+                painter.setPen(QPen(border_col, 1.5, Qt.PenStyle.SolidLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(mbox)
                 if not sm.locked:
                     handles = self._handle_points(mbox)
+                    painter.setPen(QPen(QColor(255, 255, 255, 190), 1.2))
                     painter.drawLine(handles["t"], handles["rotate"])
                     for key, pt in handles.items():
-                        rad = self._HANDLE_R + (1.0 if key == "rotate" else 0.0)
-                        painter.setPen(QPen(QColor("#ffffff"), 1.3))
-                        painter.setBrush(QColor("#22D3EE") if key == "rotate" else QColor("#FF1744"))
-                        painter.drawEllipse(pt, rad, rad)
-                # Nhãn tọa độ X, Y, W, H
-                info = self._hud_text or f"X:{ex*100:.1f}% Y:{ey*100:.1f}% W:{ew*100:.1f}% H:{eh*100:.1f}%"
-                hr = QRectF(mbox.left(), max(4.0, mbox.top() - 22.0), 210.0, 18.0)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(17, 17, 19, 220))
-                painter.drawRoundedRect(hr, 4, 4)
-                painter.setPen(QColor("#ff8a9e"))
-                painter.setFont(QFont("Consolas", 8))
-                painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, info)
+                        is_hov = (self._hover_handle == f"mask_{key}") or (self._drag_mode == f"mask_{key}")
+                        fill_c = QColor("#FF1744") if is_hov else QColor("#FFFFFF")
+                        pen_c = QColor("#FFFFFF") if is_hov else QColor("#101012")
+                        painter.setPen(QPen(pen_c, 1.3))
+                        painter.setBrush(fill_c)
+                        if key in {"tl", "tr", "bl", "br"}:
+                            painter.drawEllipse(pt, 5.5, 5.5)
+                        elif key in {"t", "b"}:
+                            painter.drawRoundedRect(QRectF(pt.x() - 7.5, pt.y() - 2.3, 15.0, 4.6), 2.3, 2.3)
+                        elif key in {"l", "r"}:
+                            painter.drawRoundedRect(QRectF(pt.x() - 2.3, pt.y() - 7.5, 4.6, 15.0), 2.3, 2.3)
+                        elif key == "rotate":
+                            painter.drawEllipse(pt, 6.0, 6.0)
+                # HUD kích thước W × H hoặc tọa độ X / Y khi đang kéo
+                if self._hud_text:
+                    hr = QRectF(mbox.left(), min(vrect.bottom() - 22.0, mbox.bottom() + 6.0), 196.0, 20.0)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(16, 16, 18, 225))
+                    painter.drawRoundedRect(hr, 5, 5)
+                    painter.setPen(QColor("#F5F5F5"))
+                    painter.setFont(QFont("Consolas", 8))
+                    painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, self._hud_text)
                 painter.restore()
 
             if self._mask_draw_origin is not None and self._mask_draw_cur is not None:
@@ -534,17 +636,18 @@ class VideoPreviewCanvas(QWidget):
             self.update()
             return
 
-        # Nếu đang mở chế độ chỉnh sửa Che Sub -> ưu tiên tương tác tay cầm & vùng Che Sub
+        # Nếu đang mở chế độ chỉnh sửa Che Sub -> ưu tiên tương tác tay cầm & vùng Che Sub (vùng bắt chuột rộng 12px)
         if self._mask_edit_active and self._mask_regions:
             sm = self._selected_mask()
             if sm is not None and sm.visible and not sm.locked:
                 ex, ey, ew, eh, _ = sm.evaluated_rect_and_opacity(self._time_ms)
                 mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
                 for key, pt in self._handle_points(mbox).items():
-                    if math.hypot(pos.x() - pt.x(), pos.y() - pt.y()) <= self._HANDLE_R + 5.0:
+                    if math.hypot(pos.x() - pt.x(), pos.y() - pt.y()) <= 12.0:
                         self._drag_mode = f"mask_{key}"
                         self._drag_start_pos = pos
                         self._orig_state = {"x": sm.x, "y": sm.y, "w": sm.w, "h": sm.h, "rotation": sm.rotation, "center": mbox.center()}
+                        self._mask_toolbar.hide()
                         return
             for r in reversed(self._mask_regions):
                 if not r.visible:
@@ -558,8 +661,18 @@ class VideoPreviewCanvas(QWidget):
                         self._drag_mode = "mask_move"
                         self._drag_start_pos = pos
                         self._orig_state = {"x": r.x, "y": r.y, "w": r.w, "h": r.h}
+                        self._mask_toolbar.hide()
+                    else:
+                        self._sync_mask_floating_toolbar()
                     self.update()
                     return
+            # Nhấp ra ngoài vùng che -> bỏ chọn & ẩn thanh công cụ nổi (KHÔNG đóng Panel!)
+            if self._selected_mask_id:
+                self._selected_mask_id = ""
+                self.mask_selected.emit("")
+                self._mask_toolbar.hide()
+                self.update()
+                return
 
         vw, vh = max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
         # 1. Kiểm tra click vào tay cầm của layer đang chọn
@@ -627,39 +740,128 @@ class VideoPreviewCanvas(QWidget):
             vrect = self._video_rect()
             dx_n = (pos.x() - self._drag_start_pos.x()) / max(1.0, vrect.width())
             dy_n = (pos.y() - self._drag_start_pos.y()) / max(1.0, vrect.height())
+            mods = event.modifiers()
+            shift_held = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            alt_held = bool(mods & Qt.KeyboardModifier.AltModifier)
             sub = self._drag_mode[5:]
             self._snap_v = None
             self._snap_h = None
 
+            fw = self._current_frame.width() if not self._current_frame.isNull() else int(round(vrect.width()))
+            fh = self._current_frame.height() if not self._current_frame.isNull() else int(round(vrect.height()))
+
             if sub == "move":
                 nx = max(0.0, min(1.0 - sm.w, self._orig_state["x"] + dx_n))
                 ny = max(0.0, min(1.0 - sm.h, self._orig_state["y"] + dy_n))
-                # Smart Guides căn giữa ngang
-                if abs((nx + sm.w * 0.5) - 0.5) < 0.015:
-                    nx = 0.5 - sm.w * 0.5
-                    self._snap_v = vrect.left() + 0.5 * vrect.width()
+                # Smart Guides (giữ Alt để tạm tắt bắt dính)
+                if not alt_held:
+                    tol_x = self._SNAP_PX / max(1.0, vrect.width())
+                    tol_y = self._SNAP_PX / max(1.0, vrect.height())
+                    cx = nx + sm.w * 0.5
+                    cy = ny + sm.h * 0.5
+                    other_cx = [r.x + r.w * 0.5 for r in self._mask_regions if r.region_id != sm.region_id and r.visible]
+                    other_cy = [r.y + r.h * 0.5 for r in self._mask_regions if r.region_id != sm.region_id and r.visible]
+                    for tx in [0.5] + other_cx:
+                        if abs(cx - tx) <= tol_x:
+                            nx = max(0.0, min(1.0 - sm.w, tx - sm.w * 0.5))
+                            self._snap_v = vrect.left() + tx * vrect.width()
+                            break
+                    else:
+                        if abs(nx) <= tol_x:
+                            nx = 0.0
+                            self._snap_v = vrect.left()
+                        elif abs((nx + sm.w) - 1.0) <= tol_x:
+                            nx = 1.0 - sm.w
+                            self._snap_v = vrect.right()
+                    for ty in [0.5] + other_cy:
+                        if abs(cy - ty) <= tol_y:
+                            ny = max(0.0, min(1.0 - sm.h, ty - sm.h * 0.5))
+                            self._snap_h = vrect.top() + ty * vrect.height()
+                            break
+                    else:
+                        if abs(ny) <= tol_y:
+                            ny = 0.0
+                            self._snap_h = vrect.top()
+                        elif abs((ny + sm.h) - 1.0) <= tol_y:
+                            ny = 1.0 - sm.h
+                            self._snap_h = vrect.bottom()
                 sm.x = round(nx, 4)
                 sm.y = round(ny, 4)
+                self._hud_text = f"X: {int(round(sm.x * fw))}px · Y: {int(round(sm.y * fh))}px"
             elif sub == "rotate":
                 center: QPointF = self._orig_state["center"]
-                sm.rotation = round((math.degrees(math.atan2(pos.y() - center.y(), pos.x() - center.x())) + 90.0) % 360.0, 1)
+                ang = (math.degrees(math.atan2(pos.y() - center.y(), pos.x() - center.x())) + 90.0) % 360.0
+                if shift_held:
+                    ang = round(ang / 15.0) * 15.0
+                sm.rotation = round(ang, 1)
+                self._hud_text = f"Xoay: {sm.rotation:.1f}°"
             else:
                 ox, oy, ow, oh = self._orig_state["x"], self._orig_state["y"], self._orig_state["w"], self._orig_state["h"]
                 nx, ny, nw, nh = ox, oy, ow, oh
                 if "r" in sub:
                     nw = max(0.04, min(1.0 - ox, ow + dx_n))
+                    if alt_held:
+                        nx = max(0.0, ox - (nw - ow) * 0.5)
+                        nw = min(1.0 - nx, nw)
                 if "l" in sub:
                     nx = max(0.0, min(ox + ow - 0.04, ox + dx_n))
                     nw = (ox + ow) - nx
+                    if alt_held:
+                        nw = min(1.0 - nx, ow + (ox - nx) * 2.0)
                 if "b" in sub:
                     nh = max(0.03, min(1.0 - oy, oh + dy_n))
+                    if alt_held:
+                        ny = max(0.0, oy - (nh - oh) * 0.5)
+                        nh = min(1.0 - ny, nh)
                 if "t" in sub:
                     ny = max(0.0, min(oy + oh - 0.03, oy + dy_n))
                     nh = (oy + oh) - ny
+                    if alt_held:
+                        nh = min(1.0 - ny, oh + (oy - ny) * 2.0)
+                # Giữ Shift để khóa tỷ lệ khi kéo góc
+                if shift_held and len(sub) == 2 and ow > 0.01 and oh > 0.01:
+                    ratio = oh / ow
+                    nh = max(0.03, min(1.0 - ny, nw * ratio))
                 sm.x, sm.y, sm.w, sm.h = round(nx, 4), round(ny, 4), round(nw, 4), round(nh, 4)
-            self._hud_text = f"X:{sm.x*100:.1f}% Y:{sm.y*100:.1f}% W:{sm.w*100:.1f}% H:{sm.h*100:.1f}%"
+                self._hud_text = f"W: {int(round(sm.w * fw))} × H: {int(round(sm.h * fh))}px"
+
+            self._mask_rev += 1
+            self._cache_key = None
             self.mask_changed.emit(sm.region_id)
             self.update()
+            return
+
+        # Cập nhật con trỏ chuột & trạng thái Hover tay cầm Transform Box khi không kéo
+        if not self._drag_mode and self._mask_edit_active and not self._mask_draw_mode and not self._eyedropper_active:
+            sm = self._selected_mask()
+            new_hov = ""
+            cur_shape = Qt.CursorShape.ArrowCursor
+            if sm is not None and sm.visible and not sm.locked:
+                vrect = self._video_rect()
+                ex, ey, ew, eh, _ = sm.evaluated_rect_and_opacity(self._time_ms)
+                mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+                cursor_map = {
+                    "tl": Qt.CursorShape.SizeFDiagCursor,
+                    "br": Qt.CursorShape.SizeFDiagCursor,
+                    "tr": Qt.CursorShape.SizeBDiagCursor,
+                    "bl": Qt.CursorShape.SizeBDiagCursor,
+                    "l": Qt.CursorShape.SizeHorCursor,
+                    "r": Qt.CursorShape.SizeHorCursor,
+                    "t": Qt.CursorShape.SizeVerCursor,
+                    "b": Qt.CursorShape.SizeVerCursor,
+                    "rotate": Qt.CursorShape.OpenHandCursor,
+                }
+                for key, pt in self._handle_points(mbox).items():
+                    if math.hypot(pos.x() - pt.x(), pos.y() - pt.y()) <= 12.0:
+                        new_hov = f"mask_{key}"
+                        cur_shape = cursor_map[key]
+                        break
+                if not new_hov and mbox.contains(pos):
+                    cur_shape = Qt.CursorShape.SizeAllCursor
+            self.setCursor(cur_shape)
+            if new_hov != self._hover_handle:
+                self._hover_handle = new_hov
+                self.update()
             return
 
         if not self._drag_mode:
@@ -763,10 +965,13 @@ class VideoPreviewCanvas(QWidget):
             self.update()
             return
         if self._drag_mode:
+            was_mask = self._drag_mode.startswith("mask_")
             self._drag_mode = ""
             self._snap_v = None
             self._snap_h = None
             self._hud_text = ""
+            if was_mask:
+                self._sync_mask_floating_toolbar()
             self.update()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
@@ -799,6 +1004,9 @@ class VideoPreviewCanvas(QWidget):
                 dy = (-step_px if key == Qt.Key.Key_Up else (step_px if key == Qt.Key.Key_Down else 0.0)) / max(1.0, vrect.height())
                 sm.x = round(max(0.0, min(1.0 - sm.w, sm.x + dx)), 4)
                 sm.y = round(max(0.0, min(1.0 - sm.h, sm.y + dy)), 4)
+                self._mask_rev += 1
+                self._cache_key = None
+                self._sync_mask_floating_toolbar()
                 self.mask_changed.emit(sm.region_id)
                 self.update()
                 return
