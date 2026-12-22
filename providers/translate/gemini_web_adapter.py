@@ -128,8 +128,8 @@ class GeminiWebTranslateProvider(TranslateProvider):
         target_lang = getattr(context, "target_lang", "vi") or "vi"
         lang_label = "Tiếng Việt" if target_lang.lower().startswith("vi") else target_lang
         lines: list[str] = [
-            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch các dòng sau sang {lang_label} tự nhiên, mượt mà.",
-            f"BẮT BUỘC trả về DUY NHẤT một mảng JSON gồm đúng {len(segments)} chuỗi tương ứng theo đúng thứ tự, không giải thích thêm.",
+            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch chính xác và tự nhiên {len(segments)} dòng thoại sau sang {lang_label}.",
+            f"QUY TẮC BẮT BUỘC: Trả về ĐÚNG {len(segments)} dòng theo định dạng `1| <bản dịch>`, `2| <bản dịch>`, ..., `{len(segments)}| <bản dịch>`. KHÔNG gộp dòng, KHÔNG thêm lời mở đầu, KHÔNG giải thích, KHÔNG bọc markdown.",
         ]
         if glossary:
             g_str = "; ".join(f"{g.source_term} -> {g.target_term}" for g in glossary[:40])
@@ -142,38 +142,67 @@ class GeminiWebTranslateProvider(TranslateProvider):
             lines.append(f"Bảng xưng hô: {p_str}")
         if context.before_segments:
             before_txt = "\n".join(s.translated_text or s.source_text for s in context.before_segments[-3:])
-            lines.append("Ngữ cảnh trước:\n" + before_txt)
+            lines.append("Ngữ cảnh trước (chỉ tham khảo, KHÔNG dịch lại):\n" + before_txt)
         if context.after_segments:
             after_txt = "\n".join(s.source_text for s in context.after_segments[:3])
-            lines.append("Ngữ cảnh sau:\n" + after_txt)
+            lines.append("Ngữ cảnh sau (chỉ tham khảo, KHÔNG dịch lại):\n" + after_txt)
 
-        src_list = [s.source_text for s in segments]
-        lines.append("Danh sách câu cần dịch (JSON):\n" + json.dumps(src_list, ensure_ascii=False))
+        numbered_src = "\n".join(f"{i}| {s.source_text.replace(chr(10), ' ')}" for i, s in enumerate(segments, start=1))
+        lines.append("Danh sách cần dịch:\n" + numbered_src)
         return "\n\n".join(lines)
 
     @staticmethod
     def _parse_batch_response(raw: str, expected: int) -> list[str]:
-        txt = raw.strip()
-        # Gỡ khối markdown ```json ... ``` nếu Gemini bọc lại
-        fence = re.search(r"```(?:json)?\s*(\[[\s\S]*?\])\s*```", txt, flags=re.IGNORECASE)
-        if fence:
-            txt = fence.group(1).strip()
-        else:
-            m = re.search(r"\[[\s\S]*\]", txt)
-            if m:
-                txt = m.group(0).strip()
+        txt = (raw or "").strip()
 
+        # 1. Ưu tiên định dạng đánh số chuẩn `1| ...` .. `N| ...`
+        by_num: dict[int, str] = {}
+        for ln in txt.splitlines():
+            m = re.match(r"^\s*(\d+)\s*[\|｜]\s*(.*)$", ln)
+            if m:
+                idx = int(m.group(1))
+                if 1 <= idx <= expected:
+                    by_num[idx] = m.group(2).strip()
+        if len(by_num) == expected:
+            return [by_num[i] for i in range(1, expected + 1)]
+
+        # 2. Hỗ trợ mảng JSON hoặc object JSON {"1": "..."} nếu Gemini trả JSON
+        fence = re.search(r"```(?:json)?\s*([\[\{][\s\S]*?[\]\}])\s*```", txt, flags=re.IGNORECASE)
+        json_cand = fence.group(1).strip() if fence else txt
+        if not fence:
+            m_arr = re.search(r"\[[\s\S]*\]", txt)
+            if m_arr:
+                json_cand = m_arr.group(0).strip()
         try:
-            arr = json.loads(txt)
-            if isinstance(arr, list) and len(arr) == expected:
-                return [str(x).strip() for x in arr]
+            parsed = json.loads(json_cand)
+            if isinstance(parsed, list) and len(parsed) == expected:
+                return [str(x).strip() for x in parsed]
+            if isinstance(parsed, dict) and len(parsed) == expected:
+                ordered = [str(parsed.get(str(i), "")).strip() for i in range(1, expected + 1)]
+                if all(ordered):
+                    return ordered
         except Exception:
             pass
 
-        # Dự phòng: tách từng dòng nếu không phải JSON
-        fallback = [re.sub(r"^\s*\d+[\.\)\-:]\s*", "", ln).strip() for ln in raw.splitlines() if ln.strip()]
-        if len(fallback) == expected:
-            return fallback
-        if expected == 1 and raw.strip():
-            return [raw.strip()]
-        return fallback
+        # 3. Dự phòng: tách theo dòng đánh số `1. ...` / `1) ...` hoặc dòng sạch
+        by_dot: dict[int, str] = {}
+        for ln in txt.splitlines():
+            m = re.match(r"^\s*(\d+)\s*[\.\)\-:]\s*(.+)$", ln)
+            if m:
+                idx = int(m.group(1))
+                if 1 <= idx <= expected:
+                    by_dot[idx] = m.group(2).strip()
+        if len(by_dot) == expected:
+            return [by_dot[i] for i in range(1, expected + 1)]
+
+        # Lọc bỏ các dòng nhãn thừa như "json", "```"
+        clean_lines = [
+            re.sub(r"^\s*\d+\s*[\|｜\.\)\-:]\s*", "", ln).strip()
+            for ln in txt.splitlines()
+            if ln.strip() and ln.strip().lower() not in {"json", "```", "```json", "text", "```text"}
+        ]
+        if len(clean_lines) == expected:
+            return clean_lines
+        if expected == 1 and clean_lines:
+            return [" ".join(clean_lines)]
+        return clean_lines

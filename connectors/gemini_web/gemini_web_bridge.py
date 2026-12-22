@@ -274,36 +274,62 @@ class GeminiWebBridge:
         return 0
 
     async def _is_generating(self, page: Any) -> bool:
-        stop_loc = page.locator(
-            'button[aria-label*="Stop" i], button:has-text("Stop"), ms-run-button button[aria-label*="Cancel" i]'
-        )
+        js = """
+        () => {
+            const stopSels = [
+                'button[aria-label*="Stop" i]',
+                'button[aria-label*="Cancel" i]',
+                'ms-run-button button',
+                '.stop-button',
+                'mat-progress-spinner',
+                'mat-progress-bar'
+            ];
+            for (const sel of stopSels) {
+                for (const el of document.querySelectorAll(sel)) {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) continue;
+                    const txt = (el.innerText || el.textContent || '').toLowerCase();
+                    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+                    if (sel.includes('progress') || txt.includes('stop') || aria.includes('stop') || aria.includes('cancel')) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        """
         try:
-            count = await stop_loc.count()
-            for i in range(count):
-                if await stop_loc.nth(i).is_visible():
-                    return True
+            return bool(await page.evaluate(js))
         except Exception:
-            pass
-        return False
+            return False
 
     async def _extract_latest_model_text(self, page: Any) -> str:
-        """Trích xuất chính xác nội dung câu trả lời cuối cùng của Gemini, bỏ nút Copy/metadata."""
+        """Trích xuất TOÀN BỘ nội dung khối trả lời cuối cùng của Model (không bị cắt chỉ lấy 1 node con)."""
         js = """
         () => {
             const turnSelectors = [
-                'ms-chat-turn[data-turn-role="Model"] ms-cmark-node',
-                'ms-chat-turn[data-turn-role="Model"] .turn-content',
                 'ms-chat-turn[data-turn-role="Model"]',
-                '.model-prompt-container .turn-content',
-                '.model-prompt-container',
-                'ms-text-chunk'
+                '.chat-turn-container.model',
+                '.model-prompt-container'
             ];
             for (const sel of turnSelectors) {
-                const nodes = Array.from(document.querySelectorAll(sel));
-                if (nodes.length > 0) {
-                    const last = nodes[nodes.length - 1];
+                const turns = Array.from(document.querySelectorAll(sel));
+                if (turns.length > 0) {
+                    const last = turns[turns.length - 1];
                     const clone = last.cloneNode(true);
-                    clone.querySelectorAll('button, mat-icon, .turn-footer, .actions-container, ms-thought-chunk').forEach(el => el.remove());
+                    const noiseSels = [
+                        'button',
+                        'mat-icon',
+                        '.turn-footer',
+                        '.actions-container',
+                        'ms-thought-chunk',
+                        '.thought-container',
+                        'mat-expansion-panel',
+                        '.code-block-header',
+                        '.author-label',
+                        '.role-label'
+                    ];
+                    clone.querySelectorAll(noiseSels.join(',')).forEach(el => el.remove());
                     const txt = (clone.innerText || clone.textContent || '').trim();
                     if (txt) return txt;
                 }
@@ -324,7 +350,6 @@ class GeminiWebBridge:
         saw_response = False
 
         while time.monotonic() < deadline:
-            # Kiểm tra giữa chừng xem có bị chuyển sang trang đăng nhập không
             url = str(page.url or "").lower()
             if "accounts.google.com" in url:
                 self.session._save_login_flag(False, url)
@@ -333,20 +358,22 @@ class GeminiWebBridge:
             generating = await self._is_generating(page)
             cur_turns = await self._count_model_turns(page)
             cur_text = await self._extract_latest_model_text(page)
+            clean_probe = clean_gemini_response(cur_text)
 
-            if cur_text and (cur_turns > prev_turns or not generating):
+            is_placeholder = clean_probe.lower() in {"", "model", "gemini", "thinking", "thinking...", "..."}
+            if cur_turns > prev_turns and not is_placeholder:
                 saw_response = True
 
             if cur_text != last_text:
                 last_text = cur_text
                 last_change_at = time.monotonic()
 
-            # Khi nút Stop đã biến mất, đã có phản hồi và nội dung ngừng đổi >= stable_sec (1.5s) -> xong!
-            if saw_response and not generating and last_text.strip():
-                if (time.monotonic() - last_change_at) >= self.stable_sec:
+            # Khi nút Stop đã biến mất, đã có phản hồi thật và nội dung ngừng đổi >= 2.0s -> hoàn tất
+            if saw_response and not generating and not is_placeholder:
+                if (time.monotonic() - last_change_at) >= max(self.stable_sec, 2.0):
                     return last_text
 
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.3)
 
         if last_text.strip():
             return last_text
