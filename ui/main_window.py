@@ -105,6 +105,14 @@ class HVSubMainWindow(QMainWindow):
         self._bind_task_signals()
         self.apply_theme(str(self.config.get("theme", "dark")))
         self._refresh_projects()
+        # Nếu đã đăng nhập Google AI Studio từ trước -> tự động chọn Gemini Web cho Tab Dịch & Review Phim AI
+        try:
+            from connectors.gemini_web.browser_session import GoogleBrowserSession
+
+            if GoogleBrowserSession()._load_saved_login_flag():
+                self._activate_gemini_web_as_default()
+        except Exception:
+            pass
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -971,9 +979,20 @@ class HVSubMainWindow(QMainWindow):
 
     # --- Connections & Gemini Web Bridge (:2052) ---
     def _ensure_gemini_web_server_started(self) -> None:
-        from connectors.gemini_web.test_app import _ensure_local_server_running
+        from connectors.gemini_web.server import start_background_server
 
-        _ensure_local_server_running()
+        start_background_server(wait_ready_sec=4.0)
+
+    def _activate_gemini_web_as_default(self) -> None:
+        """Tự động chuyển Tab Dịch & Review Phim AI sang Google AI Studio (Gemini Web :2052) khi đã đăng nhập."""
+        idx = self.translate_view.provider_combo.findData("gemini_web")
+        if idx >= 0:
+            self.translate_view.provider_combo.setCurrentIndex(idx)
+            self.translate_view.reload_models()
+        self.review_view._cfg_provider_id = "gemini_web"
+        self.review_view._cfg_model_id = "gemini-web-default"
+        self.review_view._update_cfg_summary()
+        self.lbl_task_status.setText("Đã kết nối Google AI Studio · Tab Dịch & Review Phim AI tự động gửi lên Gemini Web (:2052).")
 
     def open_gemini_web_bridge_window(self) -> None:
         self._ensure_gemini_web_server_started()
@@ -982,6 +1001,7 @@ class HVSubMainWindow(QMainWindow):
         win = getattr(self, "_gemini_web_win", None)
         if win is None:
             win = GeminiBridgeTestWindow()
+            win.logged_in_changed.connect(lambda ok: ok and self._activate_gemini_web_as_default())
             self._gemini_web_win = win
         win.show()
         win.raise_()
@@ -998,7 +1018,9 @@ class HVSubMainWindow(QMainWindow):
             def _trigger_login() -> None:
                 try:
                     with httpx.Client(timeout=45.0) as cli:
-                        cli.post("http://127.0.0.1:2052/api/login", json={})
+                        r = cli.post("http://127.0.0.1:2052/api/login", json={})
+                        if r.status_code == 200 and r.json().get("status", {}).get("logged_in"):
+                            self._activate_gemini_web_as_default()
                 except Exception:
                     pass
                 self._browser_closed_signal.emit()

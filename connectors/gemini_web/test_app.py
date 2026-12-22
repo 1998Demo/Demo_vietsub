@@ -110,28 +110,17 @@ class _ApiWorker(QObject):
             self.failed.emit(str(exc))
 
 
-def _ensure_local_server_running() -> None:
-    """Tự động khởi chạy Local FastAPI server (127.0.0.1:2052) trên luồng nền nếu chưa chạy."""
-    try:
-        with httpx.Client(timeout=0.8) as cli:
-            r = cli.get(f"{API_BASE}/api/status")
-            if r.status_code == 200:
-                return
-    except Exception:
-        pass
+def _ensure_local_server_running() -> bool:
+    """Tự động khởi chạy Local FastAPI server (127.0.0.1:2052) trên luồng nền an toàn cho pythonw.exe."""
+    from connectors.gemini_web.server import start_background_server
 
-    def _serve() -> None:
-        import uvicorn
-        from connectors.gemini_web.server import HOST, PORT, app
-
-        uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
-
-    t = threading.Thread(target=_serve, daemon=True)
-    t.start()
+    return start_background_server()
 
 
 class GeminiBridgeTestWindow(QMainWindow):
     """Giao diện test nhanh: Đăng nhập Google -> Gửi văn bản/ảnh lên Gemini AI Studio -> Nhận bản dịch."""
+
+    logged_in_changed = Signal(bool)
 
     def __init__(self) -> None:
         super().__init__()
@@ -141,6 +130,7 @@ class GeminiBridgeTestWindow(QMainWindow):
 
         self._image_path: Path | None = None
         self._threads: list[QThread] = []
+        self._was_logged_in: bool = False
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -270,6 +260,10 @@ class GeminiBridgeTestWindow(QMainWindow):
         self._run_api("GET", "/api/status", None, self._apply_status, self._on_status_err, timeout=3.0)
 
     def _apply_status(self, st: dict[str, Any]) -> None:
+        is_in = bool(st.get("logged_in"))
+        if is_in != self._was_logged_in:
+            self._was_logged_in = is_in
+            self.logged_in_changed.emit(is_in)
         if st.get("busy"):
             self.led.setStyleSheet("color: #f59e0b; font-size: 16px;")
             self.lbl_status.setText("Đang bận xử lý yêu cầu dịch...")
@@ -288,6 +282,7 @@ class GeminiBridgeTestWindow(QMainWindow):
         self.lbl_status.setText("Đang khởi động Local API Server (127.0.0.1:2052)...")
 
     def _on_login_clicked(self) -> None:
+        _ensure_local_server_running()
         self.btn_login.setEnabled(False)
         self.lbl_status.setText("Đang mở Google Chrome tới AI Studio...")
 

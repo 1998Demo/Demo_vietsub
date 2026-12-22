@@ -43,6 +43,12 @@ class GeminiWebTranslateProvider(TranslateProvider):
 
     def check_connection(self) -> ConnectionCheckResult:
         try:
+            from connectors.gemini_web.server import start_background_server
+
+            start_background_server(wait_ready_sec=1.5)
+        except Exception:
+            pass
+        try:
             with httpx.Client(timeout=3.0) as cli:
                 r = cli.get(f"{self._base_url()}/api/status")
                 if r.status_code != 200:
@@ -89,6 +95,9 @@ class GeminiWebTranslateProvider(TranslateProvider):
         if not segments:
             return []
 
+        from connectors.gemini_web.server import start_background_server
+
+        start_background_server(wait_ready_sec=3.0)
         prompt = self._build_batch_prompt(segments, context, glossary)
         payload: dict[str, Any] = {
             "model": context.model or "gemini-web-default",

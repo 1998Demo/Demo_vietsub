@@ -121,11 +121,74 @@ def create_app(
 
 app = create_app()
 
+_SERVER_THREAD: "threading.Thread | None" = None
+_SERVER_START_LOCK: "threading.Lock | None" = None
+
+
+def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: float = 4.0) -> bool:
+    """Khởi chạy Local FastAPI server trên luồng nền an toàn cho cả `pythonw.exe` (stdout=None) và Playwright Windows."""
+    import asyncio
+    import socket
+    import sys
+    import threading
+    import uvicorn
+
+    global _SERVER_THREAD, _SERVER_START_LOCK
+    if _SERVER_START_LOCK is None:
+        _SERVER_START_LOCK = threading.Lock()
+
+    def _port_open() -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=0.3):
+                return True
+        except OSError:
+            return False
+
+    if _port_open():
+        return True
+
+    with _SERVER_START_LOCK:
+        if _port_open():
+            return True
+        if _SERVER_THREAD is None or not _SERVER_THREAD.is_alive():
+            def _serve() -> None:
+                if sys.platform == "win32":
+                    try:
+                        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+                    except Exception:
+                        pass
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                cfg = uvicorn.Config(
+                    app,
+                    host=host,
+                    port=port,
+                    log_config=None,
+                    access_log=False,
+                )
+                srv = uvicorn.Server(cfg)
+                # Không gọi signal.signal() trong luồng phụ (sẽ crash ValueError trên Python/Windows)
+                srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+                try:
+                    loop.run_until_complete(srv.serve())
+                finally:
+                    loop.close()
+
+            _SERVER_THREAD = threading.Thread(target=_serve, name="HVSubGeminiWebServer", daemon=True)
+            _SERVER_THREAD.start()
+
+    deadline = time.monotonic() + max(0.5, wait_ready_sec)
+    while time.monotonic() < deadline:
+        if _port_open():
+            return True
+        time.sleep(0.1)
+    return _port_open()
+
 
 def run_server(host: str = HOST, port: int = PORT) -> None:
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(app, host=host, port=port, log_config=None, access_log=False)
 
 
 if __name__ == "__main__":
