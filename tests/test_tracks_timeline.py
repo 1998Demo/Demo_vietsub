@@ -60,6 +60,6 @@ def test_tracks_timeline_split_duplicate_close_gaps_and_undo() -> None:
     w.set_track_height(52)
     assert w.canvas.track_h == 52
     w.adjust_track_height(-100)
-    assert w.canvas.track_h == 24
+    assert w.canvas.track_h == 16
     w.fit_to_view()
     app.processEvents()

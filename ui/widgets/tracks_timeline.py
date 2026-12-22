@@ -55,7 +55,7 @@ class _TracksCanvas(QWidget):
     clip_selected = Signal(str, str)
     track_selected = Signal(str)
 
-    RULER_H = 24
+    RULER_H = 18
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -63,7 +63,7 @@ class _TracksCanvas(QWidget):
         self.duration_ms: int = 30_000
         self.playhead_ms: int = 0
         self.px_per_sec: float = 42.0
-        self.track_h: int = 28  # Gọn mặc định 28px (tinh chỉnh được 24px → 64px)
+        self.track_h: int = 20  # Siêu gọn mặc định 20px (tinh chỉnh được 16px → 56px)
         self.snap_enabled: bool = True
         self.markers_ms: list[int] = []
         self.active_track_id: str = ""
@@ -243,20 +243,20 @@ class TracksTimelineWidget(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(3)
 
-        # ===== THANH CÔNG CỤ NHỎ GỌN HIỆN ĐẠI (ICON SVG) =====
+        # ===== THANH CÔNG CỤ SIÊU GỌN HIỆN ĐẠI (ICON SVG) =====
         tb_frame = QFrame()
         tb_frame.setObjectName("TracksToolbar")
-        tb_frame.setFixedHeight(32)
+        tb_frame.setFixedHeight(26)
         tb_frame.setStyleSheet(
-            "QFrame#TracksToolbar { background-color: #14151c; border: 1px solid #262936; border-radius: 7px; }"
-            "QPushButton { background-color: #1d1f2b; border: 1px solid #2c2f40; border-radius: 5px; "
-            "padding: 2px 6px; font-size: 11px; color: #d5d8e8; min-height: 20px; max-height: 22px; }"
+            "QFrame#TracksToolbar { background-color: #14151c; border: 1px solid #262936; border-radius: 6px; }"
+            "QPushButton { background-color: #1d1f2b; border: 1px solid #2c2f40; border-radius: 4px; "
+            "padding: 1px 5px; font-size: 10px; color: #d5d8e8; min-height: 17px; max-height: 18px; }"
             "QPushButton:hover { background-color: #292c3d; border-color: #6366f1; color: #ffffff; }"
             "QPushButton:checked { background-color: rgba(244, 63, 94, 0.22); border-color: #f43f5e; color: #ffffff; }"
         )
         tb = QHBoxLayout(tb_frame)
-        tb.setContentsMargins(5, 2, 5, 2)
-        tb.setSpacing(3)
+        tb.setContentsMargins(4, 1, 4, 1)
+        tb.setSpacing(2)
 
         def _div() -> QFrame:
             d = QFrame()
@@ -324,8 +324,8 @@ class TracksTimelineWidget(QWidget):
         # Điều chỉnh Cao / Thấp từng làn Track
         tb.addWidget(_btn("", "height_resize", "#a78bfa", "Thu nhỏ chiều cao làn Track", slot=lambda: self.adjust_track_height(-6)))
         self.height_slider = QSlider(Qt.Orientation.Horizontal)
-        self.height_slider.setRange(24, 64)
-        self.height_slider.setValue(28)
+        self.height_slider.setRange(16, 56)
+        self.height_slider.setValue(20)
         self.height_slider.setFixedWidth(56)
         self.height_slider.setToolTip("Tinh chỉnh độ cao làn Track (26px – 64px)")
         self.height_slider.setStyleSheet(
@@ -379,7 +379,7 @@ class TracksTimelineWidget(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
-        self.scroll.setMinimumHeight(80)
+        self.scroll.setMinimumHeight(54)
         self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.scroll.setWidget(self.canvas)
         self.scroll.setStyleSheet("QScrollArea { border: 1px solid #262936; background-color: #15161d; }")
@@ -393,7 +393,7 @@ class TracksTimelineWidget(QWidget):
 
     # --- Chiều cao track (Cao / Thấp) ---
     def set_track_height(self, px: int) -> None:
-        clamped = max(24, min(64, int(px)))
+        clamped = max(16, min(56, int(px)))
         self.canvas.track_h = clamped
         if self.height_slider.value() != clamped:
             self.height_slider.blockSignals(True)

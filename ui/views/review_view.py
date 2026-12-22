@@ -368,7 +368,7 @@ class ReviewView(QWidget):
 
         # ================= CỘT PHẢI: WORKSPACE STUDIO REVIEW PHIM AI =================
         right_col = QVBoxLayout()
-        right_col.setSpacing(8)
+        right_col.setSpacing(4)
 
         # 1) Thanh công cụ trên cùng (Thumbnail, Tất cả, Bộ lọc, Phụ đề, Text, Watermark, Che Sub, Lớp phủ)
         top_bar = QFrame()
@@ -562,10 +562,23 @@ class ReviewView(QWidget):
         stage_layout.addWidget(self.stage_stack, 1)
         right_col.addWidget(stage_frame, 1)
 
-        # 3) Thanh điều khiển phát lại, lật hình & Tốc độ video (1.00x)
+        # 3) Khung chân trang siêu gọn: Lật hình + Tốc độ + Giọng Review + Tỷ lệ/1080p/60fps/Áp dụng + Bắt đầu xử lý
+        footer_box = QFrame()
+        footer_box.setObjectName("ReviewFooter")
+        footer_box.setStyleSheet(
+            "QFrame#ReviewFooter { border: 1px solid #262038; border-radius: 8px; padding: 3px 6px; }"
+            "QFrame#ReviewFooter QPushButton { padding: 2px 7px; font-size: 11px; min-height: 20px; max-height: 24px; }"
+            "QFrame#ReviewFooter QComboBox { padding: 2px 6px; font-size: 11px; min-height: 20px; max-height: 24px; }"
+            "QFrame#ReviewFooter QLabel { font-size: 11px; }"
+        )
+        f_layout = QVBoxLayout(footer_box)
+        f_layout.setContentsMargins(4, 2, 4, 2)
+        f_layout.setSpacing(4)
+
         ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(5)
         self.lbl_timecode = QLabel("00:00:00 - 00:00:00")
-        self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 12px;")
+        self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 11px;")
         ctrl_row.addWidget(self.lbl_timecode)
 
         self.btn_flip_h = QPushButton("⇆ Lật ngang")
@@ -574,23 +587,22 @@ class ReviewView(QWidget):
         self.btn_flip_v = QPushButton("⇅ Lật dọc")
         self.btn_flip_v.setCheckable(True)
         self.btn_flip_v.toggled.connect(lambda c: setattr(self, "_flip_v", c))
-        ctrl_row.addSpacing(10)
         ctrl_row.addWidget(self.btn_flip_h)
         ctrl_row.addWidget(self.btn_flip_v)
-        ctrl_row.addStretch()
 
+        ctrl_row.addSpacing(8)
         ctrl_row.addWidget(QLabel("Tốc độ"))
         btn_spd_dec = QPushButton("−")
-        btn_spd_dec.setFixedWidth(26)
+        btn_spd_dec.setFixedWidth(22)
         self.vid_speed_slider = self._make_purple_slider(50, 200, 100)
-        self.vid_speed_slider.setFixedWidth(120)
+        self.vid_speed_slider.setFixedWidth(82)
         btn_spd_inc = QPushButton("+")
-        btn_spd_inc.setFixedWidth(26)
+        btn_spd_inc.setFixedWidth(22)
         self.lbl_vid_speed = QLabel("1.00×")
-        self.lbl_vid_speed.setFixedWidth(42)
+        self.lbl_vid_speed.setFixedWidth(36)
         btn_spd_reset = QPushButton()
-        btn_spd_reset.setIcon(make_svg_icon("refresh", "#38bdf8", 14))
-        btn_spd_reset.setFixedWidth(28)
+        btn_spd_reset.setIcon(make_svg_icon("refresh", "#38bdf8", 12))
+        btn_spd_reset.setFixedWidth(24)
         btn_spd_reset.setToolTip("Đặt lại 1.00×")
 
         self.vid_speed_slider.valueChanged.connect(self._on_video_speed_changed)
@@ -603,28 +615,25 @@ class ReviewView(QWidget):
         ctrl_row.addWidget(btn_spd_inc)
         ctrl_row.addWidget(self.lbl_vid_speed)
         ctrl_row.addWidget(btn_spd_reset)
-        right_col.addLayout(ctrl_row)
 
-        # 4) Thanh Giọng Review (120%) + Tỷ lệ + 1080p + 60 fps + Áp dụng
-        out_bar = QHBoxLayout()
-        out_bar.addWidget(QLabel("Giọng Review"))
+        ctrl_row.addSpacing(8)
+        ctrl_row.addWidget(QLabel("Giọng Review"))
         btn_v_dec = QPushButton("−")
-        btn_v_dec.setFixedWidth(26)
+        btn_v_dec.setFixedWidth(22)
         self.voice_speed_slider = self._make_purple_slider(50, 200, 120)
-        self.voice_speed_slider.setFixedWidth(130)
+        self.voice_speed_slider.setFixedWidth(82)
         btn_v_inc = QPushButton("+")
-        btn_v_inc.setFixedWidth(26)
+        btn_v_inc.setFixedWidth(22)
         self.lbl_voice_speed = QLabel("120%")
-        self.lbl_voice_speed.setFixedWidth(40)
+        self.lbl_voice_speed.setFixedWidth(34)
         self.voice_speed_slider.valueChanged.connect(lambda v: self.lbl_voice_speed.setText(f"{v}%"))
         btn_v_dec.clicked.connect(lambda: self.voice_speed_slider.setValue(max(50, self.voice_speed_slider.value() - 5)))
         btn_v_inc.clicked.connect(lambda: self.voice_speed_slider.setValue(min(200, self.voice_speed_slider.value() + 5)))
-        out_bar.addWidget(btn_v_dec)
-        out_bar.addWidget(self.voice_speed_slider)
-        out_bar.addWidget(btn_v_inc)
-        out_bar.addWidget(self.lbl_voice_speed)
-
-        out_bar.addStretch()
+        ctrl_row.addWidget(btn_v_dec)
+        ctrl_row.addWidget(self.voice_speed_slider)
+        ctrl_row.addWidget(btn_v_inc)
+        ctrl_row.addWidget(self.lbl_voice_speed)
+        ctrl_row.addStretch()
 
         self.ratio_combo = QComboBox()
         for label, code in [
@@ -647,16 +656,17 @@ class ReviewView(QWidget):
         btn_apply.setProperty("success", True)
         btn_apply.clicked.connect(self._on_apply_settings)
 
-        out_bar.addWidget(self.ratio_combo)
-        out_bar.addWidget(self.res_combo)
-        out_bar.addWidget(self.fps_combo)
-        out_bar.addWidget(btn_apply)
-        right_col.addLayout(out_bar)
+        ctrl_row.addWidget(self.ratio_combo)
+        ctrl_row.addWidget(self.res_combo)
+        ctrl_row.addWidget(self.fps_combo)
+        ctrl_row.addWidget(btn_apply)
+        f_layout.addLayout(ctrl_row)
 
-        # 5) Hàng nút cuối: Tích lũy · 10p/phần + Xuất MP4 + ✨ Bắt đầu Review
+        # Hàng nút cuối siêu gọn
         bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(6)
         self.lbl_cfg_summary = QLabel()
-        self.lbl_cfg_summary.setStyleSheet("color: #9e93b8; font-size: 12px;")
+        self.lbl_cfg_summary.setStyleSheet("color: #9e93b8; font-size: 11px;")
         bottom_row.addWidget(self.lbl_cfg_summary, 1)
 
         self.chunk_combo = QComboBox()
@@ -670,7 +680,7 @@ class ReviewView(QWidget):
         bottom_row.addWidget(self.chunk_combo)
 
         btn_export_mp4 = QPushButton(" Xuất Video MP4")
-        btn_export_mp4.setIcon(make_svg_icon("export", "#c8c0da", 15))
+        btn_export_mp4.setIcon(make_svg_icon("export", "#c8c0da", 13))
         btn_export_mp4.clicked.connect(self._trigger_render_video)
         bottom_row.addWidget(btn_export_mp4)
 
@@ -678,14 +688,15 @@ class ReviewView(QWidget):
             " Bắt đầu xử lý",
             icon_name="review",
             accent=("#ffffff", "#fbcfe8"),
-            base_icon_size=16,
+            base_icon_size=14,
             glow_color="#ec4899",
         )
         self.btn_start_review.setProperty("primary", True)
-        self.btn_start_review.setMinimumSize(165, 38)
+        self.btn_start_review.setMinimumSize(145, 28)
         self.btn_start_review.clicked.connect(self._trigger_generate)
         bottom_row.addWidget(self.btn_start_review)
-        right_col.addLayout(bottom_row)
+        f_layout.addLayout(bottom_row)
+        right_col.addWidget(footer_box)
 
         root.addLayout(right_col, 1)
         self._update_cfg_summary()
