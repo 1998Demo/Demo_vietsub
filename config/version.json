@@ -1,0 +1,15 @@
+{
+  "app_name": "HVSub",
+  "version": "2.4.0",
+  "release_date": "2026-12-23",
+  "channel": "stable",
+  "min_python": "3.11",
+  "update_feed_url": "",
+  "auto_check_on_startup": true,
+  "changelog": [
+    "2.4.0 — Bổ sung Trung tâm Auto Update & Resource Manager (9 tab, kiểm kê hệ thống, nhận diện phần cứng, tải có SHA-256 & Resume, cập nhật ZIP + Rollback, Tự động sửa chữa).",
+    "2.3.0 — Tích hợp ProviderSetupManager vào Kết nối Nhà cung cấp (Ollama auto-start cổng 11434, 6 trạng thái, tải/cập nhật model Q4_K_M).",
+    "2.2.0 — Nâng cấp Dynamic Theme Gradient Background & Glassmorphism (Black Red / Black Orange), khắc phục AudioEngine.merge_segments_to_timeline.",
+    "2.1.0 — Bổ sung module Lồng tiếng AI Studio (đồng bộ Dịch thuật, kho giọng Offline/Online, phân vai, khớp thời lượng, tách vocal/BGM, xuất 8 định dạng)."
+  ]
+}

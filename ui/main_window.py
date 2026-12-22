@@ -37,6 +37,7 @@ from core.dubbing import (
 )
 from core.gpu_manager import GPUManager
 from core.model_hub import ModelAsset, ModelHubManager
+from core.resource_manager import load_app_version
 from core.models import (
     CharacterVoiceConfig,
     Project,
@@ -89,6 +90,8 @@ class HVSubMainWindow(QMainWindow):
 
         # Khởi tạo lớp core & registry
         self.config = ConfigManager(root_dir)
+        app_ver = str(load_app_version(self.config.root_dir).get("version", "2.4.0"))
+        self.setWindowTitle(f"HVSub v{app_ver} — Dịch thuật & Lồng tiếng TTS")
         self.secrets = SecretStore()
         self.db = Database(self.config.resolve_path("db_path"))
         self.gpu_manager = GPUManager(
@@ -326,7 +329,12 @@ class HVSubMainWindow(QMainWindow):
         self.models_view = ModelsView(
             hub=self.model_hub,
             on_download_asset=self.start_model_download,
+            registry=self.registry,
+            session_manager=self.session_manager,
+            audio_engine=self.audio_engine,
+            is_app_busy_fn=lambda: bool(self.task_manager.is_running()),
         )
+        self.models_view.resources_changed.connect(self.translate_view.reload_models)
         self.settings_view = SettingsView(
             config=self.config,
             on_theme_changed=self.apply_theme,

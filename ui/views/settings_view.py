@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from connectors.browser.tos_guard import WEB_SESSION_TOS_WARNING
 from core.config_manager import ConfigManager
+from core.resource_manager import load_app_version
 from ui.theme import ThemeAppearanceConfig, get_theme_manager
 
 
@@ -170,6 +171,21 @@ class SettingsView(QWidget):
         web_layout.addWidget(self.web_session_chk)
         layout.addWidget(grp_web)
 
+        # ===== 5. GIỚI THIỆU & CẬP NHẬT PHẦN MỀM =====
+        vinfo = load_app_version(self.config.root_dir)
+        grp_about = QGroupBox("Giới thiệu & Cập nhật HVSub")
+        ab_lay = QVBoxLayout(grp_about)
+        ab_lay.addWidget(
+            QLabel(
+                f"<b>HVSub v{vinfo.get('version', '2.4.0')}</b> "
+                f"(Kênh: {vinfo.get('channel', 'stable')} · Phát hành: {vinfo.get('release_date', '—')})"
+            )
+        )
+        self.chk_auto_check_upd = QCheckBox("Tự động kiểm tra bản cập nhật mới khi khởi động ứng dụng")
+        self.chk_auto_check_upd.setChecked(bool(self.config.get("auto_check_update_on_startup", True)))
+        ab_lay.addWidget(self.chk_auto_check_upd)
+        layout.addWidget(grp_about)
+
         # Nút thao tác
         btn_row = QHBoxLayout()
         btn_clear_cache = QPushButton("Xóa cache âm thanh TTS")
@@ -298,6 +314,7 @@ class SettingsView(QWidget):
         self.config.set("tts_speed_min", float(self.speed_min_spin.value()), save=False)
         self.config.set("tts_speed_max", float(self.speed_max_spin.value()), save=False)
         self.config.set("web_session_mode_enabled", self.web_session_chk.isChecked(), save=False)
+        self.config.set("auto_check_update_on_startup", self.chk_auto_check_upd.isChecked(), save=False)
         ap = self.current_appearance()
         ap.save_to_config(self.config, save=True)
 
