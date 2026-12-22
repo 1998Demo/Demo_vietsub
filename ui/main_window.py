@@ -708,9 +708,9 @@ class HVSubMainWindow(QMainWindow):
             self.review_pipeline.export_script_txt(script, out_path)
         QMessageBox.information(self, "Đã lưu kịch bản Review", f"Đã lưu tại:\n{out_path}")
 
-    def extract_review_thumbnail(self, video_path: Path, out_jpg: Path) -> None:
+    def extract_review_thumbnail(self, video_path: Path, out_jpg: Path, at_seconds: float = 3.0) -> None:
         try:
-            saved = self.review_pipeline.extract_thumbnail(video_path, out_jpg)
+            saved = self.review_pipeline.extract_thumbnail(video_path, out_jpg, at_seconds=at_seconds)
             QMessageBox.information(self, "Đã tạo Thumbnail", f"Đã lưu ảnh Thumbnail tại:\n{saved}")
         except Exception as exc:
             QMessageBox.warning(self, "Lỗi tạo Thumbnail", str(exc))
@@ -767,6 +767,7 @@ class HVSubMainWindow(QMainWindow):
             QMessageBox.warning(self, f"Không thể mở Chrome — {spec.name}", str(exc))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        self.review_view.stop_playback()
         self.chrome_connector.close_all()
         super().closeEvent(event)
 

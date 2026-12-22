@@ -33,6 +33,7 @@ from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
+from ui.widgets.video_player import VideoTimelinePlayer, format_hms
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
 
@@ -156,7 +157,7 @@ class ReviewView(QWidget):
         on_send_to_tts: Callable[[ReviewScript], None],
         on_export_script: Callable[[ReviewScript, Path], None],
         on_render_video: Callable[[Path, ReviewScript, Path, ReviewRenderOptions], None],
-        on_extract_thumbnail: Callable[[Path, Path], None] | None = None,
+        on_extract_thumbnail: Callable[[Path, Path, float], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -308,7 +309,7 @@ class ReviewView(QWidget):
 
         self.queue_list = QListWidget()
         self.queue_list.setAlternatingRowColors(True)
-        self.queue_list.currentRowChanged.connect(lambda _: self._sync_top_status())
+        self.queue_list.currentRowChanged.connect(self._on_queue_selection_changed)
         q_layout.addWidget(self.queue_list, 1)
         left_col.addWidget(q_card, 1)
         root.addWidget(left_panel)
@@ -373,14 +374,18 @@ class ReviewView(QWidget):
         stage_layout.setContentsMargins(10, 10, 10, 10)
 
         stage_switch_row = QHBoxLayout()
-        self.btn_tab_stage = QPushButton("Sân khấu Video")
+        self.btn_tab_stage = QPushButton("Chọn / Kéo-thả")
+        self.btn_tab_player = QPushButton(" Xem & Phát Video")
+        self.btn_tab_player.setIcon(make_svg_icon("play", "#c8c0da", 14))
         self.btn_tab_script = QPushButton("Kịch bản phân cảnh")
-        self.btn_tab_stage.setCheckable(True)
-        self.btn_tab_script.setCheckable(True)
+        for b in (self.btn_tab_stage, self.btn_tab_player, self.btn_tab_script):
+            b.setCheckable(True)
         self.btn_tab_stage.setChecked(True)
         self.btn_tab_stage.clicked.connect(lambda: self._switch_stage_tab(0))
-        self.btn_tab_script.clicked.connect(lambda: self._switch_stage_tab(1))
+        self.btn_tab_player.clicked.connect(lambda: self._switch_stage_tab(1))
+        self.btn_tab_script.clicked.connect(lambda: self._switch_stage_tab(2))
         stage_switch_row.addWidget(self.btn_tab_stage)
+        stage_switch_row.addWidget(self.btn_tab_player)
         stage_switch_row.addWidget(self.btn_tab_script)
         stage_switch_row.addStretch()
 
@@ -460,7 +465,11 @@ class ReviewView(QWidget):
         ep_layout.addLayout(drop_row)
         ep_layout.addStretch()
 
-        # Trang 1: Kịch bản phân cảnh Review AI
+        # Trang 1: Trình phát Video + Timeline điều chỉnh
+        self.video_player = VideoTimelinePlayer()
+        self.video_player.time_updated.connect(self._on_player_time_updated)
+
+        # Trang 2: Kịch bản phân cảnh Review AI
         script_page = QWidget()
         sp_layout = QVBoxLayout(script_page)
         sp_layout.setContentsMargins(0, 0, 0, 0)
@@ -473,6 +482,18 @@ class ReviewView(QWidget):
         res_form.addRow("Hook 3 giây đầu:", self.hook_out)
         sp_layout.addLayout(res_form)
 
+        scene_tools = QHBoxLayout()
+        btn_seek_scene = QPushButton(" Xem cảnh đang chọn trên Video")
+        btn_seek_scene.setIcon(make_svg_icon("play", "#c8c0da", 14))
+        btn_seek_scene.clicked.connect(self._preview_selected_scene_on_player)
+        btn_apply_trim = QPushButton(" Áp mốc Timeline (In→Out) vào cảnh chọn")
+        btn_apply_trim.setIcon(make_svg_icon("sliders", "#c8c0da", 14))
+        btn_apply_trim.clicked.connect(self._apply_timeline_trim_to_selected_scene)
+        scene_tools.addWidget(btn_seek_scene)
+        scene_tools.addWidget(btn_apply_trim)
+        scene_tools.addStretch()
+        sp_layout.addLayout(scene_tools)
+
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["#", "Mốc video gốc", "Nhịp / Phân cảnh", "Lời dẫn Review (sửa trực tiếp)"])
         self.table.setAlternatingRowColors(True)
@@ -484,6 +505,7 @@ class ReviewView(QWidget):
         sp_layout.addWidget(self.table, 1)
 
         self.stage_stack.addWidget(empty_page)
+        self.stage_stack.addWidget(self.video_player)
         self.stage_stack.addWidget(script_page)
         stage_layout.addWidget(self.stage_stack, 1)
         right_col.addWidget(stage_frame, 1)
@@ -519,7 +541,7 @@ class ReviewView(QWidget):
         btn_spd_reset.setFixedWidth(28)
         btn_spd_reset.setToolTip("Đặt lại 1.00×")
 
-        self.vid_speed_slider.valueChanged.connect(lambda v: self.lbl_vid_speed.setText(f"{v / 100:.2f}×"))
+        self.vid_speed_slider.valueChanged.connect(self._on_video_speed_changed)
         btn_spd_dec.clicked.connect(lambda: self.vid_speed_slider.setValue(max(50, self.vid_speed_slider.value() - 5)))
         btn_spd_inc.clicked.connect(lambda: self.vid_speed_slider.setValue(min(200, self.vid_speed_slider.value() + 5)))
         btn_spd_reset.clicked.connect(lambda: self.vid_speed_slider.setValue(100))
@@ -637,7 +659,54 @@ class ReviewView(QWidget):
     def _switch_stage_tab(self, idx: int) -> None:
         self.stage_stack.setCurrentIndex(idx)
         self.btn_tab_stage.setChecked(idx == 0)
-        self.btn_tab_script.setChecked(idx == 1)
+        self.btn_tab_player.setChecked(idx == 1)
+        self.btn_tab_script.setChecked(idx == 2)
+
+    def _on_video_speed_changed(self, value: int) -> None:
+        rate = value / 100.0
+        self.lbl_vid_speed.setText(f"{rate:.2f}×")
+        self.video_player.set_playback_rate(rate)
+
+    def _on_player_time_updated(self, pos_ms: int, dur_ms: int) -> None:
+        self.lbl_timecode.setText(f"{format_hms(pos_ms)} - {format_hms(dur_ms)}")
+
+    def _on_queue_selection_changed(self, _row: int) -> None:
+        self._sync_top_status()
+        vid = self._active_queue_video()
+        if vid and vid.is_file():
+            self.video_player.load_video(vid, auto_play=False)
+            self._switch_stage_tab(1)
+
+    def _preview_selected_scene_on_player(self) -> None:
+        if self._script is None:
+            return
+        row = self.table.currentRow()
+        if 0 <= row < len(self._script.scenes):
+            sc = self._script.scenes[row]
+            vid = self._active_queue_video()
+            if vid and vid.is_file():
+                self._switch_stage_tab(1)
+                self.video_player.seek_ms(sc.start_ms)
+                self.video_player.player.play()
+
+    def _apply_timeline_trim_to_selected_scene(self) -> None:
+        if self._script is None:
+            return
+        row = self.table.currentRow()
+        if 0 <= row < len(self._script.scenes):
+            in_ms, out_ms = self.video_player.trim_range_ms()
+            if out_ms <= in_ms:
+                QMessageBox.information(self, "Chưa đặt đoạn cắt", "Hãy kéo timeline và bấm [ Điểm đầu / Điểm cuối ] trên video trước.")
+                return
+            sc = self._script.scenes[row]
+            sc.start_ms = in_ms
+            sc.end_ms = out_ms
+            self._suppress_edit = True
+            self.table.item(row, 1).setText(f"{ms_to_srt_time(in_ms)} → {ms_to_srt_time(out_ms)}")
+            self._suppress_edit = False
+
+    def stop_playback(self) -> None:
+        self.video_player.stop()
 
     def _toggle_all_fx(self, checked: bool) -> None:
         for b in (self.btn_fx_filter, self.btn_fx_sub, self.btn_fx_chesub, self.btn_fx_overlay):
@@ -822,8 +891,10 @@ class ReviewView(QWidget):
             )
 
     def _clear_queue(self) -> None:
+        self.video_player.stop()
         self._video_queue.clear()
         self._refresh_queue_ui()
+        self._switch_stage_tab(0)
 
     def _move_queue_up(self) -> None:
         row = self.queue_list.currentRow()
@@ -861,7 +932,8 @@ class ReviewView(QWidget):
             return
         out_jpg, _ = QFileDialog.getSaveFileName(self, "Lưu ảnh Thumbnail", f"{vid.stem}_thumb.jpg", "Ảnh JPG (*.jpg)")
         if out_jpg and self.on_extract_thumbnail:
-            self.on_extract_thumbnail(vid, Path(out_jpg))
+            at_sec = max(0.0, self.video_player.current_position_ms() / 1000.0)
+            self.on_extract_thumbnail(vid, Path(out_jpg), at_sec)
 
     # --- Kịch bản ---
     def set_script(self, script: ReviewScript) -> None:
@@ -884,7 +956,7 @@ class ReviewView(QWidget):
             self.table.setItem(r, 2, it_beat)
             self.table.setItem(r, 3, it_nar)
         self._suppress_edit = False
-        self._switch_stage_tab(1)
+        self._switch_stage_tab(2)
 
     def _sync_script_from_ui(self) -> ReviewScript | None:
         if self._script is None:
