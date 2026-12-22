@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -32,7 +33,8 @@ from PySide6.QtWidgets import (
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
-from ui.icons import make_svg_icon
+from ui.icons import make_3d_icon, make_svg_icon
+from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
@@ -158,6 +160,10 @@ class ReviewView(QWidget):
         on_export_script: Callable[[ReviewScript, Path], None],
         on_render_video: Callable[[Path, ReviewScript, Path, ReviewRenderOptions], None],
         on_extract_thumbnail: Callable[[Path, Path, float], None] | None = None,
+        on_import_subtitle: Callable[[Path], None] | None = None,
+        on_open_translate: Callable[[], None] | None = None,
+        on_open_glossary: Callable[[], None] | None = None,
+        on_open_voices: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -168,6 +174,10 @@ class ReviewView(QWidget):
         self.on_export_script = on_export_script
         self.on_render_video = on_render_video
         self.on_extract_thumbnail = on_extract_thumbnail
+        self.on_import_subtitle = on_import_subtitle
+        self.on_open_translate = on_open_translate
+        self.on_open_glossary = on_open_glossary
+        self.on_open_voices = on_open_voices
 
         self._script: ReviewScript | None = None
         self._suppress_edit = False
@@ -200,47 +210,89 @@ class ReviewView(QWidget):
         lbl_head.setToolTip("Tạo video review từ phim dài bằng AI")
         left_col.addWidget(lbl_head)
 
-        self.btn_config_review = QPushButton("  Cấu hình Review")
-        self.btn_config_review.setIcon(make_svg_icon("sliders", "#818cf8", 18))
-        self.btn_config_review.setMinimumHeight(40)
+        self.btn_config_review = Animated3DButton(
+            "  Cấu hình Review",
+            icon_name="sliders",
+            accent=("#818cf8", "#c084fc"),
+            base_icon_size=17,
+            glow_color="#8b5cf6",
+        )
+        self.btn_config_review.setMinimumHeight(38)
         self.btn_config_review.setStyleSheet(
             "QPushButton { background-color: rgba(124, 58, 237, 0.22); border: 1px solid #7c3aed; "
-            "border-radius: 12px; font-weight: 600; font-size: 13px; }"
+            "border-radius: 11px; font-weight: 600; font-size: 12px; }"
             "QPushButton:hover { background-color: rgba(124, 58, 237, 0.36); }"
         )
         self.btn_config_review.clicked.connect(self._open_config_dialog)
         left_col.addWidget(self.btn_config_review)
 
-        # Thẻ 1: NHẠC NỀN BỔ SUNG
+        # Thẻ 1: PHỤ ĐỀ & NHẠC NỀN (bố cục logic theo ảnh mẫu)
         bgm_card = QFrame()
         bgm_card.setObjectName("ReviewCard")
         bgm_card.setStyleSheet("QFrame#ReviewCard { border: 1px solid #302845; border-radius: 12px; padding: 8px; }")
         bgm_layout = QVBoxLayout(bgm_card)
-        bgm_layout.setSpacing(8)
+        bgm_layout.setSpacing(7)
 
         bgm_hdr = QHBoxLayout()
         bgm_ico = QLabel()
-        bgm_ico.setPixmap(make_svg_icon("music", "#a78bfa", 16).pixmap(16, 16))
+        bgm_ico.setPixmap(make_3d_icon("book", "#c084fc", "#60a5fa", 16).pixmap(16, 16))
         bgm_hdr.addWidget(bgm_ico)
-        bgm_hdr.addWidget(QLabel("<b>NHẠC NỀN BỔ SUNG</b>"))
+        bgm_hdr.addWidget(QLabel("<b>Phụ đề & Nhạc nền</b>"))
         bgm_hdr.addStretch()
         bgm_layout.addLayout(bgm_hdr)
 
+        btn_imp_srt = Animated3DButton(" Nhập SRT/TXT", "import", ("#60a5fa", "#a855f7"), base_icon_size=14, glow_color="#6366f1")
+        btn_imp_srt.setMinimumHeight(30)
+        btn_imp_srt.clicked.connect(self._pick_subtitle_file)
+        bgm_layout.addWidget(btn_imp_srt)
+
+        sub_grid = QHBoxLayout()
+        sub_grid.setSpacing(4)
+        btn_edit_srt = QPushButton(" Sửa SRT")
+        btn_edit_srt.setIcon(make_svg_icon("translate", "#93c5fd", 13))
+        btn_edit_srt.setStyleSheet("QPushButton { padding: 4px 6px; font-size: 11px; }")
+        btn_edit_srt.clicked.connect(lambda: self.on_open_translate() if self.on_open_translate else None)
+
+        btn_dict = QPushButton(" Từ điển")
+        btn_dict.setIcon(make_svg_icon("book", "#c4b5fd", 13))
+        btn_dict.setStyleSheet("QPushButton { padding: 4px 6px; font-size: 11px; }")
+        btn_dict.clicked.connect(lambda: self.on_open_glossary() if self.on_open_glossary else None)
+
+        btn_voices = QPushButton(" Giọng")
+        btn_voices.setIcon(make_svg_icon("tts", "#34d399", 13))
+        btn_voices.setStyleSheet("QPushButton { padding: 4px 6px; font-size: 11px; }")
+        btn_voices.clicked.connect(lambda: self.on_open_voices() if self.on_open_voices else None)
+
+        sub_grid.addWidget(btn_edit_srt)
+        sub_grid.addWidget(btn_dict)
+        sub_grid.addWidget(btn_voices)
+        bgm_layout.addLayout(sub_grid)
+
         bgm_btn_row = QHBoxLayout()
-        btn_add_bgm = QPushButton("  Thêm âm thanh")
-        btn_add_bgm.setIcon(make_svg_icon("music", "#f472b6", 15))
-        btn_add_bgm.setMinimumHeight(32)
+        btn_add_bgm = Animated3DButton(" Thêm âm thanh", "music", ("#f472b6", "#a855f7"), base_icon_size=14, glow_color="#ec4899")
+        btn_add_bgm.setMinimumHeight(30)
         btn_add_bgm.clicked.connect(self._pick_bgm)
 
         btn_clear_bgm = QPushButton()
-        btn_clear_bgm.setIcon(make_svg_icon("trash", "#fb7185", 15))
-        btn_clear_bgm.setFixedSize(34, 32)
+        btn_clear_bgm.setIcon(make_svg_icon("trash", "#fb7185", 14))
+        btn_clear_bgm.setFixedSize(32, 30)
         btn_clear_bgm.setProperty("danger", True)
         btn_clear_bgm.setToolTip("Xóa nhạc nền")
         btn_clear_bgm.clicked.connect(self._clear_bgm)
         bgm_btn_row.addWidget(btn_add_bgm, 1)
         bgm_btn_row.addWidget(btn_clear_bgm)
         bgm_layout.addLayout(bgm_btn_row)
+
+        bgm_opts_row = QHBoxLayout()
+        self.chk_keep_speed = QCheckBox("Giữ tốc độ gốc")
+        self.chk_keep_speed.setStyleSheet("font-size: 11px; color: #a89fc4;")
+        self.chk_loop_bgm = QCheckBox("Lặp")
+        self.chk_loop_bgm.setChecked(True)
+        self.chk_loop_bgm.setStyleSheet("font-size: 11px; color: #a89fc4;")
+        bgm_opts_row.addWidget(self.chk_keep_speed)
+        bgm_opts_row.addStretch()
+        bgm_opts_row.addWidget(self.chk_loop_bgm)
+        bgm_layout.addLayout(bgm_opts_row)
 
         self.bgm_name_edit = QLineEdit()
         self.bgm_name_edit.setReadOnly(True)
@@ -592,6 +644,7 @@ class ReviewView(QWidget):
             self.fps_combo.addItem(label, val)
 
         btn_apply = QPushButton("✓ Áp dụng")
+        btn_apply.setProperty("success", True)
         btn_apply.clicked.connect(self._on_apply_settings)
 
         out_bar.addWidget(self.ratio_combo)
@@ -621,7 +674,13 @@ class ReviewView(QWidget):
         btn_export_mp4.clicked.connect(self._trigger_render_video)
         bottom_row.addWidget(btn_export_mp4)
 
-        self.btn_start_review = QPushButton(" ✨ Bắt đầu Review")
+        self.btn_start_review = Animated3DButton(
+            " Bắt đầu xử lý",
+            icon_name="review",
+            accent=("#ffffff", "#fbcfe8"),
+            base_icon_size=16,
+            glow_color="#ec4899",
+        )
         self.btn_start_review.setProperty("primary", True)
         self.btn_start_review.setMinimumSize(165, 38)
         self.btn_start_review.clicked.connect(self._trigger_generate)
@@ -807,7 +866,17 @@ class ReviewView(QWidget):
         if not self._cfg_movie_title:
             self._cfg_movie_title = name
 
-    # --- Nhạc nền bổ sung ---
+    # --- Nhập SRT nhanh & Nhạc nền bổ sung ---
+    def _pick_subtitle_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Nhập tệp phụ đề / kịch bản",
+            "",
+            "Phụ đề & Kịch bản (*.srt *.ass *.txt)",
+        )
+        if path and self.on_import_subtitle:
+            self.on_import_subtitle(Path(path))
+
     def _pick_bgm(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,

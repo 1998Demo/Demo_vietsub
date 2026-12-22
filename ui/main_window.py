@@ -47,8 +47,9 @@ from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
-from ui.icons import make_svg_icon
+from ui.icons import make_3d_icon, make_svg_icon
 from ui.theme import get_stylesheet
+from ui.widgets.animated_button import Animated3DButton
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
@@ -109,61 +110,105 @@ class HVSubMainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        # ===== THANH TIÊU ĐỀ STUDIO TRÊN CÙNG (theo bố cục mẫu) =====
+        top_header = QFrame()
+        top_header.setObjectName("TopHeader")
+        top_header.setFixedHeight(40)
+        th_layout = QHBoxLayout(top_header)
+        th_layout.setContentsMargins(14, 4, 12, 4)
+        th_layout.setSpacing(6)
+
+        self.lbl_header_mode = QLabel("<b style='font-size:14px; color:#f5f3ff;'>HVSub</b>")
+        self.lbl_active_project = QLabel("Dự án: Chưa mở")
+        self.lbl_active_project.setStyleSheet("color: #9e93b8; font-size: 11px; padding-left: 8px;")
+        th_layout.addWidget(self.lbl_header_mode)
+        th_layout.addWidget(self.lbl_active_project)
+        th_layout.addStretch()
+
+        self.btn_toggle_theme = Animated3DButton(" Velvet", "theme", ("#fbbf24", "#f472b6"), base_icon_size=14, glow_color="#f59e0b")
+        self.btn_toggle_theme.setProperty("class", "HeaderPill")
+        self.btn_toggle_theme.clicked.connect(self._toggle_theme)
+
+        btn_hdr_tools = Animated3DButton(" Tách SRT", "video_srt", ("#38bdf8", "#818cf8"), base_icon_size=14, glow_color="#38bdf8")
+        btn_hdr_tools.setProperty("class", "HeaderPill")
+        btn_hdr_tools.clicked.connect(self.open_video_extract_srt_dialog)
+
+        btn_hdr_history = Animated3DButton(" Lịch sử", "projects", ("#a78bfa", "#60a5fa"), base_icon_size=14, glow_color="#8b5cf6")
+        btn_hdr_history.setProperty("class", "HeaderPill")
+        btn_hdr_history.clicked.connect(lambda: self.switch_page(0))
+
+        btn_hdr_exports = Animated3DButton(" Kho video", "folder", ("#34d399", "#38bdf8"), base_icon_size=14, glow_color="#10b981")
+        btn_hdr_exports.setProperty("class", "HeaderPill")
+        btn_hdr_exports.clicked.connect(self._open_exports_root)
+
+        btn_hdr_models = Animated3DButton(" Tài nguyên", "models", ("#f472b6", "#a855f7"), base_icon_size=14, glow_color="#ec4899")
+        btn_hdr_models.setProperty("class", "HeaderPill")
+        btn_hdr_models.clicked.connect(lambda: self.switch_page(5))
+
+        btn_hdr_settings = Animated3DButton(" Cấu hình chung", "settings", ("#cbd5e1", "#818cf8"), base_icon_size=14, glow_color="#818cf8")
+        btn_hdr_settings.setProperty("class", "HeaderPill")
+        btn_hdr_settings.clicked.connect(lambda: self.switch_page(6))
+
+        btn_hdr_ai = Animated3DButton(" HVSub AI", "connections", ("#f43f5e", "#a855f7"), base_icon_size=14, glow_color="#e879f9")
+        btn_hdr_ai.setProperty("primary", True)
+        btn_hdr_ai.clicked.connect(lambda: self.switch_page(4))
+
+        for hb in (
+            self.btn_toggle_theme,
+            btn_hdr_tools,
+            btn_hdr_history,
+            btn_hdr_exports,
+            btn_hdr_models,
+            btn_hdr_settings,
+            btn_hdr_ai,
+        ):
+            th_layout.addWidget(hb)
+        outer.addWidget(top_header)
+
         main_row = QHBoxLayout()
         main_row.setContentsMargins(0, 0, 0, 0)
         main_row.setSpacing(0)
         outer.addLayout(main_row, 1)
 
-        # Thanh bên (Sidebar)
+        # ===== THANH BÊN ICON-RAIL 3D (gọn 72px dành tối đa không gian cho Video & Timeline) =====
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(220)
+        sidebar.setFixedWidth(72)
         sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(12, 14, 12, 14)
+        sb_layout.setContentsMargins(6, 10, 6, 10)
         sb_layout.setSpacing(6)
 
-        title = QLabel("HVSub")
-        title.setObjectName("AppTitle")
-        subtitle = QLabel("Dịch thuật & Lồng tiếng TTS")
-        subtitle.setObjectName("AppSubtitle")
-        sb_layout.addWidget(title)
-        sb_layout.addWidget(subtitle)
-
-        self.lbl_active_project = QLabel("Dự án: Chưa mở")
-        self.lbl_active_project.setWordWrap(True)
-        sb_layout.addWidget(self.lbl_active_project)
-        sb_layout.addSpacing(8)
-
-        self._nav_buttons: list[tuple[QPushButton, str]] = []
+        self._nav_buttons: list[tuple[Animated3DButton, str, str, tuple[str, str]]] = []
         nav_items = [
-            ("Dự án", 0, "projects"),
-            ("Dịch", 1, "translate"),
-            ("Lồng tiếng", 2, "tts"),
-            ("Review Phim AI", 3, "review"),
-            ("Kết nối", 4, "connections"),
-            ("Kho Model", 5, "models"),
-            ("Cài đặt", 6, "settings"),
+            ("Dự án", 0, "projects", ("#f43f5e", "#a855f7")),
+            ("Dịch", 1, "translate", ("#38bdf8", "#818cf8")),
+            ("Lồng tiếng", 2, "tts", ("#34d399", "#06b6d4")),
+            ("Review Phim AI", 3, "review", ("#f43f5e", "#d946ef")),
+            ("Kết nối", 4, "connections", ("#fbbf24", "#f97316")),
+            ("Kho Model", 5, "models", ("#a78bfa", "#38bdf8")),
+            ("Cài đặt", 6, "settings", ("#cbd5e1", "#a78bfa")),
         ]
-        for label, idx, icon_name in nav_items:
+        for label, idx, icon_name, accent in nav_items:
             if idx in (1, 4):
                 div = QFrame()
                 div.setObjectName("SidebarDivider")
                 sb_layout.addWidget(div)
-            btn = QPushButton(f"  {label}")
-            btn.setProperty("class", "SidebarBtn")
+            btn = Animated3DButton(
+                "",
+                icon_name=icon_name,
+                accent=accent,
+                base_icon_size=22,
+                glow_color=accent[0],
+            )
+            btn.setProperty("class", "RailBtn")
             btn.setObjectName(f"NavBtn_{idx}")
-            btn.setIconSize(QSize(20, 20))
+            btn.setToolTip(label)
+            btn.setFixedSize(58, 46)
             btn.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
-            sb_layout.addWidget(btn)
-            self._nav_buttons.append((btn, icon_name))
+            sb_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+            self._nav_buttons.append((btn, icon_name, label, accent))
 
         sb_layout.addStretch()
-
-        self.btn_toggle_theme = QPushButton("  Đổi giao diện Sáng / Tối")
-        self.btn_toggle_theme.setIcon(make_svg_icon("theme", "#c8c0da", 18))
-        self.btn_toggle_theme.setIconSize(QSize(18, 18))
-        self.btn_toggle_theme.clicked.connect(self._toggle_theme)
-        sb_layout.addWidget(self.btn_toggle_theme)
 
         main_row.addWidget(sidebar)
 
@@ -197,6 +242,10 @@ class HVSubMainWindow(QMainWindow):
             on_export_script=self.export_review_script,
             on_render_video=self.start_review_video_render,
             on_extract_thumbnail=self.extract_review_thumbnail,
+            on_import_subtitle=self.import_subtitle_file,
+            on_open_translate=lambda: self.switch_page(1),
+            on_open_glossary=self.open_glossary_dialog,
+            on_open_voices=self.open_voice_by_id_dialog,
         )
         self.connections_view = ConnectionsView(
             registry=self.registry,
@@ -309,12 +358,14 @@ class HVSubMainWindow(QMainWindow):
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        theme = str(self.config.get("theme", "dark"))
-        idle_color = "#4b4466" if theme == "light" else "#c8c0da"
-        for i, (btn, icon_name) in enumerate(self._nav_buttons):
+        for i, (btn, icon_name, label, accent) in enumerate(self._nav_buttons):
             is_active = i == index
             btn.setProperty("active", is_active)
-            btn.setIcon(make_svg_icon(icon_name, color=idle_color, size=20, gradient=is_active))
+            if is_active:
+                btn.set_3d_icon(icon_name, accent)
+                self.lbl_header_mode.setText(f"<b style='font-size:14px;'>HVSub · {label}</b>")
+            else:
+                btn.set_3d_icon(icon_name, ("#a59cc4", "#7a7199"))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -322,9 +373,16 @@ class HVSubMainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_stylesheet(theme))
-        idle_color = "#4b4466" if theme == "light" else "#c8c0da"
-        self.btn_toggle_theme.setIcon(make_svg_icon("theme", idle_color, 18))
+        self.btn_toggle_theme.setText(" Sáng" if theme == "light" else " Velvet")
         self.switch_page(self.stack.currentIndex())
+
+    def _open_exports_root(self) -> None:
+        import os
+
+        exp = self.config.resolve_path("export_dir")
+        exp.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "startfile"):
+            os.startfile(str(exp))  # type: ignore[attr-defined]
 
     def _toggle_theme(self) -> None:
         cur = str(self.config.get("theme", "dark"))

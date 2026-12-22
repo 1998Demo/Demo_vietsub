@@ -229,3 +229,60 @@ def make_svg_icon(name: str, color: str = "#c8c0da", size: int = 20, gradient: b
     icon = QIcon(pixmap)
     _ICON_CACHE[cache_key] = icon
     return icon
+
+
+def make_3d_icon(
+    name: str,
+    grad_start: str = "#f43f5e",
+    grad_end: str = "#a855f7",
+    size: int = 24,
+) -> QIcon:
+    """Tạo icon 3D nổi khối có đổ bóng chiều sâu, gradient mặt trước và ánh sáng phản chiếu kính."""
+    cache_key = (f"3d:{name}", f"{grad_start}:{grad_end}", size)
+    if cache_key in _ICON_CACHE:
+        return _ICON_CACHE[cache_key]
+
+    body = _SVG_PATHS.get(name, _SVG_PATHS["projects"])
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}">'
+        '<defs>'
+        f'<linearGradient id="gFront" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="{grad_start}"/>'
+        f'<stop offset="100%" stop-color="{grad_end}"/>'
+        '</linearGradient>'
+        '<linearGradient id="gHighlight" x1="0%" y1="0%" x2="0%" y2="100%">'
+        '<stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>'
+        '<stop offset="60%" stop-color="#ffffff" stop-opacity="0.0"/>'
+        '</linearGradient>'
+        '</defs>'
+        # Lớp đế nổi 3D (đổ bóng đậm lệch xuống phải)
+        '<g transform="translate(1.1, 1.5)" fill="none" stroke="#090712" stroke-opacity="0.65" '
+        'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">'
+        f"{body}</g>"
+        # Lớp chiều sâu màu tím tối tạo khối 3D
+        '<g transform="translate(0.55, 0.8)" fill="none" stroke="#3b1d5e" stroke-opacity="0.85" '
+        'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        f"{body}</g>"
+        # Mặt trước gradient rực rỡ
+        '<g fill="none" stroke="url(#gFront)" stroke-width="2.0" '
+        'stroke-linecap="round" stroke-linejoin="round">'
+        f"{body}</g>"
+        # Lớp viền bóng kính (specular sheen) phía trên trái
+        '<g transform="translate(-0.35, -0.45)" fill="none" stroke="url(#gHighlight)" '
+        'stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round">'
+        f"{body}</g>"
+        "</svg>"
+    )
+
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    px = size * 2
+    pixmap = QPixmap(px, px)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter, QRectF(0, 0, px, px))
+    painter.end()
+    pixmap.setDevicePixelRatio(2.0)
+
+    icon = QIcon(pixmap)
+    _ICON_CACHE[cache_key] = icon
+    return icon

@@ -10,9 +10,59 @@ QWidget {
 QMainWindow, QDialog {
     background-color: #13111c;
 }
+QFrame#TopHeader {
+    background-color: #110e1a;
+    border-bottom: 1px solid #261f38;
+}
 QFrame#Sidebar {
-    background-color: #181424;
-    border-right: 1px solid #2b243d;
+    background-color: #141020;
+    border-right: 1px solid #261f38;
+}
+QPushButton.HeaderPill {
+    background-color: #1c172b;
+    border: 1px solid #302847;
+    border-top: 1px solid #443963;
+    border-radius: 11px;
+    padding: 4px 10px;
+    font-size: 11px;
+    color: #d8d0ec;
+}
+QPushButton.HeaderPill:hover {
+    background-color: #28203d;
+    border-color: #8b5cf6;
+    color: #ffffff;
+}
+QPushButton.RailBtn {
+    text-align: center;
+    padding: 8px 4px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    background-color: transparent;
+    color: #b7aecf;
+    font-size: 10px;
+    font-weight: 500;
+}
+QPushButton.RailBtn:hover {
+    background-color: rgba(168, 85, 247, 0.14);
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    color: #ffffff;
+}
+QPushButton.RailBtn[active="true"] {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(244,63,94,0.24), stop:0.6 rgba(168,85,247,0.20), stop:1 rgba(99,102,241,0.14));
+    border: 1px solid rgba(217, 70, 239, 0.55);
+    border-left: 3px solid qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #f43f5e, stop:0.5 #d946ef, stop:1 #818cf8);
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton[success="true"] {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #10b981, stop:1 #059669);
+    border: 1px solid #34d399;
+    border-top: 1px solid #6ee7b7;
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton[success="true"]:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #34d399, stop:1 #10b981);
 }
 QLabel#AppTitle {
     font-size: 19px;
@@ -51,8 +101,9 @@ QFrame#SidebarDivider {
     margin: 4px 6px;
 }
 QPushButton {
-    background-color: #211c30;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #28223a, stop:1 #1e192d);
     border: 1px solid #352d4b;
+    border-top: 1px solid #493f66;
     border-radius: 8px;
     padding: 6px 12px;
     color: #ece9f6;
