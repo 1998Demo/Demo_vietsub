@@ -209,13 +209,23 @@ class VideoTimelinePlayer(QWidget):
 
         self.splitter.addWidget(top_box)
         self.splitter.addWidget(self.tracks_widget)
-        self.splitter.setSizes([280, 155])
+        self.splitter.setStretchFactor(0, 7)
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setSizes([700, 260])
+        self._did_initial_split = False
         layout.addWidget(self.splitter, 1)
 
         # Kết nối tín hiệu QMediaPlayer
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
         self.player.playbackStateChanged.connect(self._on_playback_state_changed)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if not self._did_initial_split:
+            self._did_initial_split = True
+            total_h = max(300, self.height())
+            self.splitter.setSizes([int(total_h * 0.72), int(total_h * 0.28)])
 
     def load_video(self, path: Path, auto_play: bool = False) -> None:
         p = Path(path)

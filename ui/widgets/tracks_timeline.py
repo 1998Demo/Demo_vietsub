@@ -63,7 +63,7 @@ class _TracksCanvas(QWidget):
         self.duration_ms: int = 30_000
         self.playhead_ms: int = 0
         self.px_per_sec: float = 42.0
-        self.track_h: int = 34  # Tinh chỉnh được từ 26px → 64px
+        self.track_h: int = 28  # Gọn mặc định 28px (tinh chỉnh được 24px → 64px)
         self.snap_enabled: bool = True
         self.markers_ms: list[int] = []
         self.active_track_id: str = ""
@@ -324,8 +324,8 @@ class TracksTimelineWidget(QWidget):
         # Điều chỉnh Cao / Thấp từng làn Track
         tb.addWidget(_btn("", "height_resize", "#a78bfa", "Thu nhỏ chiều cao làn Track", slot=lambda: self.adjust_track_height(-6)))
         self.height_slider = QSlider(Qt.Orientation.Horizontal)
-        self.height_slider.setRange(26, 64)
-        self.height_slider.setValue(34)
+        self.height_slider.setRange(24, 64)
+        self.height_slider.setValue(28)
         self.height_slider.setFixedWidth(56)
         self.height_slider.setToolTip("Tinh chỉnh độ cao làn Track (26px – 64px)")
         self.height_slider.setStyleSheet(
@@ -365,7 +365,7 @@ class TracksTimelineWidget(QWidget):
         body_row.setSpacing(0)
 
         self.headers_panel = QFrame()
-        self.headers_panel.setFixedWidth(134)
+        self.headers_panel.setFixedWidth(158)
         self.headers_panel.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #262936; }")
         self.headers_layout = QVBoxLayout(self.headers_panel)
         self.headers_layout.setContentsMargins(0, 0, 0, 0)
@@ -379,7 +379,7 @@ class TracksTimelineWidget(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
-        self.scroll.setMinimumHeight(96)
+        self.scroll.setMinimumHeight(80)
         self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.scroll.setWidget(self.canvas)
         self.scroll.setStyleSheet("QScrollArea { border: 1px solid #262936; background-color: #15161d; }")
@@ -393,7 +393,7 @@ class TracksTimelineWidget(QWidget):
 
     # --- Chiều cao track (Cao / Thấp) ---
     def set_track_height(self, px: int) -> None:
-        clamped = max(26, min(64, int(px)))
+        clamped = max(24, min(64, int(px)))
         self.canvas.track_h = clamped
         if self.height_slider.value() != clamped:
             self.height_slider.blockSignals(True)
