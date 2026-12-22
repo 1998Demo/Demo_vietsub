@@ -34,12 +34,14 @@ from PySide6.QtWidgets import (
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
 from core.text_engine.models import TextLayer
+from core.video_queue import VideoItemConfig, VideoQueueItem
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
+from ui.widgets.video_queue_panel import VideoQueuePanel
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
 
@@ -329,59 +331,20 @@ class ReviewView(QWidget):
         bgm_layout.addLayout(vol_row)
         left_col.addWidget(bgm_card)
 
-        # Thẻ 2: HÀNG ĐỢI VIDEO
-        q_card = QFrame()
-        q_card.setObjectName("ReviewQueueCard")
-        q_card.setStyleSheet("QFrame#ReviewQueueCard { border: 1px solid #302845; border-radius: 12px; padding: 8px; }")
-        q_layout = QVBoxLayout(q_card)
-        q_layout.setSpacing(8)
-
-        q_hdr = QHBoxLayout()
-        q_ico = QLabel()
-        q_ico.setPixmap(make_svg_icon("sliders", "#38bdf8", 16).pixmap(16, 16))
-        self.lbl_queue_badge = QLabel("0 video")
-        self.lbl_queue_badge.setStyleSheet(
-            "QLabel { background-color: rgba(124, 58, 237, 0.25); border: 1px solid #6d28d9; "
-            "border-radius: 10px; padding: 2px 10px; color: #c4b5fd; font-weight: 600; font-size: 12px; }"
-        )
-        q_hdr.addWidget(q_ico)
-        q_hdr.addWidget(QLabel("<b>HÀNG ĐỢI</b>"))
-        q_hdr.addStretch()
-        q_hdr.addWidget(self.lbl_queue_badge)
-        q_layout.addLayout(q_hdr)
-
-        q_top_btns = QHBoxLayout()
-        btn_add_vid = QPushButton("+ Thêm video")
-        btn_add_vid.setMinimumHeight(32)
-        btn_add_vid.clicked.connect(self._add_videos_to_queue)
-        btn_clear_q = QPushButton(" Xóa hết")
-        btn_clear_q.setIcon(make_svg_icon("trash", "#fb7185", 14))
-        btn_clear_q.setProperty("danger", True)
-        btn_clear_q.setMinimumHeight(32)
-        btn_clear_q.clicked.connect(self._clear_queue)
-        q_top_btns.addWidget(btn_add_vid, 1)
-        q_top_btns.addWidget(btn_clear_q, 1)
-        q_layout.addLayout(q_top_btns)
-
-        q_ord_btns = QHBoxLayout()
-        q_ord_btns.setSpacing(4)
-        for text, slot in [
-            ("▲ Lên", self._move_queue_up),
-            ("▼ Xuống", self._move_queue_down),
-            ("⬆ Đầu", self._move_queue_top),
-            ("↕ 1→9", self._sort_queue_natural),
-        ]:
-            b = QPushButton(text)
-            b.setStyleSheet("QPushButton { padding: 4px 5px; font-size: 11px; }")
-            b.clicked.connect(slot)
-            q_ord_btns.addWidget(b)
-        q_layout.addLayout(q_ord_btns)
-
-        self.queue_list = QListWidget()
-        self.queue_list.setAlternatingRowColors(True)
-        self.queue_list.currentRowChanged.connect(self._on_queue_selection_changed)
-        q_layout.addWidget(self.queue_list, 1)
-        left_col.addWidget(q_card, 1)
+        # Thẻ 2: HÀNG ĐỢI VIDEO (chuẩn dark-red #111113 / #FF1744, Video Card + Thumbnail + Batch)
+        q_storage = (Path(self.config.data_root) / "data" / "video_queue.json") if self.config is not None else None
+        q_thumb_cache = (Path(self.config.data_root) / "data" / "cache" / "queue_thumbs") if self.config is not None else None
+        self.video_queue_panel = VideoQueuePanel(storage_path=q_storage, thumb_cache_dir=q_thumb_cache)
+        self.queue_list = self.video_queue_panel.list_widget  # Giữ bí danh tương thích ngược
+        self.video_queue_panel.active_item_changed.connect(self._on_queue_item_switched)
+        self.video_queue_panel.queue_changed.connect(self._sync_top_status)
+        self.video_queue_panel.preview_requested.connect(lambda _iid: self._switch_stage_tab(1))
+        self.video_queue_panel.config_pasted_to_active.connect(self._restore_item_config)
+        self.video_queue_panel.batch_start_requested.connect(self._start_batch_queue)
+        self.video_queue_panel.batch_pause_toggled.connect(self._on_batch_pause_toggled)
+        self.video_queue_panel.batch_cancel_requested.connect(self._on_batch_cancel)
+        self.video_queue_panel.reprocess_requested.connect(lambda iid: self._start_batch_queue(only_item_id=iid))
+        left_col.addWidget(self.video_queue_panel, 1)
         self.main_h_splitter.addWidget(left_panel)
 
         # ================= CỘT PHẢI: WORKSPACE STUDIO REVIEW PHIM AI =================
@@ -892,6 +855,9 @@ class ReviewView(QWidget):
     def _apply_text_studio(self) -> None:
         if self.on_save_text_layers:
             self.on_save_text_layers(self.text_studio_panel.layers())
+        cur = self.video_queue_panel.active_item()
+        if cur:
+            self._capture_item_config(cur.item_id, mark_saved=True)
         self.lbl_video_status.setText(f"Đã lưu {len(self.text_studio_panel.layers())} lớp văn bản Text Studio")
 
     def _convert_project_subtitles_to_text(self) -> None:
@@ -931,13 +897,13 @@ class ReviewView(QWidget):
     def _restore_layout_preferences(self) -> None:
         """Khôi phục kích thước các panel & tỷ lệ 80/20 đã lưu trong cấu hình ứng dụng."""
         video_ratio = 0.80
-        left_w = 275
-        track_hdr_w = 155
+        left_w = 295
+        track_hdr_w = 130
         if self.config is not None:
             try:
                 video_ratio = float(self.config.get("editor_video_ratio", 0.80))
-                left_w = int(self.config.get("editor_left_panel_w", 275))
-                track_hdr_w = int(self.config.get("editor_track_header_w", 155))
+                left_w = int(self.config.get("editor_left_panel_w", 295))
+                track_hdr_w = int(self.config.get("editor_track_header_w", 130))
             except Exception:
                 pass
         self.video_player.set_video_ratio(video_ratio, emit_signal=False)
@@ -1016,6 +982,9 @@ class ReviewView(QWidget):
 
     def _on_apply_settings(self) -> None:
         self._update_cfg_summary()
+        cur = self.video_queue_panel.active_item()
+        if cur:
+            self._capture_item_config(cur.item_id, mark_saved=True)
         QMessageBox.information(
             self,
             "Đã áp dụng cấu hình xuất",
@@ -1048,14 +1017,9 @@ class ReviewView(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
-        added = 0
-        for url in event.mimeData().urls():
-            p = Path(url.toLocalFile())
-            if p.is_file() and p.suffix.lower() in _VIDEO_EXTS and p not in self._video_queue:
-                self._video_queue.append(p)
-                added += 1
-        if added:
-            self._refresh_queue_ui(select_row=0 if self.queue_list.currentRow() < 0 else self.queue_list.currentRow())
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.video_queue_panel.add_video_paths(paths)
 
     # --- Cấu hình Review ---
     def _open_config_dialog(self) -> None:
@@ -1123,37 +1087,102 @@ class ReviewView(QWidget):
     def bgm_volume(self) -> float:
         return self.bgm_slider.value() / 100.0
 
-    # --- Hàng đợi video ---
+    # --- Hàng đợi video (đồng bộ 2 chiều độc lập từng video + xử lý hàng loạt) ---
+    def _capture_item_config(self, item_id: str, mark_saved: bool = False) -> None:
+        it = self.video_queue_panel.store.get(item_id)
+        if not it:
+            return
+        it.config = VideoItemConfig(
+            last_position_ms=self.video_player.current_position_ms(),
+            video_speed=self.vid_speed_slider.value() / 100.0,
+            voice_speed_pct=self.voice_speed_slider.value(),
+            bgm_path=str(self._bgm_path) if self._bgm_path else "",
+            bgm_volume=self.bgm_volume,
+            aspect_ratio=str(self.ratio_combo.currentData() or "original"),
+            resolution=str(self.res_combo.currentData() or "1080p"),
+            fps=int(self.fps_combo.currentData() or 60),
+            chunk_minutes=int(self.chunk_combo.currentData() or 10),
+            flip_h=self._flip_h,
+            flip_v=self._flip_v,
+            fx_filter=self.btn_fx_filter.isChecked(),
+            fx_sub=self.btn_fx_sub.isChecked(),
+            fx_chesub=self.btn_fx_chesub.isChecked(),
+            fx_overlay=self.btn_fx_overlay.isChecked(),
+            watermark_text=self._watermark_text,
+            overlay_text=self._overlay_text,
+            text_layers=[ly.to_dict() for ly in self.text_studio_panel.layers()],
+            cfg_provider_id=self._cfg_provider_id,
+            cfg_model_id=self._cfg_model_id,
+            cfg_style=self._cfg_style,
+            cfg_minutes=self._cfg_minutes,
+            cfg_notes=self._cfg_notes,
+        )
+        if mark_saved:
+            self.video_queue_panel.mark_item_config_saved(item_id, True)
+        else:
+            self.video_queue_panel.store.save()
+
+    def _restore_item_config(self, item_id: str) -> None:
+        it = self.video_queue_panel.store.get(item_id)
+        if not it:
+            return
+        cfg = it.config
+        self.vid_speed_slider.setValue(max(50, min(200, int(round(cfg.video_speed * 100)))))
+        self.voice_speed_slider.setValue(max(50, min(200, int(cfg.voice_speed_pct))))
+        self._bgm_path = Path(cfg.bgm_path) if cfg.bgm_path and Path(cfg.bgm_path).is_file() else None
+        self.bgm_name_edit.setText(self._bgm_path.name if self._bgm_path else "")
+        self.bgm_slider.setValue(max(0, min(100, int(round(cfg.bgm_volume * 100)))))
+        for cmb, val in ((self.ratio_combo, cfg.aspect_ratio), (self.res_combo, cfg.resolution), (self.fps_combo, cfg.fps), (self.chunk_combo, cfg.chunk_minutes)):
+            idx = cmb.findData(val)
+            if idx >= 0:
+                cmb.setCurrentIndex(idx)
+        self.btn_flip_h.setChecked(cfg.flip_h)
+        self.btn_flip_v.setChecked(cfg.flip_v)
+        self.btn_fx_filter.setChecked(cfg.fx_filter)
+        self.btn_fx_sub.setChecked(cfg.fx_sub)
+        self.btn_fx_chesub.setChecked(cfg.fx_chesub)
+        self.btn_fx_overlay.setChecked(cfg.fx_overlay)
+        self._watermark_text = cfg.watermark_text
+        self._overlay_text = cfg.overlay_text
+        self.btn_fx_watermark.setChecked(bool(cfg.watermark_text))
+        self._cfg_provider_id = cfg.cfg_provider_id
+        self._cfg_model_id = cfg.cfg_model_id
+        self._cfg_style = cfg.cfg_style
+        self._cfg_minutes = cfg.cfg_minutes
+        self._cfg_notes = cfg.cfg_notes
+        self._update_cfg_summary()
+
+        layers = [TextLayer.from_dict(d) for d in cfg.text_layers] if cfg.text_layers else []
+        self.text_studio_panel.set_layers(layers)
+
+    def _on_queue_item_switched(self, prev_id: str, new_id: str) -> None:
+        if prev_id:
+            self._capture_item_config(prev_id, mark_saved=False)
+        self._sync_top_status()
+        if not new_id:
+            self.video_player.stop()
+            self._switch_stage_tab(0)
+            return
+        it = self.video_queue_panel.store.get(new_id)
+        if not it:
+            return
+        self._restore_item_config(new_id)
+        if it.path_obj.is_file():
+            self.video_player.load_video(it.path_obj, auto_play=False)
+            if it.config.last_position_ms > 0:
+                self.video_player.seek_ms(it.config.last_position_ms)
+            self._switch_stage_tab(1)
+
     def _sync_top_status(self) -> None:
         vid = self._active_queue_video()
+        total = len(self.video_queue_panel.items())
         if vid:
-            self.lbl_video_status.setText(f"{vid.name} · Sẵn sàng ({len(self._video_queue)} video)")
+            self.lbl_video_status.setText(f"{vid.name} · Sẵn sàng ({total} video)")
         else:
             self.lbl_video_status.setText("Chưa chọn video · Sẵn sàng")
 
-    def _refresh_queue_ui(self, select_row: int | None = None) -> None:
-        self.queue_list.clear()
-        for idx, p in enumerate(self._video_queue, start=1):
-            self.queue_list.addItem(f"{idx}. {p.name}")
-        self.lbl_queue_badge.setText(f"{len(self._video_queue)} video")
-        if select_row is not None and 0 <= select_row < len(self._video_queue):
-            self.queue_list.setCurrentRow(select_row)
-        self._sync_top_status()
-
     def _add_videos_to_queue(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(
-            self,
-            "Thêm video vào hàng đợi Review",
-            "",
-            "Video (*.mp4 *.mkv *.mov *.avi *.webm *.ts *.flv)",
-        )
-        if not paths:
-            return
-        for p in paths:
-            path_obj = Path(p)
-            if path_obj not in self._video_queue:
-                self._video_queue.append(path_obj)
-        self._refresh_queue_ui(select_row=0 if self.queue_list.currentRow() < 0 else self.queue_list.currentRow())
+        self.video_queue_panel.open_add_videos_dialog()
 
     def _add_folder_to_queue(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa video")
@@ -1163,10 +1192,8 @@ class ReviewView(QWidget):
             [p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in _VIDEO_EXTS],
             key=lambda p: natural_sort_key(str(p)),
         )
-        for p in files:
-            if p not in self._video_queue:
-                self._video_queue.append(p)
-        self._refresh_queue_ui(select_row=0 if self._video_queue else None)
+        if files:
+            self.video_queue_panel.add_video_paths(files)
 
     def _prompt_download_video_url(self) -> None:
         url, ok = QInputDialog.getText(
@@ -1183,39 +1210,80 @@ class ReviewView(QWidget):
             )
 
     def _clear_queue(self) -> None:
-        self.video_player.stop()
-        self._video_queue.clear()
-        self._refresh_queue_ui()
-        self._switch_stage_tab(0)
-
-    def _move_queue_up(self) -> None:
-        row = self.queue_list.currentRow()
-        if row > 0:
-            self._video_queue[row - 1], self._video_queue[row] = self._video_queue[row], self._video_queue[row - 1]
-            self._refresh_queue_ui(select_row=row - 1)
-
-    def _move_queue_down(self) -> None:
-        row = self.queue_list.currentRow()
-        if 0 <= row < len(self._video_queue) - 1:
-            self._video_queue[row + 1], self._video_queue[row] = self._video_queue[row], self._video_queue[row + 1]
-            self._refresh_queue_ui(select_row=row + 1)
-
-    def _move_queue_top(self) -> None:
-        row = self.queue_list.currentRow()
-        if row > 0:
-            item = self._video_queue.pop(row)
-            self._video_queue.insert(0, item)
-            self._refresh_queue_ui(select_row=0)
-
-    def _sort_queue_natural(self) -> None:
-        self._video_queue.sort(key=lambda p: natural_sort_key(str(p)))
-        self._refresh_queue_ui(select_row=0 if self._video_queue else None)
+        self.video_queue_panel.confirm_and_clear()
 
     def _active_queue_video(self) -> Path | None:
-        row = self.queue_list.currentRow()
-        if 0 <= row < len(self._video_queue):
-            return self._video_queue[row]
-        return self._video_queue[0] if self._video_queue else None
+        return self.video_queue_panel.active_video_path()
+
+    def save_queue_state(self) -> None:
+        cur = self.video_queue_panel.active_item()
+        if cur:
+            self._capture_item_config(cur.item_id, mark_saved=cur.config_saved)
+        self.video_queue_panel.save_now()
+
+    # --- Xử lý hàng loạt theo thứ tự hàng đợi ---
+    def _start_batch_queue(self, only_item_id: str | None = None) -> None:
+        cur = self.video_queue_panel.active_item()
+        if cur:
+            self._capture_item_config(cur.item_id, mark_saved=cur.config_saved)
+        items = [it for it in self.video_queue_panel.items() if (only_item_id is None or it.item_id == only_item_id)]
+        if not items:
+            QMessageBox.information(self, "Hàng đợi trống", "Vui lòng thêm ít nhất 1 video vào Hàng đợi trước khi chạy lô.")
+            return
+        out_dir = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu các video xuất hàng loạt")
+        if not out_dir:
+            return
+        self._batch_out_dir = Path(out_dir)
+        self._batch_pending: list[str] = [it.item_id for it in items]
+        self._batch_paused = False
+        self._batch_cancelled = False
+        for iid in self._batch_pending:
+            self.video_queue_panel.update_item_status(iid, "waiting", 0, "")
+        self.video_queue_panel.set_batch_running(True)
+        self._run_next_batch_item()
+
+    def _on_batch_pause_toggled(self, paused: bool) -> None:
+        self._batch_paused = paused
+        if not paused and getattr(self, "_batch_pending", None):
+            self._run_next_batch_item()
+
+    def _on_batch_cancel(self) -> None:
+        self._batch_cancelled = True
+        for iid in getattr(self, "_batch_pending", []):
+            self.video_queue_panel.update_item_status(iid, "paused", 0, "")
+        self._batch_pending = []
+        self.video_queue_panel.set_batch_running(False)
+
+    def _run_next_batch_item(self) -> None:
+        if getattr(self, "_batch_cancelled", False) or getattr(self, "_batch_paused", False):
+            return
+        pending = getattr(self, "_batch_pending", [])
+        if not pending:
+            self.video_queue_panel.set_batch_running(False)
+            return
+        iid = pending.pop(0)
+        it = self.video_queue_panel.store.get(iid)
+        if not it or not it.path_obj.is_file():
+            self.video_queue_panel.update_item_status(iid, "error", 0, "Không tìm thấy tệp video")
+            self._run_next_batch_item()
+            return
+        self.video_queue_panel.select_item(iid)
+        self.video_queue_panel.update_item_status(iid, "processing", 10, "")
+        out_mp4 = self._batch_out_dir / f"{it.path_obj.stem}_hvsub.mp4"
+        layers = [TextLayer.from_dict(d) for d in it.config.text_layers] if it.config.text_layers else []
+        opts = self.build_render_options()
+        if self.on_export_text_video:
+            try:
+                self.on_export_text_video(it.path_obj, layers, out_mp4, opts)
+                self.video_queue_panel.update_item_status(iid, "done", 100, "")
+            except Exception as exc:
+                self.video_queue_panel.update_item_status(iid, "error", 0, str(exc))
+        else:
+            self.video_queue_panel.update_item_status(iid, "done", 100, "")
+        if pending and not self._batch_paused and not self._batch_cancelled:
+            self._run_next_batch_item()
+        elif not pending:
+            self.video_queue_panel.set_batch_running(False)
 
     def _trigger_thumbnail(self) -> None:
         vid = self._active_queue_video()

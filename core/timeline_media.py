@@ -264,9 +264,15 @@ class _MediaExtractWorker(QRunnable):
     def run(self) -> None:
         try:
             data = extract_timeline_media(self.video_path, cache_root=self.cache_root)
-            self.signals.finished.emit(str(self.video_path), data)
+            try:
+                self.signals.finished.emit(str(self.video_path), data)
+            except RuntimeError:
+                pass
         except Exception as exc:
-            self.signals.failed.emit(str(self.video_path), str(exc))
+            try:
+                self.signals.failed.emit(str(self.video_path), str(exc))
+            except RuntimeError:
+                pass
 
 
 class TimelineMediaLoader(QObject):

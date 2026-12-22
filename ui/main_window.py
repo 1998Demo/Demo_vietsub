@@ -886,6 +886,7 @@ class HVSubMainWindow(QMainWindow):
             QMessageBox.warning(self, f"Không thể mở Chrome — {spec.name}", str(exc))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        self.review_view.save_queue_state()
         self.review_view.stop_playback()
         self.chrome_connector.close_all()
         super().closeEvent(event)
