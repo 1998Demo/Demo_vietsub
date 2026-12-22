@@ -29,7 +29,36 @@ class GeminiTimeoutError(GeminiBridgeError):
 _UI_NOISE_PATTERNS = (
     re.compile(r"^\s*(Model|Gemini|Thought for \d+.*|Thinking Process:?)\s*$", re.IGNORECASE | re.MULTILINE),
     re.compile(r"\n?\s*(content_copy|thumb_up|thumb_down|edit|more_vert|refresh|volume_up|share|Copy|Edit|Rerun)\s*$", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"\n?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?\s*[·•]\s*[\d.]+s\s*$", re.IGNORECASE | re.MULTILINE),
 )
+
+_AI_STUDIO_ERROR_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"permission denied|check your account permissions|project settings", re.IGNORECASE),
+        "Google AI Studio báo lỗi 'Permission denied' (tài khoản Google hoặc Project chưa có quyền chạy model đang chọn). "
+        "Hãy bấm nút 'Gemini Web' → 'Mở cửa sổ đăng nhập Google AI Studio', chọn lại model miễn phí (như Gemini 2.5 Flash) "
+        "hoặc chọn/tạo lại Google Cloud Project hợp lệ rồi thử gửi 1 câu trực tiếp trên web để xác nhận.",
+    ),
+    (
+        re.compile(r"quota exceeded|resource has been exhausted|rate limit|too many requests", re.IGNORECASE),
+        "Google AI Studio báo hết hạn mức (Quota exceeded / Rate limit). Vui lòng đợi vài phút hoặc đổi model/tài khoản Google khác.",
+    ),
+    (
+        re.compile(r"an internal error has occurred|model is overloaded|service unavailable", re.IGNORECASE),
+        "Máy chủ Google AI Studio đang quá tải hoặc gặp lỗi tạm thời. Vui lòng thử lại sau ít phút.",
+    ),
+]
+
+
+def detect_ai_studio_error(text: str) -> str | None:
+    """Phát hiện thông báo lỗi trả về trực tiếp trong khung chat Google AI Studio."""
+    sample = (text or "").strip()
+    if len(sample) > 400:
+        return None
+    for pat, msg_vi in _AI_STUDIO_ERROR_PATTERNS:
+        if pat.search(sample):
+            return f"{msg_vi}\n(Chi tiết gốc: {sample})"
+    return None
 
 
 def clean_gemini_response(raw_text: str) -> str:
@@ -158,11 +187,14 @@ class GeminiWebBridge:
                 # d) Bấm nút Run / nhấn Ctrl+Enter
                 await self._trigger_run(page)
 
-                # Chờ nút Stop biến mất và khối phản hồi ngừng thay đổi trong 1.5s
+                # Chờ nút Stop biến mất và khối phản hồi ngừng thay đổi trong 2.0s
                 answer = await self._wait_for_stable_response(page, prev_turns, eff_timeout)
                 cleaned = clean_gemini_response(answer)
                 if not cleaned:
                     raise GeminiBridgeError("Gemini trả về nội dung trống.")
+                err_msg = detect_ai_studio_error(cleaned)
+                if err_msg:
+                    raise GeminiBridgeError(err_msg)
                 return cleaned
             finally:
                 self.session.set_busy(False)

@@ -116,11 +116,12 @@ class GoogleBrowserSession:
                 "--no-default-browser-check",
             ]
             if headless:
-                args.append("--window-size=1366,900")
+                # Chrome 132+ dùng --headless=new (Playwright headless=True truyền --headless cũ gây exitCode=21)
+                args.extend(["--headless=new", "--window-size=1366,900"])
 
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(self.profile_dir),
-                "headless": headless,
+                "headless": False,
                 "viewport": {"width": 1366, "height": 900} if headless else None,
                 "args": args,
             }
