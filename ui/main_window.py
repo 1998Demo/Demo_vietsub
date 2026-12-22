@@ -61,7 +61,12 @@ from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
 from ui.dialogs.voice_by_id_dialog import VoiceByIdDialog
 from ui.icons import make_3d_icon, make_svg_icon
-from ui.theme import get_stylesheet, get_theme_manager
+from ui.theme import (
+    DynamicGradientBackground,
+    ThemeAppearanceConfig,
+    get_stylesheet,
+    get_theme_manager,
+)
 from ui.widgets.animated_button import Animated3DButton
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
@@ -113,6 +118,7 @@ class HVSubMainWindow(QMainWindow):
         self._build_ui()
         self._browser_closed_signal.connect(self.connections_view.refresh_cards, Qt.ConnectionType.QueuedConnection)
         self._bind_task_signals()
+        get_theme_manager().set_appearance(ThemeAppearanceConfig.from_config(self.config))
         self.apply_theme(str(self.config.get("theme", "dark")))
         self._refresh_projects()
         # Nếu đã đăng nhập Google AI Studio từ trước -> tự động chọn Gemini Web cho Tab Dịch & Review Phim AI
@@ -125,9 +131,9 @@ class HVSubMainWindow(QMainWindow):
             pass
 
     def _build_ui(self) -> None:
-        central = QWidget()
-        self.setCentralWidget(central)
-        outer = QVBoxLayout(central)
+        self._bg_root = DynamicGradientBackground()
+        self.setCentralWidget(self._bg_root)
+        outer = QVBoxLayout(self._bg_root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
@@ -325,6 +331,7 @@ class HVSubMainWindow(QMainWindow):
             on_theme_changed=self.apply_theme,
             on_settings_saved=self._apply_runtime_settings,
             on_clear_cache=self.cache.clear,
+            on_appearance_changed=self.apply_appearance,
         )
 
         self.stack.addWidget(self.projects_view)
@@ -439,13 +446,33 @@ class HVSubMainWindow(QMainWindow):
         self.config.set("theme", theme_id)
         self.apply_theme(theme_id)
 
-    def apply_theme(self, theme: str) -> None:
-        tok = get_theme_manager().set_theme(theme)
+    def apply_appearance(self, appearance: ThemeAppearanceConfig) -> None:
+        tm = get_theme_manager()
+        tm.set_appearance(appearance)
+        tok = tm.tokens()
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(get_stylesheet(tok.id))
+            app.setStyleSheet(get_stylesheet(tok.id, appearance))
+        if hasattr(self, "_bg_root"):
+            self._bg_root.apply_theme_state(tok, appearance)
+
+    def apply_theme(self, theme: str) -> None:
+        tm = get_theme_manager()
+        tok = tm.set_theme(theme)
+        ap = tm.appearance()
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(get_stylesheet(tok.id, ap))
+        if hasattr(self, "_bg_root"):
+            self._bg_root.apply_theme_state(tok, ap)
         for tid, act in self._theme_actions.items():
             act.setChecked(tid == tok.id)
+        if hasattr(self, "settings_view"):
+            self.settings_view._syncing_ui = True
+            idx = self.settings_view.theme_combo.findData(tok.id)
+            if idx >= 0:
+                self.settings_view.theme_combo.setCurrentIndex(idx)
+            self.settings_view._syncing_ui = False
         self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
         self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
         self.review_view.video_player.tracks_widget.canvas.update()
