@@ -17,6 +17,8 @@ from PySide6.QtGui import (
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QTextEdit, QWidget
 
+from core.sub_mask.engine import SubMaskEngine
+from core.sub_mask.models import SubMaskRegion
 from core.text_engine.models import TextLayer
 from core.text_engine.renderer import TextRenderer
 
@@ -38,6 +40,14 @@ class VideoPreviewCanvas(QWidget):
     redo_requested = Signal()
     color_picked = Signal(str)  # "#rrggbb" từ công cụ hút màu
 
+    # Tín hiệu tương tác vùng Che Sub trực tiếp trên Video Preview
+    mask_selected = Signal(str)
+    mask_changed = Signal(str)
+    mask_drawn = Signal(float, float, float, float)  # (x, y, w, h) chuẩn hóa 0..1
+    mask_delete_requested = Signal(str)
+    mask_duplicate_requested = Signal(str)
+    mask_undo_requested = Signal()
+
     _HANDLE_R = 5.5
     _ROTATE_OFFSET = 26.0
     _SNAP_PX = 8.0
@@ -49,12 +59,19 @@ class VideoPreviewCanvas(QWidget):
         self.setMouseTracking(True)
 
         self.renderer = renderer or TextRenderer()
+        self.mask_engine = SubMaskEngine()
         self.video_sink = QVideoSink(self)
         self.video_sink.videoFrameChanged.connect(self._on_video_frame)
 
         self._current_frame: QImage = QImage()
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
+        self._mask_regions: list[SubMaskRegion] = []
+        self._selected_mask_id: str = ""
+        self._mask_edit_active: bool = False
+        self._mask_draw_mode: bool = False
+        self._mask_draw_origin: QPointF | None = None
+        self._mask_draw_cur: QPointF | None = None
         self._time_ms: int = 0
         self._show_safe_area: bool = False
         self._eyedropper_active: bool = False
@@ -113,6 +130,34 @@ class VideoPreviewCanvas(QWidget):
     def clear_frame(self) -> None:
         self._current_frame = QImage()
         self.update()
+
+    # --- API Che Sub Pro ---
+    def set_mask_regions(self, regions: list[SubMaskRegion], selected_id: str | None = None) -> None:
+        self._mask_regions = regions
+        if selected_id is not None:
+            self._selected_mask_id = selected_id
+        self.update()
+
+    def set_selected_mask(self, region_id: str) -> None:
+        self._selected_mask_id = region_id
+        self.update()
+
+    def set_mask_edit_active(self, active: bool) -> None:
+        self._mask_edit_active = bool(active)
+        if not active:
+            self._mask_draw_mode = False
+        self.update()
+
+    def set_mask_draw_mode(self, enabled: bool) -> None:
+        self._mask_draw_mode = bool(enabled)
+        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def _selected_mask(self) -> SubMaskRegion | None:
+        for r in self._mask_regions:
+            if r.region_id == self._selected_mask_id:
+                return r
+        return None
 
     # ------------------------------------------------------------------
     # Video frame & geometry mapping
@@ -173,16 +218,27 @@ class VideoPreviewCanvas(QWidget):
         painter.fillRect(self.rect(), QColor("#0b0912"))
         vrect = self._video_rect()
 
-        # 1. Vẽ khung hình video thật (hoặc khung preview tối nếu chưa nạp video)
+        # 1. Lớp 1 (Video gốc) -> Lớp 2 & 3 (Vùng Che Sub / AI Inpaint + phụ đề Việt liên kết)
         if not self._current_frame.isNull():
             img = self._current_frame
             if self._flip_h or self._flip_v:
                 img = img.mirrored(self._flip_h, self._flip_v)
+            if self._mask_regions:
+                img = self.mask_engine.apply_masks_to_qimage(img, self._mask_regions, self._time_ms)
             painter.drawImage(vrect, img)
         else:
             painter.fillRect(vrect, QColor("#120e1e"))
             painter.setPen(QPen(QColor("#2c2345"), 1))
             painter.drawRect(vrect)
+            # Khi chưa nạp video, vẫn minh họa khung vùng Che Sub để căn chỉnh trước
+            for r in self._mask_regions:
+                if r.is_active_at(self._time_ms):
+                    ex, ey, ew, eh, op = r.evaluated_rect_and_opacity(self._time_ms)
+                    mr = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+                    painter.save()
+                    painter.setOpacity(max(0.25, op * 0.7))
+                    painter.fillRect(mr, QColor(r.color1 or "#18181f"))
+                    painter.restore()
 
         # 2. Vẽ toàn bộ TextLayer theo đúng hệ tọa độ video (khớp 100% lúc Export)
         painter.save()
@@ -258,6 +314,44 @@ class VideoPreviewCanvas(QWidget):
                 painter.drawText(hud_rect, Qt.AlignmentFlag.AlignCenter, self._hud_text)
             painter.restore()
 
+        # 5b. Khung chọn 8 điểm kéo + nút xoay cho Vùng Che Sub đang chọn (khi bật Che Sub)
+        if self._mask_edit_active:
+            sm = self._selected_mask()
+            if sm is not None and sm.visible:
+                ex, ey, ew, eh, _op = sm.evaluated_rect_and_opacity(self._time_ms)
+                mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+                painter.save()
+                m_col = QColor("#f59e0b") if sm.locked else QColor("#FF1744")
+                painter.setPen(QPen(m_col, 1.8, Qt.PenStyle.SolidLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(mbox)
+                if not sm.locked:
+                    handles = self._handle_points(mbox)
+                    painter.drawLine(handles["t"], handles["rotate"])
+                    for key, pt in handles.items():
+                        rad = self._HANDLE_R + (1.0 if key == "rotate" else 0.0)
+                        painter.setPen(QPen(QColor("#ffffff"), 1.3))
+                        painter.setBrush(QColor("#22D3EE") if key == "rotate" else QColor("#FF1744"))
+                        painter.drawEllipse(pt, rad, rad)
+                # Nhãn tọa độ X, Y, W, H
+                info = self._hud_text or f"X:{ex*100:.1f}% Y:{ey*100:.1f}% W:{ew*100:.1f}% H:{eh*100:.1f}%"
+                hr = QRectF(mbox.left(), max(4.0, mbox.top() - 22.0), 210.0, 18.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(17, 17, 19, 220))
+                painter.drawRoundedRect(hr, 4, 4)
+                painter.setPen(QColor("#ff8a9e"))
+                painter.setFont(QFont("Consolas", 8))
+                painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, info)
+                painter.restore()
+
+            if self._mask_draw_origin is not None and self._mask_draw_cur is not None:
+                dr = QRectF(self._mask_draw_origin, self._mask_draw_cur).normalized()
+                painter.save()
+                painter.setPen(QPen(QColor("#FF1744"), 1.8, Qt.PenStyle.DashLine))
+                painter.setBrush(QColor(255, 23, 68, 45))
+                painter.drawRect(dr)
+                painter.restore()
+
         if self._eyedropper_active:
             painter.setPen(QColor("#fde047"))
             painter.drawText(vrect.adjusted(10, 8, -10, -8), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "Chế độ hút màu: Nhấp vào video để lấy màu (Esc để hủy)")
@@ -323,6 +417,40 @@ class VideoPreviewCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        # Chế độ vẽ trực tiếp vùng Che Sub bằng chuột
+        if self._mask_draw_mode and vrect.contains(pos):
+            self._mask_draw_origin = pos
+            self._mask_draw_cur = pos
+            self.update()
+            return
+
+        # Nếu đang mở chế độ chỉnh sửa Che Sub -> ưu tiên tương tác tay cầm & vùng Che Sub
+        if self._mask_edit_active and self._mask_regions:
+            sm = self._selected_mask()
+            if sm is not None and sm.visible and not sm.locked:
+                ex, ey, ew, eh, _ = sm.evaluated_rect_and_opacity(self._time_ms)
+                mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+                for key, pt in self._handle_points(mbox).items():
+                    if math.hypot(pos.x() - pt.x(), pos.y() - pt.y()) <= self._HANDLE_R + 5.0:
+                        self._drag_mode = f"mask_{key}"
+                        self._drag_start_pos = pos
+                        self._orig_state = {"x": sm.x, "y": sm.y, "w": sm.w, "h": sm.h, "rotation": sm.rotation, "center": mbox.center()}
+                        return
+            for r in reversed(self._mask_regions):
+                if not r.visible:
+                    continue
+                ex, ey, ew, eh, _ = r.evaluated_rect_and_opacity(self._time_ms)
+                mbox = QRectF(vrect.left() + ex * vrect.width(), vrect.top() + ey * vrect.height(), ew * vrect.width(), eh * vrect.height())
+                if mbox.contains(pos):
+                    self._selected_mask_id = r.region_id
+                    self.mask_selected.emit(r.region_id)
+                    if not r.locked:
+                        self._drag_mode = "mask_move"
+                        self._drag_start_pos = pos
+                        self._orig_state = {"x": r.x, "y": r.y, "w": r.w, "h": r.h}
+                    self.update()
+                    return
+
         vw, vh = max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
         # 1. Kiểm tra click vào tay cầm của layer đang chọn
         sel = self._selected_layer()
@@ -368,6 +496,54 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position()
+        if self._mask_draw_origin is not None:
+            self._mask_draw_cur = pos
+            self.update()
+            return
+
+        if self._drag_mode.startswith("mask_"):
+            sm = self._selected_mask()
+            if sm is None or sm.locked:
+                return
+            vrect = self._video_rect()
+            dx_n = (pos.x() - self._drag_start_pos.x()) / max(1.0, vrect.width())
+            dy_n = (pos.y() - self._drag_start_pos.y()) / max(1.0, vrect.height())
+            sub = self._drag_mode[5:]
+            self._snap_v = None
+            self._snap_h = None
+
+            if sub == "move":
+                nx = max(0.0, min(1.0 - sm.w, self._orig_state["x"] + dx_n))
+                ny = max(0.0, min(1.0 - sm.h, self._orig_state["y"] + dy_n))
+                # Smart Guides căn giữa ngang
+                if abs((nx + sm.w * 0.5) - 0.5) < 0.015:
+                    nx = 0.5 - sm.w * 0.5
+                    self._snap_v = vrect.left() + 0.5 * vrect.width()
+                sm.x = round(nx, 4)
+                sm.y = round(ny, 4)
+            elif sub == "rotate":
+                center: QPointF = self._orig_state["center"]
+                sm.rotation = round((math.degrees(math.atan2(pos.y() - center.y(), pos.x() - center.x())) + 90.0) % 360.0, 1)
+            else:
+                ox, oy, ow, oh = self._orig_state["x"], self._orig_state["y"], self._orig_state["w"], self._orig_state["h"]
+                nx, ny, nw, nh = ox, oy, ow, oh
+                if "r" in sub:
+                    nw = max(0.04, min(1.0 - ox, ow + dx_n))
+                if "l" in sub:
+                    nx = max(0.0, min(ox + ow - 0.04, ox + dx_n))
+                    nw = (ox + ow) - nx
+                if "b" in sub:
+                    nh = max(0.03, min(1.0 - oy, oh + dy_n))
+                if "t" in sub:
+                    ny = max(0.0, min(oy + oh - 0.03, oy + dy_n))
+                    nh = (oy + oh) - ny
+                sm.x, sm.y, sm.w, sm.h = round(nx, 4), round(ny, 4), round(nw, 4), round(nh, 4)
+            self._hud_text = f"X:{sm.x*100:.1f}% Y:{sm.y*100:.1f}% W:{sm.w*100:.1f}% H:{sm.h*100:.1f}%"
+            self.mask_changed.emit(sm.region_id)
+            self.update()
+            return
+
         if not self._drag_mode:
             return
         sel = self._selected_layer()
@@ -449,6 +625,20 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event: QMouseEvent) -> None:  # type: ignore[override]
+        if self._mask_draw_origin is not None and self._mask_draw_cur is not None:
+            vrect = self._video_rect()
+            dr = QRectF(self._mask_draw_origin, self._mask_draw_cur).normalized()
+            self._mask_draw_origin = None
+            self._mask_draw_cur = None
+            self.set_mask_draw_mode(False)
+            if dr.width() >= 12 and dr.height() >= 8:
+                nx = max(0.0, min(0.95, (dr.left() - vrect.left()) / max(1.0, vrect.width())))
+                ny = max(0.0, min(0.95, (dr.top() - vrect.top()) / max(1.0, vrect.height())))
+                nw = max(0.05, min(1.0 - nx, dr.width() / max(1.0, vrect.width())))
+                nh = max(0.04, min(1.0 - ny, dr.height() / max(1.0, vrect.height())))
+                self.mask_drawn.emit(round(nx, 4), round(ny, 4), round(nw, 4), round(nh, 4))
+            self.update()
+            return
         if self._drag_mode:
             self._drag_mode = ""
             self._snap_v = None
@@ -460,9 +650,35 @@ class VideoPreviewCanvas(QWidget):
         key = event.key()
         mods = event.modifiers()
 
-        if key == Qt.Key.Key_Escape and self._eyedropper_active:
+        if key == Qt.Key.Key_Escape and (self._eyedropper_active or self._mask_draw_mode):
             self.set_eyedropper_mode(False)
+            self.set_mask_draw_mode(False)
             return
+
+        # Phím tắt cho vùng Che Sub khi đang mở chế độ chỉnh sửa Che Sub
+        if self._mask_edit_active and self._selected_mask() is not None:
+            sm = self._selected_mask()
+            assert sm is not None
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                if key == Qt.Key.Key_Z:
+                    self.mask_undo_requested.emit()
+                    return
+                if key == Qt.Key.Key_D:
+                    self.mask_duplicate_requested.emit(sm.region_id)
+                    return
+            if key in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}:
+                self.mask_delete_requested.emit(sm.region_id)
+                return
+            if not sm.locked and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down}:
+                vrect = self._video_rect()
+                step_px = 10.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
+                dx = (-step_px if key == Qt.Key.Key_Left else (step_px if key == Qt.Key.Key_Right else 0.0)) / max(1.0, vrect.width())
+                dy = (-step_px if key == Qt.Key.Key_Up else (step_px if key == Qt.Key.Key_Down else 0.0)) / max(1.0, vrect.height())
+                sm.x = round(max(0.0, min(1.0 - sm.w, sm.x + dx)), 4)
+                sm.y = round(max(0.0, min(1.0 - sm.h, sm.y + dy)), 4)
+                self.mask_changed.emit(sm.region_id)
+                self.update()
+                return
 
         if mods & Qt.KeyboardModifier.ControlModifier:
             if key == Qt.Key.Key_Z:

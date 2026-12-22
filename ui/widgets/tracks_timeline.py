@@ -395,7 +395,7 @@ class _TracksCanvas(QWidget):
         p.drawLine(QPointF(draw_left, vol_y), QPointF(draw_right, vol_y))
 
     def _paint_text_clip(self, p: QPainter, clip: TimelineClip, rect: QRectF, is_sel: bool, is_muted: bool) -> None:
-        fill = QColor("#363345") if is_muted else QColor("#7c3aed")
+        fill = QColor("#363345") if is_muted else (QColor("#b91c1c") if clip.clip_id.startswith("mask_") else QColor("#7c3aed"))
         p.setBrush(fill)
         p.setPen(QPen(QColor("#FF1744") if is_sel else QColor("#4a4563"), 2.0 if is_sel else 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
@@ -806,6 +806,35 @@ class TracksTimelineWidget(QWidget):
             TimelineClip(clip_id=self._next_clip_id(), label=lbl[:24], start_ms=s, end_ms=max(s + 300, e))
             for s, e, lbl in items
         ]
+        self.canvas.sync_size()
+
+    def load_sub_mask_regions(self, regions: list[object]) -> None:
+        """Tạo/cập nhật Track riêng tên CHE SUB trên Timeline khi có vùng che phụ đề."""
+        others = [t for t in self.tracks if t.kind != "M"]
+        if not regions:
+            if len(others) != len(self.tracks):
+                self.tracks = others
+                self.canvas.tracks = self.tracks
+                self._rebuild_headers()
+                self.canvas.sync_size()
+            return
+        clips: list[TimelineClip] = []
+        for idx, r in enumerate(regions):
+            s_ms = 0 if getattr(r, "apply_full_video", True) else int(getattr(r, "start_ms", 0))
+            e_ms = self.canvas.duration_ms if getattr(r, "apply_full_video", True) else max(s_ms + 300, int(getattr(r, "end_ms", self.canvas.duration_ms)))
+            clips.append(
+                TimelineClip(
+                    clip_id=str(getattr(r, "region_id", f"mask_{idx}")),
+                    label=str(getattr(r, "name", f"Che Sub {idx + 1}")),
+                    start_ms=s_ms,
+                    end_ms=e_ms,
+                    muted=not bool(getattr(r, "visible", True)),
+                )
+            )
+        mask_track = TimelineTrack(track_id="M1", kind="M", name="CHE SUB", clips=clips)
+        self.tracks = [mask_track] + others
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
         self.canvas.sync_size()
 
     def load_text_layers(self, layers: list[object]) -> None:

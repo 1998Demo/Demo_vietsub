@@ -67,6 +67,7 @@ class VideoItemConfig:
     watermark_text: str = ""
     overlay_text: str = ""
     text_layers: list[dict[str, Any]] = field(default_factory=list)
+    sub_masks: list[dict[str, Any]] = field(default_factory=list)
     cfg_provider_id: str = "gemini"
     cfg_model_id: str = ""
     cfg_style: str = "youtube_hook"

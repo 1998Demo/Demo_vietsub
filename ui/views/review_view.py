@@ -33,12 +33,14 @@ from PySide6.QtWidgets import (
 
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.subtitle_io import ms_to_srt_time
+from core.sub_mask import SubMaskRegion
 from core.text_engine.models import TextLayer
 from core.video_queue import VideoItemConfig, VideoQueueItem
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.resizable_panels import ProSplitter
+from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
 from ui.widgets.video_queue_panel import VideoQueuePanel
@@ -173,6 +175,8 @@ class ReviewView(QWidget):
         on_save_text_layers: Callable[[list[TextLayer]], None] | None = None,
         on_export_text_video: Callable[[Path, list[TextLayer], Path, ReviewRenderOptions], None] | None = None,
         on_get_project_subtitles: Callable[[], list[Any]] | None = None,
+        on_detect_subtitles: Callable[[Path, str, float, float, Callable[[list[SubMaskRegion], str], None]], None] | None = None,
+        on_preview_sub_mask: Callable[[Path, list[SubMaskRegion], list[TextLayer], float, ReviewRenderOptions], None] | None = None,
         config: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -180,6 +184,8 @@ class ReviewView(QWidget):
         self.setAcceptDrops(True)
         self.registry = registry
         self.config = config
+        self.on_detect_subtitles = on_detect_subtitles
+        self.on_preview_sub_mask = on_preview_sub_mask
         self.on_generate_review = on_generate_review
         self.on_send_to_tts = on_send_to_tts
         self.on_export_script = on_export_script
@@ -389,6 +395,7 @@ class ReviewView(QWidget):
 
         self.btn_fx_text.clicked.connect(self._edit_overlay_text)
         self.btn_fx_watermark.clicked.connect(self._edit_watermark_text)
+        self.btn_fx_chesub.clicked.connect(self._toggle_sub_mask_panel)
 
         for b in (
             self.btn_fx_filter,
@@ -545,14 +552,22 @@ class ReviewView(QWidget):
         self.stage_stack.addWidget(script_page)
         stage_layout.addWidget(self.stage_stack, 1)
 
-        # Bộ chia ngang tích hợp bảng Text Studio Pro bên phải vùng xem video (kéo chỉnh rộng, thu gọn, ẩn)
+        # Bộ chia ngang tích hợp bảng Text Studio Pro & Che Sub Pro bên phải vùng xem video
         self.text_studio_panel = TextStudioPanel(renderer=self.video_player.video_canvas.renderer)
-        self.text_studio_panel.hide()
+        mask_preset_path = (Path(self.config.data_root) / "data" / "sub_mask_presets.json") if self.config is not None else None
+        self.sub_mask_panel = SubMaskPanel(preset_storage=mask_preset_path)
+
+        self.right_tool_stack = QStackedWidget()
+        self.right_tool_stack.addWidget(self.text_studio_panel)  # index 0: Text Studio Pro
+        self.right_tool_stack.addWidget(self.sub_mask_panel)  # index 1: Che Sub Pro
+        self.right_tool_stack.hide()
+
         self._wire_text_studio()
+        self._wire_sub_mask_studio()
 
         self.stage_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.stage_splitter.addWidget(stage_frame)
-        self.stage_splitter.addWidget(self.text_studio_panel)
+        self.stage_splitter.addWidget(self.right_tool_stack)
         self.stage_splitter.setStretchFactor(0, 7)
         self.stage_splitter.setStretchFactor(1, 3)
         self.stage_splitter.splitterMoved.connect(self._save_layout_preferences)
@@ -763,6 +778,7 @@ class ReviewView(QWidget):
     def _on_player_time_updated(self, pos_ms: int, dur_ms: int) -> None:
         self.lbl_timecode.setText(f"{format_hms(pos_ms)} - {format_hms(dur_ms)}")
         self.text_studio_panel.set_playback_context(pos_ms, dur_ms)
+        self.sub_mask_panel.set_playback_context(pos_ms, dur_ms)
 
     def _on_queue_selection_changed(self, _row: int) -> None:
         self._sync_top_status()
@@ -849,8 +865,117 @@ class ReviewView(QWidget):
                 break
 
     def _close_text_studio(self) -> None:
-        self.text_studio_panel.hide()
+        self.right_tool_stack.hide()
         self.btn_fx_text.setChecked(False)
+
+    def _wire_sub_mask_studio(self) -> None:
+        """Đồng bộ 2 chiều giữa SubMaskPanel, VideoPreviewCanvas và Track CHE SUB trên Timeline."""
+        canvas = self.video_player.video_canvas
+        tracks = self.video_player.tracks_widget
+        panel = self.sub_mask_panel
+
+        def _sync_masks() -> None:
+            regs = panel.regions()
+            sel = panel.selected_region()
+            canvas.set_mask_regions(regs, sel.region_id if sel else "")
+            tracks.load_sub_mask_regions(regs)
+
+        panel.regions_changed.connect(_sync_masks)
+        panel.selection_changed.connect(canvas.set_selected_mask)
+        panel.draw_mode_toggled.connect(canvas.set_mask_draw_mode)
+        panel.close_requested.connect(self._close_sub_mask_panel)
+        panel.apply_clicked.connect(self._apply_sub_mask_studio)
+        panel.auto_detect_requested.connect(self._trigger_auto_detect_subtitles)
+        panel.preview_3s_requested.connect(self._trigger_preview_3s_sub_mask)
+        panel.apply_all_videos_requested.connect(self._apply_sub_masks_to_all_videos)
+        panel.center_vietsub_requested.connect(self._center_vietsub_on_mask)
+
+        canvas.mask_selected.connect(panel.select_region)
+        canvas.mask_changed.connect(lambda _rid: (panel._sync_ui_from_selected(), tracks.load_sub_mask_regions(panel.regions())))
+        canvas.mask_drawn.connect(lambda x, y, w, h: (panel.add_region(x, y, w, h), panel.btn_draw.setChecked(False)))
+        canvas.mask_delete_requested.connect(panel.delete_region)
+        canvas.mask_duplicate_requested.connect(panel.duplicate_region)
+        canvas.mask_undo_requested.connect(panel.undo)
+
+    def _close_sub_mask_panel(self) -> None:
+        self.right_tool_stack.hide()
+        self.btn_fx_chesub.setChecked(False)
+        self.video_player.video_canvas.set_mask_edit_active(False)
+
+    def _toggle_sub_mask_panel(self) -> None:
+        show = self.btn_fx_chesub.isChecked()
+        self.video_player.video_canvas.set_mask_edit_active(show)
+        if show:
+            self.btn_fx_text.setChecked(False)
+            self.right_tool_stack.setCurrentWidget(self.sub_mask_panel)
+            self.right_tool_stack.show()
+            self._switch_stage_tab(1)
+            if not self.sub_mask_panel.all_regions():
+                self.sub_mask_panel.add_region()
+            total_w = max(800, self.stage_splitter.width())
+            panel_w = max(320, min(460, int(total_w * 0.34)))
+            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+        else:
+            if self.right_tool_stack.currentWidget() is self.sub_mask_panel:
+                self.right_tool_stack.hide()
+
+    def _apply_sub_mask_studio(self) -> None:
+        cur = self.video_queue_panel.active_item()
+        if cur:
+            self._capture_item_config(cur.item_id, mark_saved=True)
+        self.lbl_video_status.setText(f"Đã áp dụng {len(self.sub_mask_panel.regions())} vùng Che Sub")
+
+    def _trigger_auto_detect_subtitles(self, scan_mode: str, roi_min: float, roi_max: float) -> None:
+        vid = self._active_queue_video()
+        if not vid or not vid.is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video trong Hàng đợi trước khi quét phụ đề AI.")
+            return
+        if not self.on_detect_subtitles:
+            return
+
+        def _on_detected(regions: list[SubMaskRegion], msg: str) -> None:
+            if regions:
+                self.sub_mask_panel.set_regions(regions)
+            self.sub_mask_panel.lbl_ocr_status.setText(msg)
+
+        self.on_detect_subtitles(vid, scan_mode, roi_min, roi_max, _on_detected)
+
+    def _trigger_preview_3s_sub_mask(self) -> None:
+        vid = self._active_queue_video()
+        if not vid or not vid.is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video trước khi xem thử 3–5 giây.")
+            return
+        if self.on_preview_sub_mask:
+            at_sec = max(0.0, self.video_player.current_position_ms() / 1000.0)
+            self.on_preview_sub_mask(vid, self.sub_mask_panel.regions(), self.text_studio_panel.layers(), at_sec, self.build_render_options())
+
+    def _apply_sub_masks_to_all_videos(self) -> None:
+        regs_data = [r.to_dict() for r in self.sub_mask_panel.all_regions()]
+        count = 0
+        for it in self.video_queue_panel.items():
+            it.config.sub_masks = [dict(d) for d in regs_data]
+            it.config.fx_chesub = bool(regs_data)
+            it.config_saved = True
+            count += 1
+        self.video_queue_panel.save_now()
+        self.video_queue_panel._rebuild_cards()
+        QMessageBox.information(self, "Áp dụng Che Sub hàng loạt", f"Đã áp dụng {len(regs_data)} vùng Che Sub cho toàn bộ {count} video trong Hàng đợi.")
+
+    def _center_vietsub_on_mask(self, region: SubMaskRegion) -> None:
+        cx = region.x + region.w * 0.5
+        cy = region.y + region.h * 0.5
+        layers = self.text_studio_panel.layers()
+        if not layers:
+            ly = self.text_studio_panel.add_layer(region.vietsub_text or "Phụ đề tiếng Việt căn giữa vùng che", name="Phụ đề Việt")
+            layers = [ly]
+        for ly in layers:
+            ly.pos_x = round(cx, 4)
+            ly.pos_y = round(cy, 4)
+            ly.box_w = round(max(0.2, region.w * 0.96), 4)
+        self.text_studio_panel.layers_changed.emit()
+
+    def sub_mask_regions(self) -> list[SubMaskRegion]:
+        return self.sub_mask_panel.regions()
 
     def _apply_text_studio(self) -> None:
         if self.on_save_text_layers:
@@ -960,8 +1085,11 @@ class ReviewView(QWidget):
     def _edit_overlay_text(self) -> None:
         """Mở / ẩn trình chỉnh sửa văn bản chuyên nghiệp Text Studio Pro tích hợp trực tiếp vào nút TEXT."""
         show = self.btn_fx_text.isChecked()
-        self.text_studio_panel.setVisible(show)
         if show:
+            self.btn_fx_chesub.setChecked(False)
+            self.video_player.video_canvas.set_mask_edit_active(False)
+            self.right_tool_stack.setCurrentWidget(self.text_studio_panel)
+            self.right_tool_stack.show()
             self._switch_stage_tab(1)
             if not self.text_studio_panel.layers():
                 self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
@@ -969,6 +1097,9 @@ class ReviewView(QWidget):
             saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
             panel_w = max(300, min(520, saved_pw)) if saved_pw >= 290 else max(340, min(440, int(total_w * 0.34)))
             self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+        else:
+            if self.right_tool_stack.currentWidget() is self.text_studio_panel:
+                self.right_tool_stack.hide()
 
     def _edit_watermark_text(self) -> None:
         if not self.btn_fx_watermark.isChecked():
@@ -1111,6 +1242,7 @@ class ReviewView(QWidget):
             watermark_text=self._watermark_text,
             overlay_text=self._overlay_text,
             text_layers=[ly.to_dict() for ly in self.text_studio_panel.layers()],
+            sub_masks=[r.to_dict() for r in self.sub_mask_panel.all_regions()],
             cfg_provider_id=self._cfg_provider_id,
             cfg_model_id=self._cfg_model_id,
             cfg_style=self._cfg_style,
@@ -1154,6 +1286,8 @@ class ReviewView(QWidget):
 
         layers = [TextLayer.from_dict(d) for d in cfg.text_layers] if cfg.text_layers else []
         self.text_studio_panel.set_layers(layers)
+        masks = [SubMaskRegion.from_dict(d) for d in cfg.sub_masks] if cfg.sub_masks else []
+        self.sub_mask_panel.set_regions(masks)
 
     def _on_queue_item_switched(self, prev_id: str, new_id: str) -> None:
         if prev_id:
@@ -1379,14 +1513,15 @@ class ReviewView(QWidget):
             return
 
         layers = self.text_studio_panel.layers()
+        masks = self.sub_mask_panel.regions()
         script = self._sync_script_from_ui()
 
-        # Nếu có lớp Text Studio Pro (kể cả khi chưa tạo kịch bản Review), xuất trực tiếp bằng TextExporter hợp nhất!
-        if layers and self.on_export_text_video and (not script or not script.scenes):
+        # Nếu có lớp Text Studio hoặc vùng Che Sub (kể cả chưa tạo kịch bản Review), xuất trực tiếp!
+        if (layers or masks) and self.on_export_text_video and (not script or not script.scenes):
             out_path, _ = QFileDialog.getSaveFileName(
                 self,
-                "Xuất Video kèm hiệu ứng Text Studio",
-                f"{vid.stem}_text.mp4",
+                "Xuất Video kèm Che Sub & Text Studio",
+                f"{vid.stem}_chesub.mp4",
                 "Video MP4 (*.mp4)",
             )
             if out_path:
@@ -1394,7 +1529,7 @@ class ReviewView(QWidget):
             return
 
         if not script or not script.scenes:
-            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review hoặc thêm lớp Text Studio trước khi xuất.")
+            QMessageBox.information(self, "Chưa có kịch bản", "Vui lòng tạo kịch bản Review, thêm Text Studio hoặc vùng Che Sub trước khi xuất.")
             return
         out_path, _ = QFileDialog.getSaveFileName(
             self,
@@ -1403,7 +1538,7 @@ class ReviewView(QWidget):
             "Video MP4 (*.mp4)",
         )
         if out_path:
-            if layers and self.on_export_text_video:
+            if (layers or masks) and self.on_export_text_video:
                 self.on_export_text_video(vid, layers, Path(out_path), self.build_render_options())
             else:
                 self.on_render_video(vid, script, Path(out_path), self.build_render_options())

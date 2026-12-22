@@ -38,6 +38,7 @@ from core.models import (
 from core.review_pipeline import ReviewPhimPipeline, ReviewRenderOptions, ReviewScript
 from core.secret_store import SecretStore
 from core.subtitle_io import export_subtitle, load_subtitle
+from core.sub_mask import SubMaskRegion, detect_subtitle_regions_in_video, export_video_with_sub_masks
 from core.task_queue import BackgroundTaskManager
 from core.text_engine import TextExportOptions, TextLayer, export_video_with_text_layers
 from core.translate_pipeline import TranslatePipeline
@@ -250,6 +251,8 @@ class HVSubMainWindow(QMainWindow):
             on_save_text_layers=self.save_text_layers_to_db,
             on_export_text_video=self.start_text_video_export,
             on_get_project_subtitles=lambda: list(self.current_segments),
+            on_detect_subtitles=self.start_subtitle_region_detection,
+            on_preview_sub_mask=self.start_sub_mask_3s_preview,
             config=self.config,
         )
         self.connections_view = ConnectionsView(
@@ -838,8 +841,22 @@ class HVSubMainWindow(QMainWindow):
         )
         # Lưu tự động trước khi xuất
         self.save_text_layers_to_db(layers)
+        sub_masks = self.review_view.sub_mask_regions()
 
         def _job(control, progress):
+            if sub_masks:
+                return export_video_with_sub_masks(
+                    video_path=video_path,
+                    regions=sub_masks,
+                    output_mp4=out_mp4,
+                    text_layers=layers,
+                    options=export_opts,
+                    audio_engine=self.audio_engine,
+                    mask_engine=self.review_view.video_player.video_canvas.mask_engine,
+                    text_renderer=self.review_view.video_player.video_canvas.renderer,
+                    control=control,
+                    on_progress=progress,
+                )
             return export_video_with_text_layers(
                 video_path=video_path,
                 layers=layers,
@@ -852,10 +869,74 @@ class HVSubMainWindow(QMainWindow):
             )
 
         def _done(saved: Path):
-            QMessageBox.information(self, "Xuất Video Text Studio thành công", f"Đã xuất video hoàn chỉnh tại:\n{saved}")
+            QMessageBox.information(self, "Xuất Video thành công", f"Đã xuất video hoàn chỉnh tại:\n{saved}")
 
         try:
-            self.task_manager.submit(f"Xuất Video Text Studio ({out_mp4.name})", _job, on_finished=_done)
+            self.task_manager.submit(f"Xuất Video ({out_mp4.name})", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    # --- Che Sub Pro (Auto OCR Detect + Preview 3–5s) ---
+    def start_subtitle_region_detection(self, video_path: Path, scan_mode: str, roi_min: float, roi_max: float, on_done_cb) -> None:
+        def _job(_control, progress):
+            return detect_subtitle_regions_in_video(
+                video_path=video_path,
+                scan_mode=scan_mode,
+                roi_y_min=roi_min,
+                roi_y_max=roi_max,
+                project_root=self.config.root_dir,
+                cache_root=self.config.data_root / "data" / "cache" / "sub_ocr",
+                audio_engine=self.audio_engine,
+                on_progress=progress,
+            )
+
+        def _finished(res):
+            on_done_cb(res.regions, res.message)
+
+        try:
+            self.task_manager.submit("Quét phụ đề tự động AI OCR", _job, on_finished=_finished)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def start_sub_mask_3s_preview(
+        self,
+        video_path: Path,
+        regions: list[SubMaskRegion],
+        text_layers: list[TextLayer],
+        start_sec: float,
+        render_options: ReviewRenderOptions | None = None,
+    ) -> None:
+        opts = render_options or ReviewRenderOptions()
+        export_opts = TextExportOptions(
+            resolution="720p",
+            fps=24,
+            aspect_ratio=opts.aspect_ratio if opts.aspect_ratio != "original" else "source",
+            prefer_gpu=str(self.config.get("compute_mode", "gpu")) != "cpu",
+        )
+        out_prev = self.config.data_root / "data" / "cache" / "sub_mask_preview_4s.mp4"
+
+        def _job(control, progress):
+            return export_video_with_sub_masks(
+                video_path=video_path,
+                regions=regions,
+                output_mp4=out_prev,
+                text_layers=text_layers,
+                options=export_opts,
+                audio_engine=self.audio_engine,
+                mask_engine=self.review_view.video_player.video_canvas.mask_engine,
+                text_renderer=self.review_view.video_player.video_canvas.renderer,
+                preview_start_sec=start_sec,
+                preview_duration_sec=4.0,
+                control=control,
+                on_progress=progress,
+            )
+
+        def _done(saved: Path):
+            self.review_view.video_player.load_video(saved, auto_play=True)
+            QMessageBox.information(self, "Xem thử Che Sub (4 giây)", f"Đã tạo đoạn xem thử tại:\n{saved}")
+
+        try:
+            self.task_manager.submit("Xuất xem thử Che Sub (4 giây)", _job, on_finished=_done)
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 
