@@ -158,8 +158,8 @@ BLACK_RED_TOKENS = ThemeTokens(
     bg_hover="#29292E",
     border="#303035",
     accent="#FF1744",
-    accent_bright="#FF0033",
-    accent_hover="#FF405F",
+    accent_bright="#FF1744",
+    accent_hover="#FF4565",
     accent_active="#D9002B",
     grad_start="#FF1744",
     grad_end="#D50032",
@@ -189,13 +189,13 @@ BLACK_ORANGE_TOKENS = ThemeTokens(
     bg_input="#232429",
     bg_hover="#2B2C30",
     border="#34353A",
-    accent="#FF7900",
+    accent="#FF8500",
     accent_bright="#FF9500",
     accent_hover="#FFAA33",
     accent_active="#E86500",
     grad_start="#FF9500",
     grad_end="#FF6500",
-    accent_rgb="255, 121, 0",
+    accent_rgb="255, 133, 0",
     text_primary="#F5F5F5",
     text_muted="#A1A1AA",
     text_disabled="#686870",
@@ -222,8 +222,8 @@ LIGHT_TOKENS = ThemeTokens(
     bg_hover="#F4F4F5",
     border="#E4E4E7",
     accent="#FF1744",
-    accent_bright="#FF0033",
-    accent_hover="#FF405F",
+    accent_bright="#FF1744",
+    accent_hover="#FF4565",
     accent_active="#D9002B",
     grad_start="#FF1744",
     grad_end="#D50032",
@@ -361,24 +361,24 @@ QPushButton.HeaderPill:pressed {{
 }}
 QPushButton.RailBtn {{
     text-align: center;
-    padding: 6px 4px;
+    padding: 6px 8px;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: 12px;
     background-color: transparent;
-    color: {t.text_muted};
-    font-size: 11px;
+    color: #A1A1AA;
+    font-size: 12px;
     font-weight: 500;
 }}
 QPushButton.RailBtn:hover {{
-    background-color: rgba({t.accent_rgb}, 0.08);
-    border: 1px solid {b_hi};
-    color: {t.text_primary};
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
 }}
 QPushButton.RailBtn[active="true"] {{
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba({t.accent_rgb}, 0.20), stop:1 rgba({t.accent_rgb}, 0.08));
-    border: 1px solid rgba({t.accent_rgb}, 0.38);
+    background-color: rgba({t.accent_rgb}, 0.12);
+    border: 1px solid rgba({t.accent_rgb}, 0.28);
     border-left: 3px solid {t.accent};
-    border-radius: 10px;
+    border-radius: 12px;
     color: #FFFFFF;
     font-weight: 600;
 }}

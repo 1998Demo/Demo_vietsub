@@ -54,6 +54,7 @@ from core.review_studio import (
     ReviewVoiceConfig,
 )
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from ui.icons import get_icon_manager
 from ui.icons_3d_png import get_3d_png_icon, get_3d_png_pixmap
 from ui.theme import ThemeTokens, _blend_hex, _hex_to_rgb, get_theme_manager
 
@@ -676,42 +677,44 @@ class ReviewConfigProDialog(QDialog):
         self.lbl_acc_warn.setStyleSheet("background: transparent; color: #F59E0B; font-size: 15px;")
         acc_hdr.addWidget(self.lbl_acc_warn)
 
-        def _round_btn(txt: str, tip: str, accent_bg: bool = False) -> QPushButton:
-            b = QPushButton(txt)
+        def _round_btn(icon_name: str, tip: str, accent_bg: bool = False) -> QPushButton:
+            b = QPushButton("")
             b.setFixedSize(30, 30)
             b.setToolTip(tip)
+            ic_color = "#FFFFFF" if accent_bg else "#A1A1AA"
+            b.setIcon(get_icon_manager().icon(icon_name, color=ic_color, size=15))
             if accent_bg:
                 b.setStyleSheet(
-                    f"QPushButton {{ background-color: rgba({tok.accent_rgb}, 0.25); color: #FFFFFF; "
-                    f"border: 1px solid {tok.accent}; border-radius: 15px; font-size: 13px; font-weight: 700; }}"
+                    f"QPushButton {{ background-color: rgba({tok.accent_rgb}, 0.22); "
+                    f"border: 1px solid {tok.accent}; border-radius: 15px; }}"
                     f"QPushButton:hover {{ background-color: {tok.accent}; }}"
                 )
             else:
                 b.setStyleSheet(
-                    "QPushButton { background-color: rgba(34, 34, 40, 0.9); color: #E4E4E7; "
-                    "border: 1px solid rgba(255,255,255,0.12); border-radius: 15px; font-size: 13px; }"
+                    "QPushButton { background-color: rgba(34, 34, 40, 0.9); "
+                    "border: 1px solid rgba(255,255,255,0.12); border-radius: 15px; }"
                     f"QPushButton:hover {{ border-color: {tok.accent}; }}"
                 )
             return b
 
-        self.btn_connect = _round_btn("🔗", "Kiểm tra kết nối / Đăng nhập", accent_bg=True)
+        self.btn_connect = _round_btn("link", "Kiểm tra kết nối / Đăng nhập", accent_bg=True)
         self.btn_connect.clicked.connect(self._check_provider_conn)
-        self.btn_refresh_acc = _round_btn("↻", "Làm mới trạng thái tài khoản")
+        self.btn_refresh_acc = _round_btn("refresh_cw", "Làm mới trạng thái tài khoản")
         self.btn_refresh_acc.clicked.connect(self._update_account_card)
-        self.btn_history_acc = _round_btn("🕒", "Xem khả năng model & ghi chú kết nối")
+        self.btn_history_acc = _round_btn("history", "Xem khả năng model & ghi chú kết nối")
         self.btn_history_acc.clicked.connect(self._show_provider_caps_info)
         for b in (self.btn_connect, self.btn_refresh_acc, self.btn_history_acc):
             acc_hdr.addWidget(b)
         ac.addLayout(acc_hdr)
 
-        # Hàng dropdown tài khoản + nút + và 🗑
+        # Hàng dropdown tài khoản + nút + và xóa
         acc_row = QHBoxLayout()
         acc_row.setSpacing(6)
         self.cmb_account = QComboBox()
         self.cmb_account.setMinimumHeight(32)
-        btn_add_acc = _round_btn("+", "Thêm / Nhập API Key mới")
+        btn_add_acc = _round_btn("plus", "Thêm / Nhập API Key mới")
         btn_add_acc.clicked.connect(self._enter_api_key_quick)
-        btn_del_acc = _round_btn("🗑", "Ngắt kết nối nhà cung cấp này")
+        btn_del_acc = _round_btn("trash_2", "Ngắt kết nối nhà cung cấp này")
         btn_del_acc.clicked.connect(self._disconnect_quick)
         acc_row.addWidget(self.cmb_account, 1)
         acc_row.addWidget(btn_add_acc)
@@ -726,7 +729,7 @@ class ReviewConfigProDialog(QDialog):
         m_row.setSpacing(6)
         self.cmb_model = QComboBox()
         self.cmb_model.setMinimumHeight(32)
-        btn_reload_m = _round_btn("☁", "Tải danh sách Model thực tế từ nhà cung cấp", accent_bg=True)
+        btn_reload_m = _round_btn("download", "Tải danh sách Model thực tế từ nhà cung cấp", accent_bg=True)
         btn_reload_m.clicked.connect(lambda: self._reload_models())
         m_row.addWidget(self.cmb_model, 1)
         m_row.addWidget(btn_reload_m)

@@ -1,317 +1,316 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
-# Bộ icon vector SVG nét mảnh bo tròn (phong cách studio hiện đại)
-_SVG_PATHS: dict[str, str] = {
-    "projects": (
-        '<path d="M4 9h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9Z"/>'
-        '<path d="M4 9l2.5-4.5h9L14 9"/>'
-        '<path d="M8.5 4.5 7 9"/>'
-        '<path d="M18.5 3.5l.6 1.9 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6.6-1.9Z"/>'
-    ),
-    "video_srt": (
-        '<path d="M6 3.5h8.5L19 8v11.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19.5V5A1.5 1.5 0 0 1 6.5 3.5Z"/>'
-        '<path d="M14 3.5V8h5"/>'
-        '<path d="M8 12h8M8 15.5h5.5"/>'
-    ),
-    "translate": (
-        '<path d="M4 6h9"/>'
-        '<path d="M8.5 4v2"/>'
-        '<path d="M6 6c0 3.5 2.2 6.3 5.5 7.5"/>'
-        '<path d="M11 6c-.6 3.2-2.6 5.8-6 7.5"/>'
-        '<path d="M13.5 19l3.2-8 3.3 8"/>'
-        '<path d="M14.7 16.5h4.1"/>'
-    ),
-    "tts": (
-        '<rect x="9" y="3.5" width="6" height="10" rx="3"/>'
-        '<path d="M6 10.5a6 6 0 0 0 12 0"/>'
-        '<path d="M12 16.5v4"/>'
-        '<path d="M9 20.5h6"/>'
-    ),
-    "dubbing": (
-        '<rect x="8.5" y="3.5" width="5" height="9.5" rx="2.5"/>'
-        '<path d="M6 10a5 5 0 0 0 10 0"/>'
-        '<path d="M11 15v5M8.5 20h5"/>'
-        '<path d="M18.5 8v5M21 6.5v8"/>'
-    ),
-    "voice_clone": (
-        '<path d="M4 10v4"/>'
-        '<path d="M8 7v10"/>'
-        '<path d="M12 4v16"/>'
-        '<path d="M16 7v10"/>'
-        '<path d="M20 10v4"/>'
-    ),
-    "review": (
-        '<rect x="3" y="5.5" width="13.5" height="13" rx="2.5"/>'
-        '<path d="M16.5 10l4.5-2.5v9L16.5 14"/>'
-        '<path d="M8 9.5l4 2.5-4 2.5v-5Z"/>'
-    ),
-    "gemini": (
-        '<path d="M12 2.5C12.8 7.8 16.2 11.2 21.5 12C16.2 12.8 12.8 16.2 12 21.5C11.2 16.2 7.8 12.8 2.5 12C7.8 11.2 11.2 7.8 12 2.5Z"/>'
-    ),
-    "history": (
-        '<circle cx="12" cy="12" r="8.5"/>'
-        '<path d="M12 7.5V12l3.2 2"/>'
-    ),
-    "queue": (
-        '<rect x="4" y="4.5" width="16" height="4" rx="1.5"/>'
-        '<rect x="4" y="10.2" width="16" height="4" rx="1.5"/>'
-        '<rect x="4" y="16" width="16" height="4" rx="1.5"/>'
-    ),
-    "sliders": (
-        '<path d="M4 7h16"/>'
-        '<path d="M4 12h16"/>'
-        '<path d="M4 17h16"/>'
-        '<circle cx="9" cy="7" r="2"/>'
-        '<circle cx="15" cy="12" r="2"/>'
-        '<circle cx="10" cy="17" r="2"/>'
-    ),
-    "music": (
-        '<path d="M9 18V6l11-2v12"/>'
-        '<circle cx="6.5" cy="18" r="2.5"/>'
-        '<circle cx="17.5" cy="16" r="2.5"/>'
-    ),
-    "connections": (
-        '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13l0-9Z"/>'
-    ),
-    "models": (
-        '<path d="M12 3L4.5 7.2v9.6L12 21l7.5-4.2V7.2L12 3Z"/>'
-        '<path d="M4.5 7.2L12 11.5l7.5-4.3"/>'
-        '<path d="M12 11.5V21"/>'
-    ),
-    "settings": (
-        '<circle cx="12" cy="12" r="3"/>'
-        '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>'
-    ),
-    "book": (
-        '<path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H12v16H5.5A2.5 2.5 0 0 0 3 21V5.5Z"/>'
-        '<path d="M21 5.5A2.5 2.5 0 0 0 18.5 3H12v16h6.5a2.5 2.5 0 0 1 2.5 2V5.5Z"/>'
-    ),
-    "export": (
-        '<path d="M12 15V4"/>'
-        '<path d="M7.5 8.5L12 4l4.5 4.5"/>'
-        '<path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>'
-    ),
-    "import": (
-        '<path d="M12 4v11"/>'
-        '<path d="M7.5 10.5L12 15l4.5-4.5"/>'
-        '<path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>'
-    ),
-    "play": (
-        '<polygon points="7,5 19,12 7,19"/>'
-    ),
-    "pause": (
-        '<rect x="6" y="5" width="4" height="14" rx="1"/>'
-        '<rect x="14" y="5" width="4" height="14" rx="1"/>'
-    ),
-    "stop": (
-        '<rect x="6" y="6" width="12" height="12" rx="2"/>'
-    ),
-    "refresh": (
-        '<path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.5"/>'
-        '<path d="M20 4v4.5h-4.5"/>'
-    ),
-    "folder": (
-        '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>'
-    ),
-    "trash": (
-        '<path d="M4 7h16"/>'
-        '<path d="M9 7V4h6v3"/>'
-        '<path d="M6 7l1 13h10l1-13"/>'
-    ),
-    "theme": (
-        '<circle cx="12" cy="12" r="4"/>'
-        '<path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
-    ),
-    "palette": (
-        '<path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 12 3Z"/>'
-        '<circle cx="7.5" cy="10.5" r="1"/>'
-        '<circle cx="10.5" cy="7.5" r="1"/>'
-        '<circle cx="15" cy="8" r="1"/>'
-    ),
-    "undo": (
-        '<path d="M9 14L4 9l5-5"/>'
-        '<path d="M20 20v-5a6 6 0 0 0-6-6H4"/>'
-    ),
-    "redo": (
-        '<path d="M15 14l5-5-5-5"/>'
-        '<path d="M4 20v-5a6 6 0 0 1 6-6h10"/>'
-    ),
-    "scissors": (
-        '<circle cx="6" cy="6" r="2.5"/>'
-        '<circle cx="6" cy="18" r="2.5"/>'
-        '<path d="M20 4L8.2 15.8"/>'
-        '<path d="M14.5 14.5L20 20"/>'
-        '<path d="M8.2 8.2L12 12"/>'
-    ),
-    "copy": (
-        '<rect x="9" y="9" width="11" height="11" rx="2"/>'
-        '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
-    ),
-    "clipboard": (
-        '<rect x="8" y="2.5" width="8" height="3.5" rx="1"/>'
-        '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
-    ),
-    "pin": (
-        '<path d="M12 17v5"/>'
-        '<path d="M9 4h6l1 6 2 2v2H6v-2l2-2 1-6Z"/>'
-    ),
-    "group": (
-        '<rect x="3" y="4" width="7" height="7" rx="1.5"/>'
-        '<rect x="14" y="4" width="7" height="7" rx="1.5"/>'
-        '<rect x="8.5" y="13" width="7" height="7" rx="1.5"/>'
-        '<path d="M10 7.5h4"/>'
-    ),
-    "ungroup": (
-        '<rect x="3" y="4" width="7" height="7" rx="1.5"/>'
-        '<rect x="14" y="13" width="7" height="7" rx="1.5"/>'
-        '<path d="M15 4l5 5M20 4l-5 5"/>'
-    ),
-    "close_gaps": (
-        '<path d="M3 12h6"/>'
-        '<path d="M6.5 9.5L9 12l-2.5 2.5"/>'
-        '<path d="M21 12h-6"/>'
-        '<path d="M17.5 9.5L15 12l2.5 2.5"/>'
-        '<path d="M12 5v14"/>'
-    ),
-    "volume_on": (
-        '<path d="M11 5L6 9H3v6h3l5 4V5Z"/>'
-        '<path d="M15.5 8.5a5 5 0 0 1 0 7"/>'
-        '<path d="M18.5 5.5a9 9 0 0 1 0 13"/>'
-    ),
-    "volume_off": (
-        '<path d="M11 5L6 9H3v6h3l5 4V5Z"/>'
-        '<path d="M16 9l5 6"/>'
-        '<path d="M21 9l-5 6"/>'
-    ),
-    "magnet": (
-        '<path d="M6 4v7a6 6 0 0 0 12 0V4"/>'
-        '<path d="M6 4h3v4H6Z"/>'
-        '<path d="M15 4h3v4h-3Z"/>'
-    ),
-    "arrow_up": '<path d="M12 18V6M7 11l5-5 5 5"/>',
-    "arrow_down": '<path d="M12 6v12M7 13l5 5 5-5"/>',
-    "close_x": '<path d="M6 6l12 12M18 6L6 18"/>',
-    "fit_view": (
-        '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'
-    ),
-    "height_resize": (
-        '<path d="M12 4v16"/>'
-        '<path d="M8.5 7.5L12 4l3.5 3.5"/>'
-        '<path d="M8.5 16.5L12 20l3.5-3.5"/>'
-    ),
-    "skip_back": (
-        '<path d="M11 17l-5-5 5-5"/>'
-        '<path d="M18 17l-5-5 5-5"/>'
-    ),
-    "skip_fwd": (
-        '<path d="M13 17l5-5-5-5"/>'
-        '<path d="M6 17l5-5-5-5"/>'
-    ),
+ASSETS_ICONS_DIR = Path(__file__).resolve().parent.parent / "assets" / "icons"
+
+# Bộ màu trạng thái thống nhất (Flat UI 2D)
+STATUS_COLORS: dict[str, str] = {
+    "success": "#22C55E",
+    "warning": "#F59E0B",
+    "error": "#EF4444",
+    "info": "#38BDF8",
+    "disabled": "#63636D",
+    "muted": "#A1A1AA",
 }
 
-_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+# Bộ SVG vector chuẩn Lucide Icons 2D (viewBox 0 0 24 24, stroke-width 1.85, bo tròn mềm)
+LUCIDE_SVGS: dict[str, str] = {
+    # --- Điều hướng chính & Chức năng HVSub ---
+    "house": '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "captions": '<rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/>',
+    "languages": '<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>',
+    "mic": '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+    "audio_waveform": '<path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/>',
+    "clapperboard": '<path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"/><path d="m6.2 5.3 3.1 3.9"/><path d="m12.4 3.4 3.1 4"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+    "sparkles": '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
+    "headphones": '<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>',
+    "folder_open": '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+    "list_ordered": '<path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>',
+    "package": '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/>',
+    "cable": '<path d="M17 21v-2a1 1 0 0 1-1-1v-1a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1a1 1 0 0 1-1 1"/><path d="M19 15V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1V3"/>',
+    "history": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+    "refresh_cw": '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    "settings": '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    "palette": '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+    "download": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+    "upload": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+    "bell": '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    "circle_help": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+    "panel_left": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+    # --- Thanh công cụ Video Editor ---
+    "play": '<polygon points="6 3 20 12 6 21 6 3"/>',
+    "pause": '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    "stop": '<rect width="14" height="14" x="5" y="5" rx="2"/>',
+    "scissors": '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+    "copy": '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    "trash_2": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+    "undo_2": '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+    "redo_2": '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
+    "sliders_horizontal": '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+    "type": '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>',
+    "blend": '<circle cx="9" cy="9" r="7"/><circle cx="15" cy="15" r="7"/>',
+    "stamp": '<path d="M5 22h14"/><path d="M19.27 13.73A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.66-.26-1.3-.73-1.77Z"/><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-3-3c-1.66 0-3 1-3 3s1 2 1 3.5V13"/>',
+    "layers": '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    "volume_2": '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+    "volume_x": '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
+    "zoom_in": '<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="11" x2="11" y1="8" y2="14"/><line x1="8" x2="14" y1="11" y2="11"/>',
+    "zoom_out": '<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="8" x2="14" y1="11" y2="11"/>',
+    "maximize": '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+    "gauge": '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+    "music": '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    "link": '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    "plus": '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    "check": '<path d="M20 6 9 17l-5-5"/>',
+    "x": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "chevron_down": '<path d="m6 9 6 6 6-6"/>',
+    "chevron_right": '<path d="m9 18 6-6-6-6"/>',
+    # --- Icon Cấu hình Review Phim ---
+    "frame": '<line x1="22" x2="2" y1="6" y2="6"/><line x1="22" x2="2" y1="18" y2="18"/><line x1="6" x2="6" y1="2" y2="22"/><line x1="18" x2="18" y1="2" y2="22"/>',
+    "audio_lines": '<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>',
+    "layers_3": '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m6.08 9.5-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59"/><path d="m6.08 14.5-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59"/>',
+    "brain_circuit": '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M9 13a4.5 4.5 0 0 0 3-4"/><path d="M12 13h4"/><path d="M12 18h6a2 2 0 0 1 2 2v1"/><path d="M12 8h8"/><circle cx="16" cy="13" r=".5"/><circle cx="18" cy="3" r=".5"/><circle cx="20" cy="21" r=".5"/><circle cx="20" cy="8" r=".5"/>',
+    "mic_vocal": '<path d="m11 7.601-5.994 8.19a1 1 0 0 0 .1 1.298l.817.818a1 1 0 0 0 1.314.087L15.09 12"/><circle cx="16" cy="7" r="5"/>',
+    "book_open": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+    "podcast": '<path d="M16.85 18.58a9 9 0 1 0-9.7 0"/><path d="M8 14a5 5 0 1 1 8 0"/><circle cx="12" cy="11" r="1"/><path d="M13 17a1 1 0 1 0-2 0l.5 4.5a.5.5 0 1 0 1 0Z"/>',
+    "book_open_text": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/><path d="M6 8h2"/><path d="M6 12h2"/><path d="M16 8h2"/><path d="M16 12h2"/>',
+    "film": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>',
+    "laugh": '<circle cx="12" cy="12" r="10"/><path d="M18 13a6 6 0 0 1-6 5 6 6 0 0 1-6-5h12Z"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
+    "landmark": '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
+    "zap": '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    "heart": '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+    "search": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    "ghost": '<path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>',
+    "flame": '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+}
+
+# Ánh xạ bí danh cũ & tên chức năng HVSub -> tên icon Lucide chuẩn
+ICON_ALIASES: dict[str, str] = {
+    "projects": "house",
+    "home": "house",
+    "video_srt": "captions",
+    "subtitle": "captions",
+    "translate": "languages",
+    "tts": "mic",
+    "dubbing": "mic",
+    "voice_clone": "audio_waveform",
+    "review": "clapperboard",
+    "ai_review": "sparkles",
+    "gemini": "sparkles",
+    "voices": "headphones",
+    "folder": "folder_open",
+    "queue": "list_ordered",
+    "models": "package",
+    "connections": "cable",
+    "refresh": "refresh_cw",
+    "export": "download",
+    "import": "upload",
+    "cut": "scissors",
+    "split": "scissors",
+    "trash": "trash_2",
+    "undo": "undo_2",
+    "redo": "redo_2",
+    "sliders": "sliders_horizontal",
+    "filter": "sliders_horizontal",
+    "text": "type",
+    "sub_mask": "blend",
+    "che_sub": "blend",
+    "watermark": "stamp",
+    "overlay": "layers",
+    "volume": "volume_2",
+    "mute": "volume_x",
+    "fullscreen": "maximize",
+    "speed": "gauge",
+    "book": "book_open",
+    "theme": "palette",
+    "cloud": "download",
+    # Review Config Cards
+    "build_section": "layers_3",
+    "fixed_frame": "frame",
+    "stretch_to_voice": "audio_lines",
+    "cumulative_segments": "layers_3",
+    "smart_cut": "scissors",
+    "ai_section": "brain_circuit",
+    "voice_section": "mic_vocal",
+    "style_section": "book_open",
+    "demo98_review": "flame",
+    "auto_detect": "brain_circuit",
+    "reviewer": "podcast",
+    "storytelling": "book_open_text",
+    "cinematic": "film",
+    "funny": "laugh",
+    "historical": "landmark",
+    "reviewer_funny": "laugh",
+    "anime_hype": "zap",
+    "anime_romcom": "heart",
+    "cultivation": "zap",
+    "short_drama": "flame",
+    "mystery_horror": "search",
+    "horror": "ghost",
+    "ceo_romance": "heart",
+    "rebirth_revenge": "flame",
+    "action_martial": "flame",
+    "psychological": "book_open_text",
+    "tiktok_review": "zap",
+    "youtube_review": "podcast",
+    "deep_analysis": "search",
+    "custom_style": "settings",
+}
 
 
-def make_svg_icon(name: str, color: str = "#D4D4D8", size: int = 20, gradient: bool = False) -> QIcon:
-    """Tạo QIcon sắc nét từ SVG vector (màu đơn bạc/trắng hoặc gradient đỏ tươi #FF0033 -> #FF4455)."""
-    cache_key = (name, "grad" if gradient else color, size)
-    if cache_key in _ICON_CACHE:
-        return _ICON_CACHE[cache_key]
+class IconManager:
+    """Trình quản lý Icon Flat UI 2D Vector SVG tập trung (cache HiDPI 100%-200%, hoạt động 100% offline)."""
 
-    body = _SVG_PATHS.get(name, _SVG_PATHS["projects"])
-    if gradient:
-        defs = (
-            '<defs>'
-            '<linearGradient id="hvGrad" x1="0%" y1="0%" x2="100%" y2="100%">'
-            '<stop offset="0%" stop-color="#FF0033"/>'
-            '<stop offset="100%" stop-color="#FF4455"/>'
-            '</linearGradient>'
-            '</defs>'
+    def __init__(self, assets_dir: Path = ASSETS_ICONS_DIR) -> None:
+        self.assets_dir = Path(assets_dir)
+        self._pixmap_cache: dict[tuple[str, str, int, int], QPixmap] = {}
+        self._badge_cache: dict[tuple[str, str, int, bool], QPixmap] = {}
+
+    def resolve_name(self, name: str) -> str:
+        key = (name or "").strip().lower().replace("-", "_")
+        return ICON_ALIASES.get(key, key)
+
+    def has_icon(self, name: str) -> bool:
+        return self.resolve_name(name) in LUCIDE_SVGS
+
+    def list_icon_names(self) -> list[str]:
+        return sorted(LUCIDE_SVGS.keys())
+
+    def ensure_local_svg_assets(self) -> int:
+        """Ghi toàn bộ tệp SVG chuẩn vào assets/icons/ để sử dụng cục bộ hoàn toàn offline."""
+        self.assets_dir.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for name, inner in LUCIDE_SVGS.items():
+            target = self.assets_dir / f"{name}.svg"
+            if not target.is_file():
+                svg = (
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
+                    'fill="none" stroke="currentColor" stroke-width="1.85" '
+                    'stroke-linecap="round" stroke-linejoin="round">'
+                    f"{inner}</svg>\n"
+                )
+                target.write_text(svg, encoding="utf-8")
+                written += 1
+        return written
+
+    def _svg_markup(self, canonical: str, color: str, stroke_width: float = 1.85) -> str:
+        inner = LUCIDE_SVGS.get(canonical)
+        if inner is None:
+            svg_file = self.assets_dir / f"{canonical}.svg"
+            if svg_file.is_file():
+                return svg_file.read_text(encoding="utf-8").replace("currentColor", color)
+            inner = LUCIDE_SVGS["sparkles"]
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+            f'fill="none" stroke="{color}" stroke-width="{stroke_width:.2f}" '
+            f'stroke-linecap="round" stroke-linejoin="round">{inner}</svg>'
         )
-        stroke = "url(#hvGrad)"
-    else:
-        defs = ""
-        stroke = color
 
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}" '
-        f'fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'
-        f"{defs}{body}</svg>"
-    )
+    def pixmap(self, name: str, color: str = "#A1A1AA", size: int = 20, dpr: int = 2) -> QPixmap:
+        canonical = self.resolve_name(name)
+        c_key = (canonical, color.upper(), int(size), int(dpr))
+        if c_key in self._pixmap_cache:
+            return self._pixmap_cache[c_key]
 
-    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    px = size * 2
-    pixmap = QPixmap(px, px)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter, QRectF(0, 0, px, px))
-    painter.end()
-    pixmap.setDevicePixelRatio(2.0)
+        px = max(12, int(size))
+        render_px = px * max(1, dpr)
+        svg_bytes = QByteArray(self._svg_markup(canonical, color).encode("utf-8"))
+        renderer = QSvgRenderer(svg_bytes)
+        pm = QPixmap(render_px, render_px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        renderer.render(p, QRectF(0, 0, render_px, render_px))
+        p.end()
+        pm.setDevicePixelRatio(float(max(1, dpr)))
+        self._pixmap_cache[c_key] = pm
+        return pm
 
-    icon = QIcon(pixmap)
-    _ICON_CACHE[cache_key] = icon
-    return icon
+    def icon(self, name: str, color: str = "#A1A1AA", size: int = 20) -> QIcon:
+        return QIcon(self.pixmap(name, color=color, size=size, dpr=2))
+
+    def duotone_badge_pixmap(
+        self,
+        name: str,
+        accent_hex: str = "#FF8500",
+        size: int = 28,
+        active: bool = False,
+    ) -> QPixmap:
+        """Icon Card Flat 2D Duotone: đặt icon SVG trong ô nền màu nhẹ bo góc 10px, không 3D / không bóng đổ nặng."""
+        canonical = self.resolve_name(name)
+        b_key = (canonical, accent_hex.upper(), int(size), bool(active))
+        if b_key in self._badge_cache:
+            return self._badge_cache[b_key]
+
+        dpr = 2
+        px = max(20, int(size))
+        r_px = px * dpr
+        pm = QPixmap(r_px, r_px)
+        pm.fill(Qt.GlobalColor.transparent)
+
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        ac = QColor(accent_hex)
+        radius = min(10.0, px * 0.34) * dpr
+        rect = QRectF(1.0, 1.0, r_px - 2.0, r_px - 2.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        if active:
+            p.fillPath(path, QColor(ac.red(), ac.green(), ac.blue(), 42))
+            p.setPen(QPen(QColor(ac.red(), ac.green(), ac.blue(), 145), 1.5))
+            p.drawPath(path)
+            glyph_color = accent_hex
+        else:
+            p.fillPath(path, QColor(255, 255, 255, 14))
+            p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
+            p.drawPath(path)
+            glyph_color = "#A1A1AA"
+
+        inner_sz = max(12, int(round(px * 0.62)))
+        glyph_pm = self.pixmap(canonical, color=glyph_color, size=inner_sz, dpr=dpr)
+        off = (r_px - inner_sz * dpr) / 2.0
+        p.drawPixmap(QRectF(off, off, inner_sz * dpr, inner_sz * dpr), glyph_pm, QRectF(glyph_pm.rect()))
+        p.end()
+
+        pm.setDevicePixelRatio(float(dpr))
+        self._badge_cache[b_key] = pm
+        return pm
+
+    def clear_cache(self) -> None:
+        self._pixmap_cache.clear()
+        self._badge_cache.clear()
+
+
+_ICON_MANAGER: IconManager | None = None
+
+
+def get_icon_manager() -> IconManager:
+    global _ICON_MANAGER
+    if _ICON_MANAGER is None:
+        _ICON_MANAGER = IconManager()
+    return _ICON_MANAGER
+
+
+# --- Hàm tương thích ngược (toàn bộ hệ thống tự chuyển sang Flat UI 2D SVG) ---
+def make_svg_icon(name: str, color: str = "#A1A1AA", size: int = 18, gradient: bool = False) -> QIcon:
+    use_color = "#FF8500" if (gradient and color == "#A1A1AA") else color
+    return get_icon_manager().icon(name, color=use_color, size=size)
 
 
 def make_3d_icon(
     name: str,
-    grad_start: str = "#FF0033",
-    grad_end: str = "#FF4455",
-    size: int = 26,
+    accent_start: str = "#FF8500",
+    accent_end: str = "#FFAA33",
+    size: int = 24,
 ) -> QIcon:
-    """Tạo icon 3D Soft-Depth chất liệu kim loại & kính mờ (bo mềm, chiều sâu, bóng đổ nhẹ, sắc nét 2x HiDPI)."""
-    cache_key = (f"3d:{name}", f"{grad_start}:{grad_end}", size)
-    if cache_key in _ICON_CACHE:
-        return _ICON_CACHE[cache_key]
-
-    body = _SVG_PATHS.get(name, _SVG_PATHS["projects"])
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="{size}" height="{size}">'
-        '<defs>'
-        '<linearGradient id="gGlass" x1="0%" y1="0%" x2="100%" y2="100%">'
-        '<stop offset="0%" stop-color="#292930" stop-opacity="0.92"/>'
-        '<stop offset="100%" stop-color="#121216" stop-opacity="0.96"/>'
-        '</linearGradient>'
-        '<linearGradient id="gRim" x1="0%" y1="0%" x2="0%" y2="100%">'
-        '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>'
-        '<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>'
-        '</linearGradient>'
-        f'<linearGradient id="gFront" x1="0%" y1="0%" x2="100%" y2="100%">'
-        f'<stop offset="0%" stop-color="{grad_start}"/>'
-        f'<stop offset="100%" stop-color="{grad_end}"/>'
-        '</linearGradient>'
-        '<linearGradient id="gHighlight" x1="0%" y1="0%" x2="0%" y2="100%">'
-        '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>'
-        '<stop offset="58%" stop-color="#FFFFFF" stop-opacity="0.0"/>'
-        '</linearGradient>'
-        '</defs>'
-        '<rect x="2.2" y="3.0" width="24" height="24" rx="7" fill="#000000" fill-opacity="0.45"/>'
-        '<rect x="1.5" y="1.5" width="24.5" height="24.5" rx="7" fill="url(#gGlass)" stroke="url(#gRim)" stroke-width="1"/>'
-        '<g transform="translate(4.6, 5.1) scale(0.78)" fill="none" stroke="#000000" stroke-opacity="0.65" '
-        'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">'
-        f"{body}</g>"
-        '<g transform="translate(4.0, 4.2) scale(0.78)" fill="url(#gFront)" fill-opacity="0.16" '
-        'stroke="url(#gFront)" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">'
-        f"{body}</g>"
-        '<g transform="translate(3.8, 3.8) scale(0.78)" fill="none" stroke="url(#gHighlight)" '
-        'stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round">'
-        f"{body}</g>"
-        "</svg>"
-    )
-
-    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    px = size * 2
-    pixmap = QPixmap(px, px)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter, QRectF(0, 0, px, px))
-    painter.end()
-    pixmap.setDevicePixelRatio(2.0)
-
-    icon = QIcon(pixmap)
-    _ICON_CACHE[cache_key] = icon
-    return icon
+    """Tương thích ngược: chuyển toàn bộ lời gọi cũ sang Modern Flat 2D Vector SVG (không 3D/bóng đổ)."""
+    return get_icon_manager().icon(name, color=accent_start, size=size)

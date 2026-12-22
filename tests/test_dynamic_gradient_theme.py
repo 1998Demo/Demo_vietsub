@@ -25,7 +25,7 @@ def test_theme_tokens_and_auto_accent_derivation():
 
     # Black Orange exact palette
     assert BLACK_ORANGE_TOKENS.resolved_bg_stops() == ("#1C1008", "#120E0A", "#09090B")
-    assert BLACK_ORANGE_TOKENS.accent == "#FF7900"
+    assert BLACK_ORANGE_TOKENS.accent == "#FF8500"
     assert BLACK_ORANGE_TOKENS.resolved_btn_grad() == ("#FF9500", "#FF6500")
     assert BLACK_ORANGE_TOKENS.resolved_border_highlight() == "rgba(255, 121, 0, 0.25)"
 

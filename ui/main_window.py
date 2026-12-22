@@ -227,23 +227,24 @@ class HVSubMainWindow(QMainWindow):
         main_row.setSpacing(0)
         outer.addLayout(main_row, 1)
 
-        # ===== THANH BÊN ICON-RAIL 3D (gọn 72px dành tối đa không gian cho Video & Timeline) =====
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(72)
-        sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(6, 10, 6, 10)
-        sb_layout.setSpacing(6)
+        # ===== THANH BÊN FLAT 2D VECTOR (thu gọn 72px / mở rộng 192px) =====
+        self._sidebar = QFrame()
+        self._sidebar.setObjectName("Sidebar")
+        self._sidebar.setFixedWidth(72)
+        self._sidebar_expanded = False
+        sb_layout = QVBoxLayout(self._sidebar)
+        sb_layout.setContentsMargins(10, 12, 10, 12)
+        sb_layout.setSpacing(10)
 
         self._nav_buttons: list[tuple[Animated3DButton, str, str, tuple[str, str]]] = []
         nav_items = [
-            ("Dự án", 0, "projects", ("#FF0033", "#FF4455")),
-            ("Dịch thuật", 1, "translate", ("#FF0033", "#FF4455")),
-            ("Lồng tiếng AI", 2, "dubbing", ("#FF0033", "#FF4455")),
-            ("Video Editor & Review AI", 3, "review", ("#FF0033", "#FF4455")),
-            ("Kết nối AI", 4, "connections", ("#FF0033", "#FF4455")),
-            ("Tài nguyên", 5, "models", ("#FF0033", "#FF4455")),
-            ("Cài đặt", 6, "settings", ("#FF0033", "#FF4455")),
+            ("Trang chủ", 0, "house", ("#FF1744", "#FF4565")),
+            ("Dịch thuật", 1, "languages", ("#FF1744", "#FF4565")),
+            ("Lồng tiếng AI", 2, "mic", ("#FF1744", "#FF4565")),
+            ("Video Editor & Review AI", 3, "clapperboard", ("#FF1744", "#FF4565")),
+            ("Kết nối nhà cung cấp", 4, "cable", ("#FF1744", "#FF4565")),
+            ("Tài nguyên", 5, "package", ("#FF1744", "#FF4565")),
+            ("Cài đặt", 6, "settings", ("#FF1744", "#FF4565")),
         ]
         for label, idx, icon_name, accent in nav_items:
             if idx in (1, 4):
@@ -253,20 +254,32 @@ class HVSubMainWindow(QMainWindow):
             btn = Animated3DButton(
                 "",
                 icon_name=icon_name,
-                accent=accent,
-                base_icon_size=28,
+                accent=("#A1A1AA", "#FFFFFF"),
+                base_icon_size=24,
             )
             btn.setProperty("class", "RailBtn")
             btn.setObjectName(f"NavBtn_{idx}")
             btn.setToolTip(label)
-            btn.setFixedSize(58, 48)
+            btn.setFixedSize(46, 46)
             btn.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
             sb_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
             self._nav_buttons.append((btn, icon_name, label, accent))
 
         sb_layout.addStretch()
 
-        main_row.addWidget(sidebar)
+        self._btn_toggle_sidebar = Animated3DButton(
+            "",
+            icon_name="panel_left",
+            accent=("#A1A1AA", "#FFFFFF"),
+            base_icon_size=20,
+        )
+        self._btn_toggle_sidebar.setProperty("class", "RailBtn")
+        self._btn_toggle_sidebar.setToolTip("Mở rộng / Thu gọn thanh bên")
+        self._btn_toggle_sidebar.setFixedSize(46, 42)
+        self._btn_toggle_sidebar.clicked.connect(self._toggle_sidebar_width)
+        sb_layout.addWidget(self._btn_toggle_sidebar, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        main_row.addWidget(self._sidebar)
 
         # Vùng nội dung chính
         self.stack = QStackedWidget()
@@ -436,18 +449,37 @@ class HVSubMainWindow(QMainWindow):
             if paused:
                 self.lbl_task_status.setText("Đang tạm dừng...")
 
+    def _toggle_sidebar_width(self) -> None:
+        self._sidebar_expanded = not self._sidebar_expanded
+        if self._sidebar_expanded:
+            self._sidebar.setFixedWidth(196)
+            for btn, _icon_name, label, _accent in self._nav_buttons:
+                btn.setFixedSize(176, 44)
+                btn.setText(f"  {label}")
+                btn.setStyleSheet("text-align: left; padding-left: 12px;")
+            self._btn_toggle_sidebar.setFixedSize(176, 40)
+            self._btn_toggle_sidebar.setText("  Thu gọn")
+        else:
+            self._sidebar.setFixedWidth(72)
+            for btn, _icon_name, _label, _accent in self._nav_buttons:
+                btn.setFixedSize(46, 46)
+                btn.setText("")
+                btn.setStyleSheet("")
+            self._btn_toggle_sidebar.setFixedSize(46, 42)
+            self._btn_toggle_sidebar.setText("")
+
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         tok = get_theme_manager().tokens()
-        active_grad = (tok.grad_start, tok.grad_end)
+        active_pair = (tok.accent, tok.accent_hover)
         for i, (btn, icon_name, label, _accent) in enumerate(self._nav_buttons):
             is_active = i == index
             btn.setProperty("active", is_active)
             if is_active:
-                btn.set_3d_icon(icon_name, active_grad)
+                btn.set_3d_icon(icon_name, active_pair)
                 self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>HVSub · {label}</b>")
             else:
-                btn.set_3d_icon(icon_name, ("#D4D4D8", "#8A8A96"))
+                btn.set_3d_icon(icon_name, ("#A1A1AA", "#FFFFFF"))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 

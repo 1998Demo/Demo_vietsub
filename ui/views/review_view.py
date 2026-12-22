@@ -387,12 +387,12 @@ class ReviewView(QWidget):
         self.btn_all_fx.toggled.connect(self._toggle_all_fx)
         tb.addWidget(self.btn_all_fx)
 
-        self.btn_fx_filter = self._make_fx_toggle("Bộ lọc", "sliders")
-        self.btn_fx_sub = self._make_fx_toggle("Phụ đề", "book")
-        self.btn_fx_text = self._make_fx_toggle("Text", "translate")
-        self.btn_fx_watermark = self._make_fx_toggle("Watermark", "connections")
-        self.btn_fx_chesub = self._make_fx_toggle("Che Sub", "review")
-        self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "folder")
+        self.btn_fx_filter = self._make_fx_toggle("Bộ lọc", "sliders_horizontal")
+        self.btn_fx_sub = self._make_fx_toggle("Phụ đề", "captions")
+        self.btn_fx_text = self._make_fx_toggle("Text", "type")
+        self.btn_fx_watermark = self._make_fx_toggle("Watermark", "stamp")
+        self.btn_fx_chesub = self._make_fx_toggle("Che Sub", "blend")
+        self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "layers")
 
         self.btn_fx_filter.clicked.connect(lambda: self.toggle_panel("filter"))
         self.btn_fx_text.clicked.connect(lambda: self.toggle_panel("text"))

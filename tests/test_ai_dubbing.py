@@ -227,7 +227,7 @@ def test_ai_dubbing_ui_mainwindow_and_themes():
     try:
         btn2, icon2, label2, _ = win._nav_buttons[2]
         assert label2 == "Lồng tiếng AI"
-        assert icon2 == "dubbing"
+        assert icon2 == "mic"
         assert btn2.toolTip() == "Lồng tiếng AI"
 
         win.switch_page(2)
