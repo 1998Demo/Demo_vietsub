@@ -3,23 +3,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
-    QFrame,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QMessageBox,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -37,25 +31,38 @@ from core.sub_mask import (
     get_ocr_model_status,
 )
 from ui.icons import make_svg_icon
-from ui.widgets.text_studio.text_panel import ColorPickButton, SliderSpinBox
+from ui.widgets.compact_ui import (
+    COMPACT_PANEL_QSS,
+    AccordionSection,
+    CompactPanelFooter,
+    CompactPanelHeader,
+    CompactSliderRow,
+    CompactToggleSwitch,
+    make_compact_scroll,
+)
+from ui.widgets.text_studio.text_panel import ColorPickButton
 
 
 class SubMaskPanel(QWidget):
-    """Bảng điều khiển CHE SUB PRO bên phải màn hình (Dark Mode đen đỏ #111113 / #FF1744)."""
+    """Bảng CHE SUB Compact UI (340px mặc định, Accordion gọn nhẹ, ẩn thông số không liên quan theo chế độ)."""
 
     regions_changed = Signal()
     selection_changed = Signal(str)
     draw_mode_toggled = Signal(bool)
-    auto_detect_requested = Signal(str, float, float)  # (scan_mode, roi_y_min, roi_y_max)
+    auto_detect_requested = Signal(str, float, float)
     preview_3s_requested = Signal()
     apply_all_videos_requested = Signal()
-    center_vietsub_requested = Signal(object)  # SubMaskRegion
+    center_vietsub_requested = Signal(object)
     apply_clicked = Signal()
     close_requested = Signal()
 
     def __init__(self, preset_storage: Path | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("SubMaskPanel")
+        self.setObjectName("CompactPanelRoot")
+        self.setStyleSheet(COMPACT_PANEL_QSS)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(450)
+
         self.preset_lib = SubMaskPresetLibrary(storage_path=preset_storage)
         self._regions: list[SubMaskRegion] = []
         self._selected_id: str = ""
@@ -64,95 +71,239 @@ class SubMaskPanel(QWidget):
         self._undo_stack: list[list[dict[str, Any]]] = []
         self._suppress = False
         self._master_enabled = True
-
-        self.setMinimumWidth(300)
-        self.setStyleSheet(
-            "QWidget#SubMaskPanel { background-color: #111113; border-left: 1px solid #2b2328; }"
-            "QGroupBox { border: 1px solid #2a242c; border-radius: 8px; margin-top: 8px; padding-top: 10px; font-weight: 600; color: #f4f4f5; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #ff8a9e; }"
-            "QPushButton { background-color: #1a1a22; border: 1px solid #2d2d38; border-radius: 6px; color: #e4e4e7; padding: 4px 8px; font-size: 11px; }"
-            "QPushButton:hover { border-color: #FF1744; color: #ffffff; background-color: rgba(255, 23, 68, 0.16); }"
-            "QPushButton:checked { background-color: rgba(255, 23, 68, 0.28); border-color: #FF1744; color: #ffffff; }"
-        )
+        self._lock_ratio = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 6, 8, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # ---- Header ----
-        hdr = QHBoxLayout()
-        ico = QLabel()
-        ico.setPixmap(make_svg_icon("review", "#FF1744", 18).pixmap(18, 18))
-        title = QLabel("<b>CHE SUB PRO (AI)</b>")
-        title.setStyleSheet("font-size: 13px; color: #ffffff;")
-        self.chk_master = QCheckBox("Bật")
-        self.chk_master.setChecked(True)
-        self.chk_master.setToolTip("Bật / Tắt toàn bộ hiệu ứng Che Sub")
+        # ---- Header 36px + Toggle Switch Bật/Tắt ----
+        header = CompactPanelHeader("Che Sub", "review")
+        self.chk_master = CompactToggleSwitch(True, "Bật / Tắt toàn bộ Che Sub")
         self.chk_master.toggled.connect(self._on_master_toggled)
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(26, 24)
-        btn_close.clicked.connect(self.close_requested.emit)
-        hdr.addWidget(ico)
-        hdr.addWidget(title)
-        hdr.addStretch()
-        hdr.addWidget(self.chk_master)
-        hdr.addWidget(btn_close)
-        root.addLayout(hdr)
+        header.insert_right_widget(self.chk_master)
+        header.close_requested.connect(self.close_requested.emit)
+        root.addWidget(header)
 
-        # ---- Thanh cuộn nội dung ----
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # ---- Nội dung cuộn dọc mảnh ----
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 2, 4, 2)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(10)
 
-        # 1. Thao tác nhanh + Vẽ trực tiếp + Hoàn tác
-        top_btns = QHBoxLayout()
-        btn_add = QPushButton("+ Thêm vùng che")
+        # Hàng trên cùng: [+ Thêm vùng] [🔍 Quét AI] [✏ Vẽ]
+        top_r1 = QHBoxLayout()
+        top_r1.setSpacing(5)
+        btn_add = QPushButton("+ Thêm vùng")
+        btn_add.setFixedHeight(28)
         btn_add.setStyleSheet(
-            "QPushButton { background-color: #FF1744; border: none; border-radius: 7px; color: #ffffff; font-weight: 700; padding: 6px 10px; }"
-            "QPushButton:hover { background-color: #ff3358; }"
+            "QPushButton { background-color: #FF1744; border: none; border-radius: 6px; color: #FFFFFF; font-weight: 700; }"
+            "QPushButton:hover { background-color: #FF405F; }"
         )
         btn_add.clicked.connect(lambda: self.add_region())
-        self.btn_draw = QPushButton("✏ Vẽ trên Video")
-        self.btn_draw.setCheckable(True)
-        self.btn_draw.setToolTip("Dùng chuột kéo vẽ trực tiếp vùng che lên màn hình Video Preview")
-        self.btn_draw.toggled.connect(self.draw_mode_toggled.emit)
-        btn_undo = QPushButton("↶")
-        btn_undo.setFixedWidth(30)
-        btn_undo.setToolTip("Hoàn tác (Ctrl+Z)")
-        btn_undo.clicked.connect(self.undo)
-        top_btns.addWidget(btn_add, 1)
-        top_btns.addWidget(self.btn_draw, 1)
-        top_btns.addWidget(btn_undo)
-        lay.addLayout(top_btns)
 
-        # 2. Tự động phát hiện phụ đề AI (PP-OCRv4)
-        grp_ocr = QGroupBox("Tự động phát hiện phụ đề (AI OCR)")
-        ol = QVBoxLayout(grp_ocr)
-        ol.setSpacing(5)
         ok_ocr, ocr_msg = get_ocr_model_status()
+        self.btn_detect = QPushButton("🔍 Quét AI")
+        self.btn_detect.setFixedHeight(28)
+        self.btn_detect.setEnabled(ok_ocr)
+        self.btn_detect.setToolTip(ocr_msg)
+        self.btn_detect.clicked.connect(self._emit_auto_detect)
+
+        self.btn_draw = QPushButton("✏ Vẽ")
+        self.btn_draw.setCheckable(True)
+        self.btn_draw.setFixedHeight(28)
+        self.btn_draw.setToolTip("Kéo vẽ trực tiếp vùng che trên Video Preview")
+        self.btn_draw.toggled.connect(self.draw_mode_toggled.emit)
+
+        top_r1.addWidget(btn_add, 1)
+        top_r1.addWidget(self.btn_detect)
+        top_r1.addWidget(self.btn_draw)
+        lay.addLayout(top_r1)
+
+        # Hàng chọn vùng che dạng Dropdown + icon Nhân bản / Ẩn / Khóa / Xóa
+        top_r2 = QHBoxLayout()
+        top_r2.setSpacing(4)
+        self.region_combo = QComboBox()
+        self.region_combo.setFixedHeight(28)
+        self.region_combo.currentIndexChanged.connect(self._on_combo_changed)
+        top_r2.addWidget(self.region_combo, 1)
+
+        for icon_txt, tip, fn in (
+            ("⧉", "Nhân bản vùng che (Ctrl+D)", lambda: self.duplicate_region()),
+            ("👁", "Ẩn / Hiện vùng che", self._toggle_visible),
+            ("🔒", "Khóa / Mở khóa vùng che", self._toggle_lock),
+            ("🗑", "Xóa vùng che (Delete)", lambda: self.delete_region()),
+        ):
+            b = QPushButton(icon_txt)
+            b.setFixedSize(26, 26)
+            b.setToolTip(tip)
+            b.setStyleSheet("QPushButton { padding: 0; min-height: 24px; }")
+            b.clicked.connect(fn)
+            top_r2.addWidget(b)
+        lay.addLayout(top_r2)
+
+        # ---- Nhóm 1: PHƯƠNG PHÁP CHE (chỉ hiện thông số liên quan!) ----
+        sec_mode = AccordionSection("chesub_mode", "PHƯƠNG PHÁP CHE", default_open=True, accent_title=True)
+        self.mode_combo = QComboBox()
+        self.mode_combo.setFixedHeight(28)
+        for code, lbl in MASK_MODES:
+            self.mode_combo.addItem(lbl, code)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        sec_mode.content_layout.addWidget(self.mode_combo)
+
+        # Dòng thông số động theo phương pháp đang chọn
+        self.row_mosaic = CompactSliderRow("Ô Mosaic", 2, 64, 14, 1, 0, "px", tooltip="Kích thước ô vuông Mosaic/Pixelate")
+        self.row_mosaic.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "mosaic_size", int(v))))
+        sec_mode.content_layout.addWidget(self.row_mosaic)
+
+        self.w_colors = QWidget()
+        cl = QHBoxLayout(self.w_colors)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        self.btn_col1 = ColorPickButton("#0d0d12", "Màu nền 1")
+        self.btn_col2 = ColorPickButton("#1f1429", "Màu nền 2 (Gradient)")
+        self.btn_col1.colorChanged.connect(lambda c: self._mutate(lambda r: setattr(r, "color1", c)))
+        self.btn_col2.colorChanged.connect(lambda c: self._mutate(lambda r: setattr(r, "color2", c)))
+        cl.addWidget(QLabel("Màu:"))
+        cl.addWidget(self.btn_col1, 1)
+        cl.addWidget(self.btn_col2, 1)
+        sec_mode.content_layout.addWidget(self.w_colors)
+
+        self.w_png = QWidget()
+        pl = QHBoxLayout(self.w_png)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(4)
+        btn_png = QPushButton("Chọn ảnh PNG...")
+        btn_png.clicked.connect(self._pick_png)
+        btn_png_clr = QPushButton("Xóa")
+        btn_png_clr.clicked.connect(lambda: self._mutate(lambda r: setattr(r, "png_path", "")))
+        pl.addWidget(btn_png, 1)
+        pl.addWidget(btn_png_clr)
+        sec_mode.content_layout.addWidget(self.w_png)
+
+        self.w_ai = QWidget()
+        al = QHBoxLayout(self.w_ai)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(4)
+        self.ai_qual_combo = QComboBox()
+        for code, lbl in AI_QUALITY_MODES:
+            self.ai_qual_combo.addItem(lbl, code)
+        self.ai_qual_combo.setCurrentIndex(1)
+        self.ai_qual_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "ai_quality", str(self.ai_qual_combo.currentData()))))
+        inp_stat = get_inpaint_model_status()
+        lbl_ai = QLabel(f"MI-GAN:{'✓' if inp_stat['migan'][0] else '✗'} LaMa:{'✓' if inp_stat['lama'][0] else '✗'}")
+        lbl_ai.setStyleSheet("font-size: 10px; color: #4ade80;")
+        al.addWidget(self.ai_qual_combo, 1)
+        al.addWidget(lbl_ai)
+        sec_mode.content_layout.addWidget(self.w_ai)
+
+        self.w_vietsub = QWidget()
+        vl = QVBoxLayout(self.w_vietsub)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(4)
+        self.vietsub_edit = QLineEdit()
+        self.vietsub_edit.setPlaceholderText("Nhập phụ đề Việt chèn giữa vùng che...")
+        self.vietsub_edit.textChanged.connect(lambda t: self._mutate(lambda r: setattr(r, "vietsub_text", t)))
+        btn_center = QPushButton("Căn phụ đề Việt vào giữa vùng che")
+        btn_center.clicked.connect(self._emit_center_vietsub)
+        vl.addWidget(self.vietsub_edit)
+        vl.addWidget(btn_center)
+        sec_mode.content_layout.addWidget(self.w_vietsub)
+
+        lay.addWidget(sec_mode)
+
+        # ---- Nhóm 2: VỊ TRÍ VÀ KÍCH THƯỚC (2 cột X/Y, W/H + Khóa tỷ lệ + Căn nhanh) ----
+        sec_pos = AccordionSection("chesub_pos", "VỊ TRÍ & KÍCH THƯỚC", default_open=True)
+        xy_row = QHBoxLayout()
+        xy_row.setSpacing(6)
+        self.sp_x = self._mini_spin("X:", 0, 100, "%", lambda v: self._mutate(lambda r: setattr(r, "x", v / 100.0)))
+        self.sp_y = self._mini_spin("Y:", 0, 100, "%", lambda v: self._mutate(lambda r: setattr(r, "y", v / 100.0)))
+        xy_row.addWidget(self.sp_x, 1)
+        xy_row.addWidget(self.sp_y, 1)
+        sec_pos.content_layout.addLayout(xy_row)
+
+        wh_row = QHBoxLayout()
+        wh_row.setSpacing(6)
+        self.sp_w = self._mini_spin("W:", 2, 100, "%", self._on_w_changed)
+        self.sp_h = self._mini_spin("H:", 2, 100, "%", self._on_h_changed)
+        self.btn_lock_ratio = QPushButton("🔗")
+        self.btn_lock_ratio.setCheckable(True)
+        self.btn_lock_ratio.setFixedSize(26, 26)
+        self.btn_lock_ratio.setToolTip("Khóa tỷ lệ kích thước W/H")
+        self.btn_lock_ratio.toggled.connect(lambda v: setattr(self, "_lock_ratio", v))
+        wh_row.addWidget(self.sp_w, 1)
+        wh_row.addWidget(self.sp_h, 1)
+        wh_row.addWidget(self.btn_lock_ratio)
+        sec_pos.content_layout.addLayout(wh_row)
+
+        align_row = QHBoxLayout()
+        align_row.setSpacing(4)
+        for txt, tip, fn in (
+            ("⇤", "Căn trái", lambda: self._align_mask("left")),
+            ("↔", "Căn giữa ngang", lambda: self._align_mask("hcenter")),
+            ("⇥", "Căn phải", lambda: self._align_mask("right")),
+            ("⤒", "Căn trên", lambda: self._align_mask("top")),
+            ("⤓", "Căn dưới", lambda: self._align_mask("bottom")),
+        ):
+            b = QPushButton(txt)
+            b.setFixedHeight(24)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            align_row.addWidget(b, 1)
+        sec_pos.content_layout.addLayout(align_row)
+        lay.addWidget(sec_pos)
+
+        # ---- Nhóm 3: ĐIỀU CHỈNH (Slider dùng chung gọn 28px) ----
+        sec_adj = AccordionSection("chesub_adj", "ĐIỀU CHỈNH", default_open=True)
+        self.sl_blur = CompactSliderRow("Làm mờ", 0, 100, 65, 1, 0, "%")
+        self.sl_op = CompactSliderRow("Trong suốt", 0, 100, 95, 1, 0, "%")
+        self.sl_feather = CompactSliderRow("Mềm mép", 0, 100, 12, 1, 0, "px")
+        self.sl_rad = CompactSliderRow("Bo góc", 0, 100, 10, 1, 0, "px")
+        self.sl_pad = CompactSliderRow("Mở rộng", 0, 100, 4, 1, 0, "px")
+        self.sl_blur.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "blur_strength", v)))
+        self.sl_op.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "opacity", v)))
+        self.sl_feather.valueChanged.connect(self._on_feather_all)
+        self.sl_rad.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "corner_radius", v)))
+        self.sl_pad.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "padding", v)))
+        for row in (self.sl_blur, self.sl_op, self.sl_feather, self.sl_rad, self.sl_pad):
+            sec_adj.content_layout.addWidget(row)
+        lay.addWidget(sec_adj)
+
+        # ---- Nhóm 4: THỜI GIAN (mặc định thu gọn) ----
+        sec_time = AccordionSection("chesub_time", "THỜI GIAN", default_open=False)
+        self.chk_full_vid = QCheckBox("Áp dụng toàn bộ video")
+        self.chk_full_vid.setChecked(True)
+        self.chk_full_vid.toggled.connect(lambda v: self._mutate(lambda r: setattr(r, "apply_full_video", v)))
+        sec_time.content_layout.addWidget(self.chk_full_vid)
+
+        t_row = QHBoxLayout()
+        self.sp_s_ms = QSpinBox()
+        self.sp_s_ms.setRange(0, 36_000_000)
+        self.sp_s_ms.setSuffix("ms")
+        self.sp_e_ms = QSpinBox()
+        self.sp_e_ms.setRange(100, 36_000_000)
+        self.sp_e_ms.setSuffix("ms")
+        self.sp_s_ms.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "start_ms", int(v))))
+        self.sp_e_ms.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "end_ms", max(r.start_ms + 200, int(v)))))
+        t_row.addWidget(self.sp_s_ms, 1)
+        t_row.addWidget(QLabel("→"))
+        t_row.addWidget(self.sp_e_ms, 1)
+        sec_time.content_layout.addLayout(t_row)
+        lay.addWidget(sec_time)
+
+        # ---- Nhóm 5: NÂNG CAO (OCR, Preset 12 mẫu, Hình dạng, Keyframe, Xem thử 3–5s, Hàng loạt — mặc định thu gọn) ----
+        sec_adv = AccordionSection("chesub_adv", "NÂNG CAO", default_open=False)
+
         self.lbl_ocr_status = QLabel(ocr_msg)
         self.lbl_ocr_status.setWordWrap(True)
         self.lbl_ocr_status.setStyleSheet(f"font-size: 10px; color: {'#4ade80' if ok_ocr else '#fbbf24'};")
-        ol.addWidget(self.lbl_ocr_status)
+        sec_adv.content_layout.addWidget(self.lbl_ocr_status)
 
-        ocr_r1 = QHBoxLayout()
+        ocr_row = QHBoxLayout()
         self.scan_mode_combo = QComboBox()
         for code, lbl, _fps in SCAN_MODES:
             self.scan_mode_combo.addItem(lbl, code)
         self.scan_mode_combo.setCurrentIndex(1)
-        self.btn_detect = QPushButton("🔍 Quét phụ đề AI")
-        self.btn_detect.setEnabled(ok_ocr)
-        self.btn_detect.clicked.connect(self._emit_auto_detect)
-        ocr_r1.addWidget(self.scan_mode_combo, 1)
-        ocr_r1.addWidget(self.btn_detect)
-        ol.addLayout(ocr_r1)
-
-        roi_row = QHBoxLayout()
-        roi_row.addWidget(QLabel("Vùng quét Y:"))
         self.sp_roi_min = QSpinBox()
         self.sp_roi_min.setRange(0, 90)
         self.sp_roi_min.setValue(62)
@@ -161,251 +312,73 @@ class SubMaskPanel(QWidget):
         self.sp_roi_max.setRange(10, 100)
         self.sp_roi_max.setValue(99)
         self.sp_roi_max.setSuffix("%")
-        roi_row.addWidget(self.sp_roi_min)
-        roi_row.addWidget(QLabel("→"))
-        roi_row.addWidget(self.sp_roi_max)
-        ol.addLayout(roi_row)
+        ocr_row.addWidget(self.scan_mode_combo, 1)
+        ocr_row.addWidget(self.sp_roi_min)
+        ocr_row.addWidget(self.sp_roi_max)
+        sec_adv.content_layout.addLayout(ocr_row)
 
-        self.chk_only_detected = QCheckBox("Chỉ che khi phát hiện có phụ đề (tự ẩn khi trống)")
+        self.chk_only_detected = QCheckBox("Chỉ che khi phát hiện có phụ đề")
         self.chk_only_detected.toggled.connect(lambda v: self._mutate(lambda r: setattr(r, "only_when_detected", v)))
-        ol.addWidget(self.chk_only_detected)
-        lay.addWidget(grp_ocr)
+        sec_adv.content_layout.addWidget(self.chk_only_detected)
 
-        # 3. Danh sách vùng che
-        grp_list = QGroupBox("Danh sách vùng che")
-        ll = QVBoxLayout(grp_list)
-        ll.setSpacing(4)
-        self.region_list = QListWidget()
-        self.region_list.setMaximumHeight(105)
-        self.region_list.currentRowChanged.connect(self._on_list_row_changed)
-        ll.addWidget(self.region_list)
-
-        lbtns = QHBoxLayout()
-        for txt, slot in (
-            ("Đổi tên", self._rename_selected),
-            ("Nhân bản", lambda: self.duplicate_region()),
-            ("Khóa", self._toggle_lock),
-            ("Ẩn/Hiện", self._toggle_visible),
-            ("Xóa", lambda: self.delete_region()),
-        ):
-            b = QPushButton(txt)
-            b.clicked.connect(slot)
-            lbtns.addWidget(b)
-        ll.addLayout(lbtns)
-        lay.addWidget(grp_list)
-
-        # 4. Phương pháp che (13 chế độ + AI Inpainting + Vietsub)
-        grp_mode = QGroupBox("Phương pháp che & AI Inpainting")
-        mf = QFormLayout(grp_mode)
-        mf.setSpacing(5)
-
-        self.mode_combo = QComboBox()
-        for code, lbl in MASK_MODES:
-            self.mode_combo.addItem(lbl, code)
-        self.mode_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "mode", str(self.mode_combo.currentData()))))
-        mf.addRow("Chế độ:", self.mode_combo)
-
+        sh_row = QHBoxLayout()
         self.shape_combo = QComboBox()
         for code, lbl in MASK_SHAPES:
             self.shape_combo.addItem(lbl, code)
         self.shape_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "shape", str(self.shape_combo.currentData()))))
-        mf.addRow("Hình dạng:", self.shape_combo)
-
-        self.ai_qual_combo = QComboBox()
-        for code, lbl in AI_QUALITY_MODES:
-            self.ai_qual_combo.addItem(lbl, code)
-        self.ai_qual_combo.setCurrentIndex(1)
-        self.ai_qual_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "ai_quality", str(self.ai_qual_combo.currentData()))))
-        mf.addRow("Chất lượng AI:", self.ai_qual_combo)
-
-        inp_stat = get_inpaint_model_status()
-        stat_txt = f"MI-GAN: {'✓' if inp_stat['migan'][0] else '✗'} · LaMa: {'✓' if inp_stat['lama'][0] else '✗'}"
-        lbl_ai_st = QLabel(stat_txt)
-        lbl_ai_st.setStyleSheet(f"font-size: 10px; color: {'#4ade80' if (inp_stat['migan'][0] or inp_stat['lama'][0]) else '#fbbf24'};")
-        mf.addRow("Model AI:", lbl_ai_st)
-
-        png_row = QHBoxLayout()
-        btn_png = QPushButton("Chọn ảnh PNG che...")
-        btn_png.clicked.connect(self._pick_png)
-        btn_png_clr = QPushButton("Xóa")
-        btn_png_clr.clicked.connect(lambda: self._mutate(lambda r: setattr(r, "png_path", "")))
-        png_row.addWidget(btn_png, 1)
-        png_row.addWidget(btn_png_clr)
-        mf.addRow("Ảnh PNG:", png_row)
-
-        self.vietsub_edit = QLineEdit()
-        self.vietsub_edit.setPlaceholderText("Nhập phụ đề Việt đồng thời (chế độ 13)...")
-        self.vietsub_edit.textChanged.connect(lambda t: self._mutate(lambda r: setattr(r, "vietsub_text", t)))
-        mf.addRow("Phụ đề Việt:", self.vietsub_edit)
-
-        btn_center_sub = QPushButton("Căn phụ đề tiếng Việt vào giữa vùng che")
-        btn_center_sub.clicked.connect(self._emit_center_vietsub)
-        mf.addRow(btn_center_sub)
-        lay.addWidget(grp_mode)
-
-        # 5. Vị trí & Kích thước
-        grp_pos = QGroupBox("Vị trí & Kích thước (Tỷ lệ video gốc)")
-        pf = QFormLayout(grp_pos)
-        pf.setSpacing(5)
-        self.sl_x = SliderSpinBox(0, 100, 0.5, 1, "%")
-        self.sl_y = SliderSpinBox(0, 100, 0.5, 1, "%")
-        self.sl_w = SliderSpinBox(2, 100, 0.5, 1, "%")
-        self.sl_h = SliderSpinBox(2, 100, 0.5, 1, "%")
-        self.sl_rot = SliderSpinBox(0, 360, 1, 0, "°")
-        self.sl_x.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "x", v / 100.0)))
-        self.sl_y.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "y", v / 100.0)))
-        self.sl_w.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "w", v / 100.0)))
-        self.sl_h.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "h", v / 100.0)))
-        self.sl_rot.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "rotation", v)))
-        pf.addRow("Vị trí X:", self.sl_x)
-        pf.addRow("Vị trí Y:", self.sl_y)
-        pf.addRow("Chiều rộng:", self.sl_w)
-        pf.addRow("Chiều cao:", self.sl_h)
-        pf.addRow("Góc xoay:", self.sl_rot)
-        lay.addWidget(grp_pos)
-
-        # 6. Hiệu ứng, Độ mờ, Feather 4 cạnh & Màu sắc
-        grp_fx = QGroupBox("Hiệu ứng, Độ mờ & Làm mềm mép")
-        ef = QFormLayout(grp_fx)
-        ef.setSpacing(5)
-        self.sl_blur = SliderSpinBox(0, 100, 1, 0, "%")
-        self.sl_op = SliderSpinBox(0, 100, 1, 0, "%")
-        self.sl_rad = SliderSpinBox(0, 100, 1, 0, " px")
-        self.sl_pad = SliderSpinBox(0, 100, 1, 0, " px")
-        self.sl_mosaic = SliderSpinBox(2, 64, 1, 0, " px")
-        self.sl_blur.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "blur_strength", v)))
-        self.sl_op.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "opacity", v)))
-        self.sl_rad.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "corner_radius", v)))
-        self.sl_pad.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "padding", v)))
-        self.sl_mosaic.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "mosaic_size", int(v))))
-        ef.addRow("Cường độ mờ:", self.sl_blur)
-        ef.addRow("Độ trong suốt:", self.sl_op)
-        ef.addRow("Bo góc:", self.sl_rad)
-        ef.addRow("Mở rộng Pad:", self.sl_pad)
-        ef.addRow("Ô Mosaic:", self.sl_mosaic)
-
-        # Feather 4 cạnh độc lập
-        f_row = QHBoxLayout()
-        self.sp_ft, self.sp_fb, self.sp_fl, self.sp_fr = QSpinBox(), QSpinBox(), QSpinBox(), QSpinBox()
-        for sp, prop, lbl in ((self.sp_ft, "feather_top", "Trên"), (self.sp_fb, "feather_bottom", "Dưới"), (self.sp_fl, "feather_left", "Trái"), (self.sp_fr, "feather_right", "Phải")):
-            sp.setRange(0, 100)
-            sp.setPrefix(f"{lbl}:")
-            sp.valueChanged.connect(lambda v, p=prop: self._mutate(lambda r: setattr(r, p, float(v))))
-            f_row.addWidget(sp)
-        ef.addRow("Feather 4 cạnh:", f_row)
-
-        col_row = QHBoxLayout()
-        self.btn_col1 = ColorPickButton("#0d0d12", "Màu nền 1")
-        self.btn_col2 = ColorPickButton("#1f1429", "Màu nền 2 (Gradient)")
-        self.btn_col1.colorChanged.connect(lambda c: self._mutate(lambda r: setattr(r, "color1", c)))
-        self.btn_col2.colorChanged.connect(lambda c: self._mutate(lambda r: setattr(r, "color2", c)))
-        col_row.addWidget(self.btn_col1)
-        col_row.addWidget(self.btn_col2)
-        ef.addRow("Màu nền:", col_row)
-
-        self.sl_gang = SliderSpinBox(0, 360, 5, 0, "°")
-        self.sl_bri = SliderSpinBox(-100, 100, 1, 0)
-        self.sl_con = SliderSpinBox(-100, 100, 1, 0)
-        self.sl_sat = SliderSpinBox(-100, 100, 1, 0)
-        self.sl_gang.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "gradient_angle", v)))
-        self.sl_bri.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "brightness", v)))
-        self.sl_con.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "contrast", v)))
-        self.sl_sat.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "saturation", v)))
-        ef.addRow("Góc Gradient:", self.sl_gang)
-        ef.addRow("Độ sáng:", self.sl_bri)
-        ef.addRow("Tương phản:", self.sl_con)
-        ef.addRow("Độ bão hòa:", self.sl_sat)
-        lay.addWidget(grp_fx)
-
-        # 7. Thời gian áp dụng & Keyframe
-        grp_time = QGroupBox("Thời gian áp dụng & Keyframe (◆)")
-        tf = QFormLayout(grp_time)
-        self.chk_full_vid = QCheckBox("Áp dụng cho toàn bộ video")
-        self.chk_full_vid.setChecked(True)
-        self.chk_full_vid.toggled.connect(lambda v: self._mutate(lambda r: setattr(r, "apply_full_video", v)))
-        tf.addRow(self.chk_full_vid)
-
-        t_row = QHBoxLayout()
-        self.sp_s_ms = QSpinBox()
-        self.sp_s_ms.setRange(0, 36_000_000)
-        self.sp_s_ms.setSuffix(" ms")
-        self.sp_s_ms.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "start_ms", int(v))))
-        self.sp_e_ms = QSpinBox()
-        self.sp_e_ms.setRange(100, 36_000_000)
-        self.sp_e_ms.setSuffix(" ms")
-        self.sp_e_ms.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "end_ms", max(r.start_ms + 200, int(v)))))
-        t_row.addWidget(self.sp_s_ms)
-        t_row.addWidget(QLabel("→"))
-        t_row.addWidget(self.sp_e_ms)
-        tf.addRow("Đoạn áp dụng:", t_row)
-
-        btn_kf = QPushButton("◆ Thêm Keyframe vị trí/kích thước/độ mờ tại Playhead")
+        btn_kf = QPushButton("◆ Keyframe")
         btn_kf.clicked.connect(self._add_keyframe_now)
-        tf.addRow(btn_kf)
-        lay.addWidget(grp_time)
+        sh_row.addWidget(self.shape_combo, 1)
+        sh_row.addWidget(btn_kf)
+        sec_adv.content_layout.addLayout(sh_row)
 
-        # 8. Mẫu vùng che có sẵn (12 Preset + Lưu/Đổi tên/Xóa/Xuất/Nhập JSON)
-        grp_pre = QGroupBox("Mẫu vùng che (12 Preset có sẵn)")
-        prl = QVBoxLayout(grp_pre)
-        pr_row1 = QHBoxLayout()
+        # 12 Preset có sẵn + Lưu/Xuất/Nhập
+        pre_row = QHBoxLayout()
         self.preset_combo = QComboBox()
-        btn_apply_pre = QPushButton("Áp dụng mẫu")
-        btn_apply_pre.clicked.connect(self._apply_selected_preset)
-        pr_row1.addWidget(self.preset_combo, 1)
-        pr_row1.addWidget(btn_apply_pre)
-        prl.addLayout(pr_row1)
-
-        pr_row2 = QHBoxLayout()
-        for txt, fn in (
-            ("Lưu mẫu", self._save_custom_preset),
-            ("Đổi tên", self._rename_custom_preset),
-            ("Xóa", self._delete_custom_preset),
-            ("Xuất JSON", self._export_presets),
-            ("Nhập JSON", self._import_presets),
-        ):
-            b = QPushButton(txt)
-            b.clicked.connect(fn)
-            pr_row2.addWidget(b)
-        prl.addLayout(pr_row2)
-        lay.addWidget(grp_pre)
+        btn_ap_pre = QPushButton("Áp mẫu")
+        btn_ap_pre.clicked.connect(self._apply_selected_preset)
+        btn_sv_pre = QPushButton("Lưu")
+        btn_sv_pre.clicked.connect(self._save_custom_preset)
+        pre_row.addWidget(self.preset_combo, 1)
+        pre_row.addWidget(btn_ap_pre)
+        pre_row.addWidget(btn_sv_pre)
+        sec_adv.content_layout.addLayout(pre_row)
         self._reload_presets()
 
-        # 9. Công cụ tiện ích (Xem thử 3-5s, Áp dụng tất cả video, Khôi phục mặc định)
-        util_row = QHBoxLayout()
-        btn_prev3 = QPushButton("▶ Xem thử 3–5s")
-        btn_prev3.setToolTip("Xuất và phát thử nhanh 4 giây quanh vị trí Playhead trước khi xử lý toàn bộ")
-        btn_prev3.clicked.connect(self.preview_3s_requested.emit)
-        btn_all_v = QPushButton("Áp dụng tất cả video")
-        btn_all_v.clicked.connect(self.apply_all_videos_requested.emit)
-        btn_reset = QPushButton("Mặc định")
-        btn_reset.clicked.connect(self._reset_selected_defaults)
-        util_row.addWidget(btn_prev3)
-        util_row.addWidget(btn_all_v)
-        util_row.addWidget(btn_reset)
-        lay.addLayout(util_row)
+        act_row = QHBoxLayout()
+        btn_prev = QPushButton("▶ Xem thử 4s")
+        btn_prev.clicked.connect(self.preview_3s_requested.emit)
+        btn_all = QPushButton("Áp tất cả video")
+        btn_all.clicked.connect(self.apply_all_videos_requested.emit)
+        act_row.addWidget(btn_prev, 1)
+        act_row.addWidget(btn_all, 1)
+        sec_adv.content_layout.addLayout(act_row)
 
+        lay.addWidget(sec_adv)
         lay.addStretch()
-        scroll.setWidget(inner)
-        root.addWidget(scroll, 1)
+        root.addWidget(make_compact_scroll(inner), 1)
 
-        # ---- Footer cố định ----
-        foot = QHBoxLayout()
-        self.lbl_count = QLabel("0 vùng che")
-        self.lbl_count.setStyleSheet("color: #a1a1aa; font-size: 11px;")
-        btn_apply = QPushButton("✓ Áp dụng Che Sub")
-        btn_apply.setMinimumHeight(32)
-        btn_apply.setStyleSheet(
-            "QPushButton { background-color: #FF1744; border: none; border-radius: 8px; color: #ffffff; font-weight: 700; padding: 0 16px; }"
-            "QPushButton:hover { background-color: #ff3358; }"
-        )
-        btn_apply.clicked.connect(self.apply_clicked.emit)
-        foot.addWidget(self.lbl_count)
-        foot.addStretch()
-        foot.addWidget(btn_apply)
-        root.addLayout(foot)
+        # ---- Footer cố định 48px đồng bộ ----
+        footer = CompactPanelFooter()
+        footer.reset_clicked.connect(self._reset_selected_defaults)
+        footer.apply_clicked.connect(self.apply_clicked.emit)
+        root.addWidget(footer)
+
+        self._update_contextual_fields("gaussian_blur")
+
+    def _mini_spin(self, prefix: str, mn: float, mx: float, suf: str, slot) -> QDoubleSpinBox:
+        sp = QDoubleSpinBox()
+        sp.setRange(mn, mx)
+        sp.setDecimals(1)
+        sp.setSingleStep(0.5)
+        sp.setPrefix(prefix)
+        sp.setSuffix(suf)
+        sp.setFixedHeight(26)
+        sp.valueChanged.connect(slot)
+        return sp
 
     # ==================================================================
-    # Public API & State
+    # Public API (tương thích 100% với ReviewView & test_sub_mask)
     # ==================================================================
 
     def regions(self) -> list[SubMaskRegion]:
@@ -417,7 +390,7 @@ class SubMaskPanel(QWidget):
     def set_regions(self, regions: list[SubMaskRegion], select_id: str = "") -> None:
         self._regions = list(regions)
         self._selected_id = select_id or (self._regions[0].region_id if self._regions else "")
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.regions_changed.emit()
 
@@ -429,10 +402,9 @@ class SubMaskPanel(QWidget):
     def select_region(self, region_id: str) -> None:
         self._selected_id = region_id
         self._suppress = True
-        for i in range(self.region_list.count()):
-            if self.region_list.item(i).data(Qt.ItemDataRole.UserRole) == region_id:
-                self.region_list.setCurrentRow(i)
-                break
+        idx = self.region_combo.findData(region_id)
+        if idx >= 0:
+            self.region_combo.setCurrentIndex(idx)
         self._suppress = False
         self._sync_ui_from_selected()
 
@@ -454,14 +426,14 @@ class SubMaskPanel(QWidget):
         self._regions = [SubMaskRegion.from_dict(d) for d in prev]
         if self._regions and not any(r.region_id == self._selected_id for r in self._regions):
             self._selected_id = self._regions[0].region_id
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.regions_changed.emit()
 
     def add_region(self, x: float = 0.08, y: float = 0.82, w: float = 0.84, h: float = 0.14, name: str | None = None) -> SubMaskRegion:
         self._push_undo()
         reg = SubMaskRegion(
-            name=name or f"Vùng che Sub {len(self._regions) + 1}",
+            name=name or f"Vùng che {len(self._regions) + 1}",
             x=x,
             y=y,
             w=w,
@@ -471,7 +443,7 @@ class SubMaskPanel(QWidget):
         )
         self._regions.append(reg)
         self._selected_id = reg.region_id
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.selection_changed.emit(reg.region_id)
         self.regions_changed.emit()
@@ -486,7 +458,7 @@ class SubMaskPanel(QWidget):
         dup.y = max(0.0, dup.y - 0.06)
         self._regions.append(dup)
         self._selected_id = dup.region_id
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.selection_changed.emit(dup.region_id)
         self.regions_changed.emit()
@@ -498,14 +470,29 @@ class SubMaskPanel(QWidget):
         self._push_undo()
         self._regions = [r for r in self._regions if r.region_id != rid]
         self._selected_id = self._regions[0].region_id if self._regions else ""
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.selection_changed.emit(self._selected_id)
         self.regions_changed.emit()
 
     # ==================================================================
-    # Internal Handlers
+    # Contextual Visibility & Internal Slots
     # ==================================================================
+
+    def _update_contextual_fields(self, mode: str) -> None:
+        """Chỉ hiển thị các thông số thực sự liên quan đến phương pháp Che Sub đang chọn."""
+        self.sl_blur.setVisible(mode in {"gaussian_blur", "box_blur", "dark_translucent", "glassmorphism", "mask_and_vietsub"})
+        self.row_mosaic.setVisible(mode in {"mosaic", "pixelate"})
+        self.w_colors.setVisible(mode in {"solid_color", "gradient_color", "dark_translucent", "mask_and_vietsub"})
+        self.btn_col2.setVisible(mode == "gradient_color")
+        self.w_png.setVisible(mode == "custom_png")
+        self.w_ai.setVisible(mode in {"ai_inpaint", "video_inpaint"})
+        self.w_vietsub.setVisible(mode == "mask_and_vietsub")
+
+    def _on_mode_changed(self) -> None:
+        mode = str(self.mode_combo.currentData() or "gaussian_blur")
+        self._update_contextual_fields(mode)
+        self._mutate(lambda r: setattr(r, "mode", mode))
 
     def _on_master_toggled(self, checked: bool) -> None:
         self._master_enabled = checked
@@ -520,17 +507,75 @@ class SubMaskPanel(QWidget):
         fn(r)
         self.regions_changed.emit()
 
-    def _refresh_list(self) -> None:
+    def _on_w_changed(self, v: float) -> None:
+        if self._suppress:
+            return
+        r = self.selected_region()
+        if not r or r.locked:
+            return
+        nw = v / 100.0
+        if self._lock_ratio and r.w > 0.01:
+            ratio = nw / r.w
+            r.h = max(0.02, min(1.0 - r.y, round(r.h * ratio, 4)))
+            self._suppress = True
+            self.sp_h.setValue(r.h * 100.0)
+            self._suppress = False
+        r.w = nw
+        self.regions_changed.emit()
+
+    def _on_h_changed(self, v: float) -> None:
+        if self._suppress:
+            return
+        r = self.selected_region()
+        if not r or r.locked:
+            return
+        nh = v / 100.0
+        if self._lock_ratio and r.h > 0.01:
+            ratio = nh / r.h
+            r.w = max(0.02, min(1.0 - r.x, round(r.w * ratio, 4)))
+            self._suppress = True
+            self.sp_w.setValue(r.w * 100.0)
+            self._suppress = False
+        r.h = nh
+        self.regions_changed.emit()
+
+    def _align_mask(self, where: str) -> None:
+        r = self.selected_region()
+        if not r or r.locked:
+            return
+        if where == "left":
+            r.x = 0.0
+        elif where == "hcenter":
+            r.x = round(max(0.0, (1.0 - r.w) * 0.5), 4)
+        elif where == "right":
+            r.x = round(max(0.0, 1.0 - r.w), 4)
+        elif where == "top":
+            r.y = 0.02
+        elif where == "bottom":
+            r.y = round(max(0.0, 0.98 - r.h), 4)
+        self._sync_ui_from_selected()
+        self.regions_changed.emit()
+
+    def _on_feather_all(self, v: float) -> None:
+        self._mutate(
+            lambda r: (
+                setattr(r, "feather", v),
+                setattr(r, "feather_top", v),
+                setattr(r, "feather_bottom", v),
+                setattr(r, "feather_left", v),
+                setattr(r, "feather_right", v),
+            )
+        )
+
+    def _refresh_combo(self) -> None:
         self._suppress = True
-        self.region_list.clear()
+        self.region_combo.clear()
         for r in self._regions:
             p = ("🔒 " if r.locked else "") + ("👁 " if r.visible else "🚫 ")
-            item = QListWidgetItem(f"{p}{r.name}")
-            item.setData(Qt.ItemDataRole.UserRole, r.region_id)
-            self.region_list.addItem(item)
-            if r.region_id == self._selected_id:
-                self.region_list.setCurrentItem(item)
-        self.lbl_count.setText(f"{len(self._regions)} vùng che")
+            self.region_combo.addItem(f"{p}{r.name}", r.region_id)
+        idx = self.region_combo.findData(self._selected_id)
+        if idx >= 0:
+            self.region_combo.setCurrentIndex(idx)
         self._suppress = False
 
     def _sync_ui_from_selected(self) -> None:
@@ -539,70 +584,54 @@ class SubMaskPanel(QWidget):
         if r is None:
             self._suppress = False
             return
-        self._set_combo(self.mode_combo, r.mode)
-        self._set_combo(self.shape_combo, r.shape)
-        self._set_combo(self.ai_qual_combo, r.ai_quality)
+        mi = self.mode_combo.findData(r.mode)
+        if mi >= 0:
+            self.mode_combo.setCurrentIndex(mi)
+        self._update_contextual_fields(r.mode)
+        si = self.shape_combo.findData(r.shape)
+        if si >= 0:
+            self.shape_combo.setCurrentIndex(si)
+        ai = self.ai_qual_combo.findData(r.ai_quality)
+        if ai >= 0:
+            self.ai_qual_combo.setCurrentIndex(ai)
         self.vietsub_edit.setText(r.vietsub_text)
         self.chk_only_detected.setChecked(r.only_when_detected)
-        self.sl_x.setValue(r.x * 100.0)
-        self.sl_y.setValue(r.y * 100.0)
-        self.sl_w.setValue(r.w * 100.0)
-        self.sl_h.setValue(r.h * 100.0)
-        self.sl_rot.setValue(r.rotation)
+        self.sp_x.setValue(r.x * 100.0)
+        self.sp_y.setValue(r.y * 100.0)
+        self.sp_w.setValue(r.w * 100.0)
+        self.sp_h.setValue(r.h * 100.0)
         self.sl_blur.setValue(r.blur_strength)
         self.sl_op.setValue(r.opacity)
+        self.sl_feather.setValue(r.feather_top)
         self.sl_rad.setValue(r.corner_radius)
         self.sl_pad.setValue(r.padding)
-        self.sl_mosaic.setValue(r.mosaic_size)
-        self.sp_ft.setValue(int(r.feather_top))
-        self.sp_fb.setValue(int(r.feather_bottom))
-        self.sp_fl.setValue(int(r.feather_left))
-        self.sp_fr.setValue(int(r.feather_right))
+        self.row_mosaic.setValue(r.mosaic_size)
         self.btn_col1.setColor(r.color1)
         self.btn_col2.setColor(r.color2)
-        self.sl_gang.setValue(r.gradient_angle)
-        self.sl_bri.setValue(r.brightness)
-        self.sl_con.setValue(r.contrast)
-        self.sl_sat.setValue(r.saturation)
         self.chk_full_vid.setChecked(r.apply_full_video)
         self.sp_s_ms.setValue(r.start_ms)
         self.sp_e_ms.setValue(r.end_ms)
         self._suppress = False
 
-    def _set_combo(self, cmb: QComboBox, val: Any) -> None:
-        idx = cmb.findData(val)
-        if idx >= 0:
-            cmb.setCurrentIndex(idx)
-
-    def _on_list_row_changed(self, row: int) -> None:
-        if self._suppress or row < 0 or row >= self.region_list.count():
+    def _on_combo_changed(self, idx: int) -> None:
+        if self._suppress or idx < 0:
             return
-        self._selected_id = str(self.region_list.item(row).data(Qt.ItemDataRole.UserRole) or "")
+        self._selected_id = str(self.region_combo.itemData(idx) or "")
         self._sync_ui_from_selected()
         self.selection_changed.emit(self._selected_id)
-
-    def _rename_selected(self) -> None:
-        r = self.selected_region()
-        if not r:
-            return
-        name, ok = QInputDialog.getText(self, "Đổi tên vùng che", "Tên mới:", text=r.name)
-        if ok and name.strip():
-            r.name = name.strip()
-            self._refresh_list()
-            self.regions_changed.emit()
 
     def _toggle_lock(self) -> None:
         r = self.selected_region()
         if r:
             r.locked = not r.locked
-            self._refresh_list()
+            self._refresh_combo()
             self.regions_changed.emit()
 
     def _toggle_visible(self) -> None:
         r = self.selected_region()
         if r:
             r.visible = not r.visible
-            self._refresh_list()
+            self._refresh_combo()
             self.regions_changed.emit()
 
     def _pick_png(self) -> None:
@@ -637,8 +666,7 @@ class SubMaskPanel(QWidget):
     def _reload_presets(self) -> None:
         self.preset_combo.clear()
         for p in self.preset_lib.all_presets():
-            tag = "★ " if p.is_custom else ""
-            self.preset_combo.addItem(f"{tag}{p.name}", p.preset_id)
+            self.preset_combo.addItem(f"{'★ ' if p.is_custom else ''}{p.name}", p.preset_id)
 
     def _apply_selected_preset(self) -> None:
         pid = str(self.preset_combo.currentData() or "")
@@ -656,7 +684,7 @@ class SubMaskPanel(QWidget):
             src = preset.region
             for attr in ("x", "y", "w", "h", "mode", "shape", "blur_strength", "opacity", "corner_radius", "padding", "mosaic_size", "color1", "color2", "feather_top", "feather_bottom", "feather_left", "feather_right"):
                 setattr(r, attr, getattr(src, attr))
-        self._refresh_list()
+        self._refresh_combo()
         self._sync_ui_from_selected()
         self.regions_changed.emit()
 
@@ -669,35 +697,13 @@ class SubMaskPanel(QWidget):
             self.preset_lib.save_custom(name.strip(), r)
             self._reload_presets()
 
-    def _rename_custom_preset(self) -> None:
-        pid = str(self.preset_combo.currentData() or "")
-        name, ok = QInputDialog.getText(self, "Đổi tên mẫu tùy chỉnh", "Tên mới:")
-        if ok and name.strip() and self.preset_lib.rename_custom(pid, name.strip()):
-            self._reload_presets()
-
-    def _delete_custom_preset(self) -> None:
-        pid = str(self.preset_combo.currentData() or "")
-        if self.preset_lib.delete_custom(pid):
-            self._reload_presets()
-
-    def _export_presets(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Xuất Preset Che Sub JSON", "hvsub_mask_presets.json", "JSON (*.json)")
-        if path:
-            self.preset_lib.export_json(Path(path))
-
-    def _import_presets(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Nhập Preset Che Sub JSON", "", "JSON (*.json)")
-        if path:
-            self.preset_lib.import_json(Path(path))
-            self._reload_presets()
-
     def _reset_selected_defaults(self) -> None:
         r = self.selected_region()
         if not r:
             return
         self._push_undo()
         d = SubMaskRegion(name=r.name)
-        for attr in ("x", "y", "w", "h", "rotation", "shape", "mode", "blur_strength", "opacity", "feather_top", "feather_bottom", "feather_left", "feather_right", "corner_radius", "padding", "mosaic_size", "brightness", "contrast", "saturation"):
+        for attr in ("x", "y", "w", "h", "rotation", "shape", "mode", "blur_strength", "opacity", "feather_top", "feather_bottom", "feather_left", "feather_right", "corner_radius", "padding", "mosaic_size"):
             setattr(r, attr, getattr(d, attr))
         self._sync_ui_from_selected()
         self.regions_changed.emit()

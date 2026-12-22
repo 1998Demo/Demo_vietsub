@@ -568,9 +568,11 @@ class ReviewView(QWidget):
         )
 
         self.right_tool_stack = QStackedWidget()
+        self.right_tool_stack.setMinimumWidth(300)
+        self.right_tool_stack.setMaximumWidth(450)
         self.right_tool_stack.addWidget(self.text_studio_panel)  # index 0: Text Studio Pro
         self.right_tool_stack.addWidget(self.sub_mask_panel)  # index 1: Che Sub Pro
-        self.right_tool_stack.addWidget(self.color_filter_panel)  # index 2: Bộ lọc & Chỉnh màu Pro
+        self.right_tool_stack.addWidget(self.color_filter_panel)  # index 2: Bộ lọc Compact
         self.right_tool_stack.hide()
 
         self._wire_text_studio()
@@ -915,19 +917,24 @@ class ReviewView(QWidget):
         self.btn_fx_chesub.setChecked(False)
         self.video_player.video_canvas.set_mask_edit_active(False)
 
+    def _open_right_panel_at_340(self) -> None:
+        total_w = max(760, self.stage_splitter.width())
+        saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
+        panel_w = max(300, min(450, saved_pw)) if 300 <= saved_pw <= 450 else 340
+        self.stage_splitter.setSizes([max(380, total_w - panel_w), panel_w])
+
     def _toggle_sub_mask_panel(self) -> None:
         show = self.btn_fx_chesub.isChecked()
         self.video_player.video_canvas.set_mask_edit_active(show)
         if show:
             self.btn_fx_text.setChecked(False)
+            self.btn_fx_filter.setChecked(False)
             self.right_tool_stack.setCurrentWidget(self.sub_mask_panel)
             self.right_tool_stack.show()
             self._switch_stage_tab(1)
             if not self.sub_mask_panel.all_regions():
                 self.sub_mask_panel.add_region()
-            total_w = max(800, self.stage_splitter.width())
-            panel_w = max(320, min(460, int(total_w * 0.34)))
-            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+            self._open_right_panel_at_340()
         else:
             if self.right_tool_stack.currentWidget() is self.sub_mask_panel:
                 self.right_tool_stack.hide()
@@ -1025,9 +1032,7 @@ class ReviewView(QWidget):
             self.right_tool_stack.setCurrentWidget(self.color_filter_panel)
             self.right_tool_stack.show()
             self._switch_stage_tab(1)
-            total_w = max(800, self.stage_splitter.width())
-            panel_w = max(360, min(420, int(total_w * 0.36)))
-            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+            self._open_right_panel_at_340()
         else:
             if self.right_tool_stack.currentWidget() is self.color_filter_panel:
                 self.right_tool_stack.hide()
@@ -1156,20 +1161,18 @@ class ReviewView(QWidget):
         self._save_layout_preferences()
 
     def _edit_overlay_text(self) -> None:
-        """Mở / ẩn trình chỉnh sửa văn bản chuyên nghiệp Text Studio Pro tích hợp trực tiếp vào nút TEXT."""
+        """Mở / ẩn bảng TEXT Compact UI tích hợp trực tiếp vào nút TEXT."""
         show = self.btn_fx_text.isChecked()
         if show:
             self.btn_fx_chesub.setChecked(False)
+            self.btn_fx_filter.setChecked(False)
             self.video_player.video_canvas.set_mask_edit_active(False)
             self.right_tool_stack.setCurrentWidget(self.text_studio_panel)
             self.right_tool_stack.show()
             self._switch_stage_tab(1)
             if not self.text_studio_panel.layers():
                 self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
-            total_w = max(800, self.stage_splitter.width())
-            saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
-            panel_w = max(300, min(520, saved_pw)) if saved_pw >= 290 else max(340, min(440, int(total_w * 0.34)))
-            self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
+            self._open_right_panel_at_340()
         else:
             if self.right_tool_stack.currentWidget() is self.text_studio_panel:
                 self.right_tool_stack.hide()
