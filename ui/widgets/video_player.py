@@ -3,19 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSlider,
-    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from ui.icons import make_svg_icon
+from ui.widgets.resizable_panels import CornerResizeHandle, ProSplitter
 from ui.widgets.text_studio.preview_overlay import VideoPreviewCanvas
 from ui.widgets.tracks_timeline import TracksTimelineWidget
 
@@ -75,10 +75,17 @@ class RangeHighlightBar(QWidget):
 
 
 class VideoTimelinePlayer(QWidget):
-    """Trình phát video tích hợp QMediaPlayer + QVideoWidget + Timeline tua & cắt đoạn In/Out."""
+    """Trình phát video tích hợp VideoPreviewCanvas + Timeline 80/20 có thể kéo chỉnh mượt mà."""
 
     time_updated = Signal(int, int)  # (position_ms, duration_ms)
     trim_changed = Signal(int, int)  # (in_ms, out_ms)
+    video_ratio_changed = Signal(float)  # tỷ lệ chiều cao Video Player (0.30..0.90)
+    corner_resized = Signal(int, int)  # (dx, dy) khi kéo góc panel
+
+    MIN_VIDEO_RATIO = 0.30
+    MAX_VIDEO_RATIO = 0.90
+    DEFAULT_VIDEO_RATIO = 0.80
+    MIN_TIMELINE_H = 100
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -87,6 +94,8 @@ class VideoTimelinePlayer(QWidget):
         self._in_ms: int = 0
         self._out_ms: int = 0
         self._seeking: bool = False
+        self._video_ratio: float = self.DEFAULT_VIDEO_RATIO
+        self._applying_split: bool = False
 
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
@@ -95,53 +104,25 @@ class VideoTimelinePlayer(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(0)
 
-        # Bộ chia dọc (QSplitter) cho phép kéo thả tinh chỉnh cao/thấp giữa khung Video và toàn bộ bảng điều khiển
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
-        self.splitter.setHandleWidth(7)
-        self.splitter.setStyleSheet(
-            "QSplitter::handle:vertical { background-color: #2b243f; border-top: 1px solid #3f355c; "
-            "border-bottom: 1px solid #3f355c; border-radius: 3px; margin: 1px 0; }"
-            "QSplitter::handle:vertical:hover { background-color: #a855f7; }"
-        )
+        # Bộ chia dọc chuyên nghiệp 7px phát sáng tím, kéo ns-resize, Double-click khôi phục 80/20
+        self.splitter = ProSplitter(Qt.Orientation.Vertical)
+        self.splitter.splitterMoved.connect(self._on_vertical_splitter_moved)
+        self.splitter.handle_double_clicked.connect(self.reset_split_ratio)
 
-        # Phần trên: Khung hiển thị Video + Lớp phủ Text Studio tương tác trực tiếp (~80% chiều cao)
+        # Phần trên: Khung hiển thị Video + Lớp phủ Text Studio (mặc định 80% chiều cao)
         self.video_canvas = VideoPreviewCanvas()
-        self.video_widget = self.video_canvas  # Giữ bí danh tương thích ngược
+        self.video_canvas.setMinimumHeight(120)
+        self.video_widget = self.video_canvas  # Bí danh tương thích ngược
         self.player.setVideoSink(self.video_canvas.video_sink)
 
-        # Phần dưới: Toàn bộ bảng điều khiển (Thanh kéo cao/thấp + Timeline + Play + Tracks) thu nhỏ 60%
+        # Phần dưới: Timeline & Tracks sát khu vực điều khiển phía dưới (mặc định 20%, tối thiểu 100px)
         self.controls_dock = QWidget()
+        self.controls_dock.setMinimumHeight(self.MIN_TIMELINE_H)
         dock_layout = QVBoxLayout(self.controls_dock)
-        dock_layout.setContentsMargins(0, 0, 0, 0)
+        dock_layout.setContentsMargins(0, 2, 0, 0)
         dock_layout.setSpacing(2)
-
-        # Thanh nắm kéo & nút chỉnh nhanh độ cao toàn bộ bảng điều khiển
-        grip_bar = QHBoxLayout()
-        grip_bar.setContentsMargins(2, 0, 2, 0)
-        grip_bar.setSpacing(4)
-        lbl_grip = QLabel("⋮⋮ Kéo vạch trên hoặc bấm ▲/▼ để chỉnh độ cao bảng điều khiển")
-        lbl_grip.setStyleSheet("color: #7e7599; font-size: 10px;")
-        btn_dock_up = QPushButton("▲ Cao hơn")
-        btn_dock_down = QPushButton("▼ Thấp hơn")
-        btn_dock_toggle = QPushButton("Thu gọn")
-        btn_dock_toggle.setCheckable(True)
-        for gb in (btn_dock_up, btn_dock_down, btn_dock_toggle):
-            gb.setStyleSheet(
-                "QPushButton { padding: 1px 6px; font-size: 10px; min-height: 16px; max-height: 17px; "
-                "background-color: #1c1829; border: 1px solid #2e2642; border-radius: 4px; color: #c4b5fd; }"
-                "QPushButton:hover { border-color: #a855f7; color: #ffffff; }"
-            )
-        btn_dock_up.clicked.connect(lambda: self.adjust_dock_height(55))
-        btn_dock_down.clicked.connect(lambda: self.adjust_dock_height(-55))
-        btn_dock_toggle.toggled.connect(self._toggle_dock_compact)
-        grip_bar.addWidget(lbl_grip)
-        grip_bar.addStretch()
-        grip_bar.addWidget(btn_dock_up)
-        grip_bar.addWidget(btn_dock_down)
-        grip_bar.addWidget(btn_dock_toggle)
-        dock_layout.addLayout(grip_bar)
 
         self.range_bar = RangeHighlightBar()
         self.range_bar.setFixedHeight(6)
@@ -238,6 +219,13 @@ class VideoTimelinePlayer(QWidget):
         bar.addWidget(self.btn_mute)
         bar.addWidget(self.vol_slider)
 
+        self.corner_handle = CornerResizeHandle(
+            mode="nwse",
+            tooltip="Kéo góc để điều chỉnh đồng thời chiều rộng và chiều cao khung Video / Timeline",
+        )
+        self.corner_handle.dragged.connect(self._on_corner_dragged)
+        bar.addWidget(self.corner_handle)
+
         dock_layout.addLayout(bar)
 
         self.tracks_widget = TracksTimelineWidget()
@@ -248,7 +236,6 @@ class VideoTimelinePlayer(QWidget):
         self.splitter.addWidget(self.controls_dock)
         self.splitter.setStretchFactor(0, 8)
         self.splitter.setStretchFactor(1, 2)
-        self.splitter.setSizes([780, 150])
         self._did_initial_split = False
         layout.addWidget(self.splitter, 1)
 
@@ -261,26 +248,71 @@ class VideoTimelinePlayer(QWidget):
         super().showEvent(event)
         if not self._did_initial_split:
             self._did_initial_split = True
-            total_h = max(320, self.height())
-            # Bảng điều khiển gọn ~20% (thu nhỏ ~60%), Video chiếm ~80%
-            dock_h = max(135, min(190, int(total_h * 0.22)))
-            self.splitter.setSizes([max(180, total_h - dock_h), dock_h])
+            self._apply_video_ratio(self._video_ratio)
 
-    def adjust_dock_height(self, delta_px: int) -> None:
+    def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if self._did_initial_split:
+            self._apply_video_ratio(self._video_ratio)
+
+    def set_video_ratio(self, ratio: float, emit_signal: bool = False) -> None:
+        clamped = max(self.MIN_VIDEO_RATIO, min(self.MAX_VIDEO_RATIO, float(ratio)))
+        self._video_ratio = clamped
+        self._apply_video_ratio(clamped)
+        if emit_signal:
+            self.video_ratio_changed.emit(clamped)
+
+    def video_ratio(self) -> float:
+        return self._video_ratio
+
+    def reset_split_ratio(self) -> None:
+        """Nhấp đúp thanh phân cách -> khôi phục đúng tỷ lệ 80% Video / 20% Timeline."""
+        self.set_video_ratio(self.DEFAULT_VIDEO_RATIO, emit_signal=True)
+
+    def _apply_video_ratio(self, ratio: float) -> None:
+        total_h = max(240, self.splitter.height() or self.height() or 600)
+        handle_w = self.splitter.handleWidth()
+        usable = max(200, total_h - handle_w)
+        # Giữ Video trong [30%..90%] và Timeline tối thiểu 100px
+        min_video = int(usable * self.MIN_VIDEO_RATIO)
+        max_video = min(int(usable * self.MAX_VIDEO_RATIO), usable - self.MIN_TIMELINE_H)
+        max_video = max(min_video, max_video)
+        video_h = max(min_video, min(max_video, int(round(usable * ratio))))
+        dock_h = max(self.MIN_TIMELINE_H, usable - video_h)
+        self._applying_split = True
+        self.splitter.setSizes([video_h, dock_h])
+        self._applying_split = False
+
+    def _on_vertical_splitter_moved(self, _pos: int, _index: int) -> None:
+        if self._applying_split:
+            return
         sizes = self.splitter.sizes()
         if len(sizes) != 2:
             return
-        total = sum(sizes)
-        new_dock = max(75, min(int(total * 0.65), sizes[1] + delta_px))
-        self.splitter.setSizes([max(140, total - new_dock), new_dock])
+        total = max(1, sum(sizes))
+        raw_ratio = sizes[0] / total
+        clamped = max(self.MIN_VIDEO_RATIO, min(self.MAX_VIDEO_RATIO, raw_ratio))
+        if sizes[1] < self.MIN_TIMELINE_H or abs(clamped - raw_ratio) > 0.005:
+            self._apply_video_ratio(clamped)
+        self._video_ratio = clamped
+        self.video_ratio_changed.emit(self._video_ratio)
+
+    def _on_corner_dragged(self, dx: int, dy: int) -> None:
+        if dy != 0:
+            total = max(200, self.splitter.height() or 600)
+            new_ratio = self._video_ratio + (dy / total)
+            self.set_video_ratio(new_ratio, emit_signal=True)
+        if dx != 0:
+            self.corner_resized.emit(dx, dy)
+
+    def adjust_dock_height(self, delta_px: int) -> None:
+        total = max(200, self.splitter.height() or 600)
+        new_ratio = self._video_ratio - (delta_px / total)
+        self.set_video_ratio(new_ratio, emit_signal=True)
 
     def _toggle_dock_compact(self, compact: bool) -> None:
         self.tracks_widget.setVisible(not compact)
-        sizes = self.splitter.sizes()
-        if len(sizes) == 2:
-            total = sum(sizes)
-            dock_h = 62 if compact else max(145, int(total * 0.22))
-            self.splitter.setSizes([max(140, total - dock_h), dock_h])
+        self.set_video_ratio(0.88 if compact else self.DEFAULT_VIDEO_RATIO, emit_signal=True)
 
     def load_video(self, path: Path, auto_play: bool = False) -> None:
         p = Path(path)

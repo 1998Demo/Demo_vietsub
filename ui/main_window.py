@@ -250,6 +250,7 @@ class HVSubMainWindow(QMainWindow):
             on_save_text_layers=self.save_text_layers_to_db,
             on_export_text_video=self.start_text_video_export,
             on_get_project_subtitles=lambda: list(self.current_segments),
+            config=self.config,
         )
         self.connections_view = ConnectionsView(
             registry=self.registry,

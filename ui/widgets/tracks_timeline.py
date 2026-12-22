@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icons import make_svg_icon
+from ui.widgets.resizable_panels import ProSplitter
 
 
 @dataclass
@@ -76,7 +77,7 @@ class _TracksCanvas(QWidget):
     def sync_size(self) -> None:
         total_sec = max(30, int(self.duration_ms / 1000) + 5)
         w = max(680, int(total_sec * self.px_per_sec) + 40)
-        h = self.RULER_H + max(3, len(self.tracks)) * self.track_h + 6
+        h = self.RULER_H + max(1, len(self.tracks)) * self.track_h + 2
         self.setMinimumSize(w, h)
         self.resize(w, h)
         self.update()
@@ -229,6 +230,7 @@ class TracksTimelineWidget(QWidget):
     tracks_changed = Signal()
     text_clip_selected = Signal(str)  # layer_id
     text_clip_timing_changed = Signal(str, int, int)  # (layer_id, start_ms, end_ms)
+    header_width_changed = Signal(int)  # lưu chiều rộng cột tên Tracks
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -364,16 +366,26 @@ class TracksTimelineWidget(QWidget):
         tb.addWidget(btn_z_in)
         root.addWidget(tb_frame)
 
-        # ===== KHU VỰC TRACK HEADERS (TRÁI) + TIMELINE CANVAS (PHẢI) =====
-        body_row = QHBoxLayout()
-        body_row.setSpacing(0)
+        # ===== KHU VỰC TRACK HEADERS (TRÁI, KÉO ĐỔI RỘNG) + TIMELINE CANVAS (PHẢI) =====
+        self.header_splitter = ProSplitter(Qt.Orientation.Horizontal)
+        self.header_splitter.setHandleWidth(6)
 
         self.headers_panel = QFrame()
-        self.headers_panel.setFixedWidth(158)
+        self.headers_panel.setMinimumWidth(95)
+        self.headers_panel.setMaximumWidth(320)
         self.headers_panel.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #262936; }")
         self.headers_layout = QVBoxLayout(self.headers_panel)
         self.headers_layout.setContentsMargins(0, 0, 0, 0)
         self.headers_layout.setSpacing(0)
+
+        self.headers_scroll = QScrollArea()
+        self.headers_scroll.setWidgetResizable(True)
+        self.headers_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.headers_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.headers_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.headers_scroll.setMinimumWidth(95)
+        self.headers_scroll.setMaximumWidth(320)
+        self.headers_scroll.setWidget(self.headers_panel)
 
         self.canvas = _TracksCanvas()
         self.canvas.tracks = self.tracks
@@ -383,17 +395,44 @@ class TracksTimelineWidget(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
-        self.scroll.setMinimumHeight(54)
+        self.scroll.setMinimumHeight(44)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.scroll.setWidget(self.canvas)
         self.scroll.setStyleSheet("QScrollArea { border: 1px solid #262936; background-color: #15161d; }")
 
-        body_row.addWidget(self.headers_panel)
-        body_row.addWidget(self.scroll, 1)
-        root.addLayout(body_row, 1)
+        # Đồng bộ cuộn dọc giữa cột tên Tracks và vùng vẽ Tracks
+        self.scroll.verticalScrollBar().valueChanged.connect(self.headers_scroll.verticalScrollBar().setValue)
+        self.headers_scroll.verticalScrollBar().valueChanged.connect(self.scroll.verticalScrollBar().setValue)
+
+        self.header_splitter.addWidget(self.headers_scroll)
+        self.header_splitter.addWidget(self.scroll)
+        self.header_splitter.setStretchFactor(0, 0)
+        self.header_splitter.setStretchFactor(1, 1)
+        self.header_splitter.setSizes([155, 800])
+        self.header_splitter.splitterMoved.connect(self._on_header_splitter_moved)
+        self.header_splitter.handle_double_clicked.connect(lambda: self.set_header_width(155))
+        root.addWidget(self.header_splitter, 1)
 
         self._rebuild_headers()
         self.canvas.sync_size()
+
+    def set_header_width(self, px: int) -> None:
+        w = max(95, min(320, int(px)))
+        sizes = self.header_splitter.sizes()
+        total = max(400, sum(sizes) if len(sizes) == 2 else 955)
+        self.header_splitter.setSizes([w, max(200, total - w)])
+        self.header_width_changed.emit(w)
+
+    def header_width(self) -> int:
+        sizes = self.header_splitter.sizes()
+        return sizes[0] if sizes else 155
+
+    def _on_header_splitter_moved(self, _pos: int, _idx: int) -> None:
+        sizes = self.header_splitter.sizes()
+        if sizes:
+            self.header_width_changed.emit(sizes[0])
 
     # --- Chiều cao track (Cao / Thấp) ---
     def set_track_height(self, px: int) -> None:

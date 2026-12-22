@@ -37,6 +37,7 @@ from core.text_engine.models import TextLayer
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.widgets.animated_button import Animated3DButton
+from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
 
@@ -170,11 +171,13 @@ class ReviewView(QWidget):
         on_save_text_layers: Callable[[list[TextLayer]], None] | None = None,
         on_export_text_video: Callable[[Path, list[TextLayer], Path, ReviewRenderOptions], None] | None = None,
         on_get_project_subtitles: Callable[[], list[Any]] | None = None,
+        config: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.registry = registry
+        self.config = config
         self.on_generate_review = on_generate_review
         self.on_send_to_tts = on_send_to_tts
         self.on_export_script = on_export_script
@@ -206,14 +209,20 @@ class ReviewView(QWidget):
         self._flip_v = False
 
         root = QHBoxLayout(self)
-        root.setSpacing(12)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(0)
+
+        # Bộ chia ngang chính: cho phép kéo chỉnh chiều rộng cột trái (ew-resize) & Double-click khôi phục
+        self.main_h_splitter = ProSplitter(Qt.Orientation.Horizontal)
 
         # ================= CỘT TRÁI: ĐIỀU KHIỂN REVIEW PHIM AI =================
-        left_panel = QWidget()
-        left_panel.setFixedWidth(285)
+        self.left_panel = QWidget()
+        self.left_panel.setMinimumWidth(220)
+        self.left_panel.setMaximumWidth(460)
+        left_panel = self.left_panel
         left_col = QVBoxLayout(left_panel)
-        left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(10)
+        left_col.setContentsMargins(2, 2, 4, 2)
+        left_col.setSpacing(8)
 
         lbl_head = QLabel("<h2 style='margin:0;'>Review phim AI</h2>")
         lbl_head.setToolTip("Tạo video review từ phim dài bằng AI")
@@ -373,10 +382,12 @@ class ReviewView(QWidget):
         self.queue_list.currentRowChanged.connect(self._on_queue_selection_changed)
         q_layout.addWidget(self.queue_list, 1)
         left_col.addWidget(q_card, 1)
-        root.addWidget(left_panel)
+        self.main_h_splitter.addWidget(left_panel)
 
         # ================= CỘT PHẢI: WORKSPACE STUDIO REVIEW PHIM AI =================
-        right_col = QVBoxLayout()
+        right_container = QWidget()
+        right_col = QVBoxLayout(right_container)
+        right_col.setContentsMargins(4, 2, 2, 2)
         right_col.setSpacing(4)
 
         # 1) Thanh công cụ trên cùng (Thumbnail, Tất cả, Bộ lọc, Phụ đề, Text, Watermark, Che Sub, Lớp phủ)
@@ -427,12 +438,13 @@ class ReviewView(QWidget):
             tb.addWidget(b)
         right_col.addWidget(top_bar)
 
-        # 2) Khung giữa: Stacked (0 = Chọn video / Kéo-thả, 1 = Bảng kịch bản Review phân cảnh)
+        # 2) Khung giữa: Stacked (0 = Chọn video / Kéo-thả, 1 = Xem & Phát Video 80/20, 2 = Kịch bản phân cảnh)
         stage_frame = QFrame()
         stage_frame.setObjectName("ReviewStage")
-        stage_frame.setStyleSheet("QFrame#ReviewStage { border: 1px solid #2e2642; border-radius: 12px; }")
+        stage_frame.setStyleSheet("QFrame#ReviewStage { border: 1px solid #2e2642; border-radius: 10px; }")
         stage_layout = QVBoxLayout(stage_frame)
-        stage_layout.setContentsMargins(10, 10, 10, 10)
+        stage_layout.setContentsMargins(6, 4, 6, 4)
+        stage_layout.setSpacing(4)
 
         stage_switch_row = QHBoxLayout()
         self.btn_tab_stage = QPushButton("Chọn / Kéo-thả")
@@ -575,12 +587,13 @@ class ReviewView(QWidget):
         self.text_studio_panel.hide()
         self._wire_text_studio()
 
-        self.stage_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.stage_splitter.setHandleWidth(6)
+        self.stage_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.stage_splitter.addWidget(stage_frame)
         self.stage_splitter.addWidget(self.text_studio_panel)
         self.stage_splitter.setStretchFactor(0, 7)
         self.stage_splitter.setStretchFactor(1, 3)
+        self.stage_splitter.splitterMoved.connect(self._save_layout_preferences)
+        self.stage_splitter.handle_double_clicked.connect(self._reset_text_panel_width)
         right_col.addWidget(self.stage_splitter, 1)
 
         # 3) Khung chân trang siêu gọn: Lật hình + Tốc độ + Giọng Review + Tỷ lệ/1080p/60fps/Áp dụng + Bắt đầu xử lý
@@ -734,7 +747,18 @@ class ReviewView(QWidget):
         f_layout.addLayout(bottom_row)
         right_col.addWidget(footer_box)
 
-        root.addLayout(right_col, 1)
+        self.main_h_splitter.addWidget(right_container)
+        self.main_h_splitter.setStretchFactor(0, 0)
+        self.main_h_splitter.setStretchFactor(1, 1)
+        self.main_h_splitter.splitterMoved.connect(self._save_layout_preferences)
+        self.main_h_splitter.handle_double_clicked.connect(self._reset_left_panel_width)
+        root.addWidget(self.main_h_splitter, 1)
+
+        # Kết nối lưu kích thước & kéo góc đồng thời rộng/cao
+        self.video_player.video_ratio_changed.connect(self._save_layout_preferences)
+        self.video_player.tracks_widget.header_width_changed.connect(self._save_layout_preferences)
+        self.video_player.corner_resized.connect(self._on_stage_corner_resized)
+        self._restore_layout_preferences()
         self._update_cfg_summary()
 
     # --- Helpers ---
@@ -904,6 +928,69 @@ class ReviewView(QWidget):
     def set_text_layers(self, layers: list[TextLayer]) -> None:
         self.text_studio_panel.set_layers(layers)
 
+    def _restore_layout_preferences(self) -> None:
+        """Khôi phục kích thước các panel & tỷ lệ 80/20 đã lưu trong cấu hình ứng dụng."""
+        video_ratio = 0.80
+        left_w = 275
+        track_hdr_w = 155
+        if self.config is not None:
+            try:
+                video_ratio = float(self.config.get("editor_video_ratio", 0.80))
+                left_w = int(self.config.get("editor_left_panel_w", 275))
+                track_hdr_w = int(self.config.get("editor_track_header_w", 155))
+            except Exception:
+                pass
+        self.video_player.set_video_ratio(video_ratio, emit_signal=False)
+        self.video_player.tracks_widget.set_header_width(track_hdr_w)
+        left_w = max(220, min(460, left_w))
+        self.main_h_splitter.setSizes([left_w, 980])
+
+    def _save_layout_preferences(self, *_args: Any) -> None:
+        if self.config is None:
+            return
+        try:
+            self.config.set("editor_video_ratio", round(self.video_player.video_ratio(), 4), save=False)
+            ms = self.main_h_splitter.sizes()
+            if len(ms) == 2 and ms[0] >= 200:
+                self.config.set("editor_left_panel_w", int(ms[0]), save=False)
+            ss = self.stage_splitter.sizes()
+            if len(ss) == 2 and self.text_studio_panel.isVisible() and ss[1] >= 260:
+                self.config.set("editor_right_panel_w", int(ss[1]), save=False)
+            self.config.set("editor_track_header_w", int(self.video_player.tracks_widget.header_width()), save=True)
+        except Exception:
+            pass
+
+    def _reset_left_panel_width(self) -> None:
+        sizes = self.main_h_splitter.sizes()
+        total = max(600, sum(sizes) if len(sizes) == 2 else 1255)
+        self.main_h_splitter.setSizes([275, max(320, total - 275)])
+        self._save_layout_preferences()
+
+    def _reset_text_panel_width(self) -> None:
+        if not self.text_studio_panel.isVisible():
+            return
+        sizes = self.stage_splitter.sizes()
+        total = max(700, sum(sizes) if len(sizes) == 2 else 1000)
+        pw = max(320, min(440, int(total * 0.34)))
+        self.stage_splitter.setSizes([max(360, total - pw), pw])
+        self._save_layout_preferences()
+
+    def _on_stage_corner_resized(self, dx: int, _dy: int) -> None:
+        """Kéo góc ↘ để chỉnh đồng thời chiều rộng panel (ngang) cùng với chiều cao Video/Timeline (dọc)."""
+        if self.text_studio_panel.isVisible():
+            sizes = self.stage_splitter.sizes()
+            if len(sizes) == 2:
+                total = sum(sizes)
+                new_left = max(360, min(total - 290, sizes[0] + dx))
+                self.stage_splitter.setSizes([new_left, max(290, total - new_left)])
+        else:
+            sizes = self.main_h_splitter.sizes()
+            if len(sizes) == 2:
+                total = sum(sizes)
+                new_left = max(220, min(460, sizes[0] - dx))
+                self.main_h_splitter.setSizes([new_left, max(360, total - new_left)])
+        self._save_layout_preferences()
+
     def _edit_overlay_text(self) -> None:
         """Mở / ẩn trình chỉnh sửa văn bản chuyên nghiệp Text Studio Pro tích hợp trực tiếp vào nút TEXT."""
         show = self.btn_fx_text.isChecked()
@@ -913,7 +1000,8 @@ class ReviewView(QWidget):
             if not self.text_studio_panel.layers():
                 self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
             total_w = max(800, self.stage_splitter.width())
-            panel_w = max(340, min(440, int(total_w * 0.34)))
+            saved_pw = int(self.config.get("editor_right_panel_w", 0)) if self.config is not None else 0
+            panel_w = max(300, min(520, saved_pw)) if saved_pw >= 290 else max(340, min(440, int(total_w * 0.34)))
             self.stage_splitter.setSizes([max(400, total_w - panel_w), panel_w])
 
     def _edit_watermark_text(self) -> None:
