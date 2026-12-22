@@ -188,10 +188,22 @@ class ReviewPhimPipeline:
         transcript_block = "\n".join(transcript_lines)
         scene_count = max(4, min(14, target_minutes * 3))
 
+        # Áp dụng Prompt riêng của 21 phong cách Review (bao gồm Demo98 Review)
+        style_directive = ""
+        try:
+            from core.review_studio.models import REVIEW_STYLE_LIBRARY
+
+            for sp in REVIEW_STYLE_LIBRARY:
+                if sp.id == style_label or sp.name == style_label:
+                    style_directive = f"\n- Chỉ dẫn văn phong chuyên biệt: {sp.prompt_directive}"
+                    break
+        except Exception:
+            pass
+
         return (
             "Bạn là biên kịch Review Phim tiếng Việt chuyên nghiệp (phong cách kênh review triệu view).\n"
             f"- Tên phim / tập: {movie_title or 'Chưa đặt tên'}\n"
-            f"- Phong cách: {style_label}\n"
+            f"- Phong cách: {style_label}{style_directive}\n"
             f"- Thời lượng đọc mục tiêu: khoảng {target_minutes} phút (~{scene_count} phân cảnh)\n"
             f"- Ghi chú thêm: {user_notes or 'Không có'}\n\n"
             "Hãy đọc lời thoại có mốc thời gian [start_ms-end_ms] dưới đây và viết kịch bản Review Phim tiếng Việt tự nhiên, "

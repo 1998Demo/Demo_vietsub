@@ -33,11 +33,13 @@ from PySide6.QtWidgets import (
 
 from core.color_grade import ColorGradeStack
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
+from core.review_studio import REVIEW_STYLE_LIBRARY, ReviewProConfig
 from core.subtitle_io import ms_to_srt_time
 from core.sub_mask import SubMaskRegion
 from core.text_engine.models import TextLayer
 from core.video_queue import VideoItemConfig, VideoQueueItem
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from ui.dialogs.review_config_pro_dialog import ReviewConfigProDialog
 from ui.icons import make_3d_icon, make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.animated_button import Animated3DButton
@@ -1278,29 +1280,51 @@ class ReviewView(QWidget):
             self.video_queue_panel.add_video_paths(paths)
 
     # --- Cấu hình Review ---
+    def _current_pro_config(self) -> ReviewProConfig:
+        saved = self.config.get("review_pro_config") if self.config is not None else None
+        cfg = ReviewProConfig.from_dict(saved) if isinstance(saved, dict) else ReviewProConfig()
+        cfg.provider_id = self._cfg_provider_id
+        cfg.model_id = self._cfg_model_id
+        cfg.style_id = self._cfg_style
+        cfg.movie_title = self._cfg_movie_title
+        cfg.director_notes = self._cfg_notes
+        return cfg
+
     def _open_config_dialog(self) -> None:
-        dlg = ReviewConfigDialog(
+        cfg = self._current_pro_config()
+        dlg = ReviewConfigProDialog(
             registry=self.registry,
-            provider_id=self._cfg_provider_id,
-            model_id=self._cfg_model_id,
-            style=self._cfg_style,
-            minutes=self._cfg_minutes,
-            movie_title=self._cfg_movie_title,
-            notes=self._cfg_notes,
+            config=cfg,
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            vals = dlg.values()
-            self._cfg_provider_id = vals["provider_id"]
-            self._cfg_model_id = vals["model_id"]
-            self._cfg_style = vals["style"]
-            self._cfg_minutes = vals["minutes"]
-            self._cfg_movie_title = vals["movie_title"]
-            self._cfg_notes = vals["notes"]
+            new_cfg = dlg.result_config()
+            self._cfg_provider_id = new_cfg.provider_id
+            self._cfg_model_id = new_cfg.model_id
+            self._cfg_style = new_cfg.style_id
+            self._cfg_minutes = max(1, int(round(new_cfg.target_duration_seconds() / 60.0)))
+            self._cfg_movie_title = new_cfg.movie_title
+            self._cfg_notes = new_cfg.director_notes
+            if self.config is not None:
+                self.config.set("review_pro_config", new_cfg.to_dict(), save=True)
+            # Đồng bộ tốc độ giọng, FPS, tỷ lệ khung hình & phân đoạn lên màn hình Review
+            if hasattr(self, "voice_speed_slider"):
+                self.voice_speed_slider.setValue(int(round(new_cfg.voice.speed * 100)))
+            if hasattr(self, "fps_combo"):
+                idx_f = self.fps_combo.findData(new_cfg.export_fps)
+                if idx_f >= 0:
+                    self.fps_combo.setCurrentIndex(idx_f)
+            if hasattr(self, "aspect_combo"):
+                idx_a = self.aspect_combo.findData(new_cfg.aspect_ratio)
+                if idx_a >= 0:
+                    self.aspect_combo.setCurrentIndex(idx_a)
+            if dlg.apply_scope() == "all_queue" and hasattr(self, "video_queue_panel"):
+                self.video_queue_panel.apply_config_to_all(self._capture_current_video_config())
             self._update_cfg_summary()
 
     def _update_cfg_summary(self) -> None:
-        style_name = dict(REVIEW_STYLES).get(self._cfg_style, self._cfg_style)
+        style_map = {**dict(REVIEW_STYLES), **{s.id: s.name for s in REVIEW_STYLE_LIBRARY}}
+        style_name = style_map.get(self._cfg_style, self._cfg_style)
         self.lbl_cfg_summary.setText(
             f"AI: {self._cfg_provider_id} · {style_name} · ~{self._cfg_minutes}p"
         )
