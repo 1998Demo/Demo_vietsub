@@ -304,9 +304,38 @@ class GeminiWebBridge:
             return False
 
     async def _extract_latest_model_text(self, page: Any) -> str:
-        """Trích xuất TOÀN BỘ nội dung khối trả lời cuối cùng của Model (không bị cắt chỉ lấy 1 node con)."""
+        """Trích xuất TOÀN BỘ nội dung khối trả lời cuối cùng của Model, giữ nguyên 100% dấu xuống dòng."""
         js = """
         () => {
+            const NOISE_SEL = [
+                'button', 'mat-icon', '.turn-footer', '.actions-container',
+                'ms-thought-chunk', '.thought-container', 'mat-expansion-panel',
+                '.code-block-header', '.author-label', '.role-label'
+            ].join(',');
+            const BLOCK_TAGS = new Set([
+                'P', 'DIV', 'LI', 'BR', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+                'PRE', 'BLOCKQUOTE', 'SECTION', 'ARTICLE'
+            ]);
+
+            function collectText(node) {
+                if (!node) return '';
+                if (node.nodeType === Node.TEXT_NODE) {
+                    return node.nodeValue || '';
+                }
+                if (node.nodeType !== Node.ELEMENT_NODE) return '';
+                if (node.matches && node.matches(NOISE_SEL)) return '';
+                const tag = node.tagName;
+                if (tag === 'BR') return '\\n';
+                let out = '';
+                for (const ch of node.childNodes) {
+                    out += collectText(ch);
+                }
+                if (BLOCK_TAGS.has(tag)) {
+                    out += '\\n';
+                }
+                return out;
+            }
+
             const turnSelectors = [
                 'ms-chat-turn[data-turn-role="Model"]',
                 '.chat-turn-container.model',
@@ -316,22 +345,11 @@ class GeminiWebBridge:
                 const turns = Array.from(document.querySelectorAll(sel));
                 if (turns.length > 0) {
                     const last = turns[turns.length - 1];
-                    const clone = last.cloneNode(true);
-                    const noiseSels = [
-                        'button',
-                        'mat-icon',
-                        '.turn-footer',
-                        '.actions-container',
-                        'ms-thought-chunk',
-                        '.thought-container',
-                        'mat-expansion-panel',
-                        '.code-block-header',
-                        '.author-label',
-                        '.role-label'
-                    ];
-                    clone.querySelectorAll(noiseSels.join(',')).forEach(el => el.remove());
-                    const txt = (clone.innerText || clone.textContent || '').trim();
-                    if (txt) return txt;
+                    const raw = collectText(last)
+                        .replace(/\\r\\n/g, '\\n')
+                        .replace(/\\n{3,}/g, '\\n\\n')
+                        .trim();
+                    if (raw) return raw;
                 }
             }
             return '';

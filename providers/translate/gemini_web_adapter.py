@@ -155,9 +155,12 @@ class GeminiWebTranslateProvider(TranslateProvider):
     def _parse_batch_response(raw: str, expected: int) -> list[str]:
         txt = (raw or "").strip()
 
-        # 1. Ưu tiên định dạng đánh số chuẩn `1| ...` .. `N| ...`
+        # 1. Ưu tiên định dạng đánh số chuẩn `1| ...` .. `N| ...` (kể cả khi bị dính trên 1 dòng)
         by_num: dict[int, str] = {}
-        for ln in txt.splitlines():
+        chunks = txt.splitlines()
+        if len(chunks) < expected and ("|" in txt or "｜" in txt):
+            chunks = re.split(r"(?=(?:^|\s)\d+\s*[\|｜])", txt)
+        for ln in chunks:
             m = re.match(r"^\s*(\d+)\s*[\|｜]\s*(.*)$", ln)
             if m:
                 idx = int(m.group(1))
