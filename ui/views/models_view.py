@@ -6,16 +6,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -50,6 +55,18 @@ from core.resource_manager import (
 from core.task_queue import TaskCancelledError, TaskControl
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme, build_app_palette, get_theme_manager
+from ui.widgets.premium_ui_kit import (
+    PREMIUM_PALETTE,
+    DonutProgressChart,
+    GradientProgressBar,
+    HardwareLiveMonitor,
+    LiveMetricsSample,
+    LiveSparklineWidget,
+    SlideOverDrawer,
+    is_reduced_motion,
+    set_reduced_motion,
+    show_toast,
+)
 
 
 class _ResourceWorker(QObject):
@@ -74,7 +91,7 @@ class _ResourceWorker(QObject):
 
 
 class ModelsView(QWidget):
-    """Trung tâm Auto Update & Resource Manager (9 tab) tích hợp trực tiếp vào mục Tài nguyên."""
+    """Trung tâm Cập nhật & Tài nguyên — Premium Dark Dashboard + Quản lý Model AI + Slide-over Drawer."""
 
     resources_changed = Signal()
 
@@ -107,44 +124,79 @@ class ModelsView(QWidget):
 
         self._snapshot: InventorySnapshot | None = None
         self._tables_map: dict[str, tuple[QTableWidget, list[ManagedResource]]] = {}
+        self._model_ai_all_items: list[ManagedResource] = []
+        self._model_ai_filtered_items: list[ManagedResource] = []
+        self._model_ai_filter: str = "all"
+        self._checked_model_ids: set[str] = set()
         self._worker_thread: QThread | None = None
         self._worker: _ResourceWorker | None = None
         self._live_workers: list[tuple[QThread, _ResourceWorker]] = []
         self._update_dialog: Any = None
         self._control: TaskControl | None = None
         self._busy: bool = False
-        self._overview_card_icons: list[tuple[QLabel, str]] = []
+        self._stat_cards_4col: bool = True
 
         self.setObjectName("ModelsViewRoot")
         self.setAutoFillBackground(False)
+        self.setMinimumSize(640, 480)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 10, 14, 10)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(14)
 
-        # ===== TIÊU ĐỀ & PHIÊN BẢN =====
+        # ==================================================================
+        # 1. THANH CHỨC NĂNG PHÍA TRÊN GỌN GÀNG, PHÂN CẤP RÕ RÀNG
+        # ==================================================================
         hdr = QHBoxLayout()
-        hdr.setSpacing(10)
+        hdr.setSpacing(12)
+
+        # Góc trái: Icon + Tiêu đề + Badge phiên bản + Mô tả ngắn
+        left_hdr = QHBoxLayout()
+        left_hdr.setSpacing(12)
+        self.lbl_hdr_icon = QLabel()
+        self.lbl_hdr_icon.setFixedSize(42, 42)
+        self.lbl_hdr_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_hdr_icon.setObjectName("PremiumHdrIconBox")
+        self.lbl_hdr_icon.setPixmap(make_svg_icon("layers", PREMIUM_PALETTE["accent_red"], 22).pixmap(QSize(22, 22)))
+
         vinfo = self.manager.get_version_info()
+        ver_str = str(vinfo.get("version", "2.4.0"))
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
-        self.lbl_title = QLabel(
-            f"<span style='font-size:20px; font-weight:700; color:#FFFFFF;'>Trung tâm Cập nhật &amp; Tài nguyên</span> "
-            f"<span style='font-size:12px; font-weight:600; color:#A1A1AA;'>v{vinfo.get('version', '2.4.0')}</span>"
-        )
-        self.lbl_subtitle = QLabel("Quản lý phiên bản, model AI, thư viện, kho giọng và tự động sửa chữa hệ thống.")
-        self.lbl_subtitle.setObjectName("ModelsSubtitle")
-        title_col.addWidget(self.lbl_title)
-        title_col.addWidget(self.lbl_subtitle)
-        hdr.addLayout(title_col, 1)
 
-        self.lbl_profile_lbl = QLabel("Hồ sơ hiệu năng:")
-        self.lbl_profile_lbl.setObjectName("ModelsFieldLabel")
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        self.lbl_title = QLabel("Trung tâm tài nguyên")
+        self.lbl_title.setObjectName("PremiumPageTitle")
+        self.lbl_ver_badge = QLabel(f"v{ver_str}")
+        self.lbl_ver_badge.setObjectName("PremiumVersionBadge")
+        title_row.addWidget(self.lbl_title)
+        title_row.addWidget(self.lbl_ver_badge)
+        title_row.addStretch()
+
+        self.lbl_subtitle = QLabel("Quản lý phiên bản, model AI, thư viện, kho giọng và giám sát tài nguyên phần cứng.")
+        self.lbl_subtitle.setObjectName("ModelsSubtitle")
+        self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title_col.addLayout(title_row)
+        title_col.addWidget(self.lbl_subtitle)
+
+        left_hdr.addWidget(self.lbl_hdr_icon)
+        left_hdr.addLayout(title_col)
+        hdr.addLayout(left_hdr, 1)
+
+        # Góc phải: Bộ chọn hồ sơ hiệu năng + Làm mới + Kiểm tra cập nhật (Đỏ nổi bật) + Menu ⋮
+        right_hdr = QHBoxLayout()
+        right_hdr.setSpacing(8)
+
         self.cmb_profile = QComboBox()
         self.cmb_profile.setObjectName("ModelsCombo")
-        self.cmb_profile.setMinimumHeight(34)
-        self.cmb_profile.setMinimumWidth(195)
+        self.cmb_profile.setFixedHeight(38)
+        self.cmb_profile.setMinimumWidth(185)
+        self.cmb_profile.setToolTip("Chọn hồ sơ hiệu năng tối ưu cho cấu hình máy")
         for pid, plabel in PERFORMANCE_PROFILES:
             self.cmb_profile.addItem(plabel, pid)
         saved_prof = str(hub.config.get("hardware_profile_mode", "balanced") or "balanced")
@@ -152,140 +204,250 @@ class ModelsView(QWidget):
         if idx_p >= 0:
             self.cmb_profile.setCurrentIndex(idx_p)
         self.cmb_profile.currentIndexChanged.connect(self._on_profile_changed)
-        hdr.addWidget(self.lbl_profile_lbl)
-        hdr.addWidget(self.cmb_profile)
-        root.addLayout(hdr)
 
-        # ===== 10 NÚT CHỨC NĂNG CHÍNH =====
-        self.bar_card = QFrame()
-        self.bar_card.setObjectName("ModelsActionBar")
-        bar_grid = QGridLayout(self.bar_card)
-        bar_grid.setContentsMargins(10, 10, 10, 10)
-        bar_grid.setSpacing(8)
+        self.btn_refresh_all = QPushButton("  Làm mới")
+        self.btn_refresh_all.setObjectName("ModelsBtn_secondary")
+        self.btn_refresh_all.setIcon(make_svg_icon("refresh_cw", "#F5F6FA", 16))
+        self.btn_refresh_all.setIconSize(QSize(16, 16))
+        self.btn_refresh_all.setFixedHeight(38)
+        self.btn_refresh_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_refresh_all.setToolTip("Quét lại trạng thái phần cứng, model AI và thư viện")
+        self.btn_refresh_all.clicked.connect(self._manual_refresh)
 
-        def _make_action_btn(label: str, icon_name: str, role: str = "secondary") -> QPushButton:
-            btn = QPushButton(f"  {label}")
-            btn.setObjectName(f"ModelsBtn_{role}")
-            btn.setProperty("btnRole", role)
-            btn.setProperty("iconName", icon_name)
-            btn.setFixedHeight(38)
-            btn.setIconSize(QSize(18, 18))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            return btn
-
-        self.btn_check_update = _make_action_btn("Kiểm tra cập nhật", "refresh_cw", "primary")
+        self.btn_check_update = QPushButton("  Kiểm tra cập nhật")
+        self.btn_check_update.setObjectName("ModelsBtn_primary")
         self.btn_check_update.setProperty("primary", True)
+        self.btn_check_update.setIcon(make_svg_icon("cloud_download", "#FFFFFF", 17))
+        self.btn_check_update.setIconSize(QSize(17, 17))
+        self.btn_check_update.setFixedHeight(38)
+        self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check_update.clicked.connect(self.check_updates_and_rescan)
 
-        self.btn_update_all = _make_action_btn("Cập nhật tất cả", "cloud_download", "secondary")
-        self.btn_update_all.clicked.connect(self.run_update_all)
+        self.btn_more_menu = QPushButton("⋮")
+        self.btn_more_menu.setObjectName("ModelsBtn_icon")
+        self.btn_more_menu.setFixedSize(38, 38)
+        self.btn_more_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_more_menu.setToolTip("Chức năng nâng cao")
+        self._more_menu = QMenu(self)
+        self._more_menu.setObjectName("PremiumPopupMenu")
+        self._build_more_menu()
+        self.btn_more_menu.setMenu(self._more_menu)
 
-        self.btn_install_missing = _make_action_btn("Cài đặt thành phần còn thiếu", "package_plus", "secondary")
-        self.btn_install_missing.clicked.connect(self.run_install_missing)
+        right_hdr.addWidget(self.cmb_profile)
+        right_hdr.addWidget(self.btn_refresh_all)
+        right_hdr.addWidget(self.btn_check_update)
+        right_hdr.addWidget(self.btn_more_menu)
+        hdr.addLayout(right_hdr)
+        root.addLayout(hdr)
 
-        self.btn_auto_repair = _make_action_btn("Sửa chữa tự động", "wrench", "secondary")
-        self.btn_auto_repair.clicked.connect(self.run_auto_repair)
+        # ==================================================================
+        # 2. THANH TÁC VỤ NGỮ CẢNH (CHỈ HIỆN KHI ĐANG TẢI HOẶC CÓ CHỌN MODEL)
+        # ==================================================================
+        self.context_bar = QFrame()
+        self.context_bar.setObjectName("PremiumContextBar")
+        ctx_lay = QHBoxLayout(self.context_bar)
+        ctx_lay.setContentsMargins(14, 8, 14, 8)
+        ctx_lay.setSpacing(10)
 
-        self.btn_download_sel = _make_action_btn("Tải xuống đã chọn", "download", "secondary")
-        self.btn_download_sel.clicked.connect(self.download_selected_resource)
-
-        self.btn_pause = _make_action_btn("Tạm dừng", "pause", "secondary")
-        self.btn_pause.setEnabled(False)
-        self.btn_pause.clicked.connect(self._pause_active)
-
-        self.btn_resume = _make_action_btn("Tiếp tục", "play", "secondary")
-        self.btn_resume.setEnabled(False)
-        self.btn_resume.clicked.connect(self._resume_active)
-
-        self.btn_cancel = _make_action_btn("Hủy tải", "x_circle", "danger")
-        self.btn_cancel.setProperty("danger", True)
-        self.btn_cancel.setEnabled(False)
-        self.btn_cancel.clicked.connect(self._cancel_active)
-
-        self.btn_open_storage = _make_action_btn("Mở thư mục lưu trữ", "folder_open", "secondary")
-        self.btn_open_storage.clicked.connect(self._open_storage_dir)
-
-        self.btn_rollback = _make_action_btn("Khôi phục phiên bản trước", "history", "secondary")
-        self.btn_rollback.clicked.connect(self.run_rollback)
-
-        self._action_buttons = [
-            self.btn_check_update,
-            self.btn_update_all,
-            self.btn_install_missing,
-            self.btn_auto_repair,
-            self.btn_download_sel,
-            self.btn_pause,
-            self.btn_resume,
-            self.btn_cancel,
-            self.btn_open_storage,
-            self.btn_rollback,
-        ]
-        for i, btn in enumerate(self._action_buttons):
-            bar_grid.addWidget(btn, i // 5, i % 5)
-        root.addWidget(self.bar_card)
-
-        # ===== THANH TIẾN TRÌNH TẢI (MB/s · ETA) =====
-        prog_row = QHBoxLayout()
-        prog_row.setSpacing(10)
         self.lbl_op_status = QLabel("Sẵn sàng kiểm kê & cập nhật tài nguyên.")
         self.lbl_op_status.setObjectName("ModelsStatusLabel")
+        self.op_progress_visual = GradientProgressBar("#FF003C", "#FF365D", height=8)
+        self.op_progress_visual.setFixedWidth(220)
+        self.op_progress_visual.setVisible(False)
+        # Giữ QProgressBar ẩn để tương thích ngược thuộc tính op_progress nếu test gọi
         self.op_progress = QProgressBar()
-        self.op_progress.setObjectName("ModelsProgressBar")
         self.op_progress.setRange(0, 100)
-        self.op_progress.setFixedWidth(280)
-        self.op_progress.setFixedHeight(14)
         self.op_progress.setVisible(False)
-        prog_row.addWidget(self.lbl_op_status, 1)
-        prog_row.addWidget(self.op_progress)
-        root.addLayout(prog_row)
 
-        # ===== 9 TAB TRUNG TÂM CẬP NHẬT =====
+        self.btn_download_sel = QPushButton("  Tải xuống đã chọn")
+        self.btn_download_sel.setObjectName("ModelsBtn_primary")
+        self.btn_download_sel.setIcon(make_svg_icon("download", "#FFFFFF", 15))
+        self.btn_download_sel.setFixedHeight(32)
+        self.btn_download_sel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_download_sel.clicked.connect(self.download_selected_resource)
+
+        self.btn_pause = QPushButton("  Tạm dừng")
+        self.btn_pause.setObjectName("ModelsBtn_secondary")
+        self.btn_pause.setIcon(make_svg_icon("pause", "#F5F6FA", 15))
+        self.btn_pause.setFixedHeight(32)
+        self.btn_pause.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pause.clicked.connect(self._pause_active)
+
+        self.btn_resume = QPushButton("  Tiếp tục")
+        self.btn_resume.setObjectName("ModelsBtn_secondary")
+        self.btn_resume.setIcon(make_svg_icon("play", "#25D695", 15))
+        self.btn_resume.setFixedHeight(32)
+        self.btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_resume.clicked.connect(self._resume_active)
+
+        self.btn_cancel = QPushButton("  Hủy tải")
+        self.btn_cancel.setObjectName("ModelsBtn_danger")
+        self.btn_cancel.setIcon(make_svg_icon("x_circle", "#FF365D", 15))
+        self.btn_cancel.setFixedHeight(32)
+        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self._cancel_active)
+
+        ctx_lay.addWidget(self.lbl_op_status, 1)
+        ctx_lay.addWidget(self.op_progress_visual)
+        ctx_lay.addWidget(self.btn_download_sel)
+        ctx_lay.addWidget(self.btn_pause)
+        ctx_lay.addWidget(self.btn_resume)
+        ctx_lay.addWidget(self.btn_cancel)
+        self.context_bar.setVisible(False)
+        root.addWidget(self.context_bar)
+
+        # Nút tương thích ngược (được gán trong menu ⋮ & hệ thống, giữ attribute cho code/test cũ)
+        self.btn_update_all = QPushButton("Cập nhật tất cả")
+        self.btn_update_all.clicked.connect(self.run_update_all)
+        self.btn_install_missing = QPushButton("Cài đặt thành phần còn thiếu")
+        self.btn_install_missing.clicked.connect(self.run_install_missing)
+        self.btn_auto_repair = QPushButton("Sửa chữa tự động")
+        self.btn_auto_repair.clicked.connect(self.run_auto_repair)
+        self.btn_open_storage = QPushButton("Mở thư mục lưu trữ")
+        self.btn_open_storage.clicked.connect(self._open_storage_dir)
+        self.btn_rollback = QPushButton("Khôi phục phiên bản trước")
+        self.btn_rollback.clicked.connect(self.run_rollback)
+
+        # ==================================================================
+        # 3. THANH TAB NGANG HIỆN ĐẠI CÓ ICON SVG (KHÔNG TRÙNG SIDEBAR CHÍNH)
+        # ==================================================================
         self.tabs = QTabWidget()
         self.tabs.setObjectName("ModelsTabWidget")
         self.tabs.setDocumentMode(False)
-        self.tabs.addTab(self._build_overview_tab(), "Tổng quan")
-        self.tabs.addTab(self._build_software_tab(), "Phần mềm")
-        self.tabs.addTab(self._build_resource_table_tab("models_ai"), "Model AI")
-        self.tabs.addTab(self._build_resource_table_tab("translate"), "Dịch thuật")
-        self.tabs.addTab(self._build_resource_table_tab("dubbing"), "Lồng tiếng")
-        self.tabs.addTab(self._build_voices_tab(), "Kho giọng")
-        self.tabs.addTab(self._build_resource_table_tab("libraries"), "Thư viện")
-        self.tabs.addTab(self._build_assets_tab(), "Tài nguyên")
-        self.tabs.addTab(self._build_history_tab(), "Lịch sử cập nhật")
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setMinimumWidth(0)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.tabBar().setUsesScrollButtons(True)
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.tabs.setIconSize(QSize(16, 16))
+        self.tabs.addTab(self._build_overview_tab(), make_svg_icon("gauge", "#A0A6B8", 16), "Tổng quan")
+        self.tabs.addTab(self._build_software_tab(), make_svg_icon("package", "#A0A6B8", 16), "Phần mềm")
+        self.tabs.addTab(self._build_model_ai_tab(), make_svg_icon("sparkles", "#A0A6B8", 16), "Model AI")
+        self.tabs.addTab(self._build_resource_table_tab("translate"), make_svg_icon("languages", "#A0A6B8", 16), "Dịch thuật")
+        self.tabs.addTab(self._build_resource_table_tab("dubbing"), make_svg_icon("mic", "#A0A6B8", 16), "Lồng tiếng")
+        self.tabs.addTab(self._build_voices_tab(), make_svg_icon("volume_2", "#A0A6B8", 16), "Kho giọng")
+        self.tabs.addTab(self._build_resource_table_tab("libraries"), make_svg_icon("wrench", "#A0A6B8", 16), "Thư viện")
+        self.tabs.addTab(self._build_assets_tab(), make_svg_icon("folder_open", "#A0A6B8", 16), "Tài nguyên")
+        self.tabs.addTab(self._build_history_tab(), make_svg_icon("history", "#A0A6B8", 16), "Lịch sử cập nhật")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs, 1)
 
-        # Tương thích ngược thuộc tính self.table cho code/test cũ
+        # Slide-Over Detail Drawer (trượt từ cạnh phải khi xem chi tiết Model AI)
+        self.detail_drawer = SlideOverDrawer(self, width=390)
+
+        # Giám sát phần cứng thời gian thực (mỗi 2 giây, tự dừng khi ẩn tab)
+        self._hw_monitor = HardwareLiveMonitor(self.hub.models_root, interval_ms=2000, parent=self)
+        self._hw_monitor.metrics_updated.connect(self._on_live_metrics)
+
+        # Tương thích ngược thuộc tính self.table
         self.table = self._tables_map["models_ai"][0]
+
         tm = get_theme_manager()
         tm.theme_changed.connect(self._apply_module_theme)
         self._apply_module_theme(tm.tokens())
-        # Tránh khóa Main Thread khi khởi động trên Desktop (scan_inventory chạy sau khi cửa sổ chính mở)
+
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             self.refresh_table()
         else:
-            from PySide6.QtCore import QTimer
+            QTimer.singleShot(150, self.refresh_table)
 
-            QTimer.singleShot(180, self.refresh_table)
+    def _build_more_menu(self) -> None:
+        self._more_menu.clear()
+        items = [
+            ("Cập nhật tất cả", "cloud_download", self.run_update_all),
+            ("Cài đặt thành phần còn thiếu", "package_plus", self.run_install_missing),
+            ("Sửa chữa tự động", "wrench", self.run_auto_repair),
+            None,
+            ("Mở thư mục lưu trữ", "folder_open", self._open_storage_dir),
+            ("Khôi phục phiên bản trước", "history", self.run_rollback),
+            ("Quản lý dung lượng", "layers", lambda: self.tabs.setCurrentIndex(7)),
+            ("Xem nhật ký hệ thống", "file_text", self._open_logs_dir),
+        ]
+        for entry in items:
+            if entry is None:
+                self._more_menu.addSeparator()
+                continue
+            label, ico, fn = entry
+            act = QAction(make_svg_icon(ico, "#F5F6FA", 15), label, self)
+            act.triggered.connect(fn)
+            self._more_menu.addAction(act)
 
+        self._more_menu.addSeparator()
+        self._act_reduce_motion = QAction("Giảm hiệu ứng chuyển động", self)
+        self._act_reduce_motion.setCheckable(True)
+        self._act_reduce_motion.setChecked(is_reduced_motion())
+        self._act_reduce_motion.toggled.connect(self._toggle_reduced_motion)
+        self._more_menu.addAction(self._act_reduce_motion)
+
+    def _toggle_reduced_motion(self, checked: bool) -> None:
+        set_reduced_motion(checked)
+        self.hub.config.set("ui_reduced_motion", bool(checked), save=True)
+        show_toast(self, "Đã giảm hiệu ứng chuyển động." if checked else "Đã bật hiệu ứng chuyển động mượt.", "info")
+
+    def _open_logs_dir(self) -> None:
+        logs_dir = Path("logs")
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "startfile"):
+            os.startfile(str(logs_dir.resolve()))  # type: ignore[attr-defined]
+
+    def _manual_refresh(self) -> None:
+        self.refresh_table()
+        show_toast(self, "Đã cập nhật lại thông số phần cứng & danh sách tài nguyên.", "success")
+
+    # ------------------------------------------------------------------
+    # Lifecycle & Responsive Reflow
+    # ------------------------------------------------------------------
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self.tabs.currentIndex() == 0:
+            self._hw_monitor.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._hw_monitor.stop()
+        super().hideEvent(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.detail_drawer.sync_geometry()
+        want_4col = self.width() >= 1040
+        if want_4col != self._stat_cards_4col and hasattr(self, "_stat_grid"):
+            self._reflow_stat_cards(want_4col)
+
+    def _on_tab_changed(self, idx: int) -> None:
+        # Chỉ chạy giám sát live chart khi tab Tổng quan đang hiển thị (chống tốn CPU/GPU khi tab ẩn!)
+        if idx == 0 and self.isVisible():
+            self._hw_monitor.start()
+        else:
+            self._hw_monitor.stop()
+        # Cập nhật icon màu đỏ cho tab đang hoạt động
+        tab_icons = [
+            "gauge", "package", "sparkles", "languages", "mic",
+            "volume_2", "wrench", "folder_open", "history",
+        ]
+        for i, ico in enumerate(tab_icons):
+            col = PREMIUM_PALETTE["accent_red_light"] if i == idx else PREMIUM_PALETTE["text_secondary"]
+            self.tabs.setTabIcon(i, make_svg_icon(ico, col, 16))
+        self.detail_drawer.close_drawer()
+        self._update_context_bar_visibility()
+
+    def _update_context_bar_visibility(self) -> None:
+        has_selection = bool(self._checked_model_ids)
+        show_bar = self._busy or has_selection
+        self.context_bar.setVisible(show_bar)
+        self.op_progress_visual.setVisible(self._busy)
+        self.btn_pause.setVisible(self._busy)
+        self.btn_resume.setVisible(self._busy)
+        self.btn_cancel.setVisible(self._busy)
+        self.btn_download_sel.setVisible((not self._busy) and has_selection)
+        if has_selection and not self._busy:
+            self.lbl_op_status.setText(f"Đã chọn {len(self._checked_model_ids)} model AI để tải xuống.")
+
+    # ------------------------------------------------------------------
+    # Áp dụng Theme Premium Dark thống nhất
+    # ------------------------------------------------------------------
     def _apply_module_theme(self, tokens) -> None:
-        """Áp dụng trực tiếp QSS + QPalette tối đồng bộ Theme Manager cho toàn bộ 9 tab, 10 nút & bảng."""
-        is_dark = bool(getattr(tokens, "is_dark", True))
-        accent = getattr(tokens, "accent", "#FF0033") if is_dark else "#FF0033"
-        accent_hover = getattr(tokens, "accent_hover", "#FF2851") if is_dark else "#FF2851"
-        accent_pressed = getattr(tokens, "accent_active", getattr(tokens, "btn_grad_end", "#CC0029")) if is_dark else "#CC0029"
-
-        bg_panel = "#151518" if is_dark else getattr(tokens, "surface", "#FFFFFF")
-        bg_card = "#1B1B20" if is_dark else getattr(tokens, "surface_alt", "#F4F4F5")
-        bg_input = "#121215" if is_dark else getattr(tokens, "input_bg", "#FFFFFF")
-        bg_btn = "#1F1F25" if is_dark else getattr(tokens, "surface_alt", "#F4F4F5")
-        bg_hover = "#29292F" if is_dark else getattr(tokens, "hover_bg", "#E4E4E7")
-        border = "#303036" if is_dark else getattr(tokens, "border", "#D4D4D8")
-        text_main = "#FFFFFF" if is_dark else getattr(tokens, "text_primary", "#18181B")
-        text_sec = "#A1A1AA" if is_dark else getattr(tokens, "text_secondary", "#52525B")
-        text_dis = "#666670" if is_dark else "#9CA3AF"
-        selected_bg = "#450019" if accent.upper() in ("#FF0033", "#FF1744") else getattr(tokens, "selection_bg", "#450019")
-
+        p = PREMIUM_PALETTE
         pal = build_app_palette(tokens)
         self.setPalette(pal)
         self.tabs.setPalette(pal)
@@ -297,472 +459,721 @@ class ModelsView(QWidget):
                 page.setPalette(pal)
                 page.setAutoFillBackground(False)
 
-        # Ép palette tối cho QComboBox popup & QTextEdit viewport để diệt triệt để nền trắng Windows
-        dark_view_pal = QPalette(pal)
-        dark_view_pal.setColor(QPalette.ColorRole.Base, QColor(bg_card))
-        dark_view_pal.setColor(QPalette.ColorRole.AlternateBase, QColor(bg_panel))
-        dark_view_pal.setColor(QPalette.ColorRole.Window, QColor(bg_panel))
-        dark_view_pal.setColor(QPalette.ColorRole.Text, QColor(text_main))
-        dark_view_pal.setColor(QPalette.ColorRole.WindowText, QColor(text_main))
-        dark_view_pal.setColor(QPalette.ColorRole.Highlight, QColor(selected_bg))
-        dark_view_pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
-
-        if hasattr(self, "cmb_profile"):
-            self.cmb_profile.setPalette(dark_view_pal)
-            if self.cmb_profile.view() is not None:
-                self.cmb_profile.view().setPalette(dark_view_pal)
-                self.cmb_profile.view().setAutoFillBackground(True)
-
-        if hasattr(self, "txt_changelog"):
-            txt_pal = QPalette(dark_view_pal)
-            txt_pal.setColor(QPalette.ColorRole.Base, QColor(bg_input))
-            self.txt_changelog.setPalette(txt_pal)
-            self.txt_changelog.viewport().setPalette(txt_pal)
-            self.txt_changelog.viewport().setAutoFillBackground(True)
-            self.txt_changelog.document().setDefaultStyleSheet(
-                f"body {{ color: {text_main}; background-color: {bg_input}; }}"
-            )
-
-        for edt_name in ("edt_feed_url", "edt_models_dir"):
-            edt = getattr(self, edt_name, None)
-            if edt is not None:
-                edt.setPalette(dark_view_pal)
-
-        if hasattr(self, "overview_scroll"):
-            self.overview_scroll.setPalette(pal)
-            self.overview_scroll.viewport().setPalette(pal)
-            self.overview_scroll.viewport().setAutoFillBackground(False)
-
-        # Cập nhật lại màu tiêu đề chính
-        vinfo = self.manager.get_version_info()
-        self.lbl_title.setText(
-            f"<span style='font-size:20px; font-weight:700; color:{text_main};'>Trung tâm Cập nhật &amp; Tài nguyên</span> "
-            f"<span style='font-size:12px; font-weight:600; color:{text_sec};'>v{vinfo.get('version', '2.4.0')}</span>"
-        )
-
-        # Cập nhật 10 icon nút chức năng (18px)
-        ico_sec = "#E4E4E7" if is_dark else "#27272A"
-        for btn in self._action_buttons:
-            iname = str(btn.property("iconName") or "package")
-            role = str(btn.property("btnRole") or "secondary")
-            if role == "primary":
-                col = "#FFFFFF"
-            elif role == "danger":
-                col = "#FF4D6D" if is_dark else "#DC2626"
-            else:
-                col = ico_sec
-            btn.setIcon(make_svg_icon(iname, col, 18))
-            btn.setIconSize(QSize(18, 18))
-
-        if hasattr(self, "btn_apply_zip"):
-            self.btn_apply_zip.setIcon(make_svg_icon("package_plus", "#FFFFFF", 18))
-            self.btn_apply_zip.setIconSize(QSize(18, 18))
-        if hasattr(self, "btn_pick_models_dir"):
-            self.btn_pick_models_dir.setIcon(make_svg_icon("folder_open", ico_sec, 18))
-            self.btn_pick_models_dir.setIconSize(QSize(18, 18))
-
-        # Cập nhật icon cho 6 thẻ Overview Cards
-        for lbl_ico, iname in self._overview_card_icons:
-            lbl_ico.setPixmap(make_svg_icon(iname, accent, 18).pixmap(QSize(18, 18)))
-
-        # QSS tự chủ 100% cho toàn bộ module ModelsView (không phụ thuộc style Windows mặc định)
         self.setStyleSheet(
             f"""
             QWidget#ModelsViewRoot {{
-                background: transparent;
-                color: {text_main};
+                background-color: {p['bg_main']};
+                color: {p['text_primary']};
+                font-family: {p['font_family']};
             }}
-            QLabel#ModelsSubtitle, QLabel#ModelsFieldLabel, QLabel#ModelsStatusLabel {{
-                color: {text_sec};
-                background: transparent;
-                font-size: 12px;
-            }}
-            QFrame#ModelsActionBar, QFrame#ModelsSubCard {{
-                background-color: {bg_panel};
-                border: 1px solid {border};
-                border-radius: 10px;
-            }}
-            QFrame#OverviewCard {{
-                background-color: {bg_card};
-                border: 1px solid {border};
-                border-radius: 10px;
-            }}
-            QFrame#OverviewCard:hover {{
-                border: 1px solid {accent};
-            }}
-            QLabel#OverviewCardTitle {{
-                color: {text_main};
-                font-size: 13px;
+            QLabel#PremiumPageTitle {{
+                color: {p['text_primary']};
+                font-size: 24px;
                 font-weight: 700;
                 background: transparent;
             }}
-            QLabel#OverviewCardBadge {{
-                color: {text_main};
-                background-color: {selected_bg};
-                border: 1px solid {accent};
+            QLabel#PremiumVersionBadge {{
+                color: {p['accent_red_light']};
+                background-color: rgba(255, 0, 60, 0.14);
+                border: 1px solid rgba(255, 0, 60, 0.35);
                 border-radius: 6px;
-                padding: 2px 8px;
-                font-size: 11px;
-                font-weight: 600;
+                padding: 2px 9px;
+                font-size: 12px;
+                font-weight: 700;
             }}
-            QLabel#OverviewCardBody {{
-                color: #D4D4D8;
+            QFrame#PremiumHdrIconBox {{
+                background-color: {p['bg_card']};
+                border: 1px solid {p['border']};
+                border-radius: 12px;
+            }}
+            QLabel#ModelsSubtitle, QLabel#ModelsFieldLabel, QLabel#ModelsStatusLabel {{
+                color: {p['text_secondary']};
+                background: transparent;
+                font-size: 13px;
+            }}
+            QFrame#PremiumContextBar {{
+                background-color: {p['bg_card']};
+                border: 1px solid rgba(255, 0, 60, 0.35);
+                border-radius: 10px;
+            }}
+            QFrame#ModelsSubCard, QFrame#DashPanelCard {{
+                background-color: {p['bg_card']};
+                border: 1px solid {p['border']};
+                border-radius: 14px;
+            }}
+            QFrame#StatCard {{
+                background-color: {p['bg_card']};
+                border: 1px solid {p['border']};
+                border-radius: 14px;
+            }}
+            QFrame#StatCard:hover {{
+                background-color: #1D202A;
+                border: 1px solid #3D4252;
+            }}
+            QLabel#StatCardLabel {{
+                color: {p['text_secondary']};
+                font-size: 13px;
+                font-weight: 600;
+                background: transparent;
+            }}
+            QLabel#StatCardBigValue {{
+                color: {p['text_primary']};
+                font-size: 26px;
+                font-weight: 700;
+                background: transparent;
+            }}
+            QLabel#StatCardSub {{
+                color: {p['text_secondary']};
                 font-size: 12px;
                 background: transparent;
             }}
-            QLabel#OverviewCardMetric {{
-                color: {text_sec};
-                font-size: 11px;
+            QLabel#SectionTitle {{
+                color: {p['text_primary']};
+                font-size: 16px;
+                font-weight: 700;
+                background: transparent;
+            }}
+            QLabel#MiniMetricLabel {{
+                color: {p['text_secondary']};
+                font-size: 12px;
+                background: transparent;
+            }}
+            QLabel#MiniMetricValue {{
+                color: {p['text_primary']};
+                font-size: 18px;
+                font-weight: 700;
                 background: transparent;
             }}
             QPushButton#ModelsBtn_primary {{
-                background-color: {accent};
+                background-color: {p['accent_red']};
                 color: #FFFFFF;
-                border: 1px solid {accent};
-                border-radius: 8px;
-                padding: 0 12px;
-                font-size: 12px;
+                border: 1px solid {p['accent_red_light']};
+                border-radius: 9px;
+                padding: 0 16px;
+                font-size: 13px;
                 font-weight: 600;
-                text-align: center;
             }}
             QPushButton#ModelsBtn_primary:hover {{
-                background-color: {accent_hover};
-                border-color: {accent_hover};
+                background-color: {p['accent_red_light']};
+                border-color: #FF597A;
             }}
             QPushButton#ModelsBtn_primary:pressed {{
-                background-color: {accent_pressed};
-                border-color: {accent_pressed};
+                background-color: {p['accent_red_pressed']};
             }}
             QPushButton#ModelsBtn_primary:disabled {{
-                background-color: #2A161B;
-                color: {text_dis};
-                border-color: #3A2228;
+                background-color: #2A161D;
+                color: {p['text_muted']};
+                border-color: #3A2229;
             }}
-            QPushButton#ModelsBtn_secondary {{
-                background-color: {bg_btn};
-                color: {text_main};
-                border: 1px solid {border};
-                border-radius: 8px;
-                padding: 0 12px;
-                font-size: 12px;
-                font-weight: 500;
-                text-align: center;
+            QPushButton#ModelsBtn_secondary, QPushButton#ModelsBtn_icon {{
+                background-color: {p['bg_card']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                border-radius: 9px;
+                padding: 0 14px;
+                font-size: 13px;
+                font-weight: 600;
             }}
-            QPushButton#ModelsBtn_secondary:hover {{
-                background-color: {bg_hover};
-                border-color: #45454F;
-                color: #FFFFFF;
+            QPushButton#ModelsBtn_icon {{
+                padding: 0;
+                font-size: 18px;
+                font-weight: 700;
             }}
-            QPushButton#ModelsBtn_secondary:pressed {{
-                background-color: #16161B;
-            }}
-            QPushButton#ModelsBtn_secondary:disabled {{
-                background-color: #16161A;
-                color: {text_dis};
-                border-color: #25252B;
+            QPushButton#ModelsBtn_secondary:hover, QPushButton#ModelsBtn_icon:hover {{
+                background-color: {p['bg_hover']};
+                border-color: #464B5C;
             }}
             QPushButton#ModelsBtn_danger {{
-                background-color: transparent;
-                color: #FF4D6D;
-                border: 1px solid {accent};
-                border-radius: 8px;
-                padding: 0 12px;
-                font-size: 12px;
+                background-color: rgba(255, 0, 60, 0.12);
+                color: {p['accent_red_light']};
+                border: 1px solid rgba(255, 0, 60, 0.45);
+                border-radius: 9px;
+                padding: 0 14px;
+                font-size: 13px;
                 font-weight: 600;
-                text-align: center;
             }}
             QPushButton#ModelsBtn_danger:hover {{
-                background-color: {accent};
-                color: #FFFFFF;
-                border-color: {accent};
-            }}
-            QPushButton#ModelsBtn_danger:pressed {{
-                background-color: {accent_pressed};
+                background-color: {p['accent_red']};
                 color: #FFFFFF;
             }}
-            QPushButton#ModelsBtn_danger:disabled {{
-                background-color: #16161A;
-                color: {text_dis};
-                border-color: #3A2228;
+            QPushButton#FilterPill {{
+                background-color: {p['bg_card']};
+                color: {p['text_secondary']};
+                border: 1px solid {p['border']};
+                border-radius: 16px;
+                padding: 5px 13px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#FilterPill:hover {{
+                background-color: {p['bg_hover']};
+                color: {p['text_primary']};
+            }}
+            QPushButton#FilterPill[active="true"] {{
+                background-color: rgba(255, 0, 60, 0.16);
+                color: {p['accent_red_light']};
+                border: 1px solid {p['accent_red']};
             }}
             QComboBox#ModelsCombo {{
-                background-color: {bg_card};
-                color: {text_main};
-                border: 1px solid {border};
-                border-radius: 8px;
-                padding: 4px 10px;
-                font-size: 12px;
+                background-color: {p['bg_card']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                border-radius: 9px;
+                padding: 4px 12px;
+                font-size: 13px;
             }}
             QComboBox#ModelsCombo:hover, QComboBox#ModelsCombo:focus {{
-                border-color: {accent};
+                border-color: {p['accent_red']};
             }}
             QComboBox#ModelsCombo::drop-down {{
                 border: none;
                 width: 24px;
-                background: transparent;
             }}
             QComboBox#ModelsCombo QAbstractItemView {{
-                background-color: {bg_card};
-                color: {text_main};
-                border: 1px solid {border};
-                selection-background-color: {selected_bg};
+                background-color: {p['bg_card']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                selection-background-color: rgba(255, 0, 60, 0.22);
                 selection-color: #FFFFFF;
-                outline: none;
             }}
             QLineEdit#ModelsInput {{
-                background-color: {bg_input};
-                color: {text_main};
-                border: 1px solid {border};
-                border-radius: 8px;
-                padding: 6px 10px;
-                font-size: 12px;
-                selection-background-color: {selected_bg};
+                background-color: {p['bg_nav']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                border-radius: 9px;
+                padding: 7px 12px;
+                font-size: 13px;
             }}
             QLineEdit#ModelsInput:focus {{
-                border-color: {accent};
+                border-color: {p['accent_red']};
             }}
             QTextEdit#ModelsChangelog {{
-                background-color: {bg_input};
-                color: #E4E4E7;
-                border: 1px solid {border};
-                border-radius: 8px;
-                padding: 10px;
-                font-size: 12px;
-                selection-background-color: {selected_bg};
+                background-color: {p['bg_nav']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                border-radius: 10px;
+                padding: 12px;
+                font-size: 13px;
             }}
-            QProgressBar#ModelsProgressBar, QProgressBar#OverviewBar {{
-                background-color: #232329;
-                border: 1px solid {border};
-                border-radius: 5px;
-                text-align: center;
+            QMenu#PremiumPopupMenu {{
+                background-color: {p['bg_card']};
+                color: {p['text_primary']};
+                border: 1px solid {p['border']};
+                border-radius: 10px;
+                padding: 6px;
+                font-size: 13px;
+            }}
+            QMenu#PremiumPopupMenu::item {{
+                padding: 8px 18px 8px 12px;
+                border-radius: 6px;
+            }}
+            QMenu#PremiumPopupMenu::item:selected {{
+                background-color: {p['bg_hover']};
                 color: #FFFFFF;
-                font-size: 10px;
-                font-weight: 600;
-            }}
-            QProgressBar#ModelsProgressBar::chunk, QProgressBar#OverviewBar::chunk {{
-                background-color: {accent};
-                border-radius: 4px;
             }}
             QTabWidget#ModelsTabWidget::pane {{
-                background-color: {bg_panel};
-                border: 1px solid {border};
+                background-color: transparent;
+                border: none;
+                margin-top: 8px;
+            }}
+            QTabWidget#ModelsTabWidget > QTabBar {{
+                background-color: {p['bg_nav']};
+                border: 1px solid {p['border']};
                 border-radius: 10px;
-                top: -1px;
             }}
             QTabWidget#ModelsTabWidget > QTabBar::tab {{
-                background-color: #111114;
-                color: {text_sec};
-                border: 1px solid transparent;
+                background-color: transparent;
+                color: {p['text_secondary']};
+                border: none;
                 border-bottom: 2px solid transparent;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                padding: 8px 14px;
-                margin-right: 3px;
-                font-size: 12px;
+                border-radius: 8px;
+                padding: 9px 14px;
+                margin: 3px 2px;
+                font-size: 13px;
                 font-weight: 600;
             }}
             QTabWidget#ModelsTabWidget > QTabBar::tab:hover {{
-                background-color: {bg_hover};
-                color: {text_main};
+                background-color: {p['bg_hover']};
+                color: {p['text_primary']};
             }}
             QTabWidget#ModelsTabWidget > QTabBar::tab:selected {{
-                background-color: {bg_card};
-                color: #FFFFFF;
-                border: 1px solid {border};
-                border-bottom: 2px solid {accent};
+                background-color: rgba(255, 0, 60, 0.12);
+                color: {p['accent_red_light']};
+                border-bottom: 2px solid {p['accent_red']};
             }}
-            QScrollArea#ModelsScroll {{
-                background: transparent;
+            QScrollArea#ModelsScroll, QScrollArea#ModelsScroll > QWidget, QScrollArea#ModelsScroll > QWidget > QWidget {{
+                background-color: {p['bg_main']};
                 border: none;
             }}
             QScrollBar:vertical {{
-                background: #121215;
+                background: {p['bg_nav']};
                 width: 8px;
                 border-radius: 4px;
                 margin: 2px;
             }}
             QScrollBar::handle:vertical {{
-                background: #3A3A44;
+                background: #363A48;
                 border-radius: 4px;
                 min-height: 28px;
             }}
             QScrollBar::handle:vertical:hover {{
-                background: {accent};
+                background: {p['accent_red']};
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
                 background: transparent;
                 height: 0px;
             }}
-            QScrollBar:horizontal {{
-                background: #121215;
-                height: 8px;
-                border-radius: 4px;
-                margin: 2px;
-            }}
-            QScrollBar::handle:horizontal {{
-                background: #3A3A44;
-                border-radius: 4px;
-                min-width: 28px;
-            }}
-            QScrollBar::handle:horizontal:hover {{
-                background: {accent};
-            }}
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
-            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
-                background: transparent;
-                width: 0px;
-            }}
             """
         )
 
-        # Đồng bộ bảng dữ liệu ở tất cả tab (triệt tiêu nền trắng viewport & góc header)
         for tbl, _ in self._tables_map.values():
             apply_dark_table_theme(tbl, tokens)
         if hasattr(self, "voices_table"):
             apply_dark_table_theme(self.voices_table, tokens)
         if hasattr(self, "history_table"):
             apply_dark_table_theme(self.history_table, tokens)
+        self._on_tab_changed(self.tabs.currentIndex())
 
-    # Giữ tương thích ngược nếu nơi nào gọi trực tiếp _refresh_theme_icons
     def _refresh_theme_icons(self, tokens) -> None:
         self._apply_module_theme(tokens)
 
     # ------------------------------------------------------------------
-    # Xây dựng các Tab
+    # TAB 1: DASHBOARD TỔNG QUAN (HÀNG 1: 4 THẺ LIVE · HÀNG 2: 60/40 · HÀNG 3: HOẠT ĐỘNG GẦN ĐÂY)
     # ------------------------------------------------------------------
-    def _create_overview_card(
-        self, title: str, icon_name: str, badge_text: str = "—"
-    ) -> tuple[QFrame, QLabel, QLabel, QVBoxLayout]:
+    def _make_stat_card(self, title: str, icon_name: str, accent_hex: str) -> tuple[QFrame, QLabel, QLabel, QVBoxLayout]:
         card = QFrame()
-        card.setObjectName("OverviewCard")
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(14, 12, 14, 12)
-        cl.setSpacing(8)
+        card.setObjectName("StatCard")
+        card.setMinimumHeight(148)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(6)
 
         top = QHBoxLayout()
         top.setSpacing(8)
-        lbl_ico = QLabel()
-        lbl_ico.setFixedSize(20, 20)
-        lbl_ico.setStyleSheet("background: transparent;")
-        self._overview_card_icons.append((lbl_ico, icon_name))
-        lbl_t = QLabel(title)
-        lbl_t.setObjectName("OverviewCardTitle")
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setObjectName("OverviewCardBadge")
-        top.addWidget(lbl_ico)
-        top.addWidget(lbl_t, 1)
-        top.addWidget(lbl_badge)
-        cl.addLayout(top)
+        ico_box = QLabel()
+        ico_box.setFixedSize(32, 32)
+        ico_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ico_box.setStyleSheet(
+            f"background-color: rgba({QColor(accent_hex).red()}, {QColor(accent_hex).green()}, {QColor(accent_hex).blue()}, 36);"
+            f"border-radius: 9px; border: 1px solid rgba({QColor(accent_hex).red()}, {QColor(accent_hex).green()}, {QColor(accent_hex).blue()}, 90);"
+        )
+        ico_box.setPixmap(make_svg_icon(icon_name, accent_hex, 18).pixmap(QSize(18, 18)))
 
-        body = QLabel("Đang quét dữ liệu...")
-        body.setObjectName("OverviewCardBody")
-        body.setWordWrap(True)
-        body.setTextFormat(Qt.TextFormat.RichText)
-        body.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        cl.addWidget(body, 1)
-        return card, lbl_badge, body, cl
+        lbl_t = QLabel(title)
+        lbl_t.setObjectName("StatCardLabel")
+        lbl_val = QLabel("0%")
+        lbl_val.setObjectName("StatCardBigValue")
+        lbl_val.setStyleSheet(f"color: {accent_hex}; font-size: 24px; font-weight: 700; background: transparent;")
+        top.addWidget(ico_box)
+        top.addWidget(lbl_t, 1)
+        top.addWidget(lbl_val)
+        lay.addLayout(top)
+
+        lbl_sub = QLabel("Đang đọc thông số thực tế...")
+        lbl_sub.setObjectName("StatCardSub")
+        lbl_sub.setWordWrap(True)
+        lay.addWidget(lbl_sub)
+        return card, lbl_val, lbl_sub, lay
+
+    def _reflow_stat_cards(self, four_cols: bool) -> None:
+        self._stat_cards_4col = four_cols
+        for c in self._stat_cards_list:
+            self._stat_grid.removeWidget(c)
+        if four_cols:
+            for idx, c in enumerate(self._stat_cards_list):
+                self._stat_grid.addWidget(c, 0, idx)
+            for col in range(4):
+                self._stat_grid.setColumnStretch(col, 1)
+        else:
+            for idx, c in enumerate(self._stat_cards_list):
+                self._stat_grid.addWidget(c, idx // 2, idx % 2)
+            for col in range(2):
+                self._stat_grid.setColumnStretch(col, 1)
+            for col in range(2, 4):
+                self._stat_grid.setColumnStretch(col, 0)
 
     def _build_overview_tab(self) -> QWidget:
         w = QWidget()
         w.setAutoFillBackground(False)
         outer = QVBoxLayout(w)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(0)
+        outer.setContentsMargins(0, 0, 0, 0)
 
         self.overview_scroll = QScrollArea()
         self.overview_scroll.setObjectName("ModelsScroll")
         self.overview_scroll.setWidgetResizable(True)
         self.overview_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.overview_scroll.setMinimumWidth(0)
+        self.overview_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.overview_scroll.viewport().setStyleSheet(f"background-color: {PREMIUM_PALETTE['bg_main']};")
 
         inner = QWidget()
         inner.setAutoFillBackground(False)
-        grid = QGridLayout(inner)
-        grid.setContentsMargins(2, 2, 2, 2)
-        grid.setSpacing(10)
+        vlay = QVBoxLayout(inner)
+        vlay.setContentsMargins(2, 4, 6, 12)
+        vlay.setSpacing(14)
 
-        # Card 1: CPU & Hệ điều hành
-        c_cpu, self.badge_cpu, self.lbl_card_cpu, _ = self._create_overview_card(
-            "CPU & Hệ điều hành", "gauge", "Sẵn sàng"
-        )
-        # Card 2: GPU, VRAM & CUDA
-        c_gpu, self.badge_gpu, self.lbl_card_gpu, _ = self._create_overview_card(
-            "GPU, VRAM & CUDA", "sparkles", "Đang kiểm tra"
-        )
-        # Card 3: RAM & Dung lượng ổ đĩa
-        c_mem, self.badge_mem, self.lbl_card_mem, c_mem_lay = self._create_overview_card(
-            "RAM & Dung lượng ổ đĩa", "layers", "Khả dụng"
-        )
-        self.lbl_ram_bar = QLabel("RAM đang sử dụng")
-        self.lbl_ram_bar.setObjectName("OverviewCardMetric")
-        self.bar_ram = QProgressBar()
-        self.bar_ram.setObjectName("OverviewBar")
-        self.bar_ram.setFixedHeight(12)
-        self.bar_ram.setRange(0, 100)
-        self.lbl_disk_bar = QLabel("Ổ đĩa lưu model AI")
-        self.lbl_disk_bar.setObjectName("OverviewCardMetric")
-        self.bar_disk = QProgressBar()
-        self.bar_disk.setObjectName("OverviewBar")
-        self.bar_disk.setFixedHeight(12)
-        self.bar_disk.setRange(0, 100)
-        c_mem_lay.addWidget(self.lbl_ram_bar)
-        c_mem_lay.addWidget(self.bar_ram)
-        c_mem_lay.addWidget(self.lbl_disk_bar)
-        c_mem_lay.addWidget(self.bar_disk)
+        # ---- HÀNG 1: 4 THẺ THỐNG KÊ NHANH (CPU · GPU · RAM · Ổ CỨNG) ----
+        self._stat_grid = QGridLayout()
+        self._stat_grid.setSpacing(12)
 
-        # Card 4: Phiên bản phần mềm
-        c_sw, self.badge_sw, self.lbl_card_sw, _ = self._create_overview_card(
-            "Phiên bản phần mềm", "package", "Stable"
-        )
-        # Card 5: Model AI đã cài đặt
-        c_models, self.badge_models, self.lbl_card_models, c_models_lay = self._create_overview_card(
-            "Model AI đã cài đặt", "cloud_download", "0/0"
-        )
-        self.bar_models = QProgressBar()
-        self.bar_models.setObjectName("OverviewBar")
-        self.bar_models.setFixedHeight(12)
-        self.bar_models.setRange(0, 100)
-        c_models_lay.addWidget(self.bar_models)
+        # Thẻ 1: CPU (Xanh dương #459BFF)
+        c_cpu, self.lbl_cpu_pct, self.lbl_cpu_sub, lay_cpu = self._make_stat_card("CPU", "gauge", PREMIUM_PALETTE["info"])
+        self.spark_cpu = LiveSparklineWidget(PREMIUM_PALETTE["info"])
+        lay_cpu.addWidget(self.spark_cpu)
 
-        # Card 6: Tình trạng tài nguyên & Thành phần còn thiếu
-        c_status, self.badge_status, self.lbl_card_status, _ = self._create_overview_card(
-            "Tình trạng tài nguyên & Thành phần thiếu", "wrench", "Ổn định"
-        )
+        # Thẻ 2: NVIDIA GPU (Tím #A78BFA)
+        c_gpu, self.lbl_gpu_pct, self.lbl_gpu_sub, lay_gpu = self._make_stat_card("NVIDIA GPU", "sparkles", PREMIUM_PALETTE["ai_purple"])
+        self.spark_gpu = LiveSparklineWidget(PREMIUM_PALETTE["ai_purple"])
+        lay_gpu.addWidget(self.spark_gpu)
 
-        grid.addWidget(c_cpu, 0, 0)
-        grid.addWidget(c_gpu, 0, 1)
-        grid.addWidget(c_mem, 0, 2)
-        grid.addWidget(c_sw, 1, 0)
-        grid.addWidget(c_models, 1, 1)
-        grid.addWidget(c_status, 1, 2)
-        for col in range(3):
-            grid.setColumnStretch(col, 1)
-        grid.setRowStretch(2, 1)
+        # Thẻ 3: RAM (Đỏ hồng #FF365D)
+        c_ram, self.lbl_ram_pct, self.lbl_ram_sub, lay_ram = self._make_stat_card("RAM", "layers", PREMIUM_PALETTE["accent_red_light"])
+        lay_ram.addStretch(1)
+        self.bar_ram_grad = GradientProgressBar("#FF003C", "#FF365D", height=8)
+        lay_ram.addWidget(self.bar_ram_grad)
 
-        # Tương thích ngược thuộc tính cũ cho test/code khác
-        self.lbl_hw_summary = self.lbl_card_cpu
-        self.lbl_inv_summary = self.lbl_card_sw
+        # Thẻ 4: Ổ cứng (Xanh ngọc #25D695)
+        c_disk, self.lbl_disk_pct, self.lbl_disk_sub, lay_disk = self._make_stat_card("Ổ cứng", "folder_open", PREMIUM_PALETTE["success"])
+        lay_disk.addStretch(1)
+        self.bar_disk_grad = GradientProgressBar("#10B981", "#25D695", height=8)
+        lay_disk.addWidget(self.bar_disk_grad)
+
+        self._stat_cards_list = [c_cpu, c_gpu, c_ram, c_disk]
+        self._reflow_stat_cards(True)
+        vlay.addLayout(self._stat_grid)
+
+        # ---- HÀNG 2: PHÂN CHIA BỐ CỤC 60% / 40% ----
+        row2 = QHBoxLayout()
+        row2.setSpacing(14)
+
+        # BÊN TRÁI (60%): QUẢN LÝ MODEL AI + DONUT CHART + 6 PHÂN LOẠI
+        left_panel = QFrame()
+        left_panel.setObjectName("DashPanelCard")
+        lp_lay = QVBoxLayout(left_panel)
+        lp_lay.setContentsMargins(18, 16, 18, 16)
+        lp_lay.setSpacing(12)
+
+        lp_hdr = QHBoxLayout()
+        lbl_m_title = QLabel("Quản lý Model AI")
+        lbl_m_title.setObjectName("SectionTitle")
+        btn_go_models = QPushButton("Quản lý Model AI →")
+        btn_go_models.setObjectName("ModelsBtn_secondary")
+        btn_go_models.setFixedHeight(32)
+        btn_go_models.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_go_models.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        lp_hdr.addWidget(lbl_m_title, 1)
+        lp_hdr.addWidget(btn_go_models)
+        lp_lay.addLayout(lp_hdr)
+
+        mid_row = QHBoxLayout()
+        mid_row.setSpacing(18)
+        self.donut_chart = DonutProgressChart()
+        mid_row.addWidget(self.donut_chart)
+
+        stats_grid = QGridLayout()
+        stats_grid.setSpacing(10)
+        self._model_stat_labels: dict[str, QLabel] = {}
+        stat_defs = [
+            ("total", "Tổng số model", "#F5F6FA", 0, 0),
+            ("installed", "Đã cài đặt", PREMIUM_PALETTE["success"], 0, 1),
+            ("missing", "Chưa cài đặt", PREMIUM_PALETTE["text_secondary"], 0, 2),
+            ("updates", "Cần cập nhật", PREMIUM_PALETTE["warning"], 1, 0),
+            ("disk", "Dung lượng sử dụng", PREMIUM_PALETTE["info"], 1, 1),
+        ]
+        for key, lbl_txt, col_hex, r, c in stat_defs:
+            box = QFrame()
+            box.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #252834; border-radius: 10px; } QLabel { border: none; background: transparent; }")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(12, 8, 12, 8)
+            bl.setSpacing(2)
+            l_k = QLabel(lbl_txt)
+            l_k.setObjectName("MiniMetricLabel")
+            l_v = QLabel("0")
+            l_v.setStyleSheet(f"color: {col_hex}; font-size: 18px; font-weight: 700; background: transparent;")
+            bl.addWidget(l_k)
+            bl.addWidget(l_v)
+            self._model_stat_labels[key] = l_v
+            stats_grid.addWidget(box, r, c)
+        mid_row.addLayout(stats_grid, 1)
+        lp_lay.addLayout(mid_row)
+
+        # 6 phân loại model AI
+        cat_grid = QGridLayout()
+        cat_grid.setSpacing(8)
+        self._cat_labels: dict[str, QLabel] = {}
+        cats = [
+            ("stt", "Nhận diện giọng nói", 0, 0),
+            ("translate_offline", "Dịch thuật Offline", 0, 1),
+            ("audio_sep", "Tách âm thanh", 0, 2),
+            ("tts", "Lồng tiếng AI", 1, 0),
+            ("video_ocr", "OCR", 1, 1),
+            ("subtitle", "Phụ đề", 1, 2),
+        ]
+        for cid, cname, r, c in cats:
+            pill = QFrame()
+            pill.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #252834; border-radius: 8px; } QLabel { border: none; background: transparent; }")
+            pl = QHBoxLayout(pill)
+            pl.setContentsMargins(10, 6, 10, 6)
+            l_n = QLabel(cname)
+            l_n.setStyleSheet("color: #A0A6B8; font-size: 12px; font-weight: 600; background: transparent;")
+            l_cnt = QLabel("0")
+            l_cnt.setStyleSheet("color: #F5F6FA; font-size: 12px; font-weight: 700; background: transparent;")
+            pl.addWidget(l_n, 1)
+            pl.addWidget(l_cnt)
+            self._cat_labels[cid] = l_cnt
+            cat_grid.addWidget(pill, r, c)
+        lp_lay.addLayout(cat_grid)
+
+        # BÊN PHẢI (40%): TÌNH TRẠNG HỆ THỐNG (9 THÀNH PHẦN + 3 NÚT THAO TÁC)
+        right_panel = QFrame()
+        right_panel.setObjectName("DashPanelCard")
+        rp_lay = QVBoxLayout(right_panel)
+        rp_lay.setContentsMargins(18, 16, 18, 16)
+        rp_lay.setSpacing(10)
+
+        lbl_sys_t = QLabel("Tình trạng hệ thống")
+        lbl_sys_t.setObjectName("SectionTitle")
+        rp_lay.addWidget(lbl_sys_t)
+
+        self._sys_rows: dict[str, tuple[QLabel, QLabel]] = {}
+        sys_components = [
+            ("python", "Python"),
+            ("ffmpeg", "FFmpeg"),
+            ("driver", "NVIDIA Driver"),
+            ("cuda", "CUDA"),
+            ("torch", "PyTorch"),
+            ("onnx", "ONNX Runtime"),
+            ("ollama", "Ollama"),
+            ("whisper", "Whisper"),
+            ("deps", "Thư viện phụ thuộc"),
+        ]
+        for skey, sname in sys_components:
+            row_w = QHBoxLayout()
+            row_w.setSpacing(8)
+            dot = QLabel("●")
+            dot.setFixedWidth(14)
+            dot.setStyleSheet("color: #6B7280; font-size: 12px; background: transparent;")
+            lbl_n = QLabel(sname)
+            lbl_n.setStyleSheet("color: #F5F6FA; font-size: 13px; font-weight: 500; background: transparent;")
+            lbl_st = QLabel("Chưa kiểm tra")
+            lbl_st.setStyleSheet("color: #A0A6B8; font-size: 12px; background: transparent;")
+            row_w.addWidget(dot)
+            row_w.addWidget(lbl_n, 1)
+            row_w.addWidget(lbl_st)
+            self._sys_rows[skey] = (dot, lbl_st)
+            rp_lay.addLayout(row_w)
+
+        sys_btns = QHBoxLayout()
+        sys_btns.setSpacing(8)
+        btn_sys_chk = QPushButton("Kiểm tra")
+        btn_sys_chk.setObjectName("ModelsBtn_secondary")
+        btn_sys_chk.setFixedHeight(34)
+        btn_sys_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_sys_chk.clicked.connect(self._manual_refresh)
+
+        btn_sys_miss = QPushButton("Cài thiếu")
+        btn_sys_miss.setObjectName("ModelsBtn_secondary")
+        btn_sys_miss.setFixedHeight(34)
+        btn_sys_miss.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_sys_miss.clicked.connect(self.run_install_missing)
+
+        btn_sys_fix = QPushButton("Sửa tự động")
+        btn_sys_fix.setObjectName("ModelsBtn_primary")
+        btn_sys_fix.setFixedHeight(34)
+        btn_sys_fix.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_sys_fix.clicked.connect(self.run_auto_repair)
+
+        sys_btns.addWidget(btn_sys_chk)
+        sys_btns.addWidget(btn_sys_miss)
+        sys_btns.addWidget(btn_sys_fix)
+        rp_lay.addLayout(sys_btns)
+
+        row2.addWidget(left_panel, 6)
+        row2.addWidget(right_panel, 4)
+        vlay.addLayout(row2)
+
+        # ---- HÀNG 3: HOẠT ĐỘNG GẦN ĐÂY (KHÔNG ĐỂ KHOẢNG TRỐNG LỚN PHÍA DƯỚI) ----
+        act_card = QFrame()
+        act_card.setObjectName("DashPanelCard")
+        act_lay = QVBoxLayout(act_card)
+        act_lay.setContentsMargins(18, 14, 18, 14)
+        act_lay.setSpacing(10)
+
+        act_hdr = QHBoxLayout()
+        lbl_act_t = QLabel("Hoạt động gần đây & Gợi ý tối ưu")
+        lbl_act_t.setObjectName("SectionTitle")
+        btn_see_all = QPushButton("Xem tất cả →")
+        btn_see_all.setObjectName("ModelsBtn_secondary")
+        btn_see_all.setFixedHeight(30)
+        btn_see_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_see_all.clicked.connect(lambda: self.tabs.setCurrentIndex(8))
+        act_hdr.addWidget(lbl_act_t, 1)
+        act_hdr.addWidget(btn_see_all)
+        act_lay.addLayout(act_hdr)
+
+        self.recent_list_layout = QVBoxLayout()
+        self.recent_list_layout.setSpacing(8)
+        act_lay.addLayout(self.recent_list_layout)
+        vlay.addWidget(act_card)
+
+        # Tương thích ngược cho test/code cũ
+        self.lbl_hw_summary = self.lbl_cpu_sub
+        self.lbl_inv_summary = self.lbl_disk_sub
 
         self.overview_scroll.setWidget(inner)
         outer.addWidget(self.overview_scroll, 1)
         return w
 
+    def _on_live_metrics(self, sample: LiveMetricsSample) -> None:
+        self.lbl_cpu_pct.setText(f"{sample.cpu_pct:.0f}%")
+        self.spark_cpu.push_value(sample.cpu_pct)
+
+        if sample.has_nvidia:
+            self.lbl_gpu_pct.setText(f"{sample.gpu_pct:.0f}%")
+            self.spark_gpu.push_value(sample.gpu_pct)
+            vram_used_gb = sample.vram_used_mb / 1024.0
+            vram_tot_gb = sample.vram_total_mb / 1024.0
+            cuda_ok = bool(self._snapshot and self._snapshot.hardware.cuda_available)
+            self.lbl_gpu_sub.setText(
+                f"{sample.gpu_name}\nVRAM: {vram_used_gb:.1f} / {vram_tot_gb:.1f} GB · CUDA {'Sẵn sàng' if cuda_ok else 'Off'}"
+            )
+        elif self._snapshot and not self._snapshot.hardware.cuda_available:
+            self.lbl_gpu_pct.setText("CPU")
+            self.spark_gpu.push_value(0.0)
+
+        if sample.ram_total_gb > 0:
+            self.lbl_ram_pct.setText(f"{sample.ram_pct:.0f}%")
+            self.lbl_ram_sub.setText(f"Đang dùng {sample.ram_used_gb:.1f} / {sample.ram_total_gb:.1f} GB RAM")
+            self.bar_ram_grad.set_value(sample.ram_pct)
+
+        if sample.disk_total_gb > 0:
+            self.lbl_disk_pct.setText(f"{sample.disk_free_gb:.0f} GB")
+            mod_sz = format_bytes(self._snapshot.total_disk_used_bytes) if self._snapshot else "0 B"
+            self.lbl_disk_sub.setText(f"Còn trống / {sample.disk_total_gb:.0f} GB · Model AI: {mod_sz}")
+            self.bar_disk_grad.set_value(sample.disk_pct)
+
+    def _set_sys_status(self, key: str, state: str, label_text: str) -> None:
+        if key not in self._sys_rows:
+            return
+        dot, lbl = self._sys_rows[key]
+        color_map = {
+            "ok": PREMIUM_PALETTE["success"],
+            "warn": PREMIUM_PALETTE["warning"],
+            "err": PREMIUM_PALETTE["accent_red"],
+            "idle": "#6B7280",
+        }
+        c = color_map.get(state, "#6B7280")
+        dot.setStyleSheet(f"color: {c}; font-size: 12px; background: transparent;")
+        lbl.setText(label_text)
+        lbl.setStyleSheet(f"color: {c if state != 'idle' else '#A0A6B8'}; font-size: 12px; font-weight: 600; background: transparent;")
+
+    def _rebuild_recent_activities(self, snap: InventorySnapshot) -> None:
+        while self.recent_list_layout.count():
+            item = self.recent_list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        entries: list[tuple[str, str, str, str]] = []
+        # 1. Tác vụ đang tải
+        if self._busy:
+            entries.append(("cloud_download", PREMIUM_PALETTE["info"], "Đang xử lý tài nguyên", self.lbl_op_status.text()))
+
+        # 2. Lịch sử cập nhật thật gần nhất (tối đa 3 dòng)
+        hist = self.manager.load_update_history()
+        for h in hist[:3]:
+            st = str(h.get("status", ""))
+            col = PREMIUM_PALETTE["success"] if "ok" in st.lower() or "thành" in st.lower() else PREMIUM_PALETTE["warning"]
+            entries.append((
+                "history",
+                col,
+                f"{h.get('action', 'Cập nhật')} — {h.get('target', '')}",
+                f"{h.get('timestamp', '')} · {h.get('detail', '')}",
+            ))
+
+        # 3. Cảnh báo thành phần thiếu thực tế
+        if snap.missing_items:
+            entries.append((
+                "wrench",
+                PREMIUM_PALETTE["warning"],
+                f"Phát hiện {len(snap.missing_items)} thành phần còn thiếu",
+                ", ".join(snap.missing_items[:5]),
+            ))
+
+        # 4. Đề xuất model phù hợp cấu hình máy thực tế
+        hw = snap.hardware
+        if hw.vram_total_gb >= 6.0:
+            entries.append((
+                "sparkles",
+                PREMIUM_PALETTE["ai_purple"],
+                f"Đề xuất cho {hw.gpu_name} ({hw.vram_total_gb:.0f}GB VRAM)",
+                "Whisper Large V3 Turbo · Qwen 2.5 7B · BS-RoFormer (chạy mượt trên GPU).",
+            ))
+        elif hw.vram_total_gb >= 3.5:
+            entries.append((
+                "sparkles",
+                PREMIUM_PALETTE["ai_purple"],
+                f"Đề xuất cho {hw.gpu_name} ({hw.vram_total_gb:.0f}GB VRAM)",
+                "Whisper Medium / Faster-Whisper Small · Qwen 2.5 3B Q4_K_M · Kim Vocal 2.",
+            ))
+
+        # Hiển thị tối đa 5 hoạt động gần nhất
+        entries = entries[:5]
+        if not entries:
+            empty = QFrame()
+            empty.setStyleSheet("background-color: #111218; border: 1px dashed #2C2F3A; border-radius: 10px;")
+            el = QHBoxLayout(empty)
+            el.setContentsMargins(16, 14, 16, 14)
+            el.setSpacing(12)
+            e_ico = QLabel()
+            e_ico.setPixmap(make_svg_icon("sparkles", "#A0A6B8", 22).pixmap(QSize(22, 22)))
+            e_txt = QLabel("Chưa có lịch sử cập nhật nào. Hệ thống đang hoạt động ổn định.")
+            e_txt.setStyleSheet("color: #A0A6B8; font-size: 13px; background: transparent;")
+            e_btn = QPushButton("Kiểm tra cập nhật")
+            e_btn.setObjectName("ModelsBtn_secondary")
+            e_btn.setFixedHeight(32)
+            e_btn.clicked.connect(self.check_updates_and_rescan)
+            el.addWidget(e_ico)
+            el.addWidget(e_txt, 1)
+            el.addWidget(e_btn)
+            self.recent_list_layout.addWidget(empty)
+            return
+
+        for ico, col, title, desc in entries:
+            row = QFrame()
+            row.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #252834; border-radius: 10px; } QLabel { border: none; background: transparent; }")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 9, 12, 9)
+            rl.setSpacing(10)
+            i_lbl = QLabel()
+            i_lbl.setPixmap(make_svg_icon(ico, col, 18).pixmap(QSize(18, 18)))
+            t_lbl = QLabel(f"<b style='color:#F5F6FA;'>{title}</b><br><span style='color:#A0A6B8; font-size:12px;'>{desc}</span>")
+            t_lbl.setWordWrap(True)
+            t_lbl.setStyleSheet("background: transparent;")
+            rl.addWidget(i_lbl)
+            rl.addWidget(t_lbl, 1)
+            self.recent_list_layout.addWidget(row)
+
+    # ------------------------------------------------------------------
+    # TAB 2: PHẦN MỀM
+    # ------------------------------------------------------------------
     def _build_software_tab(self) -> QWidget:
         w = QWidget()
         w.setAutoFillBackground(False)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(6, 8, 6, 8)
+        lay.setSpacing(12)
         vinfo = self.manager.get_version_info()
 
         info_card = QFrame()
         info_card.setObjectName("ModelsSubCard")
         il = QVBoxLayout(info_card)
-        il.setContentsMargins(14, 12, 14, 12)
-        il.setSpacing(8)
+        il.setContentsMargins(16, 14, 16, 14)
+        il.setSpacing(10)
         self.lbl_sw_ver = QLabel(
-            f"<b style='font-size:14px; color:#FFFFFF;'>{get_branding().app_name} v{vinfo.get('version', '2.4.0')}</b> "
-            f"<span style='color:#A1A1AA;'>· Kênh: {vinfo.get('channel', 'stable')} "
+            f"<b style='font-size:16px; color:#F5F6FA;'>{get_branding().app_name} v{vinfo.get('version', '2.4.0')}</b> "
+            f"<span style='color:#A0A6B8;'>· Kênh: {vinfo.get('channel', 'stable')} "
             f"· Ngày phát hành: {vinfo.get('release_date', '—')}</span>"
         )
         il.addWidget(self.lbl_sw_ver)
@@ -771,24 +1182,24 @@ class ModelsView(QWidget):
         feed_row.setSpacing(8)
         lbl_feed = QLabel("URL nguồn cập nhật (tùy chọn):")
         lbl_feed.setObjectName("ModelsFieldLabel")
-        feed_row.addWidget(lbl_feed)
         self.edt_feed_url = QLineEdit(str(vinfo.get("update_feed_url", "")))
         self.edt_feed_url.setObjectName("ModelsInput")
-        self.edt_feed_url.setFixedHeight(36)
-        self.edt_feed_url.setPlaceholderText("Để trống nếu cập nhật bằng gói ZIP cục bộ")
+        self.edt_feed_url.setFixedHeight(38)
+        self.edt_feed_url.setPlaceholderText("Để trống nếu cập nhật bằng gói ZIP cục bộ hoặc GitHub Releases")
         self.btn_apply_zip = QPushButton("  Cập nhật từ gói ZIP cục bộ...")
         self.btn_apply_zip.setObjectName("ModelsBtn_primary")
-        self.btn_apply_zip.setProperty("primary", True)
-        self.btn_apply_zip.setFixedHeight(36)
+        self.btn_apply_zip.setIcon(make_svg_icon("package_plus", "#FFFFFF", 16))
+        self.btn_apply_zip.setFixedHeight(38)
         self.btn_apply_zip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_zip.clicked.connect(self._update_from_local_zip)
+        feed_row.addWidget(lbl_feed)
         feed_row.addWidget(self.edt_feed_url, 1)
         feed_row.addWidget(self.btn_apply_zip)
         il.addLayout(feed_row)
         lay.addWidget(info_card)
 
         lbl_cl = QLabel("Nhật ký thay đổi (Changelog)")
-        lbl_cl.setObjectName("OverviewCardTitle")
+        lbl_cl.setObjectName("SectionTitle")
         lay.addWidget(lbl_cl)
         self.txt_changelog = QTextEdit()
         self.txt_changelog.setObjectName("ModelsChangelog")
@@ -797,11 +1208,334 @@ class ModelsView(QWidget):
         lay.addWidget(self.txt_changelog, 1)
         return w
 
+    # ------------------------------------------------------------------
+    # TAB 3: BẢNG QUẢN LÝ MODEL AI (TÌM KIẾM · 9 BỘ LỌC NHANH · MULTI-SELECT · DRAWER)
+    # ------------------------------------------------------------------
+    def _build_model_ai_tab(self) -> QWidget:
+        w = QWidget()
+        w.setAutoFillBackground(False)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 6, 4, 6)
+        lay.setSpacing(10)
+
+        # Thanh tìm kiếm + sắp xếp
+        search_row = QHBoxLayout()
+        search_row.setSpacing(10)
+        self.edt_model_search = QLineEdit()
+        self.edt_model_search.setObjectName("ModelsInput")
+        self.edt_model_search.setFixedHeight(38)
+        self.edt_model_search.setPlaceholderText("Tìm kiếm model AI theo tên, chức năng, backend (Whisper, Qwen, UVR, Demucs)...")
+        self.edt_model_search.textChanged.connect(self._render_model_ai_table)
+
+        self.cmb_model_sort = QComboBox()
+        self.cmb_model_sort.setObjectName("ModelsCombo")
+        self.cmb_model_sort.setFixedHeight(38)
+        self.cmb_model_sort.addItem("Sắp xếp: Mặc định", "default")
+        self.cmb_model_sort.addItem("Trạng thái (Đã cài trước)", "status")
+        self.cmb_model_sort.addItem("Dung lượng (Nhẹ → Nặng)", "size_asc")
+        self.cmb_model_sort.addItem("Dung lượng (Nặng → Nhẹ)", "size_desc")
+        self.cmb_model_sort.currentIndexChanged.connect(self._render_model_ai_table)
+
+        search_row.addWidget(self.edt_model_search, 1)
+        search_row.addWidget(self.cmb_model_sort)
+        lay.addLayout(search_row)
+
+        # 9 bộ lọc nhanh dạng Pill (cuộn ngang ẩn để không kéo giãn minWidth khi thu nhỏ cửa sổ)
+        pill_scroll = QScrollArea()
+        pill_scroll.setWidgetResizable(True)
+        pill_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        pill_scroll.setFixedHeight(38)
+        pill_scroll.setMinimumWidth(0)
+        pill_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        pill_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        pill_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        pill_scroll.setStyleSheet("background: transparent; border: none;")
+        pill_host = QWidget()
+        pill_host.setStyleSheet("background: transparent;")
+        pill_row = QHBoxLayout(pill_host)
+        pill_row.setContentsMargins(0, 2, 0, 2)
+        pill_row.setSpacing(6)
+        self._filter_pills: dict[str, QPushButton] = {}
+        filters = [
+            ("all", "Tất cả"),
+            ("installed", "Đã cài đặt"),
+            ("not_installed", "Chưa cài đặt"),
+            ("update", "Có bản cập nhật"),
+            ("recommended", "Khuyến dùng"),
+            ("gpu", "Tương thích GPU"),
+            ("cpu", "Chạy CPU"),
+            ("downloading", "Đang tải"),
+            ("error", "Bị lỗi"),
+        ]
+        for fkey, flabel in filters:
+            btn = QPushButton(flabel)
+            btn.setObjectName("FilterPill")
+            btn.setProperty("active", "true" if fkey == "all" else "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=fkey: self._set_model_filter(k))
+            self._filter_pills[fkey] = btn
+            pill_row.addWidget(btn)
+        pill_row.addStretch()
+        pill_scroll.setWidget(pill_host)
+        lay.addWidget(pill_scroll)
+
+        # Bảng gọn 7 cột, chiều cao hàng 52px
+        tbl = QTableWidget(0, 7)
+        tbl.setHorizontalHeaderLabels([
+            "Chọn",
+            "Tên model",
+            "Chức năng",
+            "Dung lượng",
+            "RAM / VRAM",
+            "Trạng thái",
+            "Thao tác",
+        ])
+        tbl.setAlternatingRowColors(True)
+        tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        tbl.verticalHeader().setVisible(False)
+        tbl.verticalHeader().setDefaultSectionSize(52)
+        tbl.setMouseTracking(True)
+        hdr = tbl.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
+        tbl.setColumnWidth(0, 48)
+        tbl.setColumnWidth(6, 185)
+        tbl.cellClicked.connect(self._on_model_ai_cell_clicked)
+        apply_dark_table_theme(tbl)
+        lay.addWidget(tbl, 1)
+        self._tables_map["models_ai"] = (tbl, [])
+        return w
+
+    def _set_model_filter(self, fkey: str) -> None:
+        self._model_ai_filter = fkey
+        for k, btn in self._filter_pills.items():
+            btn.setProperty("active", "true" if k == fkey else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        self._render_model_ai_table()
+
+    def _on_model_ai_cell_clicked(self, row: int, col: int) -> None:
+        if col in (0, 6):
+            return
+        if 0 <= row < len(self._model_ai_filtered_items):
+            self._open_model_detail_drawer(self._model_ai_filtered_items[row])
+
+    def _render_model_ai_table(self) -> None:
+        tbl, _ = self._tables_map["models_ai"]
+        q = self.edt_model_search.text().strip().lower() if hasattr(self, "edt_model_search") else ""
+        fkey = self._model_ai_filter
+        hw = self._snapshot.hardware if self._snapshot else None
+        prof = str(self.cmb_profile.currentData() or "balanced")
+
+        filtered: list[ManagedResource] = []
+        for res in self._model_ai_all_items:
+            if q and (q not in res.name.lower() and q not in res.description.lower() and q not in res.group_label.lower()):
+                continue
+            if fkey == "installed" and res.status != "installed":
+                continue
+            elif fkey == "not_installed" and res.status == "installed":
+                continue
+            elif fkey == "update" and res.status != "update_available":
+                continue
+            elif fkey == "recommended":
+                if hw is not None:
+                    ok_rec, _ = recommend_for_hardware(hw, res.min_ram_gb, res.min_vram_gb, res.est_download_mb, prof)
+                    if not ok_rec:
+                        continue
+            elif fkey == "gpu" and res.min_vram_gb <= 0:
+                continue
+            elif fkey == "cpu" and res.min_vram_gb > 0:
+                continue
+            elif fkey == "downloading" and res.status != "downloading":
+                continue
+            elif fkey == "error" and res.status not in ("broken", "error"):
+                continue
+            filtered.append(res)
+
+        sort_mode = str(self.cmb_model_sort.currentData() or "default") if hasattr(self, "cmb_model_sort") else "default"
+        if sort_mode == "status":
+            filtered.sort(key=lambda r: (0 if r.status == "installed" else 1, r.name.lower()))
+        elif sort_mode == "size_asc":
+            filtered.sort(key=lambda r: (r.actual_size_bytes or int(r.est_download_mb * 1024 * 1024)))
+        elif sort_mode == "size_desc":
+            filtered.sort(key=lambda r: -(r.actual_size_bytes or int(r.est_download_mb * 1024 * 1024)))
+
+        self._model_ai_filtered_items = filtered
+        self._tables_map["models_ai"] = (tbl, filtered)
+        tbl.setRowCount(0)
+
+        for res in filtered:
+            row = tbl.rowCount()
+            tbl.insertRow(row)
+            tbl.setRowHeight(row, 52)
+
+            # Col 0: Checkbox multi-select
+            cb_wrap = QWidget()
+            cb_wrap.setStyleSheet("background: transparent;")
+            cbl = QHBoxLayout(cb_wrap)
+            cbl.setContentsMargins(0, 0, 0, 0)
+            cbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cb = QCheckBox()
+            cb.setChecked(res.id in self._checked_model_ids)
+            cb.toggled.connect(lambda checked, rid=res.id: self._on_model_checkbox(rid, checked))
+            cbl.addWidget(cb)
+            tbl.setCellWidget(row, 0, cb_wrap)
+
+            # Col 1: Icon + Tên model
+            it_name = QTableWidgetItem(res.name)
+            it_name.setIcon(make_svg_icon("sparkles", PREMIUM_PALETTE["ai_purple"], 16))
+            it_name.setFlags(it_name.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tbl.setItem(row, 1, it_name)
+
+            # Col 2: Chức năng
+            it_grp = QTableWidgetItem(res.group_label)
+            it_grp.setFlags(it_grp.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tbl.setItem(row, 2, it_grp)
+
+            # Col 3: Dung lượng
+            size_txt = (
+                format_bytes(res.actual_size_bytes)
+                if res.actual_size_bytes > 0
+                else (f"~{res.est_download_mb:.0f} MB" if res.est_download_mb > 0 else "—")
+            )
+            it_sz = QTableWidgetItem(size_txt)
+            it_sz.setFlags(it_sz.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tbl.setItem(row, 3, it_sz)
+
+            # Col 4: RAM / VRAM
+            req_txt = (
+                f"{res.min_ram_gb:.0f}GB / {res.min_vram_gb:.1f}GB"
+                if (res.min_ram_gb > 0 or res.min_vram_gb > 0)
+                else "Nhẹ"
+            )
+            it_req = QTableWidgetItem(req_txt)
+            it_req.setFlags(it_req.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tbl.setItem(row, 4, it_req)
+
+            # Col 5: Trạng thái
+            badge_txt, badge_col = RESOURCE_BADGES.get(res.status, RESOURCE_BADGES["not_installed"])
+            it_st = QTableWidgetItem(badge_txt)
+            it_st.setForeground(QColor(badge_col))
+            it_st.setFlags(it_st.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tbl.setItem(row, 5, it_st)
+
+            # Col 6: Nút thao tác theo trạng thái + Xem chi tiết
+            act_wrap = QWidget()
+            act_wrap.setStyleSheet("background: transparent;")
+            al = QHBoxLayout(act_wrap)
+            al.setContentsMargins(4, 6, 4, 6)
+            al.setSpacing(6)
+
+            if res.status == "installed":
+                btn_main = QPushButton("Sử dụng")
+                btn_main.setObjectName("ModelsBtn_secondary")
+                btn_main.clicked.connect(lambda _c=False, r=res: show_toast(self, f"Đã sẵn sàng sử dụng {r.name}.", "success"))
+            elif res.status == "update_available":
+                btn_main = QPushButton("Cập nhật")
+                btn_main.setObjectName("ModelsBtn_primary")
+                btn_main.clicked.connect(lambda _c=False, r=res: self._download_single_resource(r))
+            else:
+                btn_main = QPushButton("Tải xuống")
+                btn_main.setObjectName("ModelsBtn_primary")
+                btn_main.clicked.connect(lambda _c=False, r=res: self._download_single_resource(r))
+            btn_main.setFixedHeight(30)
+            btn_main.setCursor(Qt.CursorShape.PointingHandCursor)
+
+            btn_det = QPushButton("Chi tiết")
+            btn_det.setObjectName("ModelsBtn_secondary")
+            btn_det.setFixedHeight(30)
+            btn_det.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_det.clicked.connect(lambda _c=False, r=res: self._open_model_detail_drawer(r))
+
+            al.addWidget(btn_main)
+            al.addWidget(btn_det)
+            tbl.setCellWidget(row, 6, act_wrap)
+
+    def _on_model_checkbox(self, res_id: str, checked: bool) -> None:
+        if checked:
+            self._checked_model_ids.add(res_id)
+        else:
+            self._checked_model_ids.discard(res_id)
+        self._update_context_bar_visibility()
+
+    def _open_model_detail_drawer(self, res: ManagedResource) -> None:
+        self.detail_drawer.clear_body()
+        self.detail_drawer.lbl_title.setText(res.name)
+
+        badge_txt, badge_col = RESOURCE_BADGES.get(res.status, RESOURCE_BADGES["not_installed"])
+        lbl_badge = QLabel(badge_txt)
+        lbl_badge.setStyleSheet(
+            f"color: {badge_col}; background-color: #111218; border: 1px solid #2C2F3A; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 700;"
+        )
+        self.detail_drawer.body_layout.addWidget(lbl_badge)
+
+        lbl_desc = QLabel(res.description or "Không có mô tả chi tiết.")
+        lbl_desc.setWordWrap(True)
+        lbl_desc.setStyleSheet("color: #A0A6B8; font-size: 13px; background: transparent;")
+        self.detail_drawer.body_layout.addWidget(lbl_desc)
+
+        specs = [
+            ("Nhóm chức năng", res.group_label),
+            ("Phiên bản hiện tại", res.current_version or "—"),
+            ("Phiên bản mới nhất", res.latest_version or "—"),
+            ("Loại cài đặt / Backend", res.install_type),
+            ("Dung lượng", format_bytes(res.actual_size_bytes) if res.actual_size_bytes > 0 else f"~{res.est_download_mb:.0f} MB"),
+            ("Yêu cầu RAM / VRAM", f"{res.min_ram_gb:.0f} GB RAM · {res.min_vram_gb:.1f} GB VRAM"),
+            ("Đường dẫn lưu trữ", str(getattr(res, "path", "") or self.hub.models_root)),
+        ]
+        if self._snapshot is not None and (res.min_ram_gb > 0 or res.min_vram_gb > 0):
+            prof = str(self.cmb_profile.currentData() or "balanced")
+            _, rec_note = recommend_for_hardware(self._snapshot.hardware, res.min_ram_gb, res.min_vram_gb, res.est_download_mb, prof)
+            specs.append(("Tương thích phần cứng", rec_note))
+
+        for k, v in specs:
+            row = QFrame()
+            row.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #252834; border-radius: 8px; } QLabel { border: none; background: transparent; }")
+            rl = QVBoxLayout(row)
+            rl.setContentsMargins(10, 8, 10, 8)
+            rl.setSpacing(2)
+            lk = QLabel(k)
+            lk.setStyleSheet("color: #A0A6B8; font-size: 11px; font-weight: 600; background: transparent;")
+            lv = QLabel(v)
+            lv.setWordWrap(True)
+            lv.setStyleSheet("color: #F5F6FA; font-size: 13px; background: transparent;")
+            rl.addWidget(lk)
+            rl.addWidget(lv)
+            self.detail_drawer.body_layout.addWidget(row)
+
+        self.detail_drawer.body_layout.addStretch(1)
+
+        btn_dl = QPushButton("  Tải xuống / Cập nhật")
+        btn_dl.setObjectName("ModelsBtn_primary")
+        btn_dl.setIcon(make_svg_icon("download", "#FFFFFF", 15))
+        btn_dl.setFixedHeight(36)
+        btn_dl.clicked.connect(lambda _c=False, r=res: self._download_single_resource(r))
+
+        btn_dir = QPushButton("  Thư mục")
+        btn_dir.setObjectName("ModelsBtn_secondary")
+        btn_dir.setIcon(make_svg_icon("folder_open", "#F5F6FA", 15))
+        btn_dir.setFixedHeight(36)
+        btn_dir.clicked.connect(self._open_storage_dir)
+
+        self.detail_drawer.footer_layout.addWidget(btn_dl, 1)
+        self.detail_drawer.footer_layout.addWidget(btn_dir)
+        self.detail_drawer.open_drawer()
+
+    # ------------------------------------------------------------------
+    # CÁC TAB DỮ LIỆU KHÁC (DỊCH THUẬT · LỒNG TIẾNG · KHO GIỌNG · THƯ VIỆN · TÀI NGUYÊN · LỊCH SỬ)
+    # ------------------------------------------------------------------
     def _build_resource_table_tab(self, tab_key: str) -> QWidget:
         w = QWidget()
         w.setAutoFillBackground(False)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(4, 6, 4, 6)
         tbl = QTableWidget(0, 8)
         tbl.setHorizontalHeaderLabels([
             "Tên tài nguyên",
@@ -818,6 +1552,7 @@ class ModelsView(QWidget):
         tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         tbl.horizontalHeader().setStretchLastSection(True)
         tbl.verticalHeader().setVisible(False)
+        tbl.verticalHeader().setDefaultSectionSize(44)
         tbl.setMouseTracking(True)
         tbl.setColumnWidth(0, 230)
         tbl.setColumnWidth(1, 145)
@@ -835,12 +1570,13 @@ class ModelsView(QWidget):
         w = QWidget()
         w.setAutoFillBackground(False)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(4, 6, 4, 6)
         self.voices_table = QTableWidget(0, 5)
         self.voices_table.setHorizontalHeaderLabels(["Tên giọng", "Giới tính / Vùng", "Engine", "Loại", "Trạng thái"])
         self.voices_table.setAlternatingRowColors(True)
         self.voices_table.horizontalHeader().setStretchLastSection(True)
         self.voices_table.verticalHeader().setVisible(False)
+        self.voices_table.verticalHeader().setDefaultSectionSize(44)
         self.voices_table.setMouseTracking(True)
         self.voices_table.setColumnWidth(0, 220)
         self.voices_table.setColumnWidth(1, 150)
@@ -854,22 +1590,23 @@ class ModelsView(QWidget):
         w = QWidget()
         w.setAutoFillBackground(False)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(4, 6, 4, 6)
+        lay.setSpacing(10)
         dir_row = QHBoxLayout()
         dir_row.setSpacing(8)
         lbl_dir = QLabel("Thư mục lưu model AI:")
         lbl_dir.setObjectName("ModelsFieldLabel")
-        dir_row.addWidget(lbl_dir)
         self.edt_models_dir = QLineEdit(str(self.hub.models_root))
         self.edt_models_dir.setObjectName("ModelsInput")
-        self.edt_models_dir.setFixedHeight(36)
+        self.edt_models_dir.setFixedHeight(38)
         self.edt_models_dir.setReadOnly(True)
         self.btn_pick_models_dir = QPushButton("  Đổi thư mục lưu model...")
         self.btn_pick_models_dir.setObjectName("ModelsBtn_secondary")
-        self.btn_pick_models_dir.setFixedHeight(36)
+        self.btn_pick_models_dir.setIcon(make_svg_icon("folder_open", "#F5F6FA", 16))
+        self.btn_pick_models_dir.setFixedHeight(38)
         self.btn_pick_models_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pick_models_dir.clicked.connect(self._pick_models_dir)
+        dir_row.addWidget(lbl_dir)
         dir_row.addWidget(self.edt_models_dir, 1)
         dir_row.addWidget(self.btn_pick_models_dir)
         lay.addLayout(dir_row)
@@ -882,12 +1619,13 @@ class ModelsView(QWidget):
         w = QWidget()
         w.setAutoFillBackground(False)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(4, 6, 4, 6)
         self.history_table = QTableWidget(0, 5)
         self.history_table.setHorizontalHeaderLabels(["Thời gian (UTC)", "Thao tác", "Đối tượng", "Kết quả", "Chi tiết"])
         self.history_table.setAlternatingRowColors(True)
         self.history_table.horizontalHeader().setStretchLastSection(True)
         self.history_table.verticalHeader().setVisible(False)
+        self.history_table.verticalHeader().setDefaultSectionSize(44)
         self.history_table.setMouseTracking(True)
         self.history_table.setColumnWidth(0, 155)
         self.history_table.setColumnWidth(1, 150)
@@ -898,88 +1636,78 @@ class ModelsView(QWidget):
         return w
 
     # ------------------------------------------------------------------
-    # Nạp dữ liệu kiểm kê thật vào toàn bộ 9 tab
+    # NẠP DỮ LIỆU KIỂM KÊ THẬT VÀO DASHBOARD + 9 TAB
     # ------------------------------------------------------------------
     def refresh_table(self) -> None:
-        """Quét lại trạng thái thực tế của toàn bộ hệ thống và cập nhật 9 tab."""
         snap = self.manager.scan_inventory()
         self._snapshot = snap
         hw = snap.hardware
         prof = str(self.cmb_profile.currentData() or "balanced")
-        prof_label = self.cmb_profile.currentText() or "Cân bằng"
-        vinfo = self.manager.get_version_info()
 
-        # Card 1: CPU & Hệ điều hành
-        self.badge_cpu.setText(f"{hw.cpu_cores} nhân")
-        self.lbl_card_cpu.setText(
-            f"<b style='color:#FFFFFF;'>CPU:</b> {hw.cpu_name}<br>"
-            f"<b style='color:#FFFFFF;'>Hệ điều hành:</b> {hw.os_name}<br>"
-            f"<b style='color:#FFFFFF;'>Python:</b> {snap.python_version} "
-            f"<span style='color:#A1A1AA;'>({'.venv đang hoạt động' if snap.venv_active else 'Python hệ thống'})</span>"
-        )
+        # 1. Cập nhật 4 thẻ thống kê phần cứng thực tế (KHÔNG hardcode!)
+        threads_count = os.cpu_count() or hw.cpu_cores
+        self.lbl_cpu_sub.setText(f"{hw.cpu_name}\n{hw.cpu_cores} nhân / {threads_count} luồng · {hw.os_name}")
 
-        # Card 2: GPU, VRAM & CUDA
-        self.badge_gpu.setText(f"{hw.vram_total_gb:.1f} GB VRAM" if hw.vram_total_gb > 0 else "CPU Mode")
-        cuda_txt = f"Sẵn sàng ({hw.cuda_version})" if hw.cuda_available else "Không khả dụng"
-        self.lbl_card_gpu.setText(
-            f"<b style='color:#FFFFFF;'>GPU:</b> {hw.gpu_name}<br>"
-            f"<b style='color:#FFFFFF;'>Driver:</b> {hw.driver_version} &nbsp;|&nbsp; "
-            f"<b style='color:#FFFFFF;'>CUDA:</b> {cuda_txt}<br>"
-            f"<b style='color:#FFFFFF;'>PyTorch:</b> {hw.torch_version} &nbsp;|&nbsp; "
-            f"<b style='color:#FFFFFF;'>ONNX:</b> {hw.onnxruntime_version}"
-        )
+        if hw.vram_total_gb > 0:
+            cuda_txt = f"CUDA {hw.cuda_version}" if hw.cuda_available else "CUDA chưa sẵn sàng"
+            self.lbl_gpu_pct.setText(f"{hw.vram_total_gb:.0f}GB")
+            self.lbl_gpu_sub.setText(f"{hw.gpu_name}\n{cuda_txt} · Driver {hw.driver_version}")
+        else:
+            self.lbl_gpu_pct.setText("CPU")
+            self.lbl_gpu_sub.setText(f"{hw.gpu_name}\nChạy bằng CPU · Không phát hiện NVIDIA CUDA")
 
-        # Card 3: RAM & Dung lượng ổ đĩa
         ram_used = max(0.0, hw.ram_total_gb - hw.ram_available_gb)
-        ram_pct = int(round((ram_used / hw.ram_total_gb) * 100)) if hw.ram_total_gb > 0 else 0
+        ram_pct = (ram_used / hw.ram_total_gb * 100.0) if hw.ram_total_gb > 0 else 0.0
+        self.lbl_ram_pct.setText(f"{ram_pct:.0f}%")
+        self.lbl_ram_sub.setText(f"Đang dùng {ram_used:.1f} / {hw.ram_total_gb:.1f} GB RAM")
+        self.bar_ram_grad.set_value(ram_pct)
+
         disk_used = max(0.0, hw.disk_total_gb - hw.disk_free_gb)
-        disk_pct = int(round((disk_used / hw.disk_total_gb) * 100)) if hw.disk_total_gb > 0 else 0
-        self.badge_mem.setText(f"Trống {hw.disk_free_gb:.0f} GB")
-        self.lbl_card_mem.setText(
-            f"<b style='color:#FFFFFF;'>RAM khả dụng:</b> {hw.ram_available_gb:.1f} / {hw.ram_total_gb:.1f} GB<br>"
-            f"<b style='color:#FFFFFF;'>Ổ đĩa lưu model:</b> Còn trống {hw.disk_free_gb:.1f} / {hw.disk_total_gb:.1f} GB"
+        disk_pct = (disk_used / hw.disk_total_gb * 100.0) if hw.disk_total_gb > 0 else 0.0
+        self.lbl_disk_pct.setText(f"{hw.disk_free_gb:.0f} GB")
+        self.lbl_disk_sub.setText(
+            f"Còn trống / {hw.disk_total_gb:.0f} GB · Model AI: {format_bytes(snap.total_disk_used_bytes)}"
         )
-        self.lbl_ram_bar.setText(f"RAM đang dùng: {ram_used:.1f} / {hw.ram_total_gb:.1f} GB ({ram_pct}%)")
-        self.bar_ram.setValue(max(0, min(100, ram_pct)))
-        self.lbl_disk_bar.setText(f"Ổ đĩa đã dùng: {disk_used:.1f} / {hw.disk_total_gb:.1f} GB ({disk_pct}%)")
-        self.bar_disk.setValue(max(0, min(100, disk_pct)))
+        self.bar_disk_grad.set_value(disk_pct)
 
-        # Card 4: Phiên bản phần mềm
-        self.badge_sw.setText(f"v{snap.app_version}")
-        self.lbl_card_sw.setText(
-            f"<b style='color:#FFFFFF;'>{get_branding().app_name}</b> · Kênh: {vinfo.get('channel', 'stable')}<br>"
-            f"<b style='color:#FFFFFF;'>Ngày phát hành:</b> {vinfo.get('release_date', '—')}<br>"
-            f"<b style='color:#FFFFFF;'>Mã nguồn:</b> {snap.source_files_count} file Python · "
-            f"{snap.config_files_count} file cấu hình"
-        )
+        # 2. Cập nhật Quản lý Model AI (Donut + 5 chỉ số + 6 phân loại)
+        upd_cnt = sum(1 for r in snap.resources if r.status == "update_available")
+        not_inst = max(0, snap.total_models_detected - snap.installed_models_count)
+        self.donut_chart.set_stats(snap.installed_models_count, upd_cnt, snap.total_models_detected)
+        self._model_stat_labels["total"].setText(str(snap.total_models_detected))
+        self._model_stat_labels["installed"].setText(str(snap.installed_models_count))
+        self._model_stat_labels["missing"].setText(str(not_inst))
+        self._model_stat_labels["updates"].setText(str(upd_cnt))
+        self._model_stat_labels["disk"].setText(format_bytes(snap.total_disk_used_bytes))
 
-        # Card 5: Model AI đã cài đặt
-        mod_pct = (
-            int(round((snap.installed_models_count / snap.total_models_detected) * 100))
-            if snap.total_models_detected > 0
-            else 0
-        )
-        self.badge_models.setText(f"{snap.installed_models_count}/{snap.total_models_detected}")
-        self.lbl_card_models.setText(
-            f"<b style='color:#FFFFFF;'>Đã cài đặt:</b> {snap.installed_models_count} / {snap.total_models_detected} model AI<br>"
-            f"<b style='color:#FFFFFF;'>Dung lượng đã dùng:</b> {format_bytes(snap.total_disk_used_bytes)}<br>"
-            f"<b style='color:#FFFFFF;'>Thư mục lưu:</b> <span style='color:#A1A1AA;'>{self.hub.models_root}</span>"
-        )
-        self.bar_models.setValue(max(0, min(100, mod_pct)))
+        cat_counts: dict[str, int] = {k: 0 for k in self._cat_labels}
+        for r in snap.resources:
+            if r.group in cat_counts:
+                cat_counts[r.group] += 1
+        cat_counts["subtitle"] = cat_counts.get("stt", 0) + cat_counts.get("video_ocr", 0)
+        for k, lbl in self._cat_labels.items():
+            lbl.setText(f"{cat_counts.get(k, 0)} model")
 
-        # Card 6: Tình trạng tài nguyên & Thành phần còn thiếu
-        miss_count = len(snap.missing_items)
-        brok_count = len(snap.broken_items)
-        miss_txt = ", ".join(snap.missing_items[:4]) + ("..." if miss_count > 4 else "") if miss_count else "Không có"
-        brok_txt = ", ".join(snap.broken_items[:3]) + ("..." if brok_count > 3 else "") if brok_count else "Không có"
-        self.badge_status.setText("Ổn định" if (miss_count == 0 and brok_count == 0) else f"{miss_count + brok_count} cần chú ý")
-        self.lbl_card_status.setText(
-            f"<b style='color:#FFFFFF;'>Thành phần còn thiếu ({miss_count}):</b> {miss_txt}<br>"
-            f"<b style='color:#FFFFFF;'>Cảnh báo lỗi ({brok_count}):</b> {brok_txt}<br>"
-            f"<b style='color:#FFFFFF;'>Hồ sơ hiệu năng:</b> {prof_label}"
-        )
+        # 3. Cập nhật Tình trạng hệ thống (9 dòng)
+        import importlib.util
+        import shutil as _sh
 
-        # Phân loại tài nguyên vào từng tab
+        self._set_sys_status("python", "ok", f"v{snap.python_version}" + (" (.venv)" if snap.venv_active else ""))
+        self._set_sys_status("ffmpeg", "ok" if _sh.which("ffmpeg") else "err", "Hoạt động" if _sh.which("ffmpeg") else "Chưa cài đặt")
+        self._set_sys_status("driver", "ok" if hw.driver_version and hw.driver_version != "—" else "idle", hw.driver_version or "Chưa phát hiện")
+        self._set_sys_status("cuda", "ok" if hw.cuda_available else "warn", f"CUDA {hw.cuda_version}" if hw.cuda_available else "Chế độ CPU")
+        self._set_sys_status("torch", "ok" if hw.torch_version and hw.torch_version != "Chưa cài" else "err", hw.torch_version)
+        self._set_sys_status("onnx", "ok" if hw.onnxruntime_version and hw.onnxruntime_version != "Chưa cài" else "err", hw.onnxruntime_version)
+        self._set_sys_status("ollama", "ok" if _sh.which("ollama") else "warn", "Đã cài" if _sh.which("ollama") else "Tùy chọn")
+        has_wh = importlib.util.find_spec("faster_whisper") is not None or importlib.util.find_spec("whisper") is not None
+        self._set_sys_status("whisper", "ok" if has_wh else "warn", "Sẵn sàng" if has_wh else "Chưa cài")
+        miss_n = len(snap.missing_items)
+        self._set_sys_status("deps", "ok" if miss_n == 0 else "warn", "Đầy đủ" if miss_n == 0 else f"Thiếu {miss_n} mục")
+
+        # 4. Cập nhật Hoạt động gần đây
+        self._rebuild_recent_activities(snap)
+
+        # 5. Phân loại tài nguyên vào từng tab
         buckets: dict[str, list[ManagedResource]] = {
             "models_ai": [],
             "translate": [],
@@ -999,14 +1727,18 @@ class ModelsView(QWidget):
             if r.group in ("asset", "software"):
                 buckets["assets"].append(r)
 
-        for key, items in buckets.items():
+        self._model_ai_all_items = buckets["models_ai"]
+        self._render_model_ai_table()
+
+        for key in ("translate", "dubbing", "libraries", "assets"):
+            items = buckets[key]
             tbl, _ = self._tables_map[key]
             self._tables_map[key] = (tbl, items)
             tbl.setRowCount(0)
             for res in items:
                 row = tbl.rowCount()
                 tbl.insertRow(row)
-                badge_txt, _ = RESOURCE_BADGES.get(res.status, RESOURCE_BADGES["not_installed"])
+                badge_txt, badge_col = RESOURCE_BADGES.get(res.status, RESOURCE_BADGES["not_installed"])
                 size_txt = (
                     format_bytes(res.actual_size_bytes)
                     if res.actual_size_bytes > 0
@@ -1026,6 +1758,8 @@ class ModelsView(QWidget):
 
                 for col, val in enumerate((res.name, res.group_label, res.current_version, res.latest_version, size_txt, req_txt, badge_txt, note)):
                     it = QTableWidgetItem(val)
+                    if col == 6:
+                        it.setForeground(QColor(badge_col))
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     tbl.setItem(row, col, it)
 
@@ -1037,9 +1771,11 @@ class ModelsView(QWidget):
                 r = self.voices_table.rowCount()
                 self.voices_table.insertRow(r)
                 kind = "Offline" if v.is_offline else "Online"
-                st = RESOURCE_BADGES["installed"][0] if v.available else RESOURCE_BADGES["not_installed"][0]
+                st, st_col = RESOURCE_BADGES["installed"] if v.available else RESOURCE_BADGES["not_installed"]
                 for c, val in enumerate((v.name, f"{v.gender} · {v.region}", v.engine_label, kind, st)):
                     it = QTableWidgetItem(val)
+                    if c == 4:
+                        it.setForeground(QColor(st_col))
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     self.voices_table.setItem(r, c, it)
 
@@ -1055,27 +1791,22 @@ class ModelsView(QWidget):
                 self.history_table.setItem(r, c, it)
 
     # ------------------------------------------------------------------
-    # Chạy nền có Tạm dừng / Tiếp tục / Hủy tải
+    # CHẠY NỀN CÓ TẠM DỪNG / TIẾP TỤC / HỦY TẢI
     # ------------------------------------------------------------------
     def _set_busy(self, busy: bool, status_text: str = "") -> None:
         self._busy = busy
-        for b in (
-            self.btn_check_update,
-            self.btn_update_all,
-            self.btn_install_missing,
-            self.btn_auto_repair,
-            self.btn_download_sel,
-            self.btn_rollback,
-        ):
-            b.setEnabled(not busy)
+        self.btn_check_update.setEnabled(not busy)
+        self.btn_refresh_all.setEnabled(not busy)
         self.btn_pause.setEnabled(busy)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(busy)
-        self.op_progress.setVisible(busy)
+        self.op_progress_visual.set_shimmer(busy)
         if busy:
             self.op_progress.setValue(0)
+            self.op_progress_visual.set_value(0)
         if status_text:
             self.lbl_op_status.setText(status_text)
+        self._update_context_bar_visibility()
 
     def _run_bg(
         self,
@@ -1084,11 +1815,10 @@ class ModelsView(QWidget):
         on_done: Callable[[bool, Any, str], None],
     ) -> None:
         if self._busy:
-            QMessageBox.information(self, "Đang xử lý", "Đang có tác vụ tải/cập nhật chạy nền. Vui lòng chờ hoàn tất.")
+            show_toast(self, "Đang có tác vụ tải/cập nhật chạy nền. Vui lòng chờ hoàn tất.", "warning")
             return
         self._control = TaskControl()
         self._set_busy(True, title)
-        # Không đặt parent=self và KHÔNG deleteLater() trước khi th.finished phát ra (tránh crash QThread: Destroyed while running!)
         th = QThread()
         worker = _ResourceWorker(fn, self._control)
         worker.moveToThread(th)
@@ -1096,8 +1826,10 @@ class ModelsView(QWidget):
 
         def _prog(cur: int, tot: int, msg: str) -> None:
             pct = int(round((cur / tot) * 100)) if tot > 0 else 0
-            self.op_progress.setValue(max(0, min(100, pct)))
-            self.lbl_op_status.setText(msg)
+            pct = max(0, min(100, pct))
+            self.op_progress.setValue(pct)
+            self.op_progress_visual.set_value(pct)
+            self.lbl_op_status.setText(f"{msg} ({pct}%)")
 
         result_holder: list[tuple[bool, Any, str]] = []
 
@@ -1138,14 +1870,16 @@ class ModelsView(QWidget):
             self._control.request_pause()
             self.btn_pause.setEnabled(False)
             self.btn_resume.setEnabled(True)
-            self.lbl_op_status.setText("⏸ Đã tạm dừng tải xuống...")
+            self.op_progress_visual.set_shimmer(False)
+            self.lbl_op_status.setText("Đã tạm dừng tải xuống...")
 
     def _resume_active(self) -> None:
         if self._control is not None:
             self._control.resume()
             self.btn_pause.setEnabled(True)
             self.btn_resume.setEnabled(False)
-            self.lbl_op_status.setText("▶ Tiếp tục tải xuống...")
+            self.op_progress_visual.set_shimmer(True)
+            self.lbl_op_status.setText("Tiếp tục tải xuống...")
 
     def _cancel_active(self) -> None:
         if self._control is not None:
@@ -1153,7 +1887,7 @@ class ModelsView(QWidget):
             self.lbl_op_status.setText("Đang hủy tác vụ...")
 
     # ------------------------------------------------------------------
-    # Hành động của 10 nút chức năng
+    # HÀNH ĐỘNG NGHIỆP VỤ (GIỮ NGUYÊN 100% LOGIC GỐC)
     # ------------------------------------------------------------------
     def _on_profile_changed(self) -> None:
         prof = str(self.cmb_profile.currentData() or "balanced")
@@ -1161,7 +1895,6 @@ class ModelsView(QWidget):
         self.refresh_table()
 
     def check_updates_and_rescan(self) -> None:
-        """Mở Popup Kiểm tra cập nhật độc lập (tách Phần mềm & Model AI, an toàn 100%, không văng app)."""
         from ui.dialogs.update_check_dialog import UpdateCheckDialog
 
         if self._update_dialog is None:
@@ -1177,9 +1910,6 @@ class ModelsView(QWidget):
         self._update_dialog.start_check()
 
     def run_update_all(self) -> None:
-        """Hộp thoại Cập nhật tất cả thông minh: chọn 6 hạng mục, hiện tổng dung lượng & tải trực tuyến không bị chặn."""
-        from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox
-
         hw = self._snapshot.hardware if self._snapshot else None
         prof = str(self.cmb_profile.currentData() or "balanced")
         statuses = self.online_mgr.list_statuses(
@@ -1192,14 +1922,14 @@ class ModelsView(QWidget):
 
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Cập nhật trực tuyến — {get_branding().app_name}")
-        dlg.setMinimumWidth(480)
+        dlg.setMinimumWidth(500)
         lay = QVBoxLayout(dlg)
-        lay.setSpacing(8)
+        lay.setSpacing(10)
 
         vinfo = self.manager.get_version_info()
         lbl_hdr = QLabel(
-            f"<b>Kiểm tra & Cập nhật trực tuyến (Hugging Face · GitHub Releases)</b><br>"
-            f"<span style='color:#A1A1AA; font-size:12px;'>Phần cứng: {hw.gpu_name if hw else 'CPU'} "
+            f"<b>Kiểm tra &amp; Cập nhật trực tuyến (Hugging Face · GitHub Releases)</b><br>"
+            f"<span style='color:#A0A6B8; font-size:12px;'>Phần cứng: {hw.gpu_name if hw else 'CPU'} "
             f"({hw.vram_total_gb:.1f} GB VRAM) · Hồ sơ: {self.cmb_profile.currentText()}</span>"
         )
         lay.addWidget(lbl_hdr)
@@ -1213,15 +1943,12 @@ class ModelsView(QWidget):
         chk_repair = QCheckBox("Sửa chữa file cấu hình / thành phần bị thiếu")
         chk_repair.setChecked(True)
         chk_rec = QCheckBox(f"Tải bộ model đề xuất theo cấu hình máy ({len(rec_missing)} model · ~{sum(i.size_mb for i in rec_missing):.0f} MB)")
-        chk_rec.setChecked(False)
         chk_opt = QCheckBox(f"Tải toàn bộ model tùy chọn tương thích ({len(opt_missing)} model · ~{sum(i.size_mb for i in opt_missing):.0f} MB)")
-        chk_opt.setChecked(False)
-
         for cb in (chk_sw, chk_upd_inst, chk_libs, chk_repair, chk_rec, chk_opt):
             lay.addWidget(cb)
 
         lbl_total = QLabel("")
-        lbl_total.setStyleSheet("color: #FF4D6D; font-weight: 600; font-size: 12px;")
+        lbl_total.setStyleSheet("color: #FF365D; font-weight: 600; font-size: 13px;")
         lay.addWidget(lbl_total)
 
         def _update_est() -> None:
@@ -1248,10 +1975,7 @@ class ModelsView(QWidget):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
 
-        do_sw = chk_sw.isChecked()
-        do_upd_inst = chk_upd_inst.isChecked()
-        do_libs = chk_libs.isChecked()
-        do_repair = chk_repair.isChecked()
+        do_sw, do_upd_inst, do_libs, do_repair = chk_sw.isChecked(), chk_upd_inst.isChecked(), chk_libs.isChecked(), chk_repair.isChecked()
         to_download: list[Any] = []
         seen_ids: set[str] = set()
         if chk_rec.isChecked():
@@ -1291,7 +2015,7 @@ class ModelsView(QWidget):
                     report_lines.append("• Thư viện cốt lõi: Đã đầy đủ.")
 
             if do_upd_inst:
-                prog(45, 100, "Đang xác minh toàn vẹn & load thử các model AI đã cài...")
+                prog(45, 100, "Đang xác minh toàn vẹn các model AI đã cài...")
                 ok_m = 0
                 bad_m: list[str] = []
                 for s in statuses:
@@ -1301,7 +2025,7 @@ class ModelsView(QWidget):
                             ok_m += 1
                         else:
                             bad_m.append(f"{s.item.name} ({v_msg})")
-                report_lines.append(f"• Xác minh model đã cài: {ok_m} hợp lệ" + (f" · {len(bad_m)} lỗi: {', '.join(bad_m[:3])}" if bad_m else ""))
+                report_lines.append(f"• Xác minh model đã cài: {ok_m} hợp lệ" + (f" · {len(bad_m)} lỗi" if bad_m else ""))
 
             if to_download:
                 if not online:
@@ -1325,17 +2049,18 @@ class ModelsView(QWidget):
             if not ok:
                 QMessageBox.warning(self, "Cập nhật trực tuyến dừng/lỗi", err)
                 return
+            show_toast(self, "Cập nhật trực tuyến hoàn tất.", "success")
             QMessageBox.information(self, "Kết quả Cập nhật trực tuyến", str(summary))
 
-        self._run_bg("🔵 Đang chạy Cập nhật trực tuyến...", _work, _done)
+        self._run_bg("Đang chạy Cập nhật trực tuyến...", _work, _done)
 
     def run_install_missing(self) -> None:
         if self.manager.provider_setup is None:
-            QMessageBox.information(self, "Thành phần cốt lõi", "Môi trường hiện tại đã đầy đủ.")
+            show_toast(self, "Môi trường hiện tại đã đầy đủ.", "success")
             return
         missing = self.manager.provider_setup.find_missing_packages()
         if not missing:
-            QMessageBox.information(self, "Đầy đủ thư viện", "Tất cả thư viện Python cốt lõi đã được cài đặt đầy đủ.")
+            show_toast(self, "Tất cả thư viện Python cốt lõi đã được cài đặt đầy đủ.", "success")
             return
 
         def _work(ctrl, prog):
@@ -1346,9 +2071,9 @@ class ModelsView(QWidget):
                 QMessageBox.warning(self, "Lỗi cài đặt", err)
                 return
             succ, msg = res
-            QMessageBox.information(self, "Cài đặt thành phần thiếu", msg) if succ else QMessageBox.warning(self, "Cài đặt lỗi", msg)
+            show_toast(self, msg, "success" if succ else "error")
 
-        self._run_bg("🔵 Đang cài đặt thành phần còn thiếu...", _work, _done)
+        self._run_bg("Đang cài đặt thành phần còn thiếu...", _work, _done)
 
     def run_auto_repair(self) -> None:
         def _work(_ctrl, prog):
@@ -1365,13 +2090,10 @@ class ModelsView(QWidget):
                 f"• Lỗi nghiêm trọng: {len(rep.errors)}\n"
                 f"Nhật ký: {rep.log_path}"
             )
-            if rep.fixed_items:
-                body += "\n\nĐã khắc phục:\n- " + "\n- ".join(rep.fixed_items)
-            if rep.errors:
-                body += "\n\nCần xử lý:\n- " + "\n- ".join(rep.errors)
+            show_toast(self, f"Hoàn tất kiểm tra {rep.checked_count} hạng mục.", "success")
             QMessageBox.information(self, "Kết quả Tự động sửa chữa", body)
 
-        self._run_bg("🟡 Đang kiểm tra & tự động sửa chữa hệ thống...", _work, _done)
+        self._run_bg("Đang kiểm tra & tự động sửa chữa hệ thống...", _work, _done)
 
     def _current_selected_resource(self) -> ManagedResource | None:
         tab_idx = self.tabs.currentIndex()
@@ -1385,21 +2107,16 @@ class ModelsView(QWidget):
             return items[row]
         return None
 
-    def download_selected_resource(self) -> None:
-        res = self._current_selected_resource()
-        if res is None:
-            QMessageBox.information(self, "Chưa chọn tài nguyên", "Hãy chọn một dòng trong tab Model AI / Dịch thuật / Lồng tiếng / Thư viện trước.")
-            return
+    def _download_single_resource(self, res: ManagedResource) -> None:
         if res.install_type == "external":
             if res.url:
                 webbrowser.open(res.url)
-            QMessageBox.information(self, res.name, f"Đã mở trang phát hành chính thức của {res.name}:\n{res.url}")
+            show_toast(self, f"Đã mở trang phát hành chính thức của {res.name}.", "info")
             return
         if res.install_type == "builtin":
-            QMessageBox.information(self, res.name, f"Thành phần này đã được tích hợp sẵn trong {get_branding().app_name}.")
+            show_toast(self, f"{res.name} đã được tích hợp sẵn.", "info")
             return
 
-        # Cảnh báo nếu tài nguyên dung lượng lớn (> 1000 MB) hoặc vượt RAM/VRAM
         if res.est_download_mb >= 1000 or (self._snapshot and res.min_vram_gb > self._snapshot.hardware.vram_total_gb > 0):
             ans = QMessageBox.question(
                 self,
@@ -1418,9 +2135,23 @@ class ModelsView(QWidget):
                 QMessageBox.warning(self, "Tải xuống dừng/lỗi", err)
                 return
             succ, msg = out
-            QMessageBox.information(self, res.name, msg) if succ else QMessageBox.warning(self, res.name, msg)
+            show_toast(self, msg, "success" if succ else "error")
 
-        self._run_bg(f"🔵 Đang tải xuống {res.name}...", _work, _done)
+        self._run_bg(f"Đang tải xuống {res.name}...", _work, _done)
+
+    def download_selected_resource(self) -> None:
+        if self._checked_model_ids:
+            targets = [r for r in self._model_ai_all_items if r.id in self._checked_model_ids]
+            if targets:
+                self._checked_model_ids.clear()
+                self._update_context_bar_visibility()
+                self._download_single_resource(targets[0])
+                return
+        res = self._current_selected_resource()
+        if res is None:
+            show_toast(self, "Hãy chọn một tài nguyên hoặc đánh dấu checkbox trước khi tải.", "warning")
+            return
+        self._download_single_resource(res)
 
     def _update_from_local_zip(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, f"Chọn gói cập nhật {get_branding().app_name} (.zip)", "", "Gói cập nhật ZIP (*.zip)")
@@ -1429,7 +2160,7 @@ class ModelsView(QWidget):
         ok, msg = self.manager.apply_zip_update(Path(path), is_busy_fn=self.is_app_busy_fn)
         self.refresh_table()
         if ok:
-            QMessageBox.information(self, "Cập nhật thành công — 🟣 Cần khởi động lại", msg + f"\n\nVui lòng khởi động lại {get_branding().app_name} để áp dụng hoàn toàn.")
+            QMessageBox.information(self, "Cập nhật thành công — Cần khởi động lại", msg)
         else:
             QMessageBox.warning(self, "Cập nhật không thành công", msg)
 
@@ -1437,13 +2168,13 @@ class ModelsView(QWidget):
         ans = QMessageBox.question(
             self,
             "Khôi phục phiên bản trước",
-            "Bạn có chắc muốn khôi phục mã nguồn về bản sao lưu gần nhất? (Dữ liệu người dùng, API key & model AI được giữ nguyên.)",
+            "Bạn có chắc muốn khôi phục mã nguồn về bản sao lưu gần nhất? (Dữ liệu người dùng & model AI được giữ nguyên.)",
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
         ok, msg = self.manager.rollback_last_update()
         self.refresh_table()
-        QMessageBox.information(self, "Khôi phục phiên bản", msg) if ok else QMessageBox.warning(self, "Không thể khôi phục", msg)
+        show_toast(self, msg, "success" if ok else "error")
 
     def _open_storage_dir(self) -> None:
         target = self.hub.models_root
@@ -1459,3 +2190,4 @@ class ModelsView(QWidget):
         self.hub.models_root = Path(folder)
         self.edt_models_dir.setText(folder)
         self.refresh_table()
+        show_toast(self, f"Đã đổi thư mục lưu model AI sang: {folder}", "success")

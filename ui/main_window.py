@@ -273,6 +273,7 @@ class HVSubMainWindow(QMainWindow):
             on_segment_edited=self.on_translation_edited,
             on_export_subtitle=self.export_current_subtitle,
         )
+        self.translate_view.send_to_dubbing_requested.connect(lambda: self.switch_page(2))
         self.tts_view = TTSView(
             on_open_voice_by_id=self.open_voice_by_id_dialog,
             on_preview_row=self.preview_tts_row,
