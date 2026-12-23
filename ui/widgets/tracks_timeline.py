@@ -10,12 +10,14 @@ from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
     QFont,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
     QPolygonF,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -76,12 +78,39 @@ class TimelineClip:
 @dataclass
 class TimelineTrack:
     track_id: str
-    kind: str  # "T" | "V" | "A"
+    kind: str  # "T" | "S" | "O" | "V" | "A"
     name: str
     muted: bool = False
     solo: bool = False
+    locked: bool = False
+    visible: bool = True
+    collapsed: bool = False
     height_override: int = 0
     clips: list[TimelineClip] = field(default_factory=list)
+
+
+# Thứ tự chuẩn CapCut PC từ trên xuống: T2 -> T1 -> S1 -> S2 -> O1 -> V1 -> A1 -> A2 -> A3
+_CAPCUT_TRACK_ORDER: dict[str, int] = {
+    "T2": 10,
+    "T1": 20,
+    "S1": 30,
+    "SUB_VI": 30,
+    "S2": 40,
+    "SUB_ORIG": 40,
+    "O1": 50,
+    "V1": 60,
+    "A1": 70,
+    "DUB_AI": 70,
+    "A2": 80,
+    "A3": 90,
+}
+
+
+def _track_sort_key(tr: TimelineTrack) -> tuple[int, str]:
+    if tr.track_id in _CAPCUT_TRACK_ORDER:
+        return (_CAPCUT_TRACK_ORDER[tr.track_id], tr.track_id)
+    base = {"T": 15, "S": 35, "O": 52, "V": 62, "A": 85}.get(tr.kind, 99)
+    return (base, tr.track_id)
 
 
 def _fmt_ruler_sec(sec: int) -> str:
@@ -95,11 +124,16 @@ class _TracksCanvas(QWidget):
 
     playhead_moved = Signal(int)
     clip_selected = Signal(str, str)
+    selection_changed = Signal(list)  # list[str] of selected clip_ids
     clip_double_clicked = Signal(str, str)
     clip_timing_changed = Signal(str, int, int)  # (clip_id, start_ms, end_ms)
+    batch_move_committed = Signal(list, int)  # (list[clip_id], delta_ms)
     clip_volume_changed = Signal(str, float)  # (clip_id, volume 0..2)
     track_selected = Signal(str)
     audio_clip_action = Signal(str, str)  # (action_code, cue_id)
+    context_menu_action = Signal(str, list)  # (action_code, list[clip_id])
+    wheel_zoom_requested = Signal(int)  # delta steps (+1/-1)
+    wheel_hscroll_requested = Signal(int)  # delta px
 
     RULER_H = 20
 
@@ -114,25 +148,38 @@ class _TracksCanvas(QWidget):
         self.markers_ms: list[int] = []
         self.active_track_id: str = "V1"
         self.selected_clip_id: str = ""
+        self.selected_clip_ids: set[str] = set()
         self.linked_cue_id: str = ""
         self.solo_speaker_id: str = ""
         self.media_by_path: dict[str, TimelineMediaData] = {}
         self._dragging_playhead = False
         self._dragging_clip: tuple[TimelineTrack, TimelineClip, int] | None = None
+        self._batch_drag_origins: dict[str, tuple[TimelineTrack, TimelineClip, int, int]] = {}
+        self._batch_drag_delta_ms: int = 0
+        self._drag_hud_pos: QPointF | None = None
         self._resizing_clip: tuple[TimelineTrack, TimelineClip, str] | None = None
         self._dragging_volume: tuple[TimelineClip, QRectF] | None = None
         self._snap_guide_ms: int | None = None
+        # Trạng thái quét chuột chọn nhiều Clip (Marquee Box Selection · ngưỡng 4px)
+        self._marquee_press_pos: QPointF | None = None
+        self._marquee_cur_pos: QPointF | None = None
+        self._marquee_active: bool = False
+        self._marquee_additive: bool = False
+        self._marquee_base_sel: set[str] = set()
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumHeight(self.RULER_H + self.track_h + 24)
 
     def row_height_for(self, track: TimelineTrack) -> int:
+        if track.collapsed:
+            return 20
         if track.height_override >= 20:
             return track.height_override
         if track.kind == "V":
             return max(44, self.track_h)
         if track.kind == "A":
             return max(32, min(58, int(round(self.track_h * 0.56))))
-        return max(22, min(42, int(round(self.track_h * 0.40))))
+        return max(24, min(42, int(round(self.track_h * 0.40))))
 
     def track_y_bounds(self, idx: int) -> tuple[int, int]:
         y = self.RULER_H
@@ -235,11 +282,13 @@ class _TracksCanvas(QWidget):
                     continue
 
                 rect = QRectF(float(x1), float(cur_y + pad_y), float(x2 - x1), float(max(12, rh - pad_y * 2)))
-                is_sel = (clip.clip_id == self.selected_clip_id) or (
-                    bool(self.linked_cue_id) and clip.cue_id == self.linked_cue_id
+                is_sel = (
+                    (clip.clip_id in self.selected_clip_ids)
+                    or (clip.clip_id == self.selected_clip_id)
+                    or (bool(self.linked_cue_id) and clip.cue_id == self.linked_cue_id)
                 )
                 speaker_muted = bool(self.solo_speaker_id) and bool(clip.speaker_id) and (clip.speaker_id != self.solo_speaker_id)
-                is_muted = clip.muted or track_eff_muted or speaker_muted
+                is_muted = clip.muted or track_eff_muted or speaker_muted or (not track.visible)
 
                 if track.kind == "V":
                     self._paint_combined_video_clip(p, clip, rect, vis_left, vis_right, is_sel, is_muted)
@@ -256,6 +305,29 @@ class _TracksCanvas(QWidget):
             if vis_left - 4 <= gx <= vis_right + 4:
                 p.setPen(QPen(QColor("#22D3EE"), 1.2, Qt.PenStyle.DashLine))
                 p.drawLine(QPointF(gx, float(self.RULER_H)), QPointF(gx, float(h)))
+
+        # 2.6 Khung quét chuột chọn nhiều Clip (Marquee Box Selection)
+        if self._marquee_active and self._marquee_press_pos is not None and self._marquee_cur_pos is not None:
+            mrect = QRectF(self._marquee_press_pos, self._marquee_cur_pos).normalized()
+            acc = QColor(get_theme_manager().tokens().accent)
+            fill_c = QColor(acc.red(), acc.green(), acc.blue(), 42)
+            p.setBrush(fill_c)
+            p.setPen(QPen(acc, 1.5, Qt.PenStyle.SolidLine))
+            p.drawRect(mrect)
+
+        # 2.7 HUD hiển thị độ dịch chuyển +/-ms khi di chuyển nhóm Clip
+        if self._dragging_clip is not None and self._drag_hud_pos is not None and self._batch_drag_delta_ms != 0:
+            sign = "+" if self._batch_drag_delta_ms > 0 else ""
+            hud = f" {sign}{self._batch_drag_delta_ms}ms ({len(self._batch_drag_origins)} Clip) "
+            hx = max(6.0, min(float(w - 150), self._drag_hud_pos.x() + 10.0))
+            hy = max(float(self.RULER_H + 4), self._drag_hud_pos.y() - 24.0)
+            hr = QRectF(hx, hy, 140.0, 20.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(15, 16, 22, 230))
+            p.drawRoundedRect(hr, 5.0, 5.0)
+            p.setPen(QColor("#22D3EE"))
+            p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+            p.drawText(hr, Qt.AlignmentFlag.AlignCenter, hud)
 
         # 3. Playhead theo màu điểm nhấn Theme hiện tại có đầu kéo hình tam giác ngược
         accent_c = QColor(get_theme_manager().tokens().accent)
@@ -526,9 +598,39 @@ class _TracksCanvas(QWidget):
                     return track, clip, "body"
         return track, None, ""
 
+    def _clip_rect_for(self, track_idx: int, clip: TimelineClip) -> QRectF:
+        ty, rh = self.track_y_bounds(track_idx)
+        pad_y = 3 if self.tracks[track_idx].kind == "V" else 2
+        x1 = float(self._ms_to_x(clip.start_ms))
+        x2 = max(x1 + 14.0, float(self._ms_to_x(clip.end_ms)))
+        return QRectF(x1, float(ty + pad_y), x2 - x1, float(max(12, rh - pad_y * 2)))
+
+    def select_clips_in_rect(self, mrect: QRectF, additive: bool = False, base: set[str] | None = None) -> list[str]:
+        """Chọn tất cả Clip giao với khung quét chuột (bỏ qua Track đang khóa)."""
+        hits: set[str] = set(base) if (additive and base is not None) else set()
+        norm = mrect.normalized()
+        for t_idx, tr in enumerate(self.tracks):
+            if tr.locked or not tr.visible:
+                continue
+            for c in tr.clips:
+                if self._clip_rect_for(t_idx, c).intersects(norm):
+                    hits.add(c.clip_id)
+        self.selected_clip_ids = hits
+        self.selected_clip_id = next(iter(hits), "") if len(hits) == 1 else (self.selected_clip_id if self.selected_clip_id in hits else next(iter(hits), ""))
+        self.linked_cue_id = ""
+        self.selection_changed.emit(sorted(hits))
+        self.update()
+        return sorted(hits)
+
+    def _emit_selection_changed(self) -> None:
+        self.selection_changed.emit(sorted(self.selected_clip_ids))
+
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         pos = event.position()
         x, y = pos.x(), pos.y()
+        mods = event.modifiers()
+
         if y <= self.RULER_H:
             self._dragging_playhead = True
             self.playhead_ms = self._x_to_ms(x)
@@ -537,88 +639,203 @@ class _TracksCanvas(QWidget):
             return
 
         track_idx = self.track_at_y(y)
-        if 0 <= track_idx < len(self.tracks):
-            track, hit_clip, edge = self._hit_test_clip(x, y)
-            assert track is not None
-            ty, rh = self.track_y_bounds(track_idx)
+        track, hit_clip, edge = self._hit_test_clip(x, y) if (0 <= track_idx < len(self.tracks)) else (None, None, "")
+        click_ms = self._x_to_ms(x)
+
+        if track is not None:
             self.active_track_id = track.track_id
             self.track_selected.emit(track.track_id)
-            click_ms = self._x_to_ms(x)
 
-            if hit_clip is not None:
-                self.selected_clip_id = hit_clip.clip_id
-                self.linked_cue_id = hit_clip.cue_id
+        if track is not None and hit_clip is not None:
+            if track.locked:
+                # Không cho chọn/kéo Clip thuộc Track đang khóa
+                self.update()
+                return
+
+            if event.button() == Qt.MouseButton.RightButton:
+                if hit_clip.clip_id not in self.selected_clip_ids:
+                    self.selected_clip_ids = {hit_clip.clip_id}
+                    self.selected_clip_id = hit_clip.clip_id
+                    self.linked_cue_id = hit_clip.cue_id if hit_clip.linked else ""
+                    self._emit_selection_changed()
                 self.clip_selected.emit(track.track_id, hit_clip.clip_id)
+                self.update()
+                return
 
-                if event.button() == Qt.MouseButton.RightButton:
+            # Phím bổ trợ: Ctrl+Click (thêm/bỏ) · Shift+Click (chọn dải liên tiếp)
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                if hit_clip.clip_id in self.selected_clip_ids:
+                    self.selected_clip_ids.discard(hit_clip.clip_id)
+                else:
+                    self.selected_clip_ids.add(hit_clip.clip_id)
+                self.selected_clip_id = hit_clip.clip_id if hit_clip.clip_id in self.selected_clip_ids else next(iter(self.selected_clip_ids), "")
+                self.linked_cue_id = ""
+                self._emit_selection_changed()
+                self.update()
+                return
+            elif (mods & Qt.KeyboardModifier.ShiftModifier) and self.selected_clip_id:
+                ordered = sorted(track.clips, key=lambda c: c.start_ms)
+                ids = [c.clip_id for c in ordered]
+                if self.selected_clip_id in ids and hit_clip.clip_id in ids:
+                    i0, i1 = ids.index(self.selected_clip_id), ids.index(hit_clip.clip_id)
+                    lo, hi = min(i0, i1), max(i0, i1)
+                    for cid in ids[lo : hi + 1]:
+                        self.selected_clip_ids.add(cid)
+                    self.selected_clip_id = hit_clip.clip_id
+                    self._emit_selection_changed()
                     self.update()
                     return
 
-                if edge in ("left", "right"):
-                    self._resizing_clip = (track, hit_clip, edge)
-                else:
-                    pad_y = 3 if track.kind == "V" else 2
-                    clip_h = max(12, rh - pad_y * 2)
-                    wave_top = ty + pad_y + (clip_h * 0.75 if (track.kind == "V" and hit_clip.has_embedded_audio) else 0.0)
-                    if (track.kind == "A" or (track.kind == "V" and hit_clip.has_embedded_audio)) and y >= wave_top and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
-                        wrect = QRectF(0.0, wave_top, float(self.width()), max(8.0, (ty + rh - pad_y) - wave_top))
-                        self._dragging_volume = (hit_clip, wrect)
-                        self._apply_volume_from_y(hit_clip, wrect, y)
-                    else:
-                        self._dragging_clip = (track, hit_clip, click_ms - hit_clip.start_ms)
+            if hit_clip.clip_id not in self.selected_clip_ids:
+                self.selected_clip_ids = {hit_clip.clip_id}
+                # Nếu Clip đang liên kết (linked=True) -> tự động chọn luôn Clip cùng cue_id
+                if hit_clip.cue_id and hit_clip.linked:
+                    for tr2 in self.tracks:
+                        if tr2.locked:
+                            continue
+                        for c2 in tr2.clips:
+                            if c2.cue_id == hit_clip.cue_id and c2.linked:
+                                self.selected_clip_ids.add(c2.clip_id)
+            self.selected_clip_id = hit_clip.clip_id
+            self.linked_cue_id = hit_clip.cue_id if hit_clip.linked else ""
+            self.clip_selected.emit(track.track_id, hit_clip.clip_id)
+            self._emit_selection_changed()
+
+            if edge in ("left", "right"):
+                self._resizing_clip = (track, hit_clip, edge)
             else:
-                self.selected_clip_id = ""
-                self.linked_cue_id = ""
-                self.playhead_ms = click_ms
-                self.playhead_moved.emit(self.playhead_ms)
+                ty, rh = self.track_y_bounds(track_idx)
+                pad_y = 3 if track.kind == "V" else 2
+                clip_h = max(12, rh - pad_y * 2)
+                wave_top = ty + pad_y + (clip_h * 0.75 if (track.kind == "V" and hit_clip.has_embedded_audio) else 0.0)
+                if (track.kind == "A" or (track.kind == "V" and hit_clip.has_embedded_audio)) and y >= wave_top and (mods & Qt.KeyboardModifier.ShiftModifier):
+                    wrect = QRectF(0.0, wave_top, float(self.width()), max(8.0, (ty + rh - pad_y) - wave_top))
+                    self._dragging_volume = (hit_clip, wrect)
+                    self._apply_volume_from_y(hit_clip, wrect, y)
+                else:
+                    # Chuẩn bị di chuyển 1 hoặc cả nhóm Clip đã chọn (giữ nguyên khoảng cách tương đối)
+                    self._dragging_clip = (track, hit_clip, click_ms - hit_clip.start_ms)
+                    self._batch_drag_origins = {}
+                    for tr2 in self.tracks:
+                        if tr2.locked:
+                            continue
+                        for c2 in tr2.clips:
+                            if c2.clip_id in self.selected_clip_ids:
+                                self._batch_drag_origins[c2.clip_id] = (tr2, c2, c2.start_ms, c2.end_ms)
+                    self._batch_drag_delta_ms = 0
+                    self._drag_hud_pos = pos
             self.update()
+            return
+
+        # Nhấn chuột trái ở vùng trống: phân biệt Click (tua video + bỏ chọn) và Kéo >=4px (Marquee Box Selection)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._marquee_press_pos = pos
+            self._marquee_cur_pos = pos
+            self._marquee_active = False
+            self._marquee_additive = bool(mods & Qt.KeyboardModifier.ControlModifier)
+            self._marquee_base_sel = set(self.selected_clip_ids)
+        self.update()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         pos = event.position()
         track, hit_clip, _edge = self._hit_test_clip(pos.x(), pos.y())
-        if track is not None and hit_clip is not None:
+        if track is not None and hit_clip is not None and not track.locked:
             self.selected_clip_id = hit_clip.clip_id
-            self.linked_cue_id = hit_clip.cue_id
+            self.selected_clip_ids = {hit_clip.clip_id}
+            self.linked_cue_id = hit_clip.cue_id if hit_clip.linked else ""
             self.clip_double_clicked.emit(track.track_id, hit_clip.clip_id)
             self.update()
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # type: ignore[override]
         pos = event.pos()
         track, hit_clip, _edge = self._hit_test_clip(float(pos.x()), float(pos.y()))
-        if track is None or hit_clip is None or not hit_clip.cue_id or track.kind != "A":
+        if track is None or hit_clip is None:
             return
-        self.selected_clip_id = hit_clip.clip_id
-        self.linked_cue_id = hit_clip.cue_id
+        if hit_clip.clip_id not in self.selected_clip_ids:
+            self.selected_clip_ids = {hit_clip.clip_id}
+            self.selected_clip_id = hit_clip.clip_id
+            self.linked_cue_id = hit_clip.cue_id if hit_clip.linked else ""
+            self._emit_selection_changed()
         self.clip_selected.emit(track.track_id, hit_clip.clip_id)
         self.update()
 
+        sel_ids = sorted(self.selected_clip_ids)
+        is_multi = len(sel_ids) > 1
+        is_audio = track.kind == "A"
+        is_sub = bool(hit_clip.cue_id) and track.kind in ("T", "S")
+
         menu = QMenu(self)
-        link_lbl = "Tách liên kết phụ đề & audio" if hit_clip.linked else "Liên kết lại phụ đề & audio"
-        actions = [
-            ("preview_cue", "Nghe thử câu này"),
-            ("loop_cue", "Phát lặp câu này"),
-            ("show_source", "Xem lời thoại gốc"),
-            ("edit_translation", "Chỉnh sửa bản dịch"),
-            ("retranslate_cue", "Dịch lại câu này"),
-            ("resynthesize_cue", "Tạo lại giọng câu này"),
+        actions: list[tuple[str, str]] = []
+        if is_audio and hit_clip.cue_id and not is_multi:
+            actions.extend([
+                ("preview_cue", "Phát thử câu này"),
+                ("loop_cue", "Phát lặp vùng chọn"),
+                ("show_source", "Xem lời thoại gốc"),
+                ("edit_translation", "Chỉnh sửa bản dịch"),
+                ("retranslate_cue", "Dịch lại dòng chọn"),
+                ("resynthesize_cue", "Tạo lại giọng dòng chọn"),
+                ("---", ""),
+            ])
+        elif is_sub and not is_multi:
+            actions.extend([
+                ("edit_translation", "Chỉnh sửa bản dịch"),
+                ("retranslate_cue", "Dịch lại dòng chọn"),
+                ("resynthesize_cue", "Tạo lại giọng dòng chọn"),
+                ("---", ""),
+            ])
+        elif is_multi:
+            actions.extend([
+                ("batch_shift_ms", f"Dịch chuyển thời gian ({len(sel_ids)} Clip)..."),
+                ("batch_resynthesize", f"Tạo lại giọng {len(sel_ids)} dòng chọn"),
+                ("batch_retranslate", f"Dịch lại {len(sel_ids)} dòng chọn"),
+                ("---", ""),
+            ])
+
+        actions.extend([
+            ("split_at_playhead", "Cắt tại Playhead (Ctrl+B)"),
+            ("copy_clips", "Sao chép (Ctrl+C)"),
+            ("paste_clips", "Dán (Ctrl+V)"),
+            ("duplicate_clips", "Nhân bản (Ctrl+D)"),
+            ("delete_clips", "Xóa (Delete)"),
+            ("ripple_delete_clips", "Xóa và khép khoảng trống (Shift+Delete)"),
             ("---", ""),
-            ("change_speaker", "Thay đổi nhân vật"),
-            ("change_voice", "Thay đổi giọng đọc"),
-            ("adjust_speed", "Điều chỉnh tốc độ"),
-            ("adjust_volume", "Điều chỉnh âm lượng"),
-            ("adjust_delay", "Điều chỉnh độ trễ (ms)"),
-            ("fit_to_sub", "Khớp thời gian với phụ đề"),
-            ("toggle_link", link_lbl),
-            ("restore_pos", "Khôi phục vị trí ban đầu"),
+            ("select_all_in_track", "Chọn tất cả trong Track"),
+            ("select_all_same_kind", "Chọn tất cả cùng loại"),
+            ("select_before", "Chọn từ đây về trước"),
+            ("select_after", "Chọn từ đây về sau"),
             ("---", ""),
-            ("delete_clip", "Xóa Clip"),
-        ]
+            ("group_clips", "Nhóm (Ctrl+G)"),
+            ("ungroup_clips", "Tách nhóm (Ctrl+Shift+G)"),
+            ("toggle_link", "Bỏ liên kết (Ctrl+L)" if hit_clip.linked else "Liên kết (Ctrl+L)"),
+            ("toggle_lock_track", "Mở khóa Track" if track.locked else "Khóa Track"),
+            ("shift_time_dialog", "Dịch chuyển thời gian (+/- ms)..."),
+        ])
+        if is_audio and hit_clip.cue_id:
+            actions.extend([
+                ("---", ""),
+                ("change_speaker", "Thay đổi nhân vật"),
+                ("change_voice", "Thay đổi giọng đọc"),
+                ("adjust_speed", "Điều chỉnh tốc độ"),
+                ("adjust_volume", "Điều chỉnh âm lượng"),
+                ("adjust_delay", "Điều chỉnh độ trễ (ms)"),
+                ("fit_to_sub", "Đồng bộ với phụ đề"),
+                ("restore_pos", "Khôi phục vị trí ban đầu"),
+            ])
+
+        cue_specific = {
+            "preview_cue", "loop_cue", "show_source", "edit_translation", "retranslate_cue",
+            "resynthesize_cue", "change_speaker", "change_voice", "adjust_speed",
+            "adjust_volume", "adjust_delay", "fit_to_sub", "restore_pos",
+        }
         for code, title in actions:
             if code == "---":
                 menu.addSeparator()
                 continue
             act = QAction(title, menu)
-            act.triggered.connect(lambda _=False, c=code, cid=hit_clip.cue_id: self.audio_clip_action.emit(c, cid))
+            if code in cue_specific and hit_clip.cue_id:
+                act.triggered.connect(lambda _=False, c=code, cid=hit_clip.cue_id: self.audio_clip_action.emit(c, cid))
+            else:
+                act.triggered.connect(lambda _=False, c=code, ids=sel_ids: self.context_menu_action.emit(c, ids))
             menu.addAction(act)
         menu.exec(event.globalPos())
 
@@ -627,8 +844,28 @@ class _TracksCanvas(QWidget):
         clip.volume = round(ratio * 2.0, 2)
         self.clip_volume_changed.emit(clip.clip_id, clip.volume)
 
+    def _auto_scroll_for_marquee(self, pos: QPointF) -> None:
+        parent = self.parentWidget()
+        scroll = parent.parentWidget() if parent is not None else None
+        if isinstance(scroll, QScrollArea):
+            vp = scroll.viewport()
+            local = self.mapTo(vp, pos.toPoint())
+            hbar = scroll.horizontalScrollBar()
+            vbar = scroll.verticalScrollBar()
+            if local.x() < 24:
+                hbar.setValue(hbar.value() - 18)
+            elif local.x() > vp.width() - 24:
+                hbar.setValue(hbar.value() + 18)
+            if local.y() < 24:
+                vbar.setValue(vbar.value() - 12)
+            elif local.y() > vp.height() - 24:
+                vbar.setValue(vbar.value() + 12)
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        x, y = event.position().x(), event.position().y()
+        pos = event.position()
+        x, y = pos.x(), pos.y()
+        alt_no_snap = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+
         if self._dragging_playhead:
             self.playhead_ms = self._x_to_ms(x)
             self.playhead_moved.emit(self.playhead_ms)
@@ -639,11 +876,24 @@ class _TracksCanvas(QWidget):
             self._apply_volume_from_y(clip, wrect, y)
             self.update()
             return
+        if self._marquee_press_pos is not None:
+            dist = abs(x - self._marquee_press_pos.x()) + abs(y - self._marquee_press_pos.y())
+            if not self._marquee_active and dist >= 4.0:
+                self._marquee_active = True
+            if self._marquee_active:
+                self._marquee_cur_pos = pos
+                self._auto_scroll_for_marquee(pos)
+                self.select_clips_in_rect(
+                    QRectF(self._marquee_press_pos, self._marquee_cur_pos),
+                    additive=self._marquee_additive,
+                    base=self._marquee_base_sel,
+                )
+            return
         if self._resizing_clip is not None:
             track, clip, edge = self._resizing_clip
             target_ms = max(0, self._x_to_ms(x))
             self._snap_guide_ms = None
-            if self.snap_enabled:
+            if self.snap_enabled and not alt_no_snap:
                 snap_targets = [0, self.playhead_ms]
                 for other in track.clips:
                     if other.clip_id != clip.clip_id:
@@ -661,36 +911,45 @@ class _TracksCanvas(QWidget):
             self.update()
             return
         if self._dragging_clip is not None:
-            track, clip, grab_offset = self._dragging_clip
-            dur = clip.duration_ms
-            new_start = max(0, self._x_to_ms(x) - grab_offset)
+            track, anchor_clip, grab_offset = self._dragging_clip
+            orig_anchor = self._batch_drag_origins.get(anchor_clip.clip_id)
+            orig_anchor_start = orig_anchor[2] if orig_anchor else anchor_clip.start_ms
+            raw_new_start = self._x_to_ms(x) - grab_offset
             self._snap_guide_ms = None
-            if self.snap_enabled:
+            if self.snap_enabled and not alt_no_snap:
                 snap_targets = [0, self.playhead_ms]
                 for other in track.clips:
-                    if other.clip_id != clip.clip_id:
+                    if other.clip_id not in self._batch_drag_origins:
                         snap_targets.extend([other.start_ms, other.end_ms])
                 for t in snap_targets:
-                    if abs(new_start - t) <= 250:
-                        new_start = t
+                    if abs(raw_new_start - t) <= 220:
+                        raw_new_start = t
                         self._snap_guide_ms = t
                         break
-            clip.start_ms = new_start
-            clip.end_ms = new_start + dur
-            self.clip_timing_changed.emit(clip.clip_id, clip.start_ms, clip.end_ms)
+            delta = raw_new_start - orig_anchor_start
+            # Không cho bất kỳ Clip nào trong nhóm bị dịch sang thời gian âm
+            min_orig = min((v[2] for v in self._batch_drag_origins.values()), default=0)
+            if min_orig + delta < 0:
+                delta = -min_orig
+            self._batch_drag_delta_ms = int(delta)
+            self._drag_hud_pos = pos
+            for _cid, (_tr2, c2, o_s, o_e) in self._batch_drag_origins.items():
+                c2.start_ms = max(0, o_s + delta)
+                c2.end_ms = max(c2.start_ms + 100, o_e + delta)
             self.update()
             return
 
         # Hover: đổi con trỏ khi chạm cạnh trái/phải Clip + Tooltip lời gốc/bản dịch/cảnh báo
         track, hit_clip, edge = self._hit_test_clip(x, y)
-        if hit_clip is not None and edge in ("left", "right"):
+        if hit_clip is not None and track is not None and not track.locked and edge in ("left", "right"):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
         if hit_clip is not None and hit_clip.cue_id:
             parts = []
             if hit_clip.speaker_id:
-                parts.append(f"[{hit_clip.speaker_id}] {hit_clip.start_ms/1000:.2f}s → {hit_clip.end_ms/1000:.2f}s ({hit_clip.duration_ms/1000:.2f}s)")
+                link_s = "🔗 Liên kết" if hit_clip.linked else "⛓ Độc lập"
+                parts.append(f"[{hit_clip.speaker_id}] {hit_clip.start_ms/1000:.2f}s → {hit_clip.end_ms/1000:.2f}s ({hit_clip.duration_ms/1000:.2f}s · {link_s})")
             if hit_clip.translated_text:
                 parts.append(f"Bản dịch: {hit_clip.translated_text}")
             if hit_clip.source_text:
@@ -705,14 +964,51 @@ class _TracksCanvas(QWidget):
         else:
             QToolTip.hideText()
 
-    def mouseReleaseEvent(self, _event: QMouseEvent) -> None:  # type: ignore[override]
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        # Nếu nhấn vùng trống nhưng di chuyển < 4px -> Click để bỏ chọn & tua Playhead
+        if self._marquee_press_pos is not None:
+            if not self._marquee_active:
+                self.selected_clip_ids.clear()
+                self.selected_clip_id = ""
+                self.linked_cue_id = ""
+                self._emit_selection_changed()
+                self.playhead_ms = self._x_to_ms(event.position().x())
+                self.playhead_moved.emit(self.playhead_ms)
+            self._marquee_press_pos = None
+            self._marquee_cur_pos = None
+            self._marquee_active = False
+            self.update()
+
+        if self._dragging_clip is not None and self._batch_drag_delta_ms != 0:
+            moved_ids = list(self._batch_drag_origins.keys())
+            delta = self._batch_drag_delta_ms
+            for cid, (_tr2, c2, _os, _oe) in self._batch_drag_origins.items():
+                self.clip_timing_changed.emit(cid, c2.start_ms, c2.end_ms)
+            self.batch_move_committed.emit(moved_ids, delta)
+
         self._dragging_playhead = False
         self._dragging_clip = None
+        self._batch_drag_origins.clear()
+        self._batch_drag_delta_ms = 0
+        self._drag_hud_pos = None
         self._resizing_clip = None
         self._dragging_volume = None
         if self._snap_guide_ms is not None:
             self._snap_guide_ms = None
             self.update()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
+        mods = event.modifiers()
+        dy = event.angleDelta().y()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            self.wheel_zoom_requested.emit(1 if dy > 0 else -1)
+            event.accept()
+            return
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            self.wheel_hscroll_requested.emit(-dy)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class TracksTimelineWidget(QWidget):
@@ -729,6 +1025,11 @@ class TracksTimelineWidget(QWidget):
     cue_double_clicked = Signal(str, str)  # (cue_id, "sub" | "audio")
     cue_timing_edited = Signal(str, bool, int, int)  # (cue_id, is_audio, start_ms, end_ms)
     audio_clip_context_action = Signal(str, str)  # (action_code, cue_id)
+    selection_changed = Signal(list)  # list[clip_id]
+    batch_deleted = Signal(list, bool)  # (list[tuple[track_id, clip_id, cue_id]], ripple)
+    batch_cue_action = Signal(str, list)  # (action_code, list[cue_id])
+    play_pause_requested = Signal()
+    save_project_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -866,6 +1167,9 @@ class TracksTimelineWidget(QWidget):
         tb.addWidget(btn_z_out)
         tb.addWidget(self.zoom_slider)
         tb.addWidget(btn_z_in)
+        self.lbl_sel_count = QLabel("")
+        self.lbl_sel_count.setStyleSheet("color: #F59E0B; font-size: 10.5px; font-weight: 700; padding-left: 6px; border: none; background: transparent;")
+        tb.addWidget(self.lbl_sel_count)
         root.addWidget(tb_frame)
 
         # ===== KHU VỰC TRACK HEADERS (TRÁI, KÉO ĐỔI RỘNG) + TIMELINE CANVAS (PHẢI) =====
@@ -896,11 +1200,16 @@ class TracksTimelineWidget(QWidget):
         self.canvas.track_selected.connect(lambda _: self._rebuild_headers())
         self.canvas.clip_volume_changed.connect(lambda _cid, vol: self.clip_volume_changed.emit(vol))
         self.canvas.clip_selected.connect(self._on_canvas_clip_selected)
+        self.canvas.selection_changed.connect(self._on_canvas_selection_changed)
         self.canvas.clip_double_clicked.connect(self._on_canvas_clip_double_clicked)
         self.canvas.clip_timing_changed.connect(self._on_canvas_clip_timing_changed)
         self.canvas.audio_clip_action.connect(self.audio_clip_context_action.emit)
+        self.canvas.context_menu_action.connect(self._on_context_menu_action)
+        self.canvas.wheel_zoom_requested.connect(lambda d: self.zoom_slider.setValue(max(8, min(160, self.zoom_slider.value() + d * 8))))
+        self.canvas.wheel_hscroll_requested.connect(lambda dx: self.scroll.horizontalScrollBar().setValue(self.scroll.horizontalScrollBar().value() + dx))
         self._show_orig_sub_track = False
         self._waveform_cache: dict[str, list[float]] = {}
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
@@ -1430,6 +1739,34 @@ class TracksTimelineWidget(QWidget):
             btn_tall.clicked.connect(lambda _=False, i=idx: self._adjust_single_track_height(i, 12))
             rl.addWidget(btn_tall)
 
+            # Nút Khóa (L), Ẩn/Hiện (V), Thu gọn (▾)
+            btn_lock = QPushButton("🔒" if tr.locked else "🔓")
+            btn_lock.setFixedSize(16, 16)
+            btn_lock.setToolTip("Mở khóa Track" if tr.locked else "Khóa Track (không cho quét/chỉnh sửa)")
+            btn_lock.setStyleSheet(
+                f"QPushButton {{ border: none; border-radius: 3px; font-size: 9px; "
+                f"background: {'rgba(239,68,68,0.22)' if tr.locked else 'transparent'}; }}"
+                "QPushButton:hover { background-color: #26293a; }"
+            )
+            btn_lock.clicked.connect(lambda _=False, i=idx: self._toggle_track_lock(i))
+            rl.addWidget(btn_lock)
+
+            btn_vis = QPushButton("●" if tr.visible else "○")
+            btn_vis.setFixedSize(14, 16)
+            btn_vis.setToolTip("Ẩn / hiện Track")
+            btn_vis.setStyleSheet(
+                f"QPushButton {{ border: none; background: transparent; color: {'#22C55E' if tr.visible else '#64748B'}; font-size: 10px; }}"
+            )
+            btn_vis.clicked.connect(lambda _=False, i=idx: self._toggle_track_visible(i))
+            rl.addWidget(btn_vis)
+
+            btn_col = QPushButton("▸" if tr.collapsed else "▾")
+            btn_col.setFixedSize(14, 16)
+            btn_col.setToolTip("Thu gọn / mở rộng Track")
+            btn_col.setStyleSheet("QPushButton { border: none; background: transparent; color: #8e95ab; font-size: 10px; }")
+            btn_col.clicked.connect(lambda _=False, i=idx: self._toggle_track_collapsed(i))
+            rl.addWidget(btn_col)
+
             for ico_name, ico_col_b, tip, fn in [
                 ("volume_off" if tr.muted else "volume_on", "#FF1744" if tr.muted else "#8e95ab", "Tắt/bật tiếng track", lambda _=False, i=idx: self._toggle_track_mute(i)),
                 ("arrow_up", "#8e95ab", "Đưa track lên", lambda _=False, i=idx: self._move_track(i, -1)),
@@ -1454,7 +1791,7 @@ class TracksTimelineWidget(QWidget):
 
     # ------------------------------------------------------------------
     # Auto-Tracks: Đưa từng câu Dịch & Giọng lồng xuống Timeline tăng dần
-    # (Không render lại toàn bộ Timeline, không đổi vị trí Playhead)
+    # (Sắp xếp đúng thứ tự CapCut PC: T2 -> T1 -> S1 -> S2 -> O1 -> V1 -> A1 -> A2 -> A3)
     # ------------------------------------------------------------------
     def _ensure_auto_track(self, track_id: str, kind: str, name: str) -> TimelineTrack:
         existing = self._find_track(track_id)
@@ -1462,14 +1799,15 @@ class TracksTimelineWidget(QWidget):
             return existing
         tr = TimelineTrack(track_id=track_id, kind=kind, name=name)
         self.tracks.append(tr)
+        self.tracks.sort(key=_track_sort_key)
         self.canvas.tracks = self.tracks
         self._rebuild_headers()
         self.canvas.sync_size()
         return tr
 
     def upsert_subtitle_cue(self, cue: AutoTrackCue) -> TimelineClip:
-        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong."""
-        tr_vi = self._ensure_auto_track("SUB_VI", "T", "Phụ đề Việt")
+        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong (Track S độc lập với Text T)."""
+        tr_vi = self._ensure_auto_track("SUB_VI", "S", "S1 Phụ đề Việt")
         clip_id = f"sub_{cue.cue_id}"
         label = (cue.translated_text or cue.source_text or f"Câu #{cue.index}").strip()
         clip = next((c for c in tr_vi.clips if c.clip_id == clip_id), None)
@@ -1509,7 +1847,7 @@ class TracksTimelineWidget(QWidget):
 
         # Nếu đang bật Track phụ đề gốc để đối chiếu -> đồng bộ luôn câu gốc
         if self._show_orig_sub_track and (cue.source_text or "").strip():
-            tr_orig = self._ensure_auto_track("SUB_ORIG", "T", "Phụ đề gốc")
+            tr_orig = self._ensure_auto_track("SUB_ORIG", "S", "S2 Phụ đề gốc")
             oid = f"orig_{cue.cue_id}"
             oclip = next((c for c in tr_orig.clips if c.clip_id == oid), None)
             if oclip is None:
@@ -1622,7 +1960,7 @@ class TracksTimelineWidget(QWidget):
             self._rebuild_headers()
             self.canvas.sync_size()
         else:
-            self._ensure_auto_track("SUB_ORIG", "T", "Phụ đề gốc")
+            self._ensure_auto_track("SUB_ORIG", "S", "S2 Phụ đề gốc")
             for c in cues or []:
                 self.upsert_subtitle_cue(c)
 
@@ -1695,3 +2033,333 @@ class TracksTimelineWidget(QWidget):
                     elif tr.kind == "T":
                         self.text_clip_timing_changed.emit(clip_id, start_ms, end_ms)
                     return
+
+    # ------------------------------------------------------------------
+    # CapCut PC: Khóa/Ẩn/Thu gọn Track, Chọn hàng loạt, Xóa/Ripple, Dịch chuyển & Phím tắt
+    # ------------------------------------------------------------------
+    def _toggle_track_lock(self, idx: int) -> None:
+        if 0 <= idx < len(self.tracks):
+            self.tracks[idx].locked = not self.tracks[idx].locked
+            self._rebuild_headers()
+            self.canvas.update()
+
+    def _toggle_track_visible(self, idx: int) -> None:
+        if 0 <= idx < len(self.tracks):
+            self.tracks[idx].visible = not self.tracks[idx].visible
+            self._rebuild_headers()
+            self.canvas.update()
+            self.tracks_changed.emit()
+
+    def _toggle_track_collapsed(self, idx: int) -> None:
+        if 0 <= idx < len(self.tracks):
+            self.tracks[idx].collapsed = not self.tracks[idx].collapsed
+            self._rebuild_headers()
+            self.canvas.sync_size()
+
+    def _on_canvas_selection_changed(self, ids: list[str]) -> None:
+        n = len(ids)
+        self.lbl_sel_count.setText(f"Đã chọn {n} Clip" if n > 0 else "")
+        self.selection_changed.emit(ids)
+
+    def selected_clip_ids(self) -> list[str]:
+        if self.canvas.selected_clip_ids:
+            return sorted(self.canvas.selected_clip_ids)
+        if self.canvas.selected_clip_id:
+            return [self.canvas.selected_clip_id]
+        return []
+
+    def select_all_editable(self) -> list[str]:
+        ids: set[str] = set()
+        for tr in self.tracks:
+            if tr.locked or not tr.visible:
+                continue
+            for c in tr.clips:
+                ids.add(c.clip_id)
+        self.canvas.selected_clip_ids = ids
+        self.canvas.selected_clip_id = next(iter(ids), "")
+        self.canvas.linked_cue_id = ""
+        self._on_canvas_selection_changed(sorted(ids))
+        self.canvas.update()
+        return sorted(ids)
+
+    def clear_selection(self) -> None:
+        self.canvas.selected_clip_ids.clear()
+        self.canvas.selected_clip_id = ""
+        self.canvas.linked_cue_id = ""
+        self._on_canvas_selection_changed([])
+        self.canvas.update()
+
+    def delete_selected_clips(self, ripple: bool = False) -> list[tuple[str, str, str]]:
+        """Xóa hàng loạt Clip đã chọn trong 1 bước Undo duy nhất.
+        Nếu ripple=True: tự động khép khoảng trống trên các Track được phép chỉnh sửa."""
+        sel = set(self.selected_clip_ids())
+        if not sel:
+            return []
+        self._push_undo()
+        deleted: list[tuple[str, str, str]] = []
+        affected_tracks: list[TimelineTrack] = []
+        for tr in self.tracks:
+            if tr.locked:
+                continue
+            kept: list[TimelineClip] = []
+            removed_any = False
+            for c in tr.clips:
+                if c.clip_id in sel:
+                    deleted.append((tr.track_id, c.clip_id, c.cue_id))
+                    removed_any = True
+                else:
+                    kept.append(c)
+            if removed_any:
+                tr.clips = kept
+                affected_tracks.append(tr)
+
+        if ripple:
+            for tr in affected_tracks:
+                tr.clips.sort(key=lambda x: x.start_ms)
+                cursor = 0
+                for c in tr.clips:
+                    dur = c.duration_ms
+                    c.start_ms = cursor
+                    c.end_ms = cursor + dur
+                    cursor = c.end_ms
+
+        self.clear_selection()
+        self.canvas.update()
+        self.tracks_changed.emit()
+        if deleted:
+            self.batch_deleted.emit(deleted, ripple)
+        return deleted
+
+    def batch_shift_clips(self, clip_ids: list[str], delta_ms: int) -> int:
+        """Dịch chuyển hàng loạt Clip theo delta_ms (+/-) trong 1 bước Undo, không về thời gian âm."""
+        if not clip_ids or delta_ms == 0:
+            return 0
+        id_set = set(clip_ids)
+        targets: list[tuple[TimelineTrack, TimelineClip]] = []
+        for tr in self.tracks:
+            if tr.locked:
+                continue
+            for c in tr.clips:
+                if c.clip_id in id_set:
+                    targets.append((tr, c))
+        if not targets:
+            return 0
+        min_start = min(c.start_ms for _, c in targets)
+        eff_delta = max(-min_start, int(delta_ms))
+        if eff_delta == 0:
+            return 0
+        self._push_undo()
+        for tr, c in targets:
+            c.start_ms = max(0, c.start_ms + eff_delta)
+            c.end_ms = max(c.start_ms + 100, c.end_ms + eff_delta)
+            if c.cue_id:
+                self.cue_timing_edited.emit(c.cue_id, tr.kind == "A", c.start_ms, c.end_ms)
+            elif tr.kind == "T":
+                self.text_clip_timing_changed.emit(c.clip_id, c.start_ms, c.end_ms)
+        self.canvas.update()
+        self.tracks_changed.emit()
+        return len(targets)
+
+    def group_selected_clips(self) -> None:
+        sel = set(self.selected_clip_ids())
+        if len(sel) < 2:
+            self.group_active_track_clips()
+            return
+        self._push_undo()
+        gid = f"GRP_{len(sel)}_{self._clip_counter}"
+        self._clip_counter += 1
+        for tr in self.tracks:
+            if tr.locked:
+                continue
+            for c in tr.clips:
+                if c.clip_id in sel:
+                    c.group_id = gid
+        self.canvas.update()
+        self.tracks_changed.emit()
+
+    def ungroup_selected_clips(self) -> None:
+        sel = set(self.selected_clip_ids())
+        if not sel:
+            self.ungroup_active_track_clips()
+            return
+        self._push_undo()
+        for tr in self.tracks:
+            if tr.locked:
+                continue
+            for c in tr.clips:
+                if c.clip_id in sel:
+                    c.group_id = ""
+        self.canvas.update()
+        self.tracks_changed.emit()
+
+    def toggle_link_selected(self) -> None:
+        sel = set(self.selected_clip_ids())
+        if not sel:
+            return
+        cue_ids: set[str] = set()
+        new_state: bool | None = None
+        for tr in self.tracks:
+            for c in tr.clips:
+                if c.clip_id in sel and c.cue_id:
+                    cue_ids.add(c.cue_id)
+                    if new_state is None:
+                        new_state = not c.linked
+        if not cue_ids or new_state is None:
+            return
+        self._push_undo()
+        for tr in self.tracks:
+            for c in tr.clips:
+                if c.cue_id in cue_ids:
+                    c.linked = new_state
+        for cid in sorted(cue_ids):
+            self.audio_clip_context_action.emit("toggle_link", cid)
+        self.canvas.update()
+
+    def _on_context_menu_action(self, action: str, clip_ids: list[str]) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        sel_set = set(clip_ids) if clip_ids else set(self.selected_clip_ids())
+        if action == "split_at_playhead":
+            self.split_selected_clip()
+        elif action == "copy_clips":
+            self.copy_or_paste_clip()
+        elif action == "paste_clips":
+            self.copy_or_paste_clip()
+        elif action == "duplicate_clips":
+            self.duplicate_selected_clip()
+        elif action == "delete_clips":
+            self.delete_selected_clips(ripple=False)
+        elif action == "ripple_delete_clips":
+            self.delete_selected_clips(ripple=True)
+        elif action == "select_all_in_track":
+            tr = self._find_track(self.canvas.active_track_id)
+            if tr and not tr.locked:
+                self.canvas.selected_clip_ids = {c.clip_id for c in tr.clips}
+                self._on_canvas_selection_changed(sorted(self.canvas.selected_clip_ids))
+                self.canvas.update()
+        elif action == "select_all_same_kind":
+            tr0 = self._find_track(self.canvas.active_track_id)
+            if tr0:
+                ids = {c.clip_id for tr in self.tracks if tr.kind == tr0.kind and not tr.locked for c in tr.clips}
+                self.canvas.selected_clip_ids = ids
+                self._on_canvas_selection_changed(sorted(ids))
+                self.canvas.update()
+        elif action in ("select_before", "select_after"):
+            tr = self._find_track(self.canvas.active_track_id)
+            pivot = self.canvas.playhead_ms
+            if tr and not tr.locked:
+                for c in tr.clips:
+                    if c.clip_id == self.canvas.selected_clip_id:
+                        pivot = c.start_ms
+                        break
+                if action == "select_before":
+                    ids = {c.clip_id for c in tr.clips if c.start_ms <= pivot}
+                else:
+                    ids = {c.clip_id for c in tr.clips if c.start_ms >= pivot}
+                self.canvas.selected_clip_ids = ids
+                self._on_canvas_selection_changed(sorted(ids))
+                self.canvas.update()
+        elif action == "group_clips":
+            self.group_selected_clips()
+        elif action == "ungroup_clips":
+            self.ungroup_selected_clips()
+        elif action == "toggle_link":
+            self.toggle_link_selected()
+        elif action == "toggle_lock_track":
+            for i, tr in enumerate(self.tracks):
+                if tr.track_id == self.canvas.active_track_id:
+                    self._toggle_track_lock(i)
+                    break
+        elif action in ("shift_time_dialog", "batch_shift_ms"):
+            ms, ok = QInputDialog.getInt(
+                self,
+                "Dịch chuyển thời gian hàng loạt",
+                "Nhập số mili giây cần dịch (âm = sớm hơn, dương = muộn hơn, VD: -500 hoặc +1000):",
+                0,
+                -600_000,
+                600_000,
+                100,
+            )
+            if ok and ms != 0:
+                self.batch_shift_clips(sorted(sel_set), ms)
+        elif action in ("batch_resynthesize", "batch_retranslate"):
+            cue_ids = sorted({c.cue_id for tr in self.tracks for c in tr.clips if c.clip_id in sel_set and c.cue_id})
+            if cue_ids:
+                self.batch_cue_action.emit(action, cue_ids)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
+        """Phím tắt chuẩn CapCut PC (chỉ kích hoạt khi Timeline có Focus, không can thiệp ô nhập chữ)."""
+        from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            super().keyPressEvent(event)
+            return
+
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+
+        if key == Qt.Key.Key_Space:
+            self.play_pause_requested.emit()
+            event.accept()
+        elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete_selected_clips(ripple=shift)
+            event.accept()
+        elif key == Qt.Key.Key_Escape:
+            self.clear_selection()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_A:
+            self.select_all_editable()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_C:
+            self.copy_or_paste_clip()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_V:
+            self.copy_or_paste_clip()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_X:
+            self.copy_or_paste_clip()
+            self.delete_selected_clips(ripple=False)
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_D:
+            self.duplicate_selected_clip()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_B:
+            self.split_selected_clip()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_Z:
+            self.undo()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_Y:
+            self.redo()
+            event.accept()
+        elif ctrl and shift and key == Qt.Key.Key_G:
+            self.ungroup_selected_clips()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_G:
+            self.group_selected_clips()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_L:
+            self.toggle_link_selected()
+            event.accept()
+        elif ctrl and key == Qt.Key.Key_S:
+            self.save_project_requested.emit()
+            event.accept()
+        elif key == Qt.Key.Key_Left:
+            step = 333 if shift else 33  # 10 frame / 1 frame (30fps)
+            nxt = max(0, self.canvas.playhead_ms - step)
+            self.canvas.playhead_ms = nxt
+            self.playhead_seeked.emit(nxt)
+            self.canvas.update()
+            event.accept()
+        elif key == Qt.Key.Key_Right:
+            step = 333 if shift else 33
+            nxt = min(self.canvas.duration_ms, self.canvas.playhead_ms + step)
+            self.canvas.playhead_ms = nxt
+            self.playhead_seeked.emit(nxt)
+            self.canvas.update()
+            event.accept()
+        else:
+            super().keyPressEvent(event)

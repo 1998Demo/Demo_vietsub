@@ -82,6 +82,29 @@ class VideoPreviewCanvas(QWidget):
         self._ba_dragging_split: bool = False
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
+        self._subtitle_cues: list[Any] = []
+        self._subtitle_style: dict[str, Any] = {
+            "enabled": True,
+            "bilingual": False,
+            "auto_wrap": True,
+            "max_chars_per_line": 42,
+            "max_lines": 2,
+            "font_family": "Be Vietnam Pro",
+            "font_size": 24,
+            "bold": True,
+            "italic": False,
+            "underline": False,
+            "text_color": "#FFFFFF",
+            "outline_color": "#000000",
+            "outline_width": 2,
+            "shadow": True,
+            "bg_color": "#000000",
+            "bg_opacity_pct": 45,
+            "corner_radius": 6,
+            "align": "center",
+            "bottom_margin_pct": 8,
+            "safe_zone": True,
+        }
         self._mask_regions: list[SubMaskRegion] = []
         self._selected_mask_id: str = ""
         self._mask_edit_active: bool = False
@@ -167,6 +190,137 @@ class VideoPreviewCanvas(QWidget):
         if selected_id is not None:
             self._selected_id = selected_id
         self.update()
+
+    def set_subtitle_cues(self, cues: list[Any]) -> None:
+        """Cập nhật danh sách phụ đề độc lập với TextLayer để hiển thị tức thì trên Video Preview."""
+        self._subtitle_cues = list(cues)
+        self.update()
+
+    def set_subtitle_style(self, style: Any) -> None:
+        """Cập nhật cấu hình hiển thị phụ đề (chỉ cập nhật trường có mặt, không ghi đè mất tùy chỉnh)."""
+        if style is None:
+            return
+        if isinstance(style, dict):
+            self._subtitle_style.update(style)
+        else:
+            for k in list(self._subtitle_style.keys()):
+                if hasattr(style, k):
+                    self._subtitle_style[k] = getattr(style, k)
+        self.update()
+
+    def active_subtitle_text_at(self, time_ms: int | None = None) -> str:
+        """Trả về chuỗi phụ đề đang hiển thị tại mốc time_ms (dùng cho Preview & kiểm thử)."""
+        if not self._subtitle_style.get("enabled", True):
+            return ""
+        t = self._time_ms if time_ms is None else int(time_ms)
+        lines: list[str] = []
+        for c in self._subtitle_cues:
+            s_ms = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)))
+            e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)))
+            if s_ms <= t <= e_ms:
+                vi = str(getattr(c, "translated_text", "") or "").strip()
+                src = str(getattr(c, "source_text", "") or "").strip()
+                txt = vi or src
+                if txt:
+                    lines.append(txt)
+                    if self._subtitle_style.get("bilingual", False) and vi and src and vi != src:
+                        lines.append(src)
+        return "\n".join(lines)
+
+    def _paint_active_subtitle(self, painter: QPainter, vrect: QRectF) -> None:
+        """Vẽ phụ đề Unicode tiếng Việt độc lập (mặc định: Be Vietnam Pro/Arial, Trắng, Đậm, Viền đen, cách mép dưới 8%, tối đa 2 dòng)."""
+        st = self._subtitle_style
+        if not st.get("enabled", True):
+            return
+        raw_text = self.active_subtitle_text_at(self._time_ms)
+        if not raw_text:
+            return
+
+        # Tự xuống dòng + giới hạn tối đa max_lines (mặc định 2 dòng)
+        max_chars = max(12, int(st.get("max_chars_per_line", 42)))
+        max_lines = max(1, int(st.get("max_lines", 2)))
+        wrapped: list[str] = []
+        for para in raw_text.splitlines():
+            words = para.split()
+            if not words:
+                continue
+            if not st.get("auto_wrap", True):
+                wrapped.append(para)
+                continue
+            cur = words[0]
+            for w in words[1:]:
+                if len(cur) + 1 + len(w) <= max_chars:
+                    cur = f"{cur} {w}"
+                else:
+                    wrapped.append(cur)
+                    cur = w
+            wrapped.append(cur)
+        display_text = "\n".join(wrapped[:max_lines])
+        if not display_text:
+            return
+
+        painter.save()
+        painter.setClipRect(vrect)
+
+        scale = max(0.45, vrect.height() / 540.0)
+        px_size = max(11, int(round(int(st.get("font_size", 24)) * scale)))
+        font = QFont(str(st.get("font_family") or "Be Vietnam Pro"))
+        font.setFamilies([str(st.get("font_family") or "Be Vietnam Pro"), "Arial", "Segoe UI"])
+        font.setPixelSize(px_size)
+        font.setBold(bool(st.get("bold", True)))
+        font.setItalic(bool(st.get("italic", False)))
+        font.setUnderline(bool(st.get("underline", False)))
+        painter.setFont(font)
+
+        safe_pad_x = vrect.width() * (0.08 if st.get("safe_zone", True) else 0.03)
+        bottom_pct = max(2, min(40, int(st.get("bottom_margin_pct", 8)))) / 100.0
+        max_box_w = max(80.0, vrect.width() - safe_pad_x * 2.0)
+
+        align_str = str(st.get("align", "center")).lower()
+        h_flag = (
+            Qt.AlignmentFlag.AlignLeft
+            if align_str == "left"
+            else (Qt.AlignmentFlag.AlignRight if align_str == "right" else Qt.AlignmentFlag.AlignHCenter)
+        )
+        flags = int(h_flag | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap)
+        fm = painter.fontMetrics()
+        br = fm.boundingRect(0, 0, int(max_box_w), int(vrect.height() * 0.4), flags, display_text)
+
+        pad_x = max(8.0, 10.0 * scale)
+        pad_y = max(4.0, 5.0 * scale)
+        box_w = min(max_box_w, float(br.width()) + pad_x * 2.0)
+        box_h = float(br.height()) + pad_y * 2.0
+        box_x = vrect.left() + (vrect.width() - box_w) * (0.08 if align_str == "left" else (0.92 - box_w / max(1.0, vrect.width()) if align_str == "right" else 0.5))
+        box_x = max(vrect.left() + safe_pad_x, min(vrect.right() - safe_pad_x - box_w, box_x))
+        box_y = max(vrect.top() + 8.0, vrect.bottom() - vrect.height() * bottom_pct - box_h)
+        bg_rect = QRectF(box_x, box_y, box_w, box_h)
+
+        # Nền phụ đề bán trong suốt
+        bg_op = max(0, min(100, int(st.get("bg_opacity_pct", 45))))
+        if bg_op > 0:
+            bg_c = QColor(str(st.get("bg_color", "#000000")))
+            bg_c.setAlpha(int(round(255 * bg_op / 100.0)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bg_c)
+            rad = float(st.get("corner_radius", 6))
+            painter.drawRoundedRect(bg_rect, rad, rad)
+
+        text_rect = bg_rect.adjusted(pad_x * 0.5, pad_y * 0.5, -pad_x * 0.5, -pad_y * 0.5)
+
+        # Bóng đổ & Viền đen 8 hướng sắc nét
+        out_w = max(0, min(6, int(st.get("outline_width", 2))))
+        if st.get("shadow", True):
+            painter.setPen(QColor(0, 0, 0, 175))
+            painter.drawText(text_rect.translated(1.5, 1.5), flags, display_text)
+        if out_w > 0:
+            out_c = QColor(str(st.get("outline_color", "#000000")))
+            painter.setPen(out_c)
+            for dx, dy in ((-out_w, 0), (out_w, 0), (0, -out_w), (0, out_w), (-out_w, -out_w), (out_w, -out_w), (-out_w, out_w), (out_w, out_w)):
+                painter.drawText(text_rect.translated(float(dx), float(dy)), flags, display_text)
+
+        painter.setPen(QColor(str(st.get("text_color", "#FFFFFF"))))
+        painter.drawText(text_rect, flags, display_text)
+        painter.restore()
 
     def set_selected_layer(self, layer_id: str) -> None:
         self._selected_id = layer_id
@@ -426,6 +580,9 @@ class VideoPreviewCanvas(QWidget):
                     painter.setOpacity(max(0.25, op * 0.7))
                     painter.fillRect(mr, QColor(r.color1 or "#18181f"))
                     painter.restore()
+
+        # 1.5. Vẽ Phụ đề dịch (độc lập với TextLayer, hiển thị khi phát lẫn tạm dừng)
+        self._paint_active_subtitle(painter, vrect)
 
         # 2. Vẽ toàn bộ TextLayer theo đúng hệ tọa độ video (khớp 100% lúc Export)
         painter.save()

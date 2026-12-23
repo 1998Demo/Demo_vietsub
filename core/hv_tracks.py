@@ -294,6 +294,7 @@ class AutoTrackProjectStore:
         self.storage_dir = Path(storage_dir) if storage_dir else (Path(__file__).resolve().parent.parent / "data" / "auto_tracks")
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self._mem: dict[str, dict[str, AutoTrackCue]] = {}
+        self._deleted: dict[str, set[str]] = {}
         self._video_durations: dict[str, int] = {}
 
     def _file_for(self, video_id: str) -> Path:
@@ -327,22 +328,32 @@ class AutoTrackProjectStore:
             self.save_video_state(cue.video_id)
         return cue
 
-    def remove_cue(self, video_id: str, cue_id: str, auto_save: bool = True) -> bool:
+    def is_deleted(self, video_id: str, cue_id: str) -> bool:
+        return cue_id in self._deleted.get(video_id, set())
+
+    def restore_deleted(self, video_id: str, cue_id: str) -> None:
+        self._deleted.get(video_id, set()).discard(cue_id)
+
+    def remove_cue(self, video_id: str, cue_id: str, auto_save: bool = True, mark_deleted: bool = True) -> bool:
         bucket = self._mem.get(video_id, {})
+        removed = False
         if cue_id in bucket:
             del bucket[cue_id]
-            if auto_save:
-                self.save_video_state(video_id)
-            return True
-        return False
+            removed = True
+        if mark_deleted:
+            self._deleted.setdefault(video_id, set()).add(cue_id)
+        if auto_save and (removed or mark_deleted):
+            self.save_video_state(video_id)
+        return removed
 
     def save_video_state(self, video_id: str) -> Path:
         path = self._file_for(video_id)
         cues = self.get_cues(video_id)
         payload = {
-            "schema_version": 1,
+            "schema_version": 2,
             "video_id": video_id,
             "video_duration_ms": self._video_durations.get(video_id, 0),
+            "deleted_cue_ids": sorted(self._deleted.get(video_id, set())),
             "cues": [c.to_dict() for c in cues],
         }
         tmp = path.with_suffix(".json.tmp")
@@ -353,17 +364,21 @@ class AutoTrackProjectStore:
     def load_video_state(self, video_id: str) -> list[AutoTrackCue]:
         path = self._file_for(video_id)
         bucket: dict[str, AutoTrackCue] = {}
+        deleted: set[str] = set()
         if path.is_file():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 self._video_durations[video_id] = int(raw.get("video_duration_ms", 0) or 0)
+                deleted = {str(x) for x in raw.get("deleted_cue_ids", [])}
                 for item in raw.get("cues", []):
                     cue = AutoTrackCue.from_dict(item)
                     cue.video_id = video_id
-                    bucket[cue.cue_id] = cue
+                    if cue.cue_id not in deleted:
+                        bucket[cue.cue_id] = cue
             except Exception:
                 pass
         self._mem[video_id] = bucket
+        self._deleted[video_id] = deleted
         return self.get_cues(video_id)
 
     def sync_with_segments(
@@ -382,6 +397,8 @@ class AutoTrackProjectStore:
 
         for seg in segments:
             cid = make_cue_id(seg.index, seg.id)
+            if self.is_deleted(video_id, cid):
+                continue  # KHÔNG tự khôi phục Clip người dùng đã chủ động xóa!
             vcfg = vmap.get(seg.speaker_id)
             vid = getattr(vcfg, "voice_id", "") if vcfg else ""
             pid = getattr(vcfg, "provider_id", "") if vcfg else ""

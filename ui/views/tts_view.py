@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.bridge import AutoTracksBridge
+from core.dub_preview_sync import TimelineDubAudioSyncer, VUMeterBar
 from core.dubbing import (
     DUB_EMOTIONS,
     EXPORT_FORMATS,
@@ -179,6 +180,7 @@ class TTSView(QWidget):
 
         # Auto-Tracks Bridge (luồng dịch + TTS tự động đổ xuống Timeline từng câu)
         self.tracks_bridge = AutoTracksBridge(parent=self)
+        self.dub_syncer = TimelineDubAudioSyncer(parent=self)
         self._current_video_id: str = "default_project"
         self._selected_cue_id: str = ""
         self._sync_issues: list[SyncIssue] = []
@@ -230,7 +232,27 @@ class TTSView(QWidget):
         tl.cue_double_clicked.connect(self._on_timeline_cue_double_clicked)
         tl.cue_timing_edited.connect(self._on_timeline_cue_timing_edited)
         tl.audio_clip_context_action.connect(self._on_audio_clip_context_action)
+        tl.batch_deleted.connect(self._on_timeline_batch_deleted)
+        tl.batch_cue_action.connect(self._on_timeline_batch_cue_action)
+        tl.play_pause_requested.connect(self.video_player.toggle_play)
+        tl.save_project_requested.connect(lambda: self.tracks_bridge.store.save_video_state(self._current_video_id))
 
+        # P0: Đồng bộ phát giọng lồng AI & VU Meter thực tế trực tiếp theo VideoTimelinePlayer
+        self.video_player.player.positionChanged.connect(self._on_video_pos_sync_dub)
+        self.video_player.player.playbackStateChanged.connect(self.dub_syncer.on_playback_state_changed)
+        self.dub_syncer.vu_levels_updated.connect(self._on_vu_levels_updated)
+
+        # P0: Nối 2 chiều Text Preview Canvas <-> TextStudioPanel & Subtitle Style
+        self.subtitle_panel.style_changed.connect(self.video_player.video_canvas.set_subtitle_style)
+        vc = self.video_player.video_canvas
+        if hasattr(vc, "layer_selected") and hasattr(self.text_studio_panel, "select_layer"):
+            vc.layer_selected.connect(self.text_studio_panel.select_layer)
+        if hasattr(vc, "layer_geometry_changed") and hasattr(self.text_studio_panel, "on_canvas_geometry_changed"):
+            vc.layer_geometry_changed.connect(self.text_studio_panel.on_canvas_geometry_changed)
+        if hasattr(vc, "layer_text_edited") and hasattr(self.text_studio_panel, "on_canvas_text_edited"):
+            vc.layer_text_edited.connect(self.text_studio_panel.on_canvas_text_edited)
+
+        self._sync_mixer_to_dub_syncer()
         self._refresh_voice_library()
 
     # ------------------------------------------------------------------
@@ -710,17 +732,19 @@ class TTSView(QWidget):
 
             for w in (btn_m, lbl, sl, sp):
                 box.addWidget(w)
+            vu = VUMeterBar()
+            box.addWidget(vu)
             hl.addLayout(box)
-            return btn_m, sl, sp
+            return btn_m, sl, sp, vu
 
-        self.btn_mix_orig_mute, self.sl_bar_orig, self.sp_bar_orig = _make_channel(
+        self.btn_mix_orig_mute, self.sl_bar_orig, self.sp_bar_orig, self.vu_orig = _make_channel(
             "volume_2", "Âm thanh gốc", 200, 20, self._on_bar_orig_changed, self._on_bar_orig_muted
         )
-        self.btn_mix_dub_mute, self.sl_bar_dub, self.sp_bar_dub = _make_channel(
-            "mic", "Giọng lồng", 200, 100, self._on_bar_dub_changed, self._on_bar_dub_muted
+        self.btn_mix_dub_mute, self.sl_bar_dub, self.sp_bar_dub, self.vu_dub = _make_channel(
+            "mic", "Giọng lồng AI", 200, 100, self._on_bar_dub_changed, self._on_bar_dub_muted
         )
-        self.btn_mix_bgm_mute, self.sl_bar_bgm, self.sp_bar_bgm = _make_channel(
-            "music", "Nhạc nền", 100, 15, self._on_bar_bgm_changed, self._on_bar_bgm_muted
+        self.btn_mix_bgm_mute, self.sl_bar_bgm, self.sp_bar_bgm, self.vu_bgm = _make_channel(
+            "music", "Nhạc nền", 200, 15, self._on_bar_bgm_changed, self._on_bar_bgm_muted
         )
         hl.addStretch()
         return bar
@@ -875,7 +899,15 @@ class TTSView(QWidget):
     def _on_dub_text_layers_changed(self, layers=None) -> None:
         lyrs = layers if layers is not None else getattr(self.text_studio_panel, "_layers", [])
         sel_id = self.text_studio_panel.selected_layer_id() if hasattr(self.text_studio_panel, "selected_layer_id") else None
+        # Đảm bảo Text mới tạo nằm ngay tại Playhead hiện tại để hiển thị tức thì trên Video Preview
+        cur_ms = self.video_player.current_position_ms()
+        for ly in lyrs:
+            if getattr(ly, "start_ms", 0) == 0 and getattr(ly, "end_ms", 5000) == 5000 and cur_ms > 5000:
+                ly.start_ms = cur_ms
+                ly.end_ms = cur_ms + 4000
         self.video_player.video_canvas.set_layers(lyrs, sel_id)
+        if hasattr(self.video_player.tracks_widget, "load_text_layers"):
+            self.video_player.tracks_widget.load_text_layers(lyrs)
 
     def _on_dub_mask_regions_changed(self, regs=None) -> None:
         rg = regs if regs is not None else (self.sub_mask_panel.regions() if hasattr(self.sub_mask_panel, "regions") else [])
@@ -1215,6 +1247,100 @@ class TTSView(QWidget):
                 tl.upsert_subtitle_cue(cue)
             if cue.has_valid_audio():
                 tl.upsert_audio_cue(cue)
+        self._refresh_preview_subtitles_and_audio(cues)
+
+    def _refresh_preview_subtitles_and_audio(self, cues: list[AutoTrackCue] | None = None) -> None:
+        """Đồng bộ tức thì Phụ đề lên VideoPreviewCanvas và Audio Clip vào bộ phát giọng lồng."""
+        all_cues = cues if cues is not None else self.tracks_bridge.store.get_cues(self._current_video_id)
+        self.video_player.video_canvas.set_subtitle_cues(all_cues)
+        self.dub_syncer.set_cues(all_cues)
+
+    def _sync_mixer_to_dub_syncer(self) -> None:
+        if not hasattr(self, "sl_bar_orig"):
+            return
+        mode = str(self.cmb_listen_mode.currentData() or "combined") if hasattr(self, "cmb_listen_mode") else "combined"
+        solo = str(self.cmb_solo_speaker.currentData() or "") if hasattr(self, "cmb_solo_speaker") else ""
+        dub_tr = self.video_player.tracks_widget._find_track("DUB_AI")
+        dub_tr_muted = bool(dub_tr.muted) if dub_tr is not None else False
+        self.dub_syncer.set_mixer_state(
+            listen_mode=mode,
+            orig_vol_pct=int(self.sl_bar_orig.value()),
+            dub_vol_pct=int(self.sl_bar_dub.value()),
+            bgm_vol_pct=int(self.sl_bar_bgm.value()),
+            orig_muted=self.btn_mix_orig_mute.isChecked(),
+            dub_muted=self.btn_mix_dub_mute.isChecked(),
+            bgm_muted=self.btn_mix_bgm_mute.isChecked(),
+            solo_speaker=solo,
+            dub_track_muted=dub_tr_muted,
+        )
+        # Áp âm lượng gốc trực tiếp lên QAudioOutput của VideoTimelinePlayer (không phát trùng!)
+        self.video_player.audio_output.setVolume(self.dub_syncer.effective_orig_volume())
+
+    def _on_video_pos_sync_dub(self, pos_ms: int) -> None:
+        """Mỗi khi Video Player tiến tới mốc pos_ms -> đồng bộ ngay giọng lồng AI và VU Meter."""
+        orig_peak = 0.0
+        tl = self.video_player.tracks_widget
+        v_tr = tl._find_track("V1")
+        if v_tr and v_tr.clips:
+            media = tl.canvas._media_for(v_tr.clips[0])
+            if media and media.waveform_peaks:
+                slc = media.waveform_slice(max(0, pos_ms - 40), pos_ms + 40, 1)
+                if slc:
+                    orig_peak = slc[0]
+        self.dub_syncer.sync_to_position(pos_ms, orig_peak=orig_peak)
+
+    def _on_vu_levels_updated(self, orig_lv: float, dub_lv: float, bgm_lv: float) -> None:
+        if hasattr(self, "vu_orig"):
+            self.vu_orig.set_level(orig_lv)
+            self.vu_dub.set_level(dub_lv)
+            self.vu_bgm.set_level(bgm_lv)
+
+    def _on_timeline_batch_deleted(self, deleted_items: list[tuple[str, str, str]], _ripple: bool) -> None:
+        """Xử lý xóa hàng loạt Clip: ghi tombstone để nền không tự khôi phục, dừng audio đã xóa, ẩn phụ đề ngay."""
+        sub_deleted_cues: set[str] = set()
+        aud_deleted_cues: set[str] = set()
+        for track_id, clip_id, cue_id in deleted_items:
+            if not cue_id:
+                continue
+            if track_id in ("DUB_AI", "A1") or clip_id.startswith("aud_"):
+                aud_deleted_cues.add(cue_id)
+            elif track_id in ("SUB_VI", "S1", "SUB_ORIG", "S2") or clip_id.startswith("sub_"):
+                sub_deleted_cues.add(cue_id)
+
+        for cid in sub_deleted_cues | aud_deleted_cues:
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+            if cue is None:
+                continue
+            if cid in sub_deleted_cues and cid in aud_deleted_cues:
+                # Xóa cả phụ đề lẫn giọng lồng -> đánh dấu tombstone
+                self.tracks_bridge.store.remove_cue(self._current_video_id, cid, auto_save=True, mark_deleted=True)
+            elif cid in aud_deleted_cues:
+                # Chỉ xóa Audio Clip -> giữ file gốc trên ổ cứng, bỏ khỏi bản phối/Export & dừng phát
+                cue.audio_path = ""
+                cue.audio_duration_ms = 0
+                self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+            elif cid in sub_deleted_cues:
+                # Chỉ xóa Phụ đề -> ẩn phụ đề trên Preview, KHÔNG xóa giọng lồng nếu chưa chọn
+                cue.translated_text = ""
+                cue.source_text = ""
+                if not cue.has_valid_audio():
+                    self.tracks_bridge.store.remove_cue(self._current_video_id, cid, auto_save=True, mark_deleted=True)
+                else:
+                    self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+
+        self._refresh_preview_subtitles_and_audio()
+        self._refresh_dirty_badge()
+
+    def _on_timeline_batch_cue_action(self, action: str, cue_ids: list[str]) -> None:
+        rows = [self._find_segment_row_by_cue(cid) for cid in cue_ids]
+        rows = sorted({r for r in rows if r >= 0})
+        if not rows:
+            return
+        if action == "batch_resynthesize":
+            self.dub_selected_requested.emit(rows, self.current_audio_params())
+        elif action == "batch_retranslate":
+            for r in rows:
+                self.retranslate_cue_requested.emit(r)
 
     def _refresh_solo_speakers(self, cues: list[AutoTrackCue]) -> None:
         cur = str(self.cmb_solo_speaker.currentData() or "")
@@ -1238,7 +1364,9 @@ class TTSView(QWidget):
         if video_id != self._current_video_id:
             return
         self.video_player.tracks_widget.upsert_subtitle_cue(cue)
-        self._refresh_solo_speakers(self.tracks_bridge.store.get_cues(video_id))
+        cues = self.tracks_bridge.store.get_cues(video_id)
+        self._refresh_preview_subtitles_and_audio(cues)
+        self._refresh_solo_speakers(cues)
         self._refresh_dirty_badge()
 
     def _on_bridge_audio_ready(self, video_id: str, cue: AutoTrackCue) -> None:
@@ -1246,6 +1374,7 @@ class TTSView(QWidget):
             return
         self.video_player.tracks_widget.upsert_audio_cue(cue)
         self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+        self._refresh_preview_subtitles_and_audio()
         self._refresh_dirty_badge()
 
     def _on_bridge_cue_updated(self, video_id: str, cue: AutoTrackCue) -> None:
@@ -1254,6 +1383,7 @@ class TTSView(QWidget):
         self.video_player.tracks_widget.upsert_subtitle_cue(cue)
         if cue.audio_path:
             self.video_player.tracks_widget.upsert_audio_cue(cue)
+        self._refresh_preview_subtitles_and_audio()
         self._refresh_dirty_badge()
         if cue.cue_id == self._selected_cue_id:
             self._update_cue_compare_bar(cue)
@@ -1364,6 +1494,7 @@ class TTSView(QWidget):
         else:
             self.btn_mix_orig_mute.setChecked(False)
             self.btn_mix_dub_mute.setChecked(False)
+        self._sync_mixer_to_dub_syncer()
 
     def _step_cue(self, delta: int) -> None:
         cues = self.tracks_bridge.store.get_cues(self._current_video_id)
@@ -1559,10 +1690,12 @@ class TTSView(QWidget):
         if path:
             self._bgm_path = Path(path)
             self.btn_add_bgm.setText(f" {self._bgm_path.name[:20]}")
+            self.dub_syncer.set_bgm_path(self._bgm_path, loop=self.chk_bgm_loop.isChecked())
 
     def _clear_bgm_file(self) -> None:
         self._bgm_path = None
         self.btn_add_bgm.setText(" Thêm nhạc nền")
+        self.dub_syncer.set_bgm_path(None)
 
     def _pick_predub_audio(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Chọn file giọng lồng có sẵn", "", "Âm thanh (*.wav *.mp3 *.m4a *.aac)")
@@ -1610,8 +1743,7 @@ class TTSView(QWidget):
     def _on_bar_orig_changed(self, v: int) -> None:
         if v > 0:
             self._orig_last = v
-        master = self.video_player.vol_slider.value() / 100.0
-        self.video_player.audio_output.setVolume(max(0.0, min(1.0, (v / 100.0) * master)))
+        self._sync_mixer_to_dub_syncer()
 
     def _on_bar_orig_muted(self, muted: bool) -> None:
         if muted:
@@ -1622,10 +1754,12 @@ class TTSView(QWidget):
         else:
             self.sl_bar_orig.setValue(self._orig_last if self._orig_last > 0 else 20)
             self.btn_mix_orig_mute.setIcon(make_svg_icon("volume_2", "#D4D4DC", 16))
+        self._sync_mixer_to_dub_syncer()
 
     def _on_bar_dub_changed(self, v: int) -> None:
         if v > 0:
             self._dub_last = v
+        self._sync_mixer_to_dub_syncer()
 
     def _on_bar_dub_muted(self, muted: bool) -> None:
         if muted:
@@ -1636,10 +1770,12 @@ class TTSView(QWidget):
         else:
             self.sl_bar_dub.setValue(self._dub_last if self._dub_last > 0 else 100)
             self.btn_mix_dub_mute.setIcon(make_svg_icon("mic", "#D4D4DC", 16))
+        self._sync_mixer_to_dub_syncer()
 
     def _on_bar_bgm_changed(self, v: int) -> None:
         if v > 0:
             self._bgm_last = v
+        self._sync_mixer_to_dub_syncer()
 
     def _on_bar_bgm_muted(self, muted: bool) -> None:
         if muted:
@@ -1650,6 +1786,7 @@ class TTSView(QWidget):
         else:
             self.sl_bar_bgm.setValue(self._bgm_last if self._bgm_last > 0 else 15)
             self.btn_mix_bgm_mute.setIcon(make_svg_icon("music", "#D4D4DC", 16))
+        self._sync_mixer_to_dub_syncer()
 
     def _apply_dub_settings(self) -> None:
         self.lbl_footer_status.setText(

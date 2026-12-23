@@ -39,6 +39,8 @@ class AutoTracksBridge(QObject):
     ) -> AutoTrackCue:
         """Gọi ngay khi dịch xong 1 câu -> tạo/cập nhật Subtitle Clip trên Timeline và tự lưu ngay."""
         cid = make_cue_id(seg.index, seg.id)
+        if self.store.is_deleted(video_id, cid):
+            return None  # Không tự khôi phục câu người dùng đã chủ động xóa
         cue = self.store.get_cue(video_id, cid)
         if cue is None:
             cue = AutoTrackCue.from_segment(video_id, seg)
@@ -69,6 +71,8 @@ class AutoTracksBridge(QObject):
         """Gọi ngay khi TTS tạo xong 1 câu -> đưa Audio Clip + Waveform xuống Timeline ngay lập tức.
         Bảo toàn vị trí người dùng đã kéo thủ công (manual_audio_pos) và xóa cờ dirty_tts."""
         cid = make_cue_id(seg.index, seg.id)
+        if self.store.is_deleted(video_id, cid):
+            return None  # Không tự khôi phục câu người dùng đã chủ động xóa
         cue = self.store.get_cue(video_id, cid)
         if cue is None:
             cue = AutoTrackCue.from_segment(video_id, seg, voice_id=voice_id, provider_id=provider_id)
