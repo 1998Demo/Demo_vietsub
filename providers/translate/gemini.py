@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import os
 import time
 from typing import Any
 
 import httpx
 
+from core.google_ai_manager import (
+    GEMINI_API_BASE,
+    GeminiPermissionError,
+    GoogleAIManager,
+    parse_google_http_error,
+    redact_google_secrets,
+)
 from core.models import (
     ConnectionCheckResult,
     ConnectionStatus,
@@ -25,12 +33,13 @@ from providers.translate.prompt_utils import (
 class GeminiTranslateProvider(TranslateProvider):
     """Adapter Google Gemini API chính thức (REST v1beta).
 
-    - Lấy API key từ Windows Credential Manager (keyring).
-    - Không hardcode tên model: gọi GET /v1beta/models để lấy danh sách model hỗ trợ generateContent.
-    - Dùng Structured Outputs (responseMimeType + responseSchema) để đảm bảo trả về JSON chuẩn.
+    - Tự động giải quyết thứ tự ưu tiên API Key (Hồ sơ đang chọn -> Windows Credential Manager -> Biến môi trường).
+    - Hỗ trợ phân trang GET /v1beta/models để nhận diện đầy đủ model được cấp quyền.
+    - Phân tích chuyên sâu HTTP 403 (PERMISSION_DENIED, API_KEY_INVALID, SERVICE_DISABLED, BILLING_DISABLED...)
+      và dừng ngay không retry vô ích để bảo toàn checkpoint dịch thuật.
     """
 
-    BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+    BASE_URL = GEMINI_API_BASE
 
     def __init__(
         self,
@@ -47,8 +56,16 @@ class GeminiTranslateProvider(TranslateProvider):
         self._client = http_client
 
     def _get_api_key(self) -> str:
+        # Ưu tiên lấy qua GoogleAIManager nếu có đủ config + secrets
+        if self.config is not None and self.secrets is not None:
+            mgr = GoogleAIManager(self.config, self.secrets, http_client=self._client)
+            res = mgr.resolve_active_api_key()
+            if res.active_key:
+                return res.active_key
         key = self.secrets.get_secret(self.provider_id, field="api_key") if self.secrets else None
-        return (key or "").strip()
+        if key and key.strip():
+            return key.strip()
+        return (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
     def _client_ctx(self) -> tuple[httpx.Client, bool]:
         if self._client is not None:
@@ -61,7 +78,7 @@ class GeminiTranslateProvider(TranslateProvider):
             return ConnectionCheckResult(
                 ok=False,
                 status=ConnectionStatus.DISCONNECTED,
-                message="Chưa nhập Gemini API key. Vui lòng bấm 'Nhập API key' trong mục Kết nối.",
+                message="Chưa cấu hình Gemini API Key. Vào Cài đặt → Tài khoản Google & Gemini AI để thêm khóa.",
             )
         t0 = time.perf_counter()
         try:
@@ -73,19 +90,26 @@ class GeminiTranslateProvider(TranslateProvider):
                 message=f"Kết nối Gemini API thành công ({len(models)} model khả dụng, {latency} ms).",
                 latency_ms=latency,
             )
+        except GeminiPermissionError as pe:
+            d = pe.diagnosis
+            return ConnectionCheckResult(
+                ok=False,
+                status=ConnectionStatus.EXPIRED,
+                message=f"{d.vi_title} ({d.reason}): {d.vi_explanation} → {d.vi_action}",
+            )
         except httpx.HTTPStatusError as exc:
-            code = exc.response.status_code
-            status = ConnectionStatus.EXPIRED if code in (401, 403) else ConnectionStatus.ERROR
+            diag = parse_google_http_error(exc.response.status_code, exc.response.text)
+            status = ConnectionStatus.EXPIRED if exc.response.status_code in (401, 403) else ConnectionStatus.ERROR
             return ConnectionCheckResult(
                 ok=False,
                 status=status,
-                message=f"Gemini API trả mã lỗi HTTP {code}. Vui lòng kiểm tra lại API key.",
+                message=f"{diag.vi_title}: {diag.vi_explanation}",
             )
         except Exception as exc:
             return ConnectionCheckResult(
                 ok=False,
                 status=ConnectionStatus.ERROR,
-                message=f"Không thể kết nối Gemini API: {exc}",
+                message=f"Không thể kết nối Gemini API: {redact_google_secrets(str(exc))}",
             )
 
     def list_models(self) -> list[ModelInfo]:
@@ -93,20 +117,34 @@ class GeminiTranslateProvider(TranslateProvider):
         if not api_key:
             return []
         client, should_close = self._client_ctx()
+        raw_items: list[dict[str, Any]] = []
+        page_token: str | None = None
         try:
-            resp = client.get(
-                f"{self.BASE_URL}/models",
-                headers={"x-goog-api-key": api_key},
-                params={"pageSize": 100},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            for _ in range(10):
+                params: dict[str, Any] = {"pageSize": 100}
+                if page_token:
+                    params["pageToken"] = page_token
+                resp = client.get(
+                    f"{self.BASE_URL}/models",
+                    headers={"x-goog-api-key": api_key},
+                    params=params,
+                )
+                if resp.status_code >= 400:
+                    diag = parse_google_http_error(resp.status_code, resp.text)
+                    if resp.status_code in (401, 403):
+                        raise GeminiPermissionError(diag)
+                    resp.raise_for_status()
+                data = resp.json()
+                raw_items.extend(data.get("models", []))
+                page_token = data.get("nextPageToken")
+                if not page_token:
+                    break
         finally:
             if should_close:
                 client.close()
 
         models: list[ModelInfo] = []
-        for item in data.get("models", []):
+        for item in raw_items:
             methods = item.get("supportedGenerationMethods", [])
             if "generateContent" not in methods:
                 continue
@@ -125,8 +163,8 @@ class GeminiTranslateProvider(TranslateProvider):
     ) -> list[str]:
         api_key = self._get_api_key()
         if not api_key:
-            raise RuntimeError("Chưa cấu hình Gemini API key.")
-        model_id = context.model.strip()
+            raise RuntimeError("Chưa cấu hình Gemini API Key.")
+        model_id = context.model.strip().removeprefix("models/")
         if not model_id:
             avail = self.list_models()
             if not avail:
@@ -162,7 +200,11 @@ class GeminiTranslateProvider(TranslateProvider):
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json=body,
             )
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                diag = parse_google_http_error(resp.status_code, resp.text)
+                if resp.status_code in (401, 403):
+                    raise GeminiPermissionError(diag)
+                resp.raise_for_status()
             data = resp.json()
         finally:
             if should_close:

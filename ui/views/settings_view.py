@@ -34,6 +34,7 @@ from core.gpu_acceleration import (
 )
 from core.resource_manager import load_app_version
 from ui.theme import ThemeAppearanceConfig, get_theme_manager
+from ui.widgets.google_ai_settings_panel import GoogleAISettingsPanel
 
 
 class _GPUProbeWorker(QObject):
@@ -166,6 +167,11 @@ class SettingsView(QWidget):
             gpu_grid.addWidget(cb, i // 3, i % 3)
         gpu_lay.addLayout(gpu_grid)
         layout.addWidget(grp_gpu)
+
+        # ===== 1C. TÀI KHOẢN GOOGLE & GEMINI AI (OAUTH 2.0 PKCE · API KEY MANAGER · AUTO DIAGNOSTIC) =====
+        self.google_ai_panel = GoogleAISettingsPanel(self.config, parent=self)
+        self.google_ai_panel.config_synced.connect(self.on_settings_saved)
+        layout.addWidget(self.google_ai_panel)
 
         # ===== 2. NHÓM HIỆU ỨNG GIAO DIỆN (DYNAMIC GRADIENT & GLASSMORPHISM) =====
         grp_fx = QGroupBox("Hiệu ứng giao diện (Dynamic Gradient & Glassmorphism)")

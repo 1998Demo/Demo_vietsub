@@ -337,6 +337,8 @@ class HVSubMainWindow(QMainWindow):
             on_clear_cache=self.cache.clear,
             on_appearance_changed=self.apply_appearance,
         )
+        if hasattr(self.settings_view, "google_ai_panel"):
+            self.settings_view.google_ai_panel.config_synced.connect(self.translate_view.reload_models)
         self.video_merge_view = VideoMergeView(
             config=self.config,
             on_continue_editing=self._open_merged_video_in_editor,
@@ -458,6 +460,29 @@ class HVSubMainWindow(QMainWindow):
             )
             dlg = ModelErrorDialog(rep, operation=name, parent=self)
             dlg.exec()
+            return
+
+        if ("403" in err_low) or ("permission_denied" in err_low) or ("permission denied" in err_low) or ("api_key_invalid" in err_low) or ("service_disabled" in err_low):
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("Lỗi quyền truy cập Google Gemini (HTTP 403)")
+            box.setText(
+                f"Tác vụ '{name}' đã tạm dừng an toàn và bảo toàn toàn bộ câu đã dịch / checkpoint.\n\n"
+                f"Chi tiết: {err.splitlines()[0]}"
+            )
+            btn_cfg = box.addButton("Mở Cài đặt Google AI & Sửa lỗi", QMessageBox.ButtonRole.AcceptRole)
+            btn_off = box.addButton("Chuyển sang Dịch Offline", QMessageBox.ButtonRole.ActionRole)
+            box.addButton("Đóng", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() == btn_cfg:
+                self.switch_page(7)
+                if hasattr(self.settings_view, "google_ai_panel"):
+                    self.settings_view.google_ai_panel.run_auto_diagnostic_async()
+            elif box.clickedButton() == btn_off:
+                self.switch_page(1)
+                idx_off = self.translate_view.cmb_translate_mode.findData("offline")
+                if idx_off >= 0:
+                    self.translate_view.cmb_translate_mode.setCurrentIndex(idx_off)
             return
 
         QMessageBox.critical(self, "Lỗi tác vụ nền", err.splitlines()[0])
