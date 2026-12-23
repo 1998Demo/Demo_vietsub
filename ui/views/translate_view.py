@@ -119,6 +119,33 @@ class TranslateView(QWidget):
         self.btn_glossary.clicked.connect(self.on_open_glossary)
         bar.addWidget(self.btn_glossary)
 
+        # Hàng 2: Phương thức dịch (Online / Offline / Tự động) + 10 Phong cách dịch + Quản lý Model Offline
+        from core.offline_translate_manager import TRANSLATION_STYLES
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        row2.addWidget(QLabel("Phương thức:"))
+        self.cmb_translate_mode = QComboBox()
+        self.cmb_translate_mode.addItem("Tự động lựa chọn", "auto")
+        self.cmb_translate_mode.addItem("Dịch AI Online", "online")
+        self.cmb_translate_mode.addItem("Dịch AI Offline (Không gửi lên mạng)", "offline")
+        self.cmb_translate_mode.currentIndexChanged.connect(self._on_translate_mode_changed)
+        row2.addWidget(self.cmb_translate_mode)
+
+        row2.addWidget(QLabel("Phong cách dịch:"))
+        self.cmb_translate_style = QComboBox()
+        for scode, slbl in TRANSLATION_STYLES:
+            self.cmb_translate_style.addItem(slbl, scode)
+        row2.addWidget(self.cmb_translate_style)
+
+        self.btn_offline_models = QPushButton(" Quản lý Model Dịch Offline (8 Model)")
+        self.btn_offline_models.setIcon(make_svg_icon("package", "#D4D4D8", 15))
+        self.btn_offline_models.setIconSize(QSize(15, 15))
+        self.btn_offline_models.clicked.connect(self._open_offline_model_center)
+        row2.addWidget(self.btn_offline_models)
+        row2.addStretch(1)
+        hc_lay.addLayout(row2)
+
         bar.addStretch()
 
         self.btn_retranslate = QPushButton(" Dịch lại dòng chọn")
@@ -306,6 +333,27 @@ class TranslateView(QWidget):
         pid = str(self.provider_combo.currentData() or "")
         mid = str(self.model_combo.currentData() or "")
         self.on_translate_selected(pid, mid, rows)
+
+    def _on_translate_mode_changed(self) -> None:
+        mode = str(self.cmb_translate_mode.currentData() or "auto")
+        if mode == "offline":
+            idx = self.provider_combo.findData("ollama")
+            if idx >= 0:
+                self.provider_combo.setCurrentIndex(idx)
+                self.reload_models()
+
+    def _open_offline_model_center(self) -> None:
+        from ui.dialogs.offline_translate_center_dialog import OfflineTranslateCenterDialog
+
+        dlg = OfflineTranslateCenterDialog(models_root=Path("models"), parent=self)
+        if dlg.exec() == dlg.DialogCode.Accepted and dlg.selected_ollama_tag:
+            idx = self.provider_combo.findData("ollama")
+            if idx >= 0:
+                self.provider_combo.setCurrentIndex(idx)
+                self.reload_models()
+            midx = self.model_combo.findData(dlg.selected_ollama_tag)
+            if midx >= 0:
+                self.model_combo.setCurrentIndex(midx)
 
     def _pick_export(self) -> None:
         if not self.on_export_subtitle:

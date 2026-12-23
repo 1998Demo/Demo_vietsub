@@ -134,9 +134,11 @@ class TranslatePipeline:
                     f"cần {len(batch_segments)} dòng nhưng nhận {last_len} dòng sau {self.max_retries + 1} lần thử."
                 )
 
+            from core.offline_translate_manager import strip_reasoning_tags
+
             saved_segs: list[Segment] = []
             for pos, text in zip(batch_positions, translated_batch):
-                cleaned = (text or "").strip()
+                cleaned = strip_reasoning_tags(text or "").strip()
                 segments[pos].translated_text = cleaned
                 # Duration-Aware check: ước lượng tốc độ nói tiếng Việt (~5.8 từ/giây tối đa để khớp thời lượng)
                 dur_sec = max(0.3, (segments[pos].end_ms - segments[pos].start_ms) / 1000.0)
