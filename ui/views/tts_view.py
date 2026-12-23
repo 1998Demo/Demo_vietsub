@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -55,8 +56,17 @@ from core.models import CharacterVoiceConfig, Segment
 from core.subtitle_io import ms_to_srt_time
 from ui.icons import get_icon_manager, make_svg_icon
 from ui.theme import get_theme_manager
+from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
+from ui.widgets.dub_tool_panels import (
+    OverlayStudioPanel,
+    SubtitleStudioPanel,
+    ThumbnailStudioPanel,
+    WatermarkStudioPanel,
+)
 from ui.widgets.resizable_panels import ProSplitter
+from ui.widgets.sub_mask_panel import SubMaskPanel
+from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer
 from ui.widgets.video_queue_panel import VideoQueuePanel
 
@@ -160,19 +170,21 @@ class TTSView(QWidget):
         self._duck_att_ms = 150
         self._duck_rel_ms = 500
         self._option_checkboxes: dict[str, QCheckBox] = {}
+        self.active_panel: str | None = None
+        self._panel_indices: dict[str, int] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 4)
         root.setSpacing(6)
 
-        # ===== BỐ CỤC CHÍNH 3 PHẦN: PANEL TRÁI (320px) | STUDIO VIDEO + TIMELINE | PANEL GIỌNG (ẨN/HIỆN) =====
+        # ===== BỐ CỤC CHÍNH 3 PHẦN: PANEL TRÁI (320px) | STUDIO VIDEO + TIMELINE | PANEL 8 CÔNG CỤ (350px) =====
         self.main_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
 
         self.left_panel = self._build_left_accordion_panel()
         self.center_studio = self._build_center_studio()
-        self.right_panel = self._build_right_voice_panel()
-        self.right_panel.setVisible(False)  # mở khi bấm "Cấu hình giọng" để tối đa diện tích Preview
+        self.right_panel = self._build_right_tool_dock()
+        self.right_panel.setVisible(False)  # mở khi bấm 1 trong 8 công cụ, mặc định đóng để tối đa Preview
 
         self.main_splitter.addWidget(self.left_panel)
         self.main_splitter.addWidget(self.center_studio)
@@ -180,8 +192,13 @@ class TTSView(QWidget):
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([320, 920, 340])
+        self.main_splitter.setSizes([320, 920, 350])
         root.addWidget(self.main_splitter, 1)
+
+        # Phím ESC đóng bảng điều chỉnh khi không đang nhập liệu
+        self._esc_sc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._esc_sc.activated.connect(self._on_esc_pressed)
 
         # ===== FOOTER CỐ ĐỊNH =====
         root.addWidget(self._build_footer())
@@ -364,12 +381,13 @@ class TTSView(QWidget):
         lay.setContentsMargins(4, 0, 4, 0)
         lay.setSpacing(6)
 
-        # --- THANH CÔNG CỤ VIDEO PHÍA TRÊN ---
+        # --- THANH CÔNG CỤ VIDEO PHÍA TRÊN (ĐÚNG THỨ TỰ 8 CÔNG CỤ · 38px) ---
         tb = QFrame()
-        tb.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 10px; }")
+        tb.setFixedHeight(38)
+        tb.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 8px; }")
         tbl = QHBoxLayout(tb)
-        tbl.setContentsMargins(10, 5, 10, 5)
-        tbl.setSpacing(6)
+        tbl.setContentsMargins(10, 2, 10, 2)
+        tbl.setSpacing(8)
 
         self.lbl_video_status = QLabel("Chưa chọn video · Sẵn sàng")
         self.lbl_video_status.setStyleSheet("color: #A1A1AA; font-size: 12px; border: none; background: transparent;")
@@ -398,33 +416,33 @@ class TTSView(QWidget):
 
         self._top_tool_buttons: dict[str, QPushButton] = {}
         top_tools = [
-            ("thumb", "Thumbnail", "image"),
-            ("filter", "Bộ lọc", "sliders_horizontal"),
-            ("sub", "Phụ đề", "captions"),
-            ("text", "Text", "type"),
-            ("watermark", "Watermark", "stamp"),
-            ("overlay", "Lớp phủ", "layers"),
-            ("chesub", "Che Sub", "blend"),
+            ("thumbnail", "Thumbnail", "image", "Tạo & xuất ảnh bìa video (PNG/JPG)"),
+            ("filter", "Bộ lọc", "sliders_horizontal", "Điều chỉnh hình ảnh 15 thông số (Màu sắc · Ánh sáng · Hiệu ứng)"),
+            ("subtitle", "Phụ đề", "captions", "Subtitle Studio (Song ngữ · Karaoke · Safe Zone · Preset)"),
+            ("text", "Text", "type", "Chèn nhiều lớp văn bản Unicode, hiệu ứng IN/LOOP/OUT & Chữ chạy"),
+            ("watermark", "Watermark", "stamp", "Chèn logo thương hiệu / chữ, lưới 9 vị trí (mặc định tắt)"),
+            ("overlay", "Lớp phủ", "layers", "Chèn ảnh/video/GIF lớp phủ, PIP, Chroma Key & 5 Blend Mode"),
+            ("coverSub", "Che Sub", "blend", "Che phụ đề gốc (Gaussian · Mosaic · Pixelate · Kính mờ · AI Inpaint)"),
+            ("voiceRole", "Giọng_Vai", "mic", "Phân vai nhân vật NV1/NV2..., chọn giọng Offline/Online & Preset"),
         ]
-        for idx, (tid, lbl, icon_name) in enumerate(top_tools):
+        for idx, (pid, lbl, icon_name, tip) in enumerate(top_tools):
             if idx > 0:
                 tbl.addWidget(_vsep())
             b = QPushButton(f" {lbl}")
             b.setIcon(make_svg_icon(icon_name, "#D4D4DC", 18))
             b.setIconSize(QSize(18, 18))
             b.setCheckable(True)
-            b.setToolTip(f"Bật / cấu hình {lbl}")
-            b.setStyleSheet("QPushButton { border: none; background: transparent; padding: 4px 6px; font-size: 12px; } QPushButton:checked { color: #FF8500; font-weight: 600; }")
-            self._top_tool_buttons[tid] = b
+            b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 4px 7px; font-size: 12px; }"
+                "QPushButton:hover { background-color: rgba(255,255,255,0.06); color: #FFFFFF; }"
+            )
+            b.clicked.connect(lambda _=False, key=pid: self.toggle_tool_panel(key))
+            self._top_tool_buttons[pid] = b
             tbl.addWidget(b)
 
-        tbl.addWidget(_vsep())
-        self.btn_toggle_voice_panel = QPushButton(" Giọng & Vai")
-        self.btn_toggle_voice_panel.setIcon(make_svg_icon("mic", "#D4D4DC", 17))
-        self.btn_toggle_voice_panel.setCheckable(True)
-        self.btn_toggle_voice_panel.setToolTip("Mở / Thu gọn bảng Cấu hình Giọng đọc, Phân vai, Clone & Phối âm")
-        self.btn_toggle_voice_panel.toggled.connect(lambda c: self.right_panel.setVisible(c))
-        tbl.addWidget(self.btn_toggle_voice_panel)
+        self.btn_toggle_voice_panel = self._top_tool_buttons["voiceRole"]
         lay.addWidget(tb)
 
         # --- VÙNG HIỂN THỊ TRUNG TÂM (0=Kéo-thả | 1=Video Preview + Timeline | 2=Bảng lời thoại 11 cột) ---
@@ -648,15 +666,181 @@ class TTSView(QWidget):
         return ft
 
     # ------------------------------------------------------------------
-    # 3. PANEL CẤU HÌNH GIỌNG & PHÂN VAI COMPACT UI BÊN PHẢI (4 TAB)
+    # 3. DOCK BÊN PHẢI THỐNG NHẤT CHO CẢ 8 CÔNG CỤ (activePanel · 350px · 300-480px)
     # ------------------------------------------------------------------
+    def _build_right_tool_dock(self) -> QFrame:
+        dock = QFrame()
+        dock.setObjectName("CompactPanelRoot")
+        dock.setMinimumWidth(300)
+        dock.setMaximumWidth(480)
+        dl = QVBoxLayout(dock)
+        dl.setContentsMargins(6, 6, 6, 6)
+        dl.setSpacing(6)
+
+        # Header bảng đang mở + nút đóng X
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(4, 0, 2, 0)
+        self.lbl_panel_title = QLabel("<b>Công cụ chỉnh sửa</b>")
+        self.lbl_panel_title.setStyleSheet("font-size: 13px; color: #F5F5F5;")
+        btn_close = QPushButton("")
+        btn_close.setIcon(make_svg_icon("x", "#A1A1AA", 15))
+        btn_close.setFixedSize(26, 26)
+        btn_close.setToolTip("Đóng bảng điều chỉnh (ESC)")
+        btn_close.clicked.connect(self.close_tool_panel)
+        hdr.addWidget(self.lbl_panel_title, 1)
+        hdr.addWidget(btn_close)
+        dl.addLayout(hdr)
+
+        # Stack 8 công cụ thực tế (tái sử dụng tối đa module của Video Editor & Review AI)
+        self.right_tool_stack = QStackedWidget()
+
+        self.thumbnail_panel = ThumbnailStudioPanel(
+            get_video_info_fn=lambda: (self._video_path, self.video_player.current_position_ms(), self.video_player.duration_ms()),
+        )
+        self.color_filter_panel = ColorFilterPanel(engine=self.video_player.video_canvas.color_engine)
+        self.color_filter_panel.stack_changed.connect(self._on_dub_color_changed)
+        self.color_filter_panel.close_requested.connect(self.close_tool_panel)
+
+        self.subtitle_panel = SubtitleStudioPanel()
+        self.subtitle_panel.import_requested.connect(self._pick_srt)
+        self.subtitle_panel.sync_translate_requested.connect(self.sync_from_translate_requested.emit)
+        self.subtitle_panel.open_editor_requested.connect(lambda: self._switch_center_mode(2))
+
+        self.text_studio_panel = TextStudioPanel(renderer=self.video_player.video_canvas.renderer)
+        self.text_studio_panel.layers_changed.connect(self._on_dub_text_layers_changed)
+        if hasattr(self.text_studio_panel, "close_requested"):
+            self.text_studio_panel.close_requested.connect(self.close_tool_panel)
+
+        self.watermark_panel = WatermarkStudioPanel()
+        self.overlay_panel = OverlayStudioPanel()
+
+        self.sub_mask_panel = SubMaskPanel()
+        self.sub_mask_panel.regions_changed.connect(self._on_dub_mask_regions_changed)
+        if hasattr(self.sub_mask_panel, "close_requested"):
+            self.sub_mask_panel.close_requested.connect(self.close_tool_panel)
+
+        self.voice_role_widget = self._build_right_voice_panel()
+
+        ordered_panels = [
+            ("thumbnail", "Thumbnail — Ảnh bìa Video", self.thumbnail_panel),
+            ("filter", "Bộ lọc — Điều chỉnh hình ảnh (15 thông số)", self.color_filter_panel),
+            ("subtitle", "Phụ đề — Subtitle Studio", self.subtitle_panel),
+            ("text", "Text — Chèn văn bản & Chữ chạy", self.text_studio_panel),
+            ("watermark", "Watermark — Logo thương hiệu", self.watermark_panel),
+            ("overlay", "Lớp phủ — Overlay & PIP", self.overlay_panel),
+            ("coverSub", "Che Sub — Che phụ đề gốc", self.sub_mask_panel),
+            ("voiceRole", "Giọng_Vai — Phân vai Lồng tiếng AI", self.voice_role_widget),
+        ]
+        self._panel_titles: dict[str, str] = {}
+        for idx, (pid, title, widget) in enumerate(ordered_panels):
+            self._panel_indices[pid] = idx
+            self._panel_titles[pid] = title
+            self.right_tool_stack.addWidget(widget)
+        dl.addWidget(self.right_tool_stack, 1)
+
+        # Footer cố định cuối Panel: Phạm vi + [ Đặt lại ] [ Hủy ] [ Áp dụng ]
+        ft = QFrame()
+        ft.setStyleSheet("QFrame { border-top: 1px solid #303236; padding-top: 6px; }")
+        ftl = QVBoxLayout(ft)
+        ftl.setContentsMargins(2, 4, 2, 2)
+        ftl.setSpacing(6)
+
+        self.cmb_panel_scope = QComboBox()
+        self.cmb_panel_scope.addItem("Áp dụng: Video hiện tại", "current")
+        self.cmb_panel_scope.addItem("Áp dụng: Toàn bộ hàng đợi", "all_queue")
+        self.cmb_panel_scope.addItem("Lưu cấu hình mẫu", "save_preset")
+        ftl.addWidget(self.cmb_panel_scope)
+
+        btn_row = QHBoxLayout()
+        btn_reset = QPushButton("Đặt lại")
+        btn_reset.clicked.connect(self._reset_active_panel)
+        btn_cancel = QPushButton("Hủy")
+        btn_cancel.clicked.connect(self.close_tool_panel)
+        btn_apply = QPushButton("Áp dụng")
+        btn_apply.setProperty("primary", True)
+        btn_apply.clicked.connect(self._apply_active_panel)
+        btn_row.addWidget(btn_reset)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_apply, 1)
+        ftl.addLayout(btn_row)
+        dl.addWidget(ft)
+        return dock
+
+    def _on_dub_color_changed(self, stack=None) -> None:
+        st = stack if stack is not None else getattr(self.color_filter_panel, "_stack", None)
+        if st is not None:
+            self.video_player.video_canvas.set_color_stack(st)
+
+    def _on_dub_text_layers_changed(self, layers=None) -> None:
+        lyrs = layers if layers is not None else getattr(self.text_studio_panel, "_layers", [])
+        sel_id = self.text_studio_panel.selected_layer_id() if hasattr(self.text_studio_panel, "selected_layer_id") else None
+        self.video_player.video_canvas.set_layers(lyrs, sel_id)
+
+    def _on_dub_mask_regions_changed(self, regs=None) -> None:
+        rg = regs if regs is not None else (self.sub_mask_panel.regions() if hasattr(self.sub_mask_panel, "regions") else [])
+        sel_id = self.sub_mask_panel.selected_region_id() if hasattr(self.sub_mask_panel, "selected_region_id") else None
+        self.video_player.video_canvas.set_mask_regions(rg, sel_id)
+
+    def toggle_tool_panel(self, panel_id: str) -> None:
+        """Trạng thái activePanel duy nhất: bấm cùng nút để đóng, bấm nút khác để chuyển mượt không gián đoạn video."""
+        if panel_id not in self._panel_indices:
+            return
+        if self.active_panel == panel_id:
+            self.close_tool_panel()
+            return
+        self.active_panel = panel_id
+        self.right_tool_stack.setCurrentIndex(self._panel_indices[panel_id])
+        self.lbl_panel_title.setText(f"<b>{self._panel_titles.get(panel_id, panel_id)}</b>")
+        self.right_panel.setVisible(True)
+        self._sync_top_tool_buttons()
+
+    def close_tool_panel(self) -> None:
+        self.active_panel = None
+        self.right_panel.setVisible(False)
+        self._sync_top_tool_buttons()
+
+    def _sync_top_tool_buttons(self) -> None:
+        tok = get_theme_manager().tokens()
+        for pid, btn in self._top_tool_buttons.items():
+            is_act = pid == self.active_panel
+            btn.blockSignals(True)
+            btn.setChecked(is_act)
+            btn.blockSignals(False)
+            if is_act:
+                btn.setStyleSheet(
+                    f"QPushButton {{ border: 1px solid rgba({tok.accent_rgb}, 0.50); border-radius: 6px; "
+                    f"background-color: rgba({tok.accent_rgb}, 0.14); color: {tok.accent_hover}; padding: 4px 7px; font-size: 12px; font-weight: 700; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 4px 7px; font-size: 12px; color: #D4D4DC; }"
+                    "QPushButton:hover { background-color: rgba(255,255,255,0.06); color: #FFFFFF; }"
+                )
+
+    def _on_esc_pressed(self) -> None:
+        if self.active_panel is None:
+            return
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QSpinBox, QDoubleSpinBox)):
+            return
+        self.close_tool_panel()
+
+    def _reset_active_panel(self) -> None:
+        w = self.right_tool_stack.currentWidget()
+        if hasattr(w, "reset_defaults"):
+            w.reset_defaults()  # type: ignore[attr-defined]
+        elif self.active_panel == "filter" and hasattr(self.color_filter_panel, "reset_all"):
+            self.color_filter_panel.reset_all()
+        self.lbl_footer_status.setText(f"● Đã đặt lại cấu hình {self.active_panel or ''}.")
+
+    def _apply_active_panel(self) -> None:
+        scope = self.cmb_panel_scope.currentText()
+        self.lbl_footer_status.setText(f"● Đã áp dụng {self._panel_titles.get(self.active_panel or '', '')} ({scope}).")
+
     def _build_right_voice_panel(self) -> QFrame:
         panel = QFrame()
-        panel.setObjectName("CompactPanelRoot")
-        panel.setMinimumWidth(300)
-        panel.setMaximumWidth(420)
         rp = QVBoxLayout(panel)
-        rp.setContentsMargins(6, 4, 6, 4)
+        rp.setContentsMargins(0, 0, 0, 0)
 
         self.right_tabs = QTabWidget()
         self.right_tabs.addTab(self._build_voices_and_casting_tab(), "Giọng & Vai")
@@ -954,8 +1138,8 @@ class TTSView(QWidget):
         self.btn_mode_table.setChecked(idx == 2)
 
     def _open_voice_config_tab(self, tab_idx: int) -> None:
-        self.btn_toggle_voice_panel.setChecked(True)
-        self.right_panel.setVisible(True)
+        if self.active_panel != "voiceRole":
+            self.toggle_tool_panel("voiceRole")
         self.right_tabs.setCurrentIndex(tab_idx)
 
     def _load_video_into_preview(self, path: Path) -> None:
