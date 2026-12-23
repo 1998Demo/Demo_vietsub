@@ -228,9 +228,21 @@ class VideoSRTExtractor:
             if control:
                 control.check_point()
 
-            # Xác định đường dẫn thực tế (hỗ trợ snapshot Hugging Face & kiểm định vocabulary/config)
+            # Xác định đường dẫn thực tế: ưu tiên model đã tải trong models/stt_whisper/ kể cả khi truyền tên ngắn ("base", "small"...)
             resolved_ref = model_ref
             ref_path = Path(model_ref)
+            if not ref_path.exists() and ("/" not in model_ref and "\\" not in model_ref) and self.models_root:
+                short_key = model_ref.strip().lower()
+                candidates = [
+                    self.models_root / "stt_whisper" / f"faster-whisper-{short_key}",
+                    self.models_root / "stt_whisper" / f"whisper-{short_key}",
+                    self.models_root / "stt_whisper" / short_key,
+                ]
+                for cand in candidates:
+                    if cand.is_dir() and any(cand.iterdir()):
+                        ref_path = cand
+                        break
+
             if ref_path.exists() or ("/" in model_ref or "\\" in model_ref):
                 resolved_path = resolve_hf_snapshot_dir(ref_path)
                 validator = ModelValidator()
