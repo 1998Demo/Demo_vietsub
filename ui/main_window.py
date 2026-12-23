@@ -433,6 +433,33 @@ class HVSubMainWindow(QMainWindow):
         self.btn_cancel.setEnabled(False)
         if hasattr(self, "_bg_root"):
             self._bg_root.set_heavy_work_paused(False)
+        try:
+            logs_p = Path("logs")
+            logs_p.mkdir(parents=True, exist_ok=True)
+            with (logs_p / "background_worker.log").open("a", encoding="utf-8") as fh:
+                import datetime as _dt
+                fh.write(f"[{_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] TASK={name}\n{err}\n{'-'*60}\n")
+        except Exception:
+            pass
+
+        err_low = err.lower()
+        if ("vocabulary" in err_low) or ("không thể nạp từ vựng" in err_low) or ("thiếu tệp:" in err_low):
+            from core.model_validator import ModelValidationReport
+            from ui.dialogs.model_error_dialog import ModelErrorDialog
+
+            first_line = err.splitlines()[0].strip() if err else "Model AI bị thiếu tệp từ vựng hoặc cấu hình."
+            rep = ModelValidationReport(
+                valid=False,
+                model_name=name,
+                model_dir=str(self.model_hub.models_root / "stt_whisper"),
+                missing_files=["vocabulary.txt / vocabulary.json", "config.json", "tokenizer.json"],
+                reason=first_line,
+                suggested_fix="Nhấn 'Tự động sửa lỗi' để tải bổ sung đúng tệp còn thiếu từ nguồn chính thức.",
+            )
+            dlg = ModelErrorDialog(rep, operation=name, parent=self)
+            dlg.exec()
+            return
+
         QMessageBox.critical(self, "Lỗi tác vụ nền", err.splitlines()[0])
 
     def _on_task_cancelled(self, name: str) -> None:

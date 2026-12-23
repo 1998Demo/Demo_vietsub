@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.model_validator import ModelValidator, infer_whisper_official_spec, resolve_hf_snapshot_dir
 from core.online_model_manager import check_internet_connectivity
 from core.task_queue import TaskCancelledError, TaskControl
 
@@ -272,7 +273,15 @@ class AutoModelCenter:
 
             install_rel = str(m.get("install_rel") or "")
             local_p = (self.models_root / install_rel) if install_rel else None
-            cfg_files = list(_WHISPER_CONFIG_FILES) if method == "hf_files" else []
+            if method == "hf_files":
+                _, wspec = infer_whisper_official_spec(mid)
+                cfg_files = [
+                    f
+                    for f in (list(wspec.get("required_files") or []) + list(wspec.get("optional_files") or []))
+                    if f != "model.bin"
+                ]
+            else:
+                cfg_files = []
 
             # Xác định trạng thái cài đặt thực tế
             inst_meta = self._installed.get(mid, {})
@@ -699,6 +708,13 @@ class AutoModelCenter:
         files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file() and f.stat().st_size > 0]
         if not files:
             return False, "Thư mục model rỗng."
+
+        # Kiểm định chuẩn CTranslate2 Faster-Whisper (bắt buộc đủ model.bin + config.json + tokenizer.json + vocabulary)
+        if entry.backend == "faster_whisper" or "whisper" in entry.id.lower():
+            rep = ModelValidator(logs_dir=self.logs_dir).validate_whisper_dir(p)
+            if not rep.valid:
+                return False, rep.reason
+            return True, f"Đã xác minh đủ trọng số & từ vựng Whisper ({rep.model_name})."
 
         # Kiểm tra JSON cấu hình nếu có
         for jf in files:

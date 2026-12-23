@@ -10,6 +10,12 @@ from typing import Any
 from core.audio_engine import AudioEngine
 from core.subprocess_utils import no_window_kwargs
 from core.gpu_manager import GPUManager
+from core.model_validator import (
+    AutoRepairModel,
+    ModelIntegrityError,
+    ModelValidator,
+    resolve_hf_snapshot_dir,
+)
 from core.models import Segment, SubtitleDocument
 from core.subtitle_io import export_subtitle
 from core.task_queue import TaskControl
@@ -48,19 +54,25 @@ class VideoSRTExtractor:
         self._whisper_model_cls = whisper_model_cls
 
     def list_available_whisper_models(self) -> list[tuple[str, str]]:
-        """Liệt kê model Whisper đã tải trong Kho Model (ưu tiên lên đầu) + các model chuẩn."""
+        """Liệt kê model Whisper đã tải (đã kiểm định đủ vocabulary/config ưu tiên lên đầu) + các model chuẩn."""
         items: list[tuple[str, str]] = []
+        validator = ModelValidator()
         if self.models_root:
             whisper_dir = self.models_root / "stt_whisper"
             if whisper_dir.exists():
                 dirs = [c for c in whisper_dir.iterdir() if c.is_dir() and any(c.iterdir())]
-                # Ưu tiên model đa ngôn ngữ (whisper-large-v3-turbo) lên trước model chuyên tiếng Nhật (kotoba)
-                dirs.sort(key=lambda d: (1 if "kotoba" in d.name.lower() else 0, d.name))
+                scored: list[tuple[int, int, str, Path, bool]] = []
                 for child in dirs:
-                    model_bin = next(child.rglob("model.bin"), None)
-                    target_dir = model_bin.parent if model_bin else child
-                    hint = " (CHỈ tiếng Nhật)" if "kotoba" in child.name.lower() else " (Đa ngôn ngữ: Trung/Anh/Việt/Nhật)"
-                    items.append((f"[Đã tải] {child.name}{hint}", str(target_dir)))
+                    resolved = resolve_hf_snapshot_dir(child)
+                    rep = validator.validate_whisper_dir(resolved)
+                    is_kotoba = 1 if "kotoba" in child.name.lower() else 0
+                    # Ưu tiên model đầy đủ tệp (valid=True -> 0) lên trước model thiếu tệp (1)
+                    scored.append((0 if rep.valid else 1, is_kotoba, child.name, resolved, rep.valid))
+                scored.sort(key=lambda x: (x[0], x[1], x[2]))
+                for _vrank, _krank, name, target_dir, is_valid in scored:
+                    hint = " (CHỈ tiếng Nhật)" if "kotoba" in name.lower() else " (Đa ngôn ngữ: Trung/Anh/Việt/Nhật)"
+                    prefix = "[Đã tải]" if is_valid else "[Thiếu tệp · Cần sửa]"
+                    items.append((f"{prefix} {name}{hint}", str(target_dir)))
         items.extend(
             [
                 ("Whisper small (Nhanh, nhẹ — phù hợp RTX 3050 4 GB / CPU)", "small"),
@@ -215,20 +227,55 @@ class VideoSRTExtractor:
 
             if control:
                 control.check_point()
+
+            # Xác định đường dẫn thực tế (hỗ trợ snapshot Hugging Face & kiểm định vocabulary/config)
+            resolved_ref = model_ref
+            ref_path = Path(model_ref)
+            if ref_path.exists() or ("/" in model_ref or "\\" in model_ref):
+                resolved_path = resolve_hf_snapshot_dir(ref_path)
+                validator = ModelValidator()
+                rep = validator.validate_whisper_dir(resolved_path)
+                if not rep.valid:
+                    if on_progress:
+                        on_progress(10, 100, f"Phát hiện thiếu tệp ở {rep.model_name}, đang tự động sửa lỗi...")
+                    repairer = AutoRepairModel()
+                    ok_fix, _fix_msg, rep_after = repairer.repair_whisper_model(
+                        rep,
+                        full_redownload=False,
+                        verify_load=False,
+                        on_progress=lambda pct, msg: on_progress(10 + int(pct * 0.05), 100, msg) if on_progress else None,
+                    )
+                    if not ok_fix or not rep_after.valid:
+                        raise ModelIntegrityError(rep_after, operation="Tách phụ đề AI (Faster-Whisper)")
+                    resolved_path = Path(rep_after.resolved_dir or resolved_path)
+                resolved_ref = str(resolved_path)
+
             if on_progress:
-                on_progress(12, 100, f"Đang nạp model Whisper ({Path(model_ref).name})...")
+                on_progress(12, 100, f"Đang nạp model Whisper ({Path(resolved_ref).name})...")
 
             WhisperModel = self._get_whisper_cls()
 
             def _load_model(device: str) -> Any:
-                if device == "gpu":
-                    try:
-                        return WhisperModel(model_ref, device="cuda", compute_type="int8_float16")
-                    except Exception:
-                        return WhisperModel(model_ref, device="cpu", compute_type="int8")
-                return WhisperModel(model_ref, device="cpu", compute_type="int8")
+                try:
+                    if device == "gpu":
+                        try:
+                            return WhisperModel(resolved_ref, device="cuda", compute_type="int8_float16")
+                        except Exception as gpu_exc:
+                            if "vocabulary" in str(gpu_exc).lower():
+                                raise
+                            return WhisperModel(resolved_ref, device="cpu", compute_type="int8")
+                    return WhisperModel(resolved_ref, device="cpu", compute_type="int8")
+                except Exception as load_exc:
+                    if "vocabulary" in str(load_exc).lower() or "model.bin" in str(load_exc).lower():
+                        rep_err = ModelValidator().validate_whisper_dir(resolved_ref)
+                        if rep_err.valid:
+                            rep_err.valid = False
+                            rep_err.reason = f"CTranslate2 không thể nạp model '{Path(resolved_ref).name}': {load_exc}"
+                            rep_err.suggested_fix = "Nhấn 'Tải lại model' để làm mới bộ tệp cấu hình và từ vựng."
+                        raise ModelIntegrityError(rep_err, operation="Tách phụ đề AI (Faster-Whisper)") from load_exc
+                    raise
 
-            model = self.gpu_manager.acquire(f"whisper:{model_ref}", loader=_load_model)
+            model = self.gpu_manager.acquire(f"whisper:{resolved_ref}", loader=_load_model)
 
             if control:
                 control.check_point()
