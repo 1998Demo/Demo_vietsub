@@ -109,6 +109,8 @@ class ModelsView(QWidget):
         self._tables_map: dict[str, tuple[QTableWidget, list[ManagedResource]]] = {}
         self._worker_thread: QThread | None = None
         self._worker: _ResourceWorker | None = None
+        self._live_workers: list[tuple[QThread, _ResourceWorker]] = []
+        self._update_dialog: Any = None
         self._control: TaskControl | None = None
         self._busy: bool = False
         self._overview_card_icons: list[tuple[QLabel, str]] = []
@@ -1080,7 +1082,8 @@ class ModelsView(QWidget):
             return
         self._control = TaskControl()
         self._set_busy(True, title)
-        th = QThread(self)
+        # Không đặt parent=self và KHÔNG deleteLater() trước khi th.finished phát ra (tránh crash QThread: Destroyed while running!)
+        th = QThread()
         worker = _ResourceWorker(fn, self._control)
         worker.moveToThread(th)
         th.started.connect(worker.run)
@@ -1090,20 +1093,36 @@ class ModelsView(QWidget):
             self.op_progress.setValue(max(0, min(100, pct)))
             self.lbl_op_status.setText(msg)
 
-        def _fin(ok: bool, res: Any, err: str) -> None:
-            self._set_busy(False, "Hoàn tất." if ok else err)
-            th.quit()
+        result_holder: list[tuple[bool, Any, str]] = []
+
+        def _on_worker_finished(ok: bool, res: Any, err: str) -> None:
+            result_holder.append((ok, res, err))
+            if th.isRunning():
+                th.quit()
+
+        def _on_thread_finished() -> None:
+            pair = (th, worker)
+            if pair in self._live_workers:
+                self._live_workers.remove(pair)
+            if self._worker_thread is th:
+                self._worker_thread = None
+                self._worker = None
+                self._control = None
             worker.deleteLater()
             th.deleteLater()
-            self._worker_thread = None
-            self._worker = None
-            self._control = None
-            on_done(ok, res, err)
-            self.refresh_table()
-            self.resources_changed.emit()
+
+            ok, res, err = result_holder[0] if result_holder else (False, None, "Tác vụ đã dừng.")
+            self._set_busy(False, "Hoàn tất." if ok else err)
+            try:
+                on_done(ok, res, err)
+            finally:
+                self.refresh_table()
+                self.resources_changed.emit()
 
         worker.progress.connect(_prog)
-        worker.finished.connect(_fin)
+        worker.finished.connect(_on_worker_finished)
+        th.finished.connect(_on_thread_finished)
+        self._live_workers.append((th, worker))
         self._worker_thread = th
         self._worker = worker
         th.start()
@@ -1136,38 +1155,20 @@ class ModelsView(QWidget):
         self.refresh_table()
 
     def check_updates_and_rescan(self) -> None:
-        def _work(_ctrl, prog):
-            prog(20, 100, "🟡 Đang kiểm tra kết nối Internet, GitHub Releases & danh mục model AI...")
-            online = check_internet_connectivity()
-            vinfo = self.manager.get_version_info()
-            gh = check_github_release_update(str(vinfo.get("github_repo") or ""), str(vinfo.get("version") or "2.4.0")) if online else None
-            self.online_mgr.reload()
-            prog(100, 100, gh.message if gh else "Đang ngoại tuyến — các model đã cài đặt vẫn hoạt động bình thường.")
-            return online, gh
+        """Mở Popup Kiểm tra cập nhật độc lập (tách Phần mềm & Model AI, an toàn 100%, không văng app)."""
+        from ui.dialogs.update_check_dialog import UpdateCheckDialog
 
-        def _done(ok: bool, res: Any, err: str) -> None:
-            if not ok:
-                QMessageBox.warning(self, "Lỗi kiểm tra cập nhật", err)
-                return
-            online, gh = res
-            hw = self._snapshot.hardware if self._snapshot else None
-            statuses = self.online_mgr.list_statuses(
-                vram_gb=hw.vram_total_gb if hw else 0.0,
-                ram_gb=hw.ram_total_gb if hw else 8.0,
-                profile_mode=str(self.cmb_profile.currentData() or "balanced"),
+        if self._update_dialog is None:
+            self._update_dialog = UpdateCheckDialog(
+                models_root=self.hub.models_root,
+                version_json=Path("config/version.json"),
+                on_update_now=lambda sw: webbrowser.open(sw.release_url) if sw.release_url else self._update_from_local_zip(),
+                parent=self,
             )
-            ready_cnt = sum(1 for s in statuses if s.status_code == "ready")
-            avail_cnt = sum(1 for s in statuses if s.status_code == "not_installed" and s.item.download_url)
-            sw_msg = gh.message if gh else "Ngoại tuyến (chỉ sử dụng model đã cài)."
-            QMessageBox.information(
-                self,
-                f"Kiểm tra cập nhật {get_branding().app_name}",
-                f"• Kết nối Internet: {'Sẵn sàng' if online else 'Ngoại tuyến'}\n"
-                f"• Phần mềm: {sw_msg}\n"
-                f"• Kho Model AI trực tuyến: {ready_cnt} sẵn sàng · {avail_cnt} model khả dụng tải trực tiếp từ Hugging Face / GitHub.",
-            )
-
-        self._run_bg("🟡 Đang kiểm tra cập nhật trực tuyến...", _work, _done)
+        self._update_dialog.show()
+        self._update_dialog.raise_()
+        self._update_dialog.activateWindow()
+        self._update_dialog.start_check()
 
     def run_update_all(self) -> None:
         """Hộp thoại Cập nhật tất cả thông minh: chọn 6 hạng mục, hiện tổng dung lượng & tải trực tuyến không bị chặn."""
