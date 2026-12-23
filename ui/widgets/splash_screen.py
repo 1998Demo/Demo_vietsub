@@ -64,6 +64,7 @@ class Demo98PixelSplashScreen(QWidget):
         self._last_frame_t: float = self._t0
         self._frame_count: int = 0
         self._measured_fps: float = 60.0
+        self._frame_times_ms: list[float] = []
         self._slow_frame_streak: int = 0
 
         self._target_progress: float = 0.0
@@ -82,8 +83,9 @@ class Demo98PixelSplashScreen(QWidget):
         self.setFixedSize(800, 450)
         self._center_on_screen()
 
-        # Cache logo D98 đúng 1 lần duy nhất (KHÔNG render lại SVG mỗi frame!)
+        # Cache logo D98 & nền tĩnh bo góc đúng 1 lần duy nhất (Texture Cache tối ưu 60 FPS)
         self._logo_pm: QPixmap = render_brand_logo_pixmap(54, variant="icon")
+        self._bg_cache_pm: QPixmap = self._build_static_bg_cache()
 
         # Timer 60 FPS (16ms), tự hạ xuống 30 FPS (33ms) nếu máy yếu có frame chậm liên tiếp
         self._anim_timer = QTimer(self)
@@ -91,6 +93,41 @@ class Demo98PixelSplashScreen(QWidget):
         self._anim_timer.setInterval(16)
         self._anim_timer.timeout.connect(self._tick)
         self._anim_timer.start()
+
+    def _build_static_bg_cache(self) -> QPixmap:
+        pm = QPixmap(self.width(), self.height())
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        card_rect = QRectF(1.5, 1.5, w - 3.0, h - 3.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(card_rect, 20.0, 20.0)
+        p.setClipPath(clip)
+        bg_grad = QLinearGradient(0.0, 0.0, w, h)
+        bg_grad.setColorAt(0.0, QColor(BRAND_BACKGROUND))
+        bg_grad.setColorAt(0.58, QColor("#14070B"))
+        bg_grad.setColorAt(1.0, QColor("#2D0610"))
+        p.fillRect(card_rect, bg_grad)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 0, 51, 95), 1.4))
+        p.drawRoundedRect(card_rect, 20.0, 20.0)
+        p.end()
+        return pm
+
+    @property
+    def avg_frame_time_ms(self) -> float:
+        if not self._frame_times_ms:
+            return 0.0
+        return round(sum(self._frame_times_ms) / len(self._frame_times_ms), 2)
+
+    @property
+    def p95_frame_time_ms(self) -> float:
+        if not self._frame_times_ms:
+            return 0.0
+        s = sorted(self._frame_times_ms)
+        idx = min(len(s) - 1, int(round(0.95 * (len(s) - 1))))
+        return round(s[idx], 2)
 
     def _center_on_screen(self) -> None:
         screen = QGuiApplication.primaryScreen()
@@ -196,19 +233,15 @@ class Demo98PixelSplashScreen(QWidget):
         w, h = float(self.width()), float(self.height())
         card_rect = QRectF(1.5, 1.5, w - 3.0, h - 3.0)
 
-        # 0–300ms: Nền đen sâu kết hợp ánh sáng đỏ gradient mềm mại xuất hiện
+        # 0–300ms: Nền đen sâu (từ Texture Cache) + ánh sáng đỏ gradient động
+        paint_t0 = time.monotonic()
         bg_alpha = _ease_out_cubic(elapsed_ms / 300.0)
         p.setOpacity(bg_alpha)
 
         clip = QPainterPath()
         clip.addRoundedRect(card_rect, 20.0, 20.0)
         p.setClipPath(clip)
-
-        bg_grad = QLinearGradient(0.0, 0.0, w, h)
-        bg_grad.setColorAt(0.0, QColor(BRAND_BACKGROUND))
-        bg_grad.setColorAt(0.58, QColor("#14070B"))
-        bg_grad.setColorAt(1.0, QColor("#2D0610"))
-        p.fillRect(card_rect, bg_grad)
+        p.drawPixmap(0, 0, self._bg_cache_pm)
 
         # Hai vùng ánh sáng đỏ chuyển động chậm phía sau (không chói, không che chữ)
         g1 = QRadialGradient(QPointF(w * (0.20 + 0.04 * math.sin(t_sec * 0.7)), h * 0.25), w * 0.42)
@@ -220,11 +253,6 @@ class Demo98PixelSplashScreen(QWidget):
         g2.setColorAt(0.0, QColor(255, 0, 51, 42))
         g2.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.fillRect(card_rect, g2)
-
-        # Viền mảnh tinh tế bao khung Splash
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(255, 0, 51, 95), 1.4))
-        p.drawRoundedRect(card_rect, 20.0, 20.0)
 
         # ===== 200–800ms: LOGO DEMO98 VIETSUB (Fade In + Scale 95%->100% + Slide nhẹ + Sweep + Breath 98) =====
         logo_t = _ease_out_cubic((elapsed_ms - 200.0) / 600.0)
@@ -303,6 +331,11 @@ class Demo98PixelSplashScreen(QWidget):
         bar_t = _ease_out_cubic((elapsed_ms - 600.0) / 500.0)
         if bar_t > 0.01:
             self._draw_loading_and_equalizer(p, w, h, t_sec, bar_t)
+
+        ft_ms = (time.monotonic() - paint_t0) * 1000.0
+        self._frame_times_ms.append(ft_ms)
+        if len(self._frame_times_ms) > 300:
+            self._frame_times_ms.pop(0)
 
     def _draw_floating_ace_card(self, p: QPainter, w: float, h: float, t_sec: float, enter_t: float) -> None:
         # Chu kỳ 4.0 giây lặp vô hạn mượt mà

@@ -332,7 +332,7 @@ def detect_hardware_h264_encoder(ffmpeg_path: str = "ffmpeg") -> tuple[str, str]
             "-f",
             "lavfi",
             "-i",
-            "color=c=black:s=128x128:r=24:d=0.05",
+            "color=c=black:s=256x256:r=24:d=0.05",
             "-c:v",
             enc,
             "-pix_fmt",

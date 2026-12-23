@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -24,8 +25,27 @@ from PySide6.QtWidgets import (
 from connectors.browser.tos_guard import WEB_SESSION_TOS_WARNING
 from core.branding import get_branding
 from core.config_manager import ConfigManager
+from core.gpu_acceleration import (
+    GPU_PERF_MODES,
+    GPUAccelerationConfig,
+    NvidiaTelemetry,
+    build_vram_optimized_profile,
+    probe_nvidia_gpu_telemetry,
+)
 from core.resource_manager import load_app_version
 from ui.theme import ThemeAppearanceConfig, get_theme_manager
+
+
+class _GPUProbeWorker(QObject):
+    done = Signal(object)
+
+    def __init__(self, ffmpeg_path: str) -> None:
+        super().__init__()
+        self._ff = ffmpeg_path
+
+    def run(self) -> None:
+        tel = probe_nvidia_gpu_telemetry(ffmpeg_path=self._ff, check_nvenc=True)
+        self.done.emit(tel)
 
 
 class SettingsView(QWidget):
@@ -65,7 +85,7 @@ class SettingsView(QWidget):
         layout.addWidget(QLabel("<h2>Cài đặt Ứng dụng</h2>"))
 
         # ===== 1. NHÓM GIAO DIỆN & TÀI NGUYÊN =====
-        grp_gen = QGroupBox("Giao diện & Tài nguyên (Máy đích RTX 3050 — 4 GB VRAM)")
+        grp_gen = QGroupBox("Giao diện & Tài nguyên")
         form_gen = QFormLayout(grp_gen)
 
         self.theme_combo = QComboBox()
@@ -89,6 +109,63 @@ class SettingsView(QWidget):
         form_gen.addRow("Chế độ tính toán model local:", self.compute_combo)
         form_gen.addRow("Đường dẫn FFmpeg:", self.ffmpeg_edit)
         layout.addWidget(grp_gen)
+
+        # ===== 1B. HIỆU NĂNG & TĂNG TỐC GPU (NVIDIA CUDA · NVENC · NVDEC) =====
+        self._gpu_threads: list[tuple[QThread, QObject]] = []
+        grp_gpu = QGroupBox("Hiệu năng & Tăng tốc GPU (NVIDIA Hardware Acceleration)")
+        gpu_lay = QVBoxLayout(grp_gpu)
+        gpu_lay.setSpacing(8)
+
+        self.lbl_gpu_telemetry = QLabel("Đang quét thông số NVIDIA GPU / NVENC / VRAM ở luồng nền...")
+        self.lbl_gpu_telemetry.setWordWrap(True)
+        self.lbl_gpu_telemetry.setStyleSheet("color: #D4D4D8; font-size: 12px;")
+        gpu_lay.addWidget(self.lbl_gpu_telemetry)
+
+        gpu_mode_row = QHBoxLayout()
+        gpu_mode_row.addWidget(QLabel("Chế độ hiệu năng GPU:"))
+        gcfg = GPUAccelerationConfig.from_config(self.config)
+        self.cmb_gpu_perf = QComboBox()
+        for code, lbl in GPU_PERF_MODES:
+            self.cmb_gpu_perf.addItem(lbl, code)
+        idx_gp = self.cmb_gpu_perf.findData(gcfg.perf_mode)
+        if idx_gp >= 0:
+            self.cmb_gpu_perf.setCurrentIndex(idx_gp)
+        gpu_mode_row.addWidget(self.cmb_gpu_perf, 1)
+
+        self.btn_refresh_gpu = QPushButton("Làm mới thông số GPU")
+        self.btn_refresh_gpu.clicked.connect(self.refresh_gpu_telemetry_async)
+        gpu_mode_row.addWidget(self.btn_refresh_gpu)
+        gpu_lay.addLayout(gpu_mode_row)
+
+        self.chk_hw_accel = QCheckBox("Tự động tăng tốc phần cứng")
+        self.chk_hw_accel.setChecked(gcfg.hw_accel_enabled)
+        self.chk_prefer_nv = QCheckBox("Ưu tiên NVIDIA GPU")
+        self.chk_prefer_nv.setChecked(gcfg.prefer_nvidia)
+        self.chk_gui_accel = QCheckBox("Tăng tốc giao diện (Qt6 RHI/D3D11)")
+        self.chk_gui_accel.setChecked(gcfg.gpu_gui_accel)
+        self.chk_splash_accel = QCheckBox("Tăng tốc trình khởi động (Texture Cache 60 FPS)")
+        self.chk_splash_accel.setChecked(gcfg.gpu_splash_accel)
+        self.chk_ai_accel = QCheckBox("Tăng tốc xử lý AI (CUDA/ONNX)")
+        self.chk_ai_accel.setChecked(gcfg.gpu_ai_accel)
+        self.chk_nvenc_ren = QCheckBox("Tăng tốc render video NVENC")
+        self.chk_nvenc_ren.setChecked(gcfg.gpu_nvenc_render)
+        self.chk_vram_opt = QCheckBox("Tự động tối ưu VRAM")
+        self.chk_vram_opt.setChecked(gcfg.gpu_auto_vram_opt)
+        self.chk_cpu_fb = QCheckBox("Tự động chuyển CPU khi GPU lỗi")
+        self.chk_cpu_fb.setChecked(gcfg.gpu_auto_cpu_fallback)
+        self.chk_auto_unload = QCheckBox("Giải phóng bộ nhớ GPU giữa các công đoạn")
+        self.chk_auto_unload.setChecked(gcfg.gpu_auto_unload)
+
+        gpu_grid = QGridLayout()
+        gpu_grid.setSpacing(4)
+        for i, cb in enumerate((
+            self.chk_hw_accel, self.chk_prefer_nv, self.chk_gui_accel,
+            self.chk_splash_accel, self.chk_ai_accel, self.chk_nvenc_ren,
+            self.chk_vram_opt, self.chk_cpu_fb, self.chk_auto_unload,
+        )):
+            gpu_grid.addWidget(cb, i // 3, i % 3)
+        gpu_lay.addLayout(gpu_grid)
+        layout.addWidget(grp_gpu)
 
         # ===== 2. NHÓM HIỆU ỨNG GIAO DIỆN (DYNAMIC GRADIENT & GLASSMORPHISM) =====
         grp_fx = QGroupBox("Hiệu ứng giao diện (Dynamic Gradient & Glassmorphism)")
@@ -313,6 +390,56 @@ class SettingsView(QWidget):
         removed = self.on_clear_cache()
         QMessageBox.information(self, "Đã dọn cache", f"Đã xóa {removed} tệp âm thanh trong bộ nhớ đệm.")
 
+    def refresh_gpu_telemetry_async(self) -> None:
+        """Đọc thông số NVIDIA GPU / NVENC / VRAM trên luồng nền (không khóa Main Thread)."""
+        self.btn_refresh_gpu.setEnabled(False)
+        th = QThread()
+        worker = _GPUProbeWorker(self.ffmpeg_edit.text().strip() or "ffmpeg")
+        worker.moveToThread(th)
+        th.started.connect(worker.run)
+
+        def _on_done(tel: NvidiaTelemetry) -> None:
+            prof = build_vram_optimized_profile(tel, self.current_gpu_config())
+            temp_txt = f"{tel.temperature_c}°C" if tel.temperature_c is not None else "—"
+            nvenc_txt = "H.264 + HEVC Sẵn sàng" if (tel.nvenc_h264 and tel.nvenc_hevc) else ("H.264 Sẵn sàng" if tel.nvenc_h264 else "Chưa khả dụng (dùng CPU)")
+            self.lbl_gpu_telemetry.setText(
+                f"• <b>GPU:</b> {tel.gpu_name} · <b>Driver:</b> {tel.driver_version} · <b>Nhiệt độ:</b> {temp_txt} · <b>GPU Usage:</b> {tel.gpu_util_pct}%<br>"
+                f"• <b>VRAM:</b> Đã dùng {tel.vram_used_mb} MB / {tel.vram_total_mb} MB (Còn trống {tel.vram_free_mb} MB) · "
+                f"<b>CPU:</b> {tel.cpu_util_pct}% · <b>RAM:</b> {tel.ram_used_gb}/{tel.ram_total_gb} GB<br>"
+                f"• <b>NVENC:</b> {nvenc_txt} · <b>NVDEC CUDA:</b> {'Sẵn sàng' if tel.nvdec_cuda else 'Không'} · "
+                f"<b>ONNX CUDA:</b> {'Có' if tel.onnx_cuda_available else 'CPU'} · <b>Render UI:</b> {tel.gui_render_backend}<br>"
+                f"• <b>Hồ sơ áp dụng:</b> {prof.profile_name} (VRAM an toàn: {prof.safe_vram_budget_mb} MB · Context: {prof.llm_context_length})"
+            )
+            if th.isRunning():
+                th.quit()
+
+        def _on_fin() -> None:
+            pair = (th, worker)
+            if pair in self._gpu_threads:
+                self._gpu_threads.remove(pair)
+            worker.deleteLater()
+            th.deleteLater()
+            self.btn_refresh_gpu.setEnabled(True)
+
+        worker.done.connect(_on_done)
+        th.finished.connect(_on_fin)
+        self._gpu_threads.append((th, worker))
+        th.start()
+
+    def current_gpu_config(self) -> GPUAccelerationConfig:
+        return GPUAccelerationConfig(
+            perf_mode=str(self.cmb_gpu_perf.currentData() or "auto_perf"),
+            hw_accel_enabled=self.chk_hw_accel.isChecked(),
+            prefer_nvidia=self.chk_prefer_nv.isChecked(),
+            gpu_gui_accel=self.chk_gui_accel.isChecked(),
+            gpu_splash_accel=self.chk_splash_accel.isChecked(),
+            gpu_ai_accel=self.chk_ai_accel.isChecked(),
+            gpu_nvenc_render=self.chk_nvenc_ren.isChecked(),
+            gpu_auto_vram_opt=self.chk_vram_opt.isChecked(),
+            gpu_auto_cpu_fallback=self.chk_cpu_fb.isChecked(),
+            gpu_auto_unload=self.chk_auto_unload.isChecked(),
+        )
+
     def _save(self) -> None:
         theme = str(self.theme_combo.currentData() or "dark")
         self.config.set("theme", theme, save=False)
@@ -324,6 +451,7 @@ class SettingsView(QWidget):
         self.config.set("tts_speed_max", float(self.speed_max_spin.value()), save=False)
         self.config.set("web_session_mode_enabled", self.web_session_chk.isChecked(), save=False)
         self.config.set("auto_check_update_on_startup", self.chk_auto_check_upd.isChecked(), save=False)
+        self.current_gpu_config().save_to_config(self.config, save=False)
         ap = self.current_appearance()
         ap.save_to_config(self.config, save=True)
 
