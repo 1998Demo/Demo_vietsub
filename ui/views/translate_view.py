@@ -3,10 +3,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -20,6 +21,7 @@ from core.models import ConnectionStatus, Segment
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
+from ui.theme import get_theme_manager
 
 
 class _ConnCheckWorker(QObject):
@@ -71,10 +73,21 @@ class TranslateView(QWidget):
         self._check_threads: list[QThread] = []
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<h2>Dịch thuật</h2>"))
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+
+        # Thẻ kính đầu trang (đồng bộ 100% Theme Đen-Trắng-Đỏ & Aurora Background)
+        hdr_card = QFrame()
+        hdr_card.setProperty("class", "Card")
+        hc_lay = QVBoxLayout(hdr_card)
+        hc_lay.setContentsMargins(12, 10, 12, 10)
+        hc_lay.setSpacing(8)
+
+        hc_lay.addWidget(QLabel("<h2 style='margin:0;'>Dịch thuật SRT đa ngôn ngữ</h2>"))
 
         # Thanh công cụ
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         bar.addWidget(QLabel("Nguồn dịch:"))
         self.provider_combo = QComboBox()
         self.provider_combo.setMinimumWidth(210)
@@ -85,51 +98,60 @@ class TranslateView(QWidget):
         self.model_combo.setMinimumWidth(190)
         bar.addWidget(self.model_combo)
 
-        btn_refresh_models = QPushButton(" Tải model")
-        btn_refresh_models.setIcon(make_svg_icon("refresh", "#c8c0da", 15))
-        btn_refresh_models.clicked.connect(self.reload_models)
-        bar.addWidget(btn_refresh_models)
+        self.btn_refresh_models = QPushButton(" Tải model")
+        self.btn_refresh_models.setIcon(make_svg_icon("refresh_cw", "#D4D4D8", 15))
+        self.btn_refresh_models.setIconSize(QSize(15, 15))
+        self.btn_refresh_models.clicked.connect(self.reload_models)
+        bar.addWidget(self.btn_refresh_models)
 
         self.btn_check_conn = QPushButton(" Kiểm tra kết nối")
-        self.btn_check_conn.setIcon(make_svg_icon("connections", "#38bdf8", 15))
+        self.btn_check_conn.setIcon(make_svg_icon("cable", "#D4D4D8", 15))
+        self.btn_check_conn.setIconSize(QSize(15, 15))
         self.btn_check_conn.setToolTip("Xác minh kết nối thực tế, đăng nhập và quyền sử dụng model trước khi dịch")
         self.btn_check_conn.clicked.connect(self.check_active_connection)
         bar.addWidget(self.btn_check_conn)
 
-        btn_glossary = QPushButton(" Từ điển && Xưng hô")
-        btn_glossary.setIcon(make_svg_icon("book", "#c8c0da", 16))
-        btn_glossary.clicked.connect(self.on_open_glossary)
-        bar.addWidget(btn_glossary)
+        self.btn_glossary = QPushButton(" Từ điển && Xưng hô")
+        self.btn_glossary.setIcon(make_svg_icon("book_open", "#D4D4D8", 15))
+        self.btn_glossary.setIconSize(QSize(15, 15))
+        self.btn_glossary.clicked.connect(self.on_open_glossary)
+        bar.addWidget(self.btn_glossary)
 
         bar.addStretch()
 
         self.btn_retranslate = QPushButton(" Dịch lại dòng chọn")
-        self.btn_retranslate.setIcon(make_svg_icon("refresh", "#c8c0da", 15))
+        self.btn_retranslate.setIcon(make_svg_icon("refresh_cw", "#D4D4D8", 15))
+        self.btn_retranslate.setIconSize(QSize(15, 15))
         self.btn_retranslate.clicked.connect(self._trigger_retranslate)
         bar.addWidget(self.btn_retranslate)
 
         self.btn_translate_all = QPushButton(" Dịch toàn bộ")
-        self.btn_translate_all.setIcon(make_svg_icon("translate", "#ffffff", 16))
+        self.btn_translate_all.setIcon(make_svg_icon("languages", "#FFFFFF", 16))
+        self.btn_translate_all.setIconSize(QSize(16, 16))
         self.btn_translate_all.setProperty("primary", True)
         self.btn_translate_all.setToolTip("Dịch các dòng chưa có bản dịch (tự lưu từng lô và tiếp tục nếu bị gián đoạn)")
         self.btn_translate_all.clicked.connect(self._trigger_translate_all)
         bar.addWidget(self.btn_translate_all)
 
         self.btn_export = QPushButton(" Lưu / Xuất SRT...")
-        self.btn_export.setIcon(make_svg_icon("export", "#c8c0da", 16))
+        self.btn_export.setIcon(make_svg_icon("download", "#D4D4D8", 15))
+        self.btn_export.setIconSize(QSize(15, 15))
         self.btn_export.clicked.connect(self._pick_export)
         bar.addWidget(self.btn_export)
 
-        layout.addLayout(bar)
+        hc_lay.addLayout(bar)
 
         # Dòng trạng thái kết nối 6 cấp (chỉ báo 'Sẵn sàng dịch' sau khi xác minh thành công!)
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 2)
+        status_row.setContentsMargins(0, 2, 0, 0)
         self.lbl_conn_status = QLabel("⚪ Chưa kiểm tra kết nối · Bấm 'Kiểm tra kết nối' trước khi dịch.")
         self.lbl_conn_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
         status_row.addWidget(self.lbl_conn_status)
         status_row.addStretch()
-        layout.addLayout(status_row)
+        hc_lay.addLayout(status_row)
+        layout.addWidget(hdr_card)
+
+        get_theme_manager().theme_changed.connect(self._refresh_theme_icons)
 
         # Bảng 2 cột Gốc / Dịch (kèm #, Mốc thời gian, Nhân vật)
         self.table = QTableWidget(0, 5)
@@ -146,6 +168,14 @@ class TranslateView(QWidget):
 
         self.provider_combo.currentIndexChanged.connect(self.reload_models)
         self.reload_providers()
+
+    def _refresh_theme_icons(self, tokens) -> None:
+        ico_col = "#D4D4D8" if tokens.is_dark else "#3F3F46"
+        self.btn_refresh_models.setIcon(make_svg_icon("refresh_cw", ico_col, 15))
+        self.btn_check_conn.setIcon(make_svg_icon("cable", ico_col, 15))
+        self.btn_glossary.setIcon(make_svg_icon("book_open", ico_col, 15))
+        self.btn_retranslate.setIcon(make_svg_icon("refresh_cw", ico_col, 15))
+        self.btn_export.setIcon(make_svg_icon("download", ico_col, 15))
 
     def reload_providers(self) -> None:
         self.provider_combo.blockSignals(True)

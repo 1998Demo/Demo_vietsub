@@ -566,7 +566,7 @@ class _TracksCanvas(QWidget):
             p.drawText(rect.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{tag}{clip.label}{warn}")
             return
 
-        fill = QColor("#363345") if is_muted else (QColor("#b91c1c") if clip.clip_id.startswith("mask_") else QColor("#7c3aed"))
+        fill = QColor("#363345") if is_muted else (QColor("#b91c1c") if clip.clip_id.startswith("mask_") else QColor("#EA580C"))
         p.setBrush(fill)
         p.setPen(QPen(QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#4a4563"), 2.0 if is_sel else 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
@@ -1708,14 +1708,14 @@ class TracksTimelineWidget(QWidget):
 
             ico_lbl = QLabel()
             ico_kind = "video_srt" if tr.kind == "V" else ("volume_on" if tr.kind == "A" else "text_box")
-            ico_col = "#e2e8f0" if tr.kind == "V" else ("#22D3EE" if tr.kind == "A" else "#c084fc")
+            ico_col = "#FFFFFF" if tr.kind == "V" else ("#22C55E" if tr.kind == "A" else ("#FACC15" if tr.kind == "S" else "#F97316"))
             ico_lbl.setPixmap(make_svg_icon(ico_kind, ico_col, 13).pixmap(13, 13))
             ico_lbl.setStyleSheet("border: none; background: transparent;")
             rl.addWidget(ico_lbl)
 
             lbl = QLabel(tr.name)
             lbl.setStyleSheet(
-                f"color: {'#ffffff' if tr.kind == 'V' else ('#22D3EE' if tr.kind == 'A' else '#d8b4fe')}; "
+                f"color: {'#FFFFFF' if tr.kind == 'V' else ('#22C55E' if tr.kind == 'A' else ('#FACC15' if tr.kind == 'S' else '#F97316'))}; "
                 "font-size: 11px; font-weight: 600; border: none; background: transparent;"
             )
             rl.addWidget(lbl, 1)

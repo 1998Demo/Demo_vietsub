@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from core.models import Project
 from ui.icons import make_svg_icon
+from ui.theme import get_theme_manager
 
 
 class ProjectsView(QWidget):
@@ -75,15 +76,15 @@ class ProjectsView(QWidget):
         btn_video_srt.setProperty("primary", True)
         btn_video_srt.clicked.connect(self.on_extract_video_srt)
 
-        btn_open = QPushButton(" Mở dự án chọn")
-        btn_open.setIcon(make_svg_icon("folder_open", "#D4D4D8", 16))
-        btn_open.setIconSize(QSize(16, 16))
-        btn_open.clicked.connect(self._open_selected)
+        self.btn_open = QPushButton(" Mở dự án chọn")
+        self.btn_open.setIcon(make_svg_icon("folder_open", "#D4D4D8", 16))
+        self.btn_open.setIconSize(QSize(16, 16))
+        self.btn_open.clicked.connect(self._open_selected)
 
-        btn_export = QPushButton(" Xuất phụ đề đã dịch...")
-        btn_export.setIcon(make_svg_icon("download", "#D4D4D8", 16))
-        btn_export.setIconSize(QSize(16, 16))
-        btn_export.clicked.connect(self._pick_export)
+        self.btn_export = QPushButton(" Xuất phụ đề đã dịch...")
+        self.btn_export.setIcon(make_svg_icon("download", "#D4D4D8", 16))
+        self.btn_export.setIconSize(QSize(16, 16))
+        self.btn_export.clicked.connect(self._pick_export)
 
         btn_delete = QPushButton(" Xóa dự án")
         btn_delete.setIcon(make_svg_icon("trash_2", "#FECDD3", 16))
@@ -93,12 +94,14 @@ class ProjectsView(QWidget):
 
         bar.addWidget(btn_import)
         bar.addWidget(btn_video_srt)
-        bar.addWidget(btn_open)
-        bar.addWidget(btn_export)
+        bar.addWidget(self.btn_open)
+        bar.addWidget(self.btn_export)
         bar.addStretch()
         bar.addWidget(btn_delete)
         hc_lay.addLayout(bar)
         layout.addWidget(hdr_card)
+
+        get_theme_manager().theme_changed.connect(self._refresh_theme_icons)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Tên dự án", "Định dạng", "Tệp nguồn", "Cập nhật lần cuối"])
@@ -108,6 +111,11 @@ class ProjectsView(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.doubleClicked.connect(self._open_selected)
         layout.addWidget(self.table, 1)
+
+    def _refresh_theme_icons(self, tokens) -> None:
+        ico_col = "#D4D4D8" if tokens.is_dark else "#3F3F46"
+        self.btn_open.setIcon(make_svg_icon("folder_open", ico_col, 16))
+        self.btn_export.setIcon(make_svg_icon("download", ico_col, 16))
 
     def set_projects(self, projects: list[Project]) -> None:
         self._projects = projects

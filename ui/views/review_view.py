@@ -363,18 +363,18 @@ class ReviewView(QWidget):
         # 1) Thanh công cụ trên cùng (Thumbnail, Tất cả, Bộ lọc, Phụ đề, Text, Watermark, Che Sub, Lớp phủ)
         top_bar = QFrame()
         top_bar.setObjectName("ReviewTopBar")
-        top_bar.setStyleSheet("QFrame#ReviewTopBar { border: 1px solid #2e2642; border-radius: 10px; padding: 4px 8px; }")
+        top_bar.setStyleSheet("QFrame#ReviewTopBar { border: 1px solid #303030; border-radius: 10px; padding: 4px 8px; }")
         tb = QHBoxLayout(top_bar)
         tb.setContentsMargins(4, 2, 4, 2)
         tb.setSpacing(6)
 
         self.lbl_video_status = QLabel("Chưa chọn video · Sẵn sàng")
-        self.lbl_video_status.setStyleSheet("color: #9e93b8; font-size: 12px;")
+        self.lbl_video_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
         tb.addWidget(self.lbl_video_status)
         tb.addStretch()
 
         btn_thumb = QPushButton(" Thumbnail")
-        btn_thumb.setIcon(make_svg_icon("video_srt", "#c8c0da", 14))
+        btn_thumb.setIcon(make_svg_icon("image", "#D4D4D8", 14))
         btn_thumb.clicked.connect(self._trigger_thumbnail)
         tb.addWidget(btn_thumb)
 
@@ -413,7 +413,7 @@ class ReviewView(QWidget):
         # 2) Khung giữa: Stacked (0 = Chọn video / Kéo-thả, 1 = Xem & Phát Video 80/20, 2 = Kịch bản phân cảnh)
         stage_frame = QFrame()
         stage_frame.setObjectName("ReviewStage")
-        stage_frame.setStyleSheet("QFrame#ReviewStage { border: 1px solid #2e2642; border-radius: 10px; }")
+        stage_frame.setStyleSheet("QFrame#ReviewStage { border: 1px solid #303030; border-radius: 10px; }")
         stage_layout = QVBoxLayout(stage_frame)
         stage_layout.setContentsMargins(6, 4, 6, 4)
         stage_layout.setSpacing(4)
@@ -570,10 +570,10 @@ class ReviewView(QWidget):
 
         scene_tools = QHBoxLayout()
         btn_seek_scene = QPushButton(" Xem cảnh đang chọn trên Video")
-        btn_seek_scene.setIcon(make_svg_icon("play", "#c8c0da", 14))
+        btn_seek_scene.setIcon(make_svg_icon("play", "#D4D4D8", 14))
         btn_seek_scene.clicked.connect(self._preview_selected_scene_on_player)
         btn_apply_trim = QPushButton(" Áp mốc Timeline (In→Out) vào cảnh chọn")
-        btn_apply_trim.setIcon(make_svg_icon("sliders", "#c8c0da", 14))
+        btn_apply_trim.setIcon(make_svg_icon("sliders_horizontal", "#D4D4D8", 14))
         btn_apply_trim.clicked.connect(self._apply_timeline_trim_to_selected_scene)
         scene_tools.addWidget(btn_seek_scene)
         scene_tools.addWidget(btn_apply_trim)
@@ -838,7 +838,7 @@ class ReviewView(QWidget):
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(6)
         self.lbl_cfg_summary = QLabel()
-        self.lbl_cfg_summary.setStyleSheet("color: #9e93b8; font-size: 11px;")
+        self.lbl_cfg_summary.setStyleSheet("color: #A1A1AA; font-size: 11px;")
         bottom_row.addWidget(self.lbl_cfg_summary, 1)
 
         self.chunk_combo = QComboBox()
@@ -852,7 +852,7 @@ class ReviewView(QWidget):
         bottom_row.addWidget(self.chunk_combo)
 
         btn_export_mp4 = QPushButton(" Xuất Video MP4")
-        btn_export_mp4.setIcon(make_svg_icon("export", "#c8c0da", 13))
+        btn_export_mp4.setIcon(make_svg_icon("download", "#D4D4D8", 13))
         btn_export_mp4.clicked.connect(self._trigger_render_video)
         bottom_row.addWidget(btn_export_mp4)
 
@@ -904,7 +904,7 @@ class ReviewView(QWidget):
     @staticmethod
     def _make_fx_toggle(label: str, icon_name: str) -> QPushButton:
         b = QPushButton(f" {label}")
-        b.setIcon(make_svg_icon(icon_name, "#c8c0da", 14))
+        b.setIcon(make_svg_icon(icon_name, "#D4D4D8", 14))
         b.setIconSize(QSize(14, 14))
         b.setCheckable(True)
         b.setStyleSheet(

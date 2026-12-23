@@ -314,15 +314,16 @@ def build_dark_stylesheet(
 
     return f"""
 QWidget {{
-    background-color: {t.bg_main};
+    background-color: transparent;
     color: {t.text_primary};
     font-family: "Inter", "Segoe UI", "Arial", sans-serif;
     font-size: 13px;
 }}
-QMainWindow, QDialog, QMessageBox {{
+QMainWindow, QDialog, QMessageBox, QInputDialog, QFileDialog {{
     background-color: {t.bg_main};
+    color: {t.text_primary};
 }}
-QWidget#DynamicRoot, QStackedWidget, QStackedWidget > QWidget {{
+QWidget#DynamicRoot, QStackedWidget, QStackedWidget > QWidget, QScrollArea, QScrollArea > QWidget > QWidget {{
     background-color: {page_bg};
 }}
 QLabel {{
@@ -518,14 +519,18 @@ QComboBox QAbstractItemView {{
     outline: none;
 }}
 QTableWidget, QTableView {{
-    background-color: {_rgba_from_hex("#111215", max(0.88, p_alpha)) if use_grad else "#111215"};
-    alternate-background-color: {panel_bg};
-    gridline-color: #26272D;
+    background-color: {_rgba_from_hex("#121214", max(0.84, p_alpha)) if use_grad else "#121214"};
+    alternate-background-color: {_rgba_from_hex("#18181B", max(0.84, p_alpha)) if use_grad else "#18181B"};
+    gridline-color: #26262C;
     border: 1px solid {panel_border};
     border-radius: {card_radius}px;
-    selection-background-color: rgba({t.accent_rgb}, 0.16);
+    selection-background-color: rgba({t.accent_rgb}, 0.18);
     selection-color: #FFFFFF;
     outline: none;
+}}
+QTableWidget::corner, QTableView::corner {{
+    background-color: {card_bg};
+    border: none;
 }}
 QTableWidget::item {{
     padding: 4px 6px;

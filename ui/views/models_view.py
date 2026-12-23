@@ -41,6 +41,7 @@ from core.resource_manager import (
 )
 from core.task_queue import TaskCancelledError, TaskControl
 from ui.icons import make_svg_icon
+from ui.theme import get_theme_manager
 
 
 class _ResourceWorker(QObject):
@@ -233,7 +234,19 @@ class ModelsView(QWidget):
 
         # Tương thích ngược thuộc tính self.table cho code/test cũ
         self.table = self._tables_map["models_ai"][0]
+        get_theme_manager().theme_changed.connect(self._refresh_theme_icons)
         self.refresh_table()
+
+    def _refresh_theme_icons(self, tokens) -> None:
+        ico_col = "#D4D4D8" if tokens.is_dark else "#3F3F46"
+        self.btn_update_all.setIcon(make_svg_icon("download", ico_col, 15))
+        self.btn_install_missing.setIcon(make_svg_icon("package", ico_col, 15))
+        self.btn_auto_repair.setIcon(make_svg_icon("settings", ico_col, 15))
+        self.btn_download_sel.setIcon(make_svg_icon("cloud_download", ico_col, 15))
+        self.btn_pause.setIcon(make_svg_icon("pause", ico_col, 15))
+        self.btn_resume.setIcon(make_svg_icon("play", ico_col, 15))
+        self.btn_open_storage.setIcon(make_svg_icon("folder_open", ico_col, 15))
+        self.btn_rollback.setIcon(make_svg_icon("history", ico_col, 15))
 
     # ------------------------------------------------------------------
     # Xây dựng các Tab
