@@ -1813,11 +1813,28 @@ class HVSubMainWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def run_app() -> int:
+def run_app(
+    safe_mode: bool = False,
+    disable_splash: bool = False,
+    software_rendering: bool = False,
+) -> int:
     import ctypes
     import os
     from PySide6.QtCore import QObject, QThread, QTimer, Signal
-    from ui.widgets.splash_screen import Demo98PixelSplashScreen
+    from ui.widgets.splash_screen import Demo98PixelSplashScreen, SafeSimpleSplashScreen
+
+    cli_args = set(sys.argv[1:])
+    safe_mode = safe_mode or ("--safe-mode" in cli_args)
+    disable_splash = disable_splash or ("--disable-splash" in cli_args)
+    software_rendering = software_rendering or ("--software-rendering" in cli_args)
+
+    if software_rendering:
+        os.environ["QT_OPENGL"] = "software"
+        os.environ["QT_QUICK_BACKEND"] = "software"
+        try:
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL, True)
+        except Exception:
+            pass
 
     brand = get_branding()
     if sys.platform == "win32":
@@ -1833,15 +1850,32 @@ def run_app() -> int:
     app.setOrganizationName(brand.developer)
     app.setWindowIcon(get_app_icon())
 
-    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+    def _boot_bridge_async() -> None:
+        try:
+            from connectors.gemini_web.server import start_background_server
+
+            start_background_server(wait_ready_sec=0.0)
+        except Exception:
+            pass
+
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or disable_splash:
         win = HVSubMainWindow()
         win.show()
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QTimer.singleShot(500, _boot_bridge_async)
         return app.exec()
 
     app_ver = str(load_app_version().get("version", "2.4.0"))
-    splash = Demo98PixelSplashScreen(app_version=app_ver)
+    if safe_mode:
+        splash = SafeSimpleSplashScreen(app_version=app_ver)
+    else:
+        try:
+            splash = Demo98PixelSplashScreen(app_version=app_ver)
+        except Exception:
+            splash = SafeSimpleSplashScreen(app_version=app_ver)
     splash.set_progress(10, "Đang khởi động hệ thống...")
     splash.show()
+    app.processEvents()
 
     # Worker chạy kiểm tra nhẹ trên QThread nền — Event Loop chạy 60 FPS ngay lập tức, KHÔNG đứng 15%!
     class _BootPrecheckWorker(QObject):
@@ -1886,15 +1920,6 @@ def run_app() -> int:
             win = HVSubMainWindow()
             boot_state["main_window"] = win
             splash.finish_and_transition(win, fade_ms=300)
-
-            def _boot_bridge_async() -> None:
-                try:
-                    from connectors.gemini_web.server import start_background_server
-
-                    start_background_server(wait_ready_sec=0.0)
-                except Exception:
-                    pass
-
             QTimer.singleShot(500, _boot_bridge_async)
         except Exception as exc:
             splash.close()

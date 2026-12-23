@@ -39,10 +39,25 @@ def _install_crash_hook() -> None:
 
 if __name__ == "__main__":
     _install_crash_hook()
+    cli_args = set(sys.argv[1:])
+    safe_mode = "--safe-mode" in cli_args
+    disable_splash = "--disable-splash" in cli_args
+    software_rendering = "--software-rendering" in cli_args
+
+    if software_rendering:
+        os.environ["QT_OPENGL"] = "software"
+        os.environ["QT_QUICK_BACKEND"] = "software"
+
     try:
         from ui.main_window import run_app
 
-        sys.exit(run_app())
+        sys.exit(
+            run_app(
+                safe_mode=safe_mode,
+                disable_splash=disable_splash,
+                software_rendering=software_rendering,
+            )
+        )
     except Exception:
         err_text = traceback.format_exc()
         _write_error_log(err_text)
