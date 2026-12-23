@@ -1538,17 +1538,17 @@ def run_app() -> int:
     if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
         app_ver = str(load_app_version().get("version", "2.4.0"))
         splash = Demo98PixelSplashScreen(app_version=app_ver)
-        splash.set_progress(25, f"Đang tải giao diện {brand.app_name}...")
+        splash.set_progress(15)
         splash.show()
         app.processEvents()
 
     win = HVSubMainWindow()
     if splash is not None:
-        splash.set_progress(95, "Sẵn sàng làm việc!")
+        splash.set_progress(100)
         app.processEvents()
     win.show()
     if splash is not None:
-        QTimer.singleShot(280, splash.close)
+        QTimer.singleShot(420, splash.close)
 
     # Khởi chạy Local Gemini Web Bridge (:2052) bất đồng bộ SAU khi cửa sổ chính đã hiển thị
     # để lỗi mạng / xung đột cổng không bao giờ chặn khởi động giao diện chính!
