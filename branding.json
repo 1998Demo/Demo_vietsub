@@ -1,9 +1,20 @@
 {
   "app_name": "Demo98 VietSub",
-  "short_name": "Demo98",
+  "short_name": "D98",
   "developer": "Demo98",
   "slogan": "Dịch phim • Lồng tiếng • AI Review",
   "logo": "assets/branding/Demo98.svg",
+  "logo_horizontal": "assets/branding/Demo98_horizontal.svg",
+  "logo_vertical": "assets/branding/Demo98_vertical.svg",
   "icon": "assets/branding/Demo98.ico",
-  "executable": "Demo98VietSub.exe"
+  "executable": "Demo98VietSub.exe",
+  "colors": {
+    "primary": "#FF174D",
+    "secondary": "#FF453A",
+    "accent": "#00D9FF",
+    "background": "#0B0B0F",
+    "surface": "#17171F",
+    "text": "#F5F7FA",
+    "muted": "#9CA3AF"
+  }
 }

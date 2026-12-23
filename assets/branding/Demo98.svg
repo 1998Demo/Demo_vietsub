@@ -1,25 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-  <!-- Demo98 D-V Interlocked Monogram with Central Play Triangle (Transparent Background, No Subtext) -->
-  <!-- Bold Geometric D -->
+  <!-- D98 Standalone Monogram Icon (2D Flat Vector, Transparent Background) -->
+  <!-- Bold Geometric D (#FF174D Primary) -->
   <path
-    d="M62 42 H130 C177 42 206 72 206 118 C206 164 177 194 130 194 H62 V42 Z M96 74 V162 H127 C154 162 171 146 171 118 C171 90 154 74 127 74 H96 Z"
-    fill="#FF7900"
+    d="M18 54 H66 C100 54 120 79 120 128 C120 177 100 202 66 202 H18 V54 Z M42 78 V178 H64 C84 178 96 161 96 128 C96 95 84 78 64 78 H42 Z"
+    fill="#FF174D"
     fill-rule="evenodd"
   />
-  <!-- Play Triangle inside D -->
+  <!-- Rounded Play Triangle inside D (#00D9FF Accent Cyan) -->
   <path
-    d="M111 94 L152 118 L111 142 Z"
-    fill="#FF7900"
+    d="M52 104 C52 100 56.5 97.5 60 99.6 L84 123.4 C87.3 125.4 87.3 130.6 84 132.6 L60 156.4 C56.5 158.5 52 156 52 152 Z"
+    fill="#00D9FF"
   />
-  <!-- Interlocking Sharp V weaving over D -->
+  <!-- Interlocked 9 flowing from bottom of D (#00D9FF Accent Cyan) -->
   <path
-    d="M36 28 H76 L128 164 L180 28 H220 L128 232 Z"
-    fill="#FFB347"
-    opacity="0.96"
+    d="M142 54 C166 54 184 72 184 98 C184 114 178 128 166 144 L132 190 C123 200 113 202 98 202 H68 L84 179 H98 C107 179 112 176 118 168 L138 140 C115 138 100 121 100 98 C100 72 118 54 142 54 Z M142 78 C130 78 122 86 122 98 C122 110 130 118 142 118 C154 118 162 110 162 98 C162 86 154 78 142 78 Z"
+    fill="#00D9FF"
+    fill-rule="evenodd"
   />
-  <!-- Subtle weave cutout accent on right shoulder of D -->
+  <!-- Bold 8 interlocked with 9 (#F5F7FA Crisp White) -->
   <path
-    d="M62 162 H130 C161 162 178 145 178 118 C178 106 174 96 168 88 L184 58 C198 73 206 94 206 118 C206 164 177 194 130 194 H62 V162 Z"
-    fill="#FF7900"
+    d="M206 54 C228 54 242 68 242 88 C242 102 235 113 224 120 C237 128 245 141 245 158 C245 184 228 202 204 202 C180 202 164 184 164 158 C164 141 172 128 185 120 C174 113 168 102 168 88 C168 68 183 54 206 54 Z M205 76 C195 76 189 82 189 91 C189 100 195 106 205 106 C215 106 221 100 221 91 C221 82 215 76 205 76 Z M205 132 C193 132 186 141 186 156 C186 171 193 180 205 180 C217 180 224 171 224 156 C224 141 217 132 205 132 Z"
+    fill="#F5F7FA"
+    fill-rule="evenodd"
   />
 </svg>

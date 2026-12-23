@@ -15,7 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from core.branding import get_branding
+from core.branding import get_branding, render_brand_logo_pixmap
 
 
 class Demo98PixelSplashScreen(QWidget):
@@ -105,12 +105,14 @@ class Demo98PixelSplashScreen(QWidget):
         glow.setColorAt(1.0, QColor(255, 22, 59, 0))
         p.fillRect(card_rect, glow)
 
-        # 2. Nhãn thương hiệu trên cùng bên trái: D98 / TECHNOLOGY
+        # 2. Nhãn thương hiệu + Logo vector D98 trên cùng bên trái
+        d98_pm = render_brand_logo_pixmap(36, "#FF174D", "#00D9FF", variant="icon")
+        p.drawPixmap(40, 24, d98_pm)
         f_brand = QFont("Segoe UI", 10, QFont.Weight.Bold)
         f_brand.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4.5)
         p.setFont(f_brand)
-        p.setPen(QColor("#ff334d"))
-        p.drawText(QRectF(40.0, 32.0, 420.0, 24.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "D98 / TECHNOLOGY")
+        p.setPen(QColor("#00D9FF"))
+        p.drawText(QRectF(86.0, 30.0, 380.0, 24.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "D98 / TECHNOLOGY")
 
         # 3. Tiêu đề lớn: DEMO (trắng) + 98 (#ed1638) + phụ đề PROFESSIONAL TOOL SYSTEM
         f_hero = QFont("Segoe UI", 56, QFont.Weight.Black)
@@ -118,19 +120,19 @@ class Demo98PixelSplashScreen(QWidget):
         p.setFont(f_hero)
         fm_hero = p.fontMetrics()
         demo_w = fm_hero.horizontalAdvance("DEMO")
-        p.setPen(QColor("#ffffff"))
+        p.setPen(QColor("#F5F7FA"))
         p.drawText(QPointF(40.0, 178.0), "DEMO")
-        p.setPen(QColor("#ed1638"))
+        p.setPen(QColor("#FF174D"))
         p.drawText(QPointF(40.0 + demo_w - 2.0, 178.0), "98")
 
         f_sub = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
         f_sub.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4.5)
         p.setFont(f_sub)
-        p.setPen(QColor("#dddddd"))
+        p.setPen(QColor("#9CA3AF"))
         p.drawText(
-            QRectF(42.0, 192.0, 460.0, 22.0),
+            QRectF(42.0, 192.0, 480.0, 22.0),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f"PROFESSIONAL TOOL SYSTEM  •  v{self._version}",
+            f"VIETSUB  •  PROFESSIONAL TOOL SYSTEM  •  v{self._version}",
         )
 
         # 4. Lá bài Át cơ (A ♥) lơ lửng bên phải (floating Y + tilt 14°..18°)

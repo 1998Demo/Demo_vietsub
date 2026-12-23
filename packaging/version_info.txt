@@ -19,7 +19,7 @@ VSVersionInfo(
             StringStruct('CompanyName', 'Demo98'),
             StringStruct('FileDescription', 'Demo98 VietSub — Dịch phim • Lồng tiếng • AI Review'),
             StringStruct('FileVersion', '2.4.0'),
-            StringStruct('InternalName', 'Demo98'),
+            StringStruct('InternalName', 'D98'),
             StringStruct('LegalCopyright', 'Copyright (c) Demo98'),
             StringStruct('OriginalFilename', 'Demo98VietSub.exe'),
             StringStruct('ProductName', 'Demo98 VietSub'),

@@ -434,9 +434,9 @@ class HVSubSidebar(QFrame):
             f"}}"
         )
         self.lbl_logo.setStyleSheet(
-            f"background-color: rgba({tok.accent_rgb}, 0.10); border: 1px solid rgba({tok.accent_rgb}, 0.28); border-radius: 10px;"
+            "background-color: #17171F; border: 1px solid #2E2E3A; border-radius: 10px;"
         )
-        self.lbl_logo.setPixmap(render_brand_logo_pixmap(34, tok.accent, tok.accent_hover))
+        self.lbl_logo.setPixmap(render_brand_logo_pixmap(34, tok.accent, "#00D9FF", variant="icon"))
         self.lbl_ver_badge.setStyleSheet(
             f"background-color: rgba({tok.accent_rgb}, 0.16); color: {tok.accent_hover};"
             f"border-radius: 6px; padding: 1px 5px; font-size: 10px; font-weight: 700;"

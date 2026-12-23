@@ -27,23 +27,34 @@ def test_branding_json_and_assets(qapp):
     assert BRANDING_JSON_PATH.is_file()
     raw = json.loads(BRANDING_JSON_PATH.read_text(encoding="utf-8"))
     assert raw["app_name"] == "Demo98 VietSub"
-    assert raw["short_name"] == "Demo98"
+    assert raw["short_name"] == "D98"
     assert raw["developer"] == "Demo98"
     assert raw["slogan"] == "Dịch phim • Lồng tiếng • AI Review"
     assert raw["logo"] == "assets/branding/Demo98.svg"
+    assert raw["logo_horizontal"] == "assets/branding/Demo98_horizontal.svg"
+    assert raw["logo_vertical"] == "assets/branding/Demo98_vertical.svg"
     assert raw["icon"] == "assets/branding/Demo98.ico"
     assert raw["executable"] == "Demo98VietSub.exe"
+    assert raw["colors"]["primary"] == "#FF174D"
+    assert raw["colors"]["accent"] == "#00D9FF"
 
     brand = get_branding()
     assert brand.logo_path.is_file()
-    svg_text = brand.logo_path.read_text(encoding="utf-8")
-    assert "VietSub" not in svg_text  # Không thêm dòng chữ nhỏ VietSub bên dưới logo
+    assert brand.logo_horizontal_path.is_file()
+    assert brand.logo_vertical_path.is_file()
 
-    # Render theo cả 2 Theme Đen Cam và Đen Đỏ
-    pm_orange = render_brand_logo_pixmap(64, "#FF7900", "#FFB347")
-    pm_red = render_brand_logo_pixmap(64, "#FF1744", "#FF405F")
-    assert not pm_orange.isNull() and pm_orange.width() == 64
-    assert not pm_red.isNull() and pm_red.width() == 64
+    # Render đủ 3 phiên bản SVG (icon, horizontal, vertical)
+    pm_icon = render_brand_logo_pixmap(64, "#FF174D", "#00D9FF", variant="icon")
+    pm_horiz = render_brand_logo_pixmap(100, "#FF174D", "#00D9FF", variant="horizontal")
+    pm_vert = render_brand_logo_pixmap(128, "#FF174D", "#00D9FF", variant="vertical")
+    assert not pm_icon.isNull() and pm_icon.width() == 64
+    assert not pm_horiz.isNull() and pm_horiz.width() > pm_horiz.height()
+    assert not pm_vert.isNull() and pm_vert.width() == 128
+
+    # Kiểm tra đủ 8 file PNG nền trong suốt (16..512px)
+    png_dir = ROOT_DIR / "assets" / "branding" / "png"
+    for sz in (16, 24, 32, 48, 64, 128, 256, 512):
+        assert (png_dir / f"Demo98_{sz}.png").is_file()
 
     # Icon ICO đa kích thước đủ 7 size: 16, 24, 32, 48, 64, 128, 256
     assert brand.icon_path.is_file()
