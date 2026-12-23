@@ -139,7 +139,7 @@ class VoiceByIdDialog(QDialog):
         right.addLayout(form)
 
         preview_row = QHBoxLayout()
-        self.preview_text = QLineEdit("Xin chào, đây là giọng lồng tiếng thử nghiệm từ HVSub.")
+        self.preview_text = QLineEdit("Xin chào, đây là giọng lồng tiếng thử nghiệm từ Demo98 VietSub.")
         self.btn_preview = QPushButton("Nghe thử giọng")
         self.btn_preview.setProperty("primary", True)
         self.btn_preview.clicked.connect(self._preview_current_voice)

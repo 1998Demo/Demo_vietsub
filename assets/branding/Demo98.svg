@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <!-- Demo98 D-V Interlocked Monogram with Central Play Triangle (Transparent Background, No Subtext) -->
+  <!-- Bold Geometric D -->
+  <path
+    d="M62 42 H130 C177 42 206 72 206 118 C206 164 177 194 130 194 H62 V42 Z M96 74 V162 H127 C154 162 171 146 171 118 C171 90 154 74 127 74 H96 Z"
+    fill="#FF7900"
+    fill-rule="evenodd"
+  />
+  <!-- Play Triangle inside D -->
+  <path
+    d="M111 94 L152 118 L111 142 Z"
+    fill="#FF7900"
+  />
+  <!-- Interlocking Sharp V weaving over D -->
+  <path
+    d="M36 28 H76 L128 164 L180 28 H220 L128 232 Z"
+    fill="#FFB347"
+    opacity="0.96"
+  />
+  <!-- Subtle weave cutout accent on right shoulder of D -->
+  <path
+    d="M62 162 H130 C161 162 178 145 178 118 C178 106 174 96 168 88 L184 58 C198 73 206 94 206 118 C206 164 177 194 130 194 H62 V162 Z"
+    fill="#FF7900"
+  />
+</svg>

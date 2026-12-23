@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from connectors.browser.tos_guard import WEB_SESSION_TOS_WARNING
+from core.branding import get_branding
 from core.config_manager import ConfigManager
 from core.resource_manager import load_app_version
 from ui.theme import ThemeAppearanceConfig, get_theme_manager
@@ -173,12 +174,13 @@ class SettingsView(QWidget):
 
         # ===== 5. GIỚI THIỆU & CẬP NHẬT PHẦN MỀM =====
         vinfo = load_app_version(self.config.root_dir)
-        grp_about = QGroupBox("Giới thiệu & Cập nhật HVSub")
+        brand = get_branding()
+        grp_about = QGroupBox(f"Giới thiệu & Cập nhật {brand.app_name}")
         ab_lay = QVBoxLayout(grp_about)
         ab_lay.addWidget(
             QLabel(
-                f"<b>HVSub v{vinfo.get('version', '2.4.0')}</b> "
-                f"(Kênh: {vinfo.get('channel', 'stable')} · Phát hành: {vinfo.get('release_date', '—')})"
+                f"<b>{brand.app_name} v{vinfo.get('version', '2.4.0')}</b> — {brand.slogan}<br>"
+                f"<span style='color:#A1A1AA;'>Nhà phát triển: {brand.developer} · Kênh: {vinfo.get('channel', 'stable')} · Phát hành: {vinfo.get('release_date', '—')}</span>"
             )
         )
         self.chk_auto_check_upd = QCheckBox("Tự động kiểm tra bản cập nhật mới khi khởi động ứng dụng")
@@ -322,4 +324,4 @@ class SettingsView(QWidget):
             self.on_appearance_changed(ap)
         self.on_theme_changed(theme)
         self.on_settings_saved()
-        QMessageBox.information(self, "Đã lưu", "Đã lưu cấu hình HVSub.")
+        QMessageBox.information(self, "Đã lưu", f"Đã lưu cấu hình {get_branding().app_name}.")

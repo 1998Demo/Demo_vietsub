@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from connectors.browser.chrome_connector import ChromeConnector, WebSessionDisabledError
 from connectors.browser.session_manager import SessionManager
 from core.audio_engine import AudioEngine
+from core.branding import get_app_icon, get_branding
 from core.config_manager import ConfigManager
 from core.database import Database
 from core.dubbing import (
@@ -88,13 +89,15 @@ class HVSubMainWindow(QMainWindow):
 
     def __init__(self, root_dir: Path | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("HVSub — Dịch thuật & Lồng tiếng TTS")
+        brand = get_branding()
+        self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
+        self.setWindowIcon(get_app_icon())
         self.resize(1240, 780)
 
         # Khởi tạo lớp core & registry
         self.config = ConfigManager(root_dir)
         app_ver = str(load_app_version(self.config.root_dir).get("version", "2.4.0"))
-        self.setWindowTitle(f"HVSub v{app_ver} — Dịch thuật & Lồng tiếng TTS")
+        self.setWindowTitle(f"{brand.app_name} v{app_ver} — {brand.slogan}")
         self.secrets = SecretStore()
         self.db = Database(self.config.resolve_path("db_path"))
         self.gpu_manager = GPUManager(
@@ -137,6 +140,7 @@ class HVSubMainWindow(QMainWindow):
             pass
 
     def _build_ui(self) -> None:
+        brand = get_branding()
         self._bg_root = DynamicGradientBackground()
         self.setCentralWidget(self._bg_root)
         outer = QVBoxLayout(self._bg_root)
@@ -151,7 +155,7 @@ class HVSubMainWindow(QMainWindow):
         th_layout.setContentsMargins(14, 4, 12, 4)
         th_layout.setSpacing(6)
 
-        self.lbl_header_mode = QLabel("<b style='font-size:14px; color:#F5F5F5;'>HVSub</b>")
+        self.lbl_header_mode = QLabel(f"<b style='font-size:14px; color:#F5F5F5;'>{brand.app_name}</b>")
         self.lbl_active_project = QLabel("Dự án: Chưa mở")
         self.lbl_active_project.setStyleSheet("color: #A1A1AA; font-size: 11px; padding-left: 8px;")
         th_layout.addWidget(self.lbl_header_mode)
@@ -208,7 +212,7 @@ class HVSubMainWindow(QMainWindow):
         self.btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
         btn_hdr_gemini_web = self.btn_hdr_gemini_web
 
-        btn_hdr_ai = Animated3DButton(" HVSub AI", "connections", ("#FFFFFF", "#FFD1D9"), base_icon_size=18)
+        btn_hdr_ai = Animated3DButton(f" {brand.short_name} AI", "connections", ("#FFFFFF", "#FFD1D9"), base_icon_size=18)
         btn_hdr_ai.setProperty("primary", True)
         btn_hdr_ai.clicked.connect(lambda: self.switch_page(4))
 
@@ -503,9 +507,10 @@ class HVSubMainWindow(QMainWindow):
             5: ("resource_manager", "Quản lý tài nguyên"),
             6: ("general_settings", "Cài đặt chung"),
         }
-        sb_id, label = page_to_sidebar.get(index, ("review_ai", "HVSub Studio"))
+        brand = get_branding()
+        sb_id, label = page_to_sidebar.get(index, ("review_ai", brand.app_name))
         self._sidebar.set_active_item(sb_id)
-        self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>HVSub · {label}</b>")
+        self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>{brand.app_name} · {label}</b>")
 
     def _select_theme(self, theme_id: str) -> None:
         self.config.set("theme", theme_id)
@@ -1512,13 +1517,38 @@ class HVSubMainWindow(QMainWindow):
 
 
 def run_app() -> int:
+    import ctypes
     import os
     from PySide6.QtCore import QTimer
+    from ui.widgets.splash_screen import Demo98PixelSplashScreen
+
+    brand = get_branding()
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Demo98.VietSub.Studio")
+        except Exception:
+            pass
 
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("HVSub")
+    app.setApplicationName(brand.app_name)
+    app.setOrganizationName(brand.developer)
+    app.setWindowIcon(get_app_icon())
+
+    splash: Demo98PixelSplashScreen | None = None
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        app_ver = str(load_app_version().get("version", "2.4.0"))
+        splash = Demo98PixelSplashScreen(app_version=app_ver)
+        splash.set_progress(25, f"Đang tải giao diện {brand.app_name}...")
+        splash.show()
+        app.processEvents()
+
     win = HVSubMainWindow()
+    if splash is not None:
+        splash.set_progress(95, "Sẵn sàng làm việc!")
+        app.processEvents()
     win.show()
+    if splash is not None:
+        QTimer.singleShot(280, splash.close)
 
     # Khởi chạy Local Gemini Web Bridge (:2052) bất đồng bộ SAU khi cửa sổ chính đã hiển thị
     # để lỗi mạng / xung đột cổng không bao giờ chặn khởi động giao diện chính!

@@ -1318,7 +1318,7 @@ class ReviewView(QWidget):
         if not self.btn_fx_watermark.isChecked():
             self._watermark_text = ""
             return
-        txt, ok = QInputDialog.getText(self, "Watermark kênh", "Nhập tên kênh / watermark:", text=self._watermark_text or "HVSub")
+        txt, ok = QInputDialog.getText(self, "Watermark kênh", "Nhập tên kênh / watermark:", text=self._watermark_text or "Demo98 VietSub")
         if ok and txt.strip():
             self._watermark_text = txt.strip()
         else:

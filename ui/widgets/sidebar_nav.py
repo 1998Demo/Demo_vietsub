@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.config_manager import ConfigManager
+from core.branding import get_branding, render_brand_logo_pixmap
 from ui.icons import get_icon_manager
 from ui.theme import get_theme_manager
 
@@ -262,12 +263,13 @@ class HVSubSidebar(QFrame):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        # ===== 1. HEADER THƯƠNG HIỆU HVSUB STUDIO (CỐ ĐỊNH) =====
+        # ===== 1. HEADER THƯƠNG HIỆU DEMO98 VIETSUB (CỐ ĐỊNH) =====
+        brand = get_branding()
         self._header_row = QHBoxLayout()
         self._header_row.setContentsMargins(2, 2, 2, 4)
         self._header_row.setSpacing(8)
 
-        self.lbl_logo = QLabel("HV")
+        self.lbl_logo = QLabel("")
         self.lbl_logo.setFixedSize(40, 40)
         self.lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -279,14 +281,14 @@ class HVSubSidebar(QFrame):
         title_line = QHBoxLayout()
         title_line.setContentsMargins(0, 0, 0, 0)
         title_line.setSpacing(5)
-        self.lbl_brand = QLabel("<b>HVSub Studio</b>")
-        self.lbl_brand.setStyleSheet("font-size: 13.5px; color: #FFFFFF; background: transparent;")
+        self.lbl_brand = QLabel(f"<b>{brand.app_name}</b>")
+        self.lbl_brand.setStyleSheet("font-size: 13px; color: #FFFFFF; background: transparent;")
         self.lbl_ver_badge = QLabel(f"v{app_version}")
         title_line.addWidget(self.lbl_brand)
         title_line.addWidget(self.lbl_ver_badge)
         title_line.addStretch()
-        self.lbl_sub = QLabel("Creative Suite")
-        self.lbl_sub.setStyleSheet("font-size: 10.5px; color: #9A9AA6; background: transparent;")
+        self.lbl_sub = QLabel(brand.slogan)
+        self.lbl_sub.setStyleSheet("font-size: 9.5px; color: #9A9AA6; background: transparent;")
         bc.addLayout(title_line)
         bc.addWidget(self.lbl_sub)
 
@@ -432,9 +434,9 @@ class HVSubSidebar(QFrame):
             f"}}"
         )
         self.lbl_logo.setStyleSheet(
-            f"background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {tok.grad_start}, stop:1 {tok.grad_end});"
-            f"color: {tok.text_on_accent}; border-radius: 10px; font-size: 15px; font-weight: 800;"
+            f"background-color: rgba({tok.accent_rgb}, 0.10); border: 1px solid rgba({tok.accent_rgb}, 0.28); border-radius: 10px;"
         )
+        self.lbl_logo.setPixmap(render_brand_logo_pixmap(34, tok.accent, tok.accent_hover))
         self.lbl_ver_badge.setStyleSheet(
             f"background-color: rgba({tok.accent_rgb}, 0.16); color: {tok.accent_hover};"
             f"border-radius: 6px; padding: 1px 5px; font-size: 10px; font-weight: 700;"

@@ -1,8 +1,8 @@
-; Bộ cài đặt Windows cho HVSub (Inno Setup 6)
-#define MyAppName "HVSub"
-#define MyAppVersion "0.1.0"
-#define MyAppPublisher "HVSub"
-#define MyAppExeName "HVSub.exe"
+; Bộ cài đặt Windows cho Demo98 VietSub (Inno Setup 6)
+#define MyAppName "Demo98 VietSub"
+#define MyAppVersion "2.4.0"
+#define MyAppPublisher "Demo98"
+#define MyAppExeName "Demo98VietSub.exe"
 
 [Setup]
 AppId={{8F9B3A1D-2B4E-4D7A-9C12-6E4F7B8A9011}
@@ -12,8 +12,10 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+SetupIconFile=..\assets\branding\Demo98.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=..\dist\installer
-OutputBaseFilename=HVSubSetup-{#MyAppVersion}
+OutputBaseFilename=Demo98VietSub-Setup-{#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -27,11 +29,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Tạo biểu tượng ngoài màn hình nền (Desktop)"; GroupDescription: "Tùy chọn bổ sung:"
 
 [Files]
-Source: "..\dist\HVSub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Demo98VietSub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\branding\Demo98.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\branding\Demo98.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Khởi chạy {#MyAppName}"; Flags: nowait postinstall skipifsilent

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.branding import get_branding
 from core.config_manager import ConfigManager
 from core.models import ConnectionStatus
 from core.provider_setup import format_bytes
@@ -32,7 +33,7 @@ class DiskCleanupDialog(QDialog):
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Dọn dung lượng — HVSub Studio")
+        self.setWindowTitle(f"Dọn dung lượng — {get_branding().app_name}")
         self.resize(560, 400)
         self.config = config
 
@@ -63,7 +64,7 @@ class DiskCleanupDialog(QDialog):
             ("Bộ nhớ đệm âm thanh TTS (data/cache)", cache_dir, "dir"),
             ("Cache Thumbnail & ảnh xem trước (data/thumbnails)", thumbs_dir, "dir"),
             ("Cache phân tích Review AI (data/review_cache)", rev_cache, "dir"),
-            ("Tệp tạm HVSub trong thư mục Temp Windows (hvsub_*)", tmp_hvsub, "temp_glob"),
+            (f"Tệp tạm {get_branding().app_name} trong thư mục Temp Windows (hvsub_*)", tmp_hvsub, "temp_glob"),
         ]
 
         card = QFrame()
@@ -142,7 +143,8 @@ class SupportDialog(QDialog):
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Liên hệ hỗ trợ & Giới thiệu — HVSub Studio")
+        brand = get_branding()
+        self.setWindowTitle(f"Liên hệ hỗ trợ & Giới thiệu — {brand.app_name}")
         self.resize(520, 340)
         self.config = config
         vinfo = load_app_version(config.root_dir)
@@ -151,7 +153,8 @@ class SupportDialog(QDialog):
         root.setSpacing(10)
         root.addWidget(
             QLabel(
-                f"<h3>HVSub Studio · Creative Suite v{vinfo.get('version', '2.4.0')}</h3>"
+                f"<h3>{brand.app_name} v{vinfo.get('version', '2.4.0')}</h3>"
+                f"<p style='color:#D4D4DC;'>{brand.slogan} · Phát triển bởi <b>{brand.developer}</b></p>"
                 f"<p style='color:#A1A1AA;'>Phiên bản phát hành: {vinfo.get('release_date', '—')} · "
                 f"Môi trường: {platform.system()} {platform.release()} · Python {platform.python_version()}</p>"
             )
@@ -196,7 +199,8 @@ class AccountInfoDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Tài khoản & Thiết bị — HVSub Studio")
+        brand = get_branding()
+        self.setWindowTitle(f"Tài khoản & Thiết bị — {brand.app_name}")
         self.resize(480, 300)
         vinfo = load_app_version(config.root_dir)
         user_name = getpass.getuser() or "Local User"
@@ -217,7 +221,7 @@ class AccountInfoDialog(QDialog):
         cl = QVBoxLayout(card)
         cl.addWidget(QLabel(f"<b>Người dùng:</b> {user_name}"))
         cl.addWidget(QLabel(f"<b>Thiết bị:</b> {host_name} ({platform.system()} {platform.release()})"))
-        cl.addWidget(QLabel(f"<b>Phiên bản ứng dụng:</b> HVSub Studio v{vinfo.get('version', '2.4.0')}"))
+        cl.addWidget(QLabel(f"<b>Phiên bản ứng dụng:</b> {brand.app_name} v{vinfo.get('version', '2.4.0')}"))
         cl.addWidget(QLabel(f"<b>Nhà cung cấp AI đã kết nối:</b> {connected}"))
         cl.addWidget(QLabel("<span style='color:#A1A1AA; font-size:11.5px;'>Chế độ cục bộ · API Key được bảo vệ bởi Windows Credential Manager.</span>"))
         root.addWidget(card)

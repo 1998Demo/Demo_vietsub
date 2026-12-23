@@ -482,7 +482,8 @@ class ReviewConfigProDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Cấu hình Review Phim — HVSub Studio")
+        from core.branding import get_branding
+        self.setWindowTitle(f"Cấu hình Review Phim — {get_branding().app_name}")
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowType.WindowMaximizeButtonHint

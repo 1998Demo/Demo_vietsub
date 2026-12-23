@@ -33,7 +33,7 @@ class VideoExtractSRTDialog(QDialog):
         layout = QVBoxLayout(self)
         intro = QLabel(
             "Chọn tệp video hoặc âm thanh để tách phụ đề <b>.srt</b>. "
-            "Sau khi tách xong, HVSub sẽ tự động tạo dự án mới và mở ngay trong mục <b>Dịch</b>."
+            "Sau khi tách xong, Demo98 VietSub sẽ tự động tạo dự án mới và mở ngay trong mục <b>Dịch</b>."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)

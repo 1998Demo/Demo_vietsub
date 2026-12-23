@@ -124,7 +124,7 @@ class GeminiBridgeTestWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("HVSub — Test nhanh Dịch Google AI Studio (Gemini Web Bridge)")
+        self.setWindowTitle("Demo98 VietSub — Test nhanh Dịch Google AI Studio (Gemini Web Bridge)")
         self.resize(1060, 680)
         self.setStyleSheet(DARK_QSS)
 

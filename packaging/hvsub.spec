@@ -5,7 +5,9 @@ from PyInstaller.utils.hooks import collect_data_files
 ROOT = Path(SPECPATH).resolve().parent
 
 extra_datas = [
+    (str(ROOT / "branding.json"), "."),
     (str(ROOT / "config"), "config"),
+    (str(ROOT / "assets"), "assets"),
 ] + collect_data_files("faster_whisper") + collect_data_files("piper_tts")
 
 hidden_imports = [
@@ -53,7 +55,9 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="HVSub",
+    name="Demo98VietSub",
+    icon=str(ROOT / "assets" / "branding" / "Demo98.ico"),
+    version=str(ROOT / "packaging" / "version_info.txt"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -67,5 +71,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="HVSub",
+    name="Demo98VietSub",
 )

@@ -21,7 +21,7 @@ def _write_error_log(text: str) -> None:
         pass
     try:
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home())
-        crash_log = Path(local_app) / "HVSub" / "crash.log"
+        crash_log = Path(local_app) / "Demo98VietSub" / "crash.log"
         crash_log.parent.mkdir(parents=True, exist_ok=True)
         crash_log.write_text(entry, encoding="utf-8")
     except Exception:
@@ -47,5 +47,5 @@ if __name__ == "__main__":
         err_text = traceback.format_exc()
         _write_error_log(err_text)
         if sys.stderr is not None:
-            sys.stderr.write("LỖI KHỞI ĐỘNG HVSUB:\n" + err_text + "\n")
+            sys.stderr.write("LỖI KHỞI ĐỘNG DEMO98 VIETSUB:\n" + err_text + "\n")
         sys.exit(1)

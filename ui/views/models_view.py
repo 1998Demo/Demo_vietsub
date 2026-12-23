@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.audio_engine import AudioEngine
+from core.branding import get_branding
 from core.dubbing import VoiceLibraryManager
 from core.model_hub import ModelAsset, ModelHubManager
 from core.provider_setup import format_bytes
@@ -235,7 +236,7 @@ class ModelsView(QWidget):
         inv_card = QFrame()
         inv_card.setProperty("class", "Card")
         inv_l = QVBoxLayout(inv_card)
-        inv_l.addWidget(QLabel("<b>Kiểm kê tổng thể dự án HVSub</b>"))
+        inv_l.addWidget(QLabel(f"<b>Kiểm kê tổng thể dự án {get_branding().app_name}</b>"))
         inv_l.addWidget(self.lbl_inv_summary)
         lay.addWidget(inv_card)
         lay.addStretch()
@@ -251,7 +252,7 @@ class ModelsView(QWidget):
         info_card.setProperty("class", "Card")
         il = QVBoxLayout(info_card)
         self.lbl_sw_ver = QLabel(
-            f"<b>HVSub v{vinfo.get('version', '2.4.0')}</b> · Kênh: {vinfo.get('channel', 'stable')} "
+            f"<b>{get_branding().app_name} v{vinfo.get('version', '2.4.0')}</b> · Kênh: {vinfo.get('channel', 'stable')} "
             f"· Ngày phát hành: {vinfo.get('release_date', '—')}"
         )
         il.addWidget(self.lbl_sw_ver)
@@ -373,7 +374,7 @@ class ModelsView(QWidget):
         miss_txt = ", ".join(snap.missing_items) if snap.missing_items else "Không có"
         brok_txt = ", ".join(snap.broken_items) if snap.broken_items else "Không có"
         self.lbl_inv_summary.setText(
-            f"• <b>Phiên bản HVSub:</b> v{snap.app_version} &nbsp;|&nbsp; "
+            f"• <b>Phiên bản {get_branding().app_name}:</b> v{snap.app_version} &nbsp;|&nbsp; "
             f"<b>Mã nguồn:</b> {snap.source_files_count} file Python · {snap.config_files_count} file cấu hình<br>"
             f"• <b>Model AI đã nhận diện:</b> {snap.installed_models_count}/{snap.total_models_detected} đã cài đặt "
             f"&nbsp;|&nbsp; <b>Dung lượng model đã dùng:</b> {format_bytes(snap.total_disk_used_bytes)}<br>"
@@ -555,7 +556,7 @@ class ModelsView(QWidget):
             if not ok:
                 QMessageBox.warning(self, "Lỗi kiểm tra cập nhật", err)
                 return
-            QMessageBox.information(self, "Kiểm tra cập nhật HVSub", sw["message"])
+            QMessageBox.information(self, f"Kiểm tra cập nhật {get_branding().app_name}", sw["message"])
 
         self._run_bg("🟡 Đang kiểm tra cập nhật...", _work, _done)
 
@@ -568,7 +569,7 @@ class ModelsView(QWidget):
                 f"{sw['message']}\n\nCác model tùy chọn dung lượng lớn không tự tải hàng loạt để tiết kiệm ổ đĩa — hãy chọn model cụ thể và bấm 'Tải xuống đã chọn'.",
             )
             return
-        QMessageBox.information(self, "Có bản cập nhật mới", f"Phát hiện HVSub v{sw['latest_version']}. Hãy tải gói ZIP phát hành rồi chọn 'Cập nhật từ gói ZIP cục bộ'.")
+        QMessageBox.information(self, "Có bản cập nhật mới", f"Phát hiện {get_branding().app_name} v{sw['latest_version']}. Hãy tải gói ZIP phát hành rồi chọn 'Cập nhật từ gói ZIP cục bộ'.")
 
     def run_install_missing(self) -> None:
         if self.manager.provider_setup is None:
@@ -637,7 +638,7 @@ class ModelsView(QWidget):
             QMessageBox.information(self, res.name, f"Đã mở trang phát hành chính thức của {res.name}:\n{res.url}")
             return
         if res.install_type == "builtin":
-            QMessageBox.information(self, res.name, "Thành phần này đã được tích hợp sẵn trong HVSub.")
+            QMessageBox.information(self, res.name, f"Thành phần này đã được tích hợp sẵn trong {get_branding().app_name}.")
             return
 
         # Cảnh báo nếu tài nguyên dung lượng lớn (> 1000 MB) hoặc vượt RAM/VRAM
@@ -664,13 +665,13 @@ class ModelsView(QWidget):
         self._run_bg(f"🔵 Đang tải xuống {res.name}...", _work, _done)
 
     def _update_from_local_zip(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn gói cập nhật HVSub (.zip)", "", "Gói cập nhật ZIP (*.zip)")
+        path, _ = QFileDialog.getOpenFileName(self, f"Chọn gói cập nhật {get_branding().app_name} (.zip)", "", "Gói cập nhật ZIP (*.zip)")
         if not path:
             return
         ok, msg = self.manager.apply_zip_update(Path(path), is_busy_fn=self.is_app_busy_fn)
         self.refresh_table()
         if ok:
-            QMessageBox.information(self, "Cập nhật thành công — 🟣 Cần khởi động lại", msg + "\n\nVui lòng khởi động lại HVSub để áp dụng hoàn toàn.")
+            QMessageBox.information(self, "Cập nhật thành công — 🟣 Cần khởi động lại", msg + f"\n\nVui lòng khởi động lại {get_branding().app_name} để áp dụng hoàn toàn.")
         else:
             QMessageBox.warning(self, "Cập nhật không thành công", msg)
 
