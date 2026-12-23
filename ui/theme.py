@@ -642,6 +642,9 @@ QTabWidget::pane {{
     background-color: {panel_bg};
     border-radius: {card_radius}px;
 }}
+QTabWidget > QStackedWidget, QTabWidget > QStackedWidget > QWidget {{
+    background-color: transparent;
+}}
 QTabBar::tab {{
     background-color: {card_bg};
     color: {t.text_muted};
@@ -651,6 +654,11 @@ QTabBar::tab {{
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
     margin-right: 2px;
+}}
+QTabBar::tab:hover:!selected {{
+    background-color: {t.bg_hover};
+    color: #FFFFFF;
+    border-color: {b_hi};
 }}
 QTabBar::tab:selected {{
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba({t.accent_rgb}, 0.22), stop:1 {panel_bg});

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -40,6 +40,7 @@ from core.resource_manager import (
     recommend_for_hardware,
 )
 from core.task_queue import TaskCancelledError, TaskControl
+from ui.icons import make_svg_icon
 
 
 class _ResourceWorker(QObject):
@@ -134,39 +135,59 @@ class ModelsView(QWidget):
         bar_grid.setContentsMargins(8, 6, 8, 6)
         bar_grid.setSpacing(6)
 
-        self.btn_check_update = QPushButton("Kiểm tra cập nhật")
+        self.btn_check_update = QPushButton(" Kiểm tra cập nhật")
+        self.btn_check_update.setIcon(make_svg_icon("refresh_cw", "#FFFFFF", 15))
+        self.btn_check_update.setIconSize(QSize(15, 15))
         self.btn_check_update.setProperty("primary", True)
         self.btn_check_update.clicked.connect(self.check_updates_and_rescan)
 
-        self.btn_update_all = QPushButton("Cập nhật tất cả")
+        self.btn_update_all = QPushButton(" Cập nhật tất cả")
+        self.btn_update_all.setIcon(make_svg_icon("download", "#D4D4D8", 15))
+        self.btn_update_all.setIconSize(QSize(15, 15))
         self.btn_update_all.clicked.connect(self.run_update_all)
 
-        self.btn_install_missing = QPushButton("Cài đặt thành phần còn thiếu")
+        self.btn_install_missing = QPushButton(" Cài đặt thành phần còn thiếu")
+        self.btn_install_missing.setIcon(make_svg_icon("package", "#D4D4D8", 15))
+        self.btn_install_missing.setIconSize(QSize(15, 15))
         self.btn_install_missing.clicked.connect(self.run_install_missing)
 
-        self.btn_auto_repair = QPushButton("Sửa chữa tự động")
+        self.btn_auto_repair = QPushButton(" Sửa chữa tự động")
+        self.btn_auto_repair.setIcon(make_svg_icon("settings", "#D4D4D8", 15))
+        self.btn_auto_repair.setIconSize(QSize(15, 15))
         self.btn_auto_repair.clicked.connect(self.run_auto_repair)
 
-        self.btn_download_sel = QPushButton("Tải xuống đã chọn")
+        self.btn_download_sel = QPushButton(" Tải xuống đã chọn")
+        self.btn_download_sel.setIcon(make_svg_icon("cloud_download", "#D4D4D8", 15))
+        self.btn_download_sel.setIconSize(QSize(15, 15))
         self.btn_download_sel.clicked.connect(self.download_selected_resource)
 
-        self.btn_pause = QPushButton("Tạm dừng")
+        self.btn_pause = QPushButton(" Tạm dừng")
+        self.btn_pause.setIcon(make_svg_icon("pause", "#D4D4D8", 15))
+        self.btn_pause.setIconSize(QSize(15, 15))
         self.btn_pause.setEnabled(False)
         self.btn_pause.clicked.connect(self._pause_active)
 
-        self.btn_resume = QPushButton("Tiếp tục")
+        self.btn_resume = QPushButton(" Tiếp tục")
+        self.btn_resume.setIcon(make_svg_icon("play", "#D4D4D8", 15))
+        self.btn_resume.setIconSize(QSize(15, 15))
         self.btn_resume.setEnabled(False)
         self.btn_resume.clicked.connect(self._resume_active)
 
-        self.btn_cancel = QPushButton("Hủy tải")
+        self.btn_cancel = QPushButton(" Hủy tải")
+        self.btn_cancel.setIcon(make_svg_icon("x", "#FECDD3", 15))
+        self.btn_cancel.setIconSize(QSize(15, 15))
         self.btn_cancel.setProperty("danger", True)
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_active)
 
-        self.btn_open_storage = QPushButton("Mở thư mục lưu trữ")
+        self.btn_open_storage = QPushButton(" Mở thư mục lưu trữ")
+        self.btn_open_storage.setIcon(make_svg_icon("folder_open", "#D4D4D8", 15))
+        self.btn_open_storage.setIconSize(QSize(15, 15))
         self.btn_open_storage.clicked.connect(self._open_storage_dir)
 
-        self.btn_rollback = QPushButton("Khôi phục phiên bản trước")
+        self.btn_rollback = QPushButton(" Khôi phục phiên bản trước")
+        self.btn_rollback.setIcon(make_svg_icon("history", "#D4D4D8", 15))
+        self.btn_rollback.setIconSize(QSize(15, 15))
         self.btn_rollback.clicked.connect(self.run_rollback)
 
         self._action_buttons = [

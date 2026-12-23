@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -20,7 +22,7 @@ from ui.icons import make_svg_icon
 
 
 class ProjectsView(QWidget):
-    """Màn hình Dự án: tạo/mở/xóa dự án, nhập SRT/ASS/TXT, xuất bản dịch."""
+    """Màn hình Tách phụ đề & Quản lý Dự án — đồng bộ 100% Theme Đen-Trắng-Đỏ."""
 
     def __init__(
         self,
@@ -40,37 +42,52 @@ class ProjectsView(QWidget):
         self._projects: list[Project] = []
 
         layout = QVBoxLayout(self)
-        header = QLabel("<h2>Quản lý Dự án</h2>")
-        layout.addWidget(header)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+
+        hdr_card = QFrame()
+        hdr_card.setProperty("class", "Card")
+        hc_lay = QVBoxLayout(hdr_card)
+        hc_lay.setContentsMargins(12, 10, 12, 10)
+        hc_lay.setSpacing(8)
+
+        header = QLabel("<h2 style='margin:0;'>Tách phụ đề & Quản lý Dự án</h2>")
+        hc_lay.addWidget(header)
 
         desc = QLabel(
-            "Nhập tệp phụ đề <b>SRT</b>, <b>ASS</b> hoặc kịch bản <b>TXT</b> để bắt đầu dịch và lồng tiếng. "
-            "Mốc thời gian và thứ tự dòng luôn được bảo toàn."
+            "<span style='color:#A1A1AA;'>Nhập tệp phụ đề <b>SRT</b>, <b>ASS</b>, kịch bản <b>TXT</b> hoặc tải video để tách phụ đề AI. "
+            "Mốc thời gian và thứ tự dòng luôn được bảo toàn.</span>"
         )
         desc.setWordWrap(True)
-        layout.addWidget(desc)
+        hc_lay.addWidget(desc)
 
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         btn_import = QPushButton(" Nhập SRT / ASS / TXT...")
-        btn_import.setIcon(make_svg_icon("import", "#ffffff", 16))
+        btn_import.setIcon(make_svg_icon("upload", "#FFFFFF", 16))
+        btn_import.setIconSize(QSize(16, 16))
         btn_import.setProperty("primary", True)
         btn_import.clicked.connect(self._pick_import)
 
         btn_video_srt = QPushButton(" Tải video để tách SRT...")
-        btn_video_srt.setIcon(make_svg_icon("video_srt", "#ffffff", 16))
+        btn_video_srt.setIcon(make_svg_icon("film_play", "#FFFFFF", 16))
+        btn_video_srt.setIconSize(QSize(16, 16))
         btn_video_srt.setProperty("primary", True)
         btn_video_srt.clicked.connect(self.on_extract_video_srt)
 
         btn_open = QPushButton(" Mở dự án chọn")
-        btn_open.setIcon(make_svg_icon("folder", "#c8c0da", 16))
+        btn_open.setIcon(make_svg_icon("folder_open", "#D4D4D8", 16))
+        btn_open.setIconSize(QSize(16, 16))
         btn_open.clicked.connect(self._open_selected)
 
         btn_export = QPushButton(" Xuất phụ đề đã dịch...")
-        btn_export.setIcon(make_svg_icon("export", "#c8c0da", 16))
+        btn_export.setIcon(make_svg_icon("download", "#D4D4D8", 16))
+        btn_export.setIconSize(QSize(16, 16))
         btn_export.clicked.connect(self._pick_export)
 
         btn_delete = QPushButton(" Xóa dự án")
-        btn_delete.setIcon(make_svg_icon("trash", "#fecdd3", 16))
+        btn_delete.setIcon(make_svg_icon("trash_2", "#FECDD3", 16))
+        btn_delete.setIconSize(QSize(16, 16))
         btn_delete.setProperty("danger", True)
         btn_delete.clicked.connect(self._delete_selected)
 
@@ -80,7 +97,8 @@ class ProjectsView(QWidget):
         bar.addWidget(btn_export)
         bar.addStretch()
         bar.addWidget(btn_delete)
-        layout.addLayout(bar)
+        hc_lay.addLayout(bar)
+        layout.addWidget(hdr_card)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Tên dự án", "Định dạng", "Tệp nguồn", "Cập nhật lần cuối"])

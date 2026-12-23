@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.video_stt import EmbeddedSubtitleStream, VideoSRTExtractor
+from ui.icons import make_svg_icon
 
 
 class VideoExtractSRTDialog(QDialog):
@@ -43,7 +44,8 @@ class VideoExtractSRTDialog(QDialog):
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("Chọn tệp video (.mp4, .mkv, .mov, .avi, .webm) hoặc âm thanh...")
         self.path_edit.setReadOnly(True)
-        btn_browse = QPushButton("Chọn video...")
+        btn_browse = QPushButton(" Chọn video...")
+        btn_browse.setIcon(make_svg_icon("film_play", "#D4D4D8", 16))
         btn_browse.clicked.connect(self._browse_video)
         file_row.addWidget(self.path_edit)
         file_row.addWidget(btn_browse)
@@ -84,7 +86,9 @@ class VideoExtractSRTDialog(QDialog):
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.ok_btn = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.ok_btn.setText("Bắt đầu tách SRT")
+        self.ok_btn.setText(" Bắt đầu tách SRT")
+        self.ok_btn.setIcon(make_svg_icon("captions", "#FFFFFF", 16))
+        self.ok_btn.setProperty("primary", True)
         self.ok_btn.setEnabled(False)
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Hủy")
         self.buttons.accepted.connect(self.accept)
