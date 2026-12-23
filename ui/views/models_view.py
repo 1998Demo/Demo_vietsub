@@ -33,6 +33,11 @@ from core.audio_engine import AudioEngine
 from core.branding import get_branding
 from core.dubbing import VoiceLibraryManager
 from core.model_hub import ModelAsset, ModelHubManager
+from core.online_model_manager import (
+    OnlineModelManager,
+    check_github_release_update,
+    check_internet_connectivity,
+)
 from core.provider_setup import format_bytes
 from core.resource_manager import (
     PERFORMANCE_PROFILES,
@@ -98,6 +103,7 @@ class ModelsView(QWidget):
             audio_engine=audio_engine,
         )
         self.voice_lib = VoiceLibraryManager(registry) if registry is not None else None
+        self.online_mgr = OnlineModelManager(models_root=hub.models_root)
 
         self._snapshot: InventorySnapshot | None = None
         self._tables_map: dict[str, tuple[QTableWidget, list[ManagedResource]]] = {}
@@ -1131,29 +1137,190 @@ class ModelsView(QWidget):
 
     def check_updates_and_rescan(self) -> None:
         def _work(_ctrl, prog):
-            prog(20, 100, "🟡 Đang kiểm tra phiên bản phần mềm & kiểm kê tài nguyên...")
-            sw = self.manager.check_software_update()
-            prog(100, 100, sw["message"])
-            return sw
+            prog(20, 100, "🟡 Đang kiểm tra kết nối Internet, GitHub Releases & danh mục model AI...")
+            online = check_internet_connectivity()
+            vinfo = self.manager.get_version_info()
+            gh = check_github_release_update(str(vinfo.get("github_repo") or ""), str(vinfo.get("version") or "2.4.0")) if online else None
+            self.online_mgr.reload()
+            prog(100, 100, gh.message if gh else "Đang ngoại tuyến — các model đã cài đặt vẫn hoạt động bình thường.")
+            return online, gh
 
-        def _done(ok: bool, sw: Any, err: str) -> None:
+        def _done(ok: bool, res: Any, err: str) -> None:
             if not ok:
                 QMessageBox.warning(self, "Lỗi kiểm tra cập nhật", err)
                 return
-            QMessageBox.information(self, f"Kiểm tra cập nhật {get_branding().app_name}", sw["message"])
-
-        self._run_bg("🟡 Đang kiểm tra cập nhật...", _work, _done)
-
-    def run_update_all(self) -> None:
-        sw = self.manager.check_software_update()
-        if not sw.get("has_update"):
+            online, gh = res
+            hw = self._snapshot.hardware if self._snapshot else None
+            statuses = self.online_mgr.list_statuses(
+                vram_gb=hw.vram_total_gb if hw else 0.0,
+                ram_gb=hw.ram_total_gb if hw else 8.0,
+                profile_mode=str(self.cmb_profile.currentData() or "balanced"),
+            )
+            ready_cnt = sum(1 for s in statuses if s.status_code == "ready")
+            avail_cnt = sum(1 for s in statuses if s.status_code == "not_installed" and s.item.download_url)
+            sw_msg = gh.message if gh else "Ngoại tuyến (chỉ sử dụng model đã cài)."
             QMessageBox.information(
                 self,
-                "Cập nhật tất cả",
-                f"{sw['message']}\n\nCác model tùy chọn dung lượng lớn không tự tải hàng loạt để tiết kiệm ổ đĩa — hãy chọn model cụ thể và bấm 'Tải xuống đã chọn'.",
+                f"Kiểm tra cập nhật {get_branding().app_name}",
+                f"• Kết nối Internet: {'Sẵn sàng' if online else 'Ngoại tuyến'}\n"
+                f"• Phần mềm: {sw_msg}\n"
+                f"• Kho Model AI trực tuyến: {ready_cnt} sẵn sàng · {avail_cnt} model khả dụng tải trực tiếp từ Hugging Face / GitHub.",
             )
+
+        self._run_bg("🟡 Đang kiểm tra cập nhật trực tuyến...", _work, _done)
+
+    def run_update_all(self) -> None:
+        """Hộp thoại Cập nhật tất cả thông minh: chọn 6 hạng mục, hiện tổng dung lượng & tải trực tuyến không bị chặn."""
+        from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox
+
+        hw = self._snapshot.hardware if self._snapshot else None
+        prof = str(self.cmb_profile.currentData() or "balanced")
+        statuses = self.online_mgr.list_statuses(
+            vram_gb=hw.vram_total_gb if hw else 0.0,
+            ram_gb=hw.ram_total_gb if hw else 8.0,
+            profile_mode=prof,
+        )
+        rec_missing = [s.item for s in statuses if s.recommended and not s.installed and s.item.download_url]
+        opt_missing = [s.item for s in statuses if s.compatible and not s.installed and s.item.download_url and not s.item.requires_access_token]
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Cập nhật trực tuyến — {get_branding().app_name}")
+        dlg.setMinimumWidth(480)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(8)
+
+        vinfo = self.manager.get_version_info()
+        lbl_hdr = QLabel(
+            f"<b>Kiểm tra & Cập nhật trực tuyến (Hugging Face · GitHub Releases)</b><br>"
+            f"<span style='color:#A1A1AA; font-size:12px;'>Phần cứng: {hw.gpu_name if hw else 'CPU'} "
+            f"({hw.vram_total_gb:.1f} GB VRAM) · Hồ sơ: {self.cmb_profile.currentText()}</span>"
+        )
+        lay.addWidget(lbl_hdr)
+
+        chk_sw = QCheckBox("Cập nhật phần mềm (GitHub Releases — tự bỏ qua nếu chưa có release mới)")
+        chk_sw.setChecked(True)
+        chk_upd_inst = QCheckBox("Cập nhật & xác minh model AI đã cài đặt")
+        chk_upd_inst.setChecked(True)
+        chk_libs = QCheckBox("Cập nhật thư viện Python tương thích còn thiếu")
+        chk_libs.setChecked(True)
+        chk_repair = QCheckBox("Sửa chữa file cấu hình / thành phần bị thiếu")
+        chk_repair.setChecked(True)
+        chk_rec = QCheckBox(f"Tải bộ model đề xuất theo cấu hình máy ({len(rec_missing)} model · ~{sum(i.size_mb for i in rec_missing):.0f} MB)")
+        chk_rec.setChecked(False)
+        chk_opt = QCheckBox(f"Tải toàn bộ model tùy chọn tương thích ({len(opt_missing)} model · ~{sum(i.size_mb for i in opt_missing):.0f} MB)")
+        chk_opt.setChecked(False)
+
+        for cb in (chk_sw, chk_upd_inst, chk_libs, chk_repair, chk_rec, chk_opt):
+            lay.addWidget(cb)
+
+        lbl_total = QLabel("")
+        lbl_total.setStyleSheet("color: #FF4D6D; font-weight: 600; font-size: 12px;")
+        lay.addWidget(lbl_total)
+
+        def _update_est() -> None:
+            chosen_items: dict[str, Any] = {}
+            if chk_rec.isChecked():
+                for it in rec_missing:
+                    chosen_items[it.id] = it
+            if chk_opt.isChecked():
+                for it in opt_missing:
+                    chosen_items[it.id] = it
+            tot_mb = sum(i.size_mb for i in chosen_items.values())
+            lbl_total.setText(f"Tổng dung lượng model dự kiến tải: ~{tot_mb:.0f} MB ({len(chosen_items)} model)")
+
+        chk_rec.toggled.connect(_update_est)
+        chk_opt.toggled.connect(_update_est)
+        _update_est()
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Bắt đầu cập nhật")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        QMessageBox.information(self, "Có bản cập nhật mới", f"Phát hiện {get_branding().app_name} v{sw['latest_version']}. Hãy tải gói ZIP phát hành rồi chọn 'Cập nhật từ gói ZIP cục bộ'.")
+
+        do_sw = chk_sw.isChecked()
+        do_upd_inst = chk_upd_inst.isChecked()
+        do_libs = chk_libs.isChecked()
+        do_repair = chk_repair.isChecked()
+        to_download: list[Any] = []
+        seen_ids: set[str] = set()
+        if chk_rec.isChecked():
+            for it in rec_missing:
+                if it.id not in seen_ids:
+                    seen_ids.add(it.id)
+                    to_download.append(it)
+        if chk_opt.isChecked():
+            for it in opt_missing:
+                if it.id not in seen_ids:
+                    seen_ids.add(it.id)
+                    to_download.append(it)
+
+        def _work(ctrl, prog):
+            report_lines: list[str] = []
+            prog(5, 100, "Đang kiểm tra kết nối Internet...")
+            online = check_internet_connectivity()
+            report_lines.append(f"• Internet: {'Đã kết nối' if online else 'Ngoại tuyến'}")
+
+            if do_sw and online:
+                prog(12, 100, "Đang kiểm tra phiên bản phần mềm trên GitHub Releases...")
+                gh = check_github_release_update(str(vinfo.get("github_repo") or ""), str(vinfo.get("version") or "2.4.0"))
+                report_lines.append(f"• Phần mềm: {gh.message}")
+
+            if do_repair:
+                prog(22, 100, "Đang kiểm tra & tự sửa chữa thành phần bị thiếu...")
+                rep = self.manager.run_auto_repair()
+                report_lines.append(f"• Sửa chữa hệ thống: kiểm tra {rep.checked_count}, đã sửa {len(rep.fixed_items)}, lỗi {len(rep.errors)}")
+
+            if do_libs and self.manager.provider_setup is not None:
+                missing_pkgs = self.manager.provider_setup.find_missing_packages()
+                if missing_pkgs and online:
+                    prog(32, 100, f"Đang cài đặt {len(missing_pkgs)} thư viện Python còn thiếu...")
+                    ok_p, msg_p = self.manager.provider_setup.install_missing_components(missing_pkgs, on_progress=prog, control=ctrl)
+                    report_lines.append(f"• Thư viện: {msg_p}")
+                else:
+                    report_lines.append("• Thư viện cốt lõi: Đã đầy đủ.")
+
+            if do_upd_inst:
+                prog(45, 100, "Đang xác minh toàn vẹn & load thử các model AI đã cài...")
+                ok_m = 0
+                bad_m: list[str] = []
+                for s in statuses:
+                    if s.installed and s.item.kind == "model":
+                        v_ok, v_msg = self.online_mgr.verify_model_integrity(s.item)
+                        if v_ok:
+                            ok_m += 1
+                        else:
+                            bad_m.append(f"{s.item.name} ({v_msg})")
+                report_lines.append(f"• Xác minh model đã cài: {ok_m} hợp lệ" + (f" · {len(bad_m)} lỗi: {', '.join(bad_m[:3])}" if bad_m else ""))
+
+            if to_download:
+                if not online:
+                    report_lines.append("• Tải model mới: Bỏ qua do đang ngoại tuyến.")
+                else:
+                    for idx, item in enumerate(to_download):
+                        ctrl.check_point()
+                        base_p = 50 + int((idx / len(to_download)) * 48)
+                        self.online_mgr.downloader.download_and_install(
+                            item,
+                            control=ctrl,
+                            on_progress=lambda c, t, m, bp=base_p: prog(min(98, bp + int((c / max(1, t)) * 40 / len(to_download))), 100, m),
+                        )
+                        v_ok, v_msg = self.online_mgr.verify_model_integrity(item)
+                        report_lines.append(f"• Đã tải & cài {item.name}: {'Sẵn sàng' if v_ok else v_msg}")
+
+            prog(100, 100, "Hoàn tất cập nhật trực tuyến!")
+            return "\n".join(report_lines)
+
+        def _done(ok: bool, summary: Any, err: str) -> None:
+            if not ok:
+                QMessageBox.warning(self, "Cập nhật trực tuyến dừng/lỗi", err)
+                return
+            QMessageBox.information(self, "Kết quả Cập nhật trực tuyến", str(summary))
+
+        self._run_bg("🔵 Đang chạy Cập nhật trực tuyến...", _work, _done)
 
     def run_install_missing(self) -> None:
         if self.manager.provider_setup is None:

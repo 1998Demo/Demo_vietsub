@@ -4,7 +4,9 @@
   "release_date": "2026-12-23",
   "channel": "stable",
   "min_python": "3.11",
+  "github_repo": "1998Demo/Demo_vietsub",
   "update_feed_url": "",
+  "registry_feed_url": "",
   "auto_check_on_startup": true,
   "changelog": [
     "2.4.0 — Bổ sung Trung tâm Auto Update & Resource Manager (9 tab, kiểm kê hệ thống, nhận diện phần cứng, tải có SHA-256 & Resume, cập nhật ZIP + Rollback, Tự động sửa chữa).",
