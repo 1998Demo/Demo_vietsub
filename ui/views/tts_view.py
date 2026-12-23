@@ -1659,8 +1659,8 @@ class TTSView(QWidget):
 
     def _on_queue_video_selected(self, item_id: str) -> None:
         it = self.video_queue_panel.store.get(item_id)
-        if it and Path(it.path).is_file():
-            self._load_video_into_preview(Path(it.path))
+        if it and it.video_path and Path(it.video_path).is_file():
+            self._load_video_into_preview(Path(it.video_path))
 
     def _pick_video(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(self, "Chọn video cần lồng tiếng", "", "Video (*.mp4 *.mkv *.mov *.avi *.webm)")
