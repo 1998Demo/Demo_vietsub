@@ -148,3 +148,51 @@ def test_video_merge_view_animations_lifecycle_and_settings(tmp_path: Path):
     finally:
         view.close()
         app.processEvents()
+
+
+def test_click_start_merge_button_does_not_pass_bool_as_output_path(tmp_path: Path, monkeypatch):
+    """Kiểm chứng bấm nút 'Bắt đầu ghép video' thật không bị Qt truyền checked=False vào output_path."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication, QFileDialog
+    from ui.views.video_merge_view import VideoMergeView
+
+    app = QApplication.instance() or QApplication([])
+    c1 = tmp_path / "ep_02.mp4"
+    c2 = tmp_path / "ep_01.mp4"
+    out = tmp_path / "clicked_merged.mp4"
+    _make_sample_mp4(c1, "0x1A1A26", 1.0)
+    _make_sample_mp4(c2, "0x450019", 1.1)
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(out), "MP4 Video (*.mp4)"))
+
+    view = VideoMergeView(config=ConfigManager())
+    view.show()
+    app.processEvents()
+    try:
+        view.add_video_paths([c1, c2])
+        # Kiểm thử sắp xếp thứ tự tự nhiên 1->9
+        view.sort_clips_naturally()
+        assert [c.path.name for c in view._clips] == ["ep_01.mp4", "ep_02.mp4"]
+
+        # Bấm nút thật trên UI (Qt phát tín hiệu clicked(False))
+        view.btn_start_merge.click()
+        # Chờ worker chạy xong
+        for _ in range(100):
+            app.processEvents()
+            if not view._busy and view._last_result is not None:
+                break
+            import time
+            time.sleep(0.05)
+
+        assert view._last_result is not None, "Ghép video qua nút bấm không hoàn tất!"
+        assert out.exists() and out.stat().st_size > 1000
+        assert view.completion_card.isVisible() is True
+
+        # Đóng và mở lại module không lỗi
+        view.hide()
+        app.processEvents()
+        view.show()
+        app.processEvents()
+    finally:
+        view.close()
+        app.processEvents()

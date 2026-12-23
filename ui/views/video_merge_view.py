@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger("demo98.video_merge")
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -104,6 +108,15 @@ class _MergeWorker(QObject):
         except TaskCancelledError:
             self.finished.emit(False, None, "Đã hủy ghép video theo yêu cầu.")
         except Exception as exc:
+            tb = traceback.format_exc()
+            _logger.error("Lỗi ghép video trong _MergeWorker:\n%s", tb)
+            try:
+                log_dir = Path("logs")
+                log_dir.mkdir(parents=True, exist_ok=True)
+                with (log_dir / "video_merge_error.log").open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n--- Lỗi ghép video ---\n{tb}\n")
+            except OSError:
+                pass
             self.finished.emit(False, None, str(exc))
 
 
@@ -157,21 +170,21 @@ class _MergeClipRowWidget(QFrame):
         self.btn_up.setFixedSize(28, 28)
         self.btn_up.setToolTip("Di chuyển lên")
         self.btn_up.setIcon(make_svg_icon("chevron_left", "#D4D4D8", 15))
-        self.btn_up.clicked.connect(lambda: self.move_up_clicked.emit(self))
+        self.btn_up.clicked.connect(lambda _checked=False: self.move_up_clicked.emit(self))
 
         self.btn_down = AnimatedPushButton("")
         self.btn_down.setObjectName("MergeRowIconBtn")
         self.btn_down.setFixedSize(28, 28)
         self.btn_down.setToolTip("Di chuyển xuống")
         self.btn_down.setIcon(make_svg_icon("chevron_right", "#D4D4D8", 15))
-        self.btn_down.clicked.connect(lambda: self.move_down_clicked.emit(self))
+        self.btn_down.clicked.connect(lambda _checked=False: self.move_down_clicked.emit(self))
 
         self.btn_del = AnimatedPushButton("")
         self.btn_del.setObjectName("MergeRowDelBtn")
         self.btn_del.setFixedSize(28, 28)
         self.btn_del.setToolTip("Xóa khỏi danh sách")
         self.btn_del.setIcon(make_svg_icon("trash_2", "#FF4D6D", 15))
-        self.btn_del.clicked.connect(lambda: self.remove_clicked.emit(self))
+        self.btn_del.clicked.connect(lambda _checked=False: self.remove_clicked.emit(self))
 
         lay.addWidget(self.btn_up)
         lay.addWidget(self.btn_down)
@@ -386,7 +399,7 @@ class VideoMergeView(QWidget):
         self.btn_start_merge = AnimatedPushButton("  Bắt đầu ghép video")
         self.btn_start_merge.setObjectName("MergeBtnPrimary")
         self.btn_start_merge.setFixedHeight(40)
-        self.btn_start_merge.clicked.connect(self.start_merge)
+        self.btn_start_merge.clicked.connect(self._on_start_merge_clicked)
 
         self.btn_pause = AnimatedPushButton("  Tạm dừng")
         self.btn_pause.setObjectName("MergeBtnSecondary")
@@ -950,7 +963,10 @@ class VideoMergeView(QWidget):
         self.preview_widget.set_heavy_mode(busy)
         self.progress_bar.set_running(busy, paused=paused)
 
-    def start_merge(self, output_path: Path | None = None) -> None:
+    def _on_start_merge_clicked(self, _checked: bool = False) -> None:
+        self.start_merge(output_path=None)
+
+    def start_merge(self, *, output_path: Path | None = None) -> None:
         if self._busy:
             return
         if len(self._clips) < 2:
@@ -970,6 +986,8 @@ class VideoMergeView(QWidget):
             if not chosen:
                 return
             output_path = Path(chosen)
+        elif not isinstance(output_path, Path):
+            output_path = Path(output_path)
 
         for row in self._row_widgets:
             row.set_status("pending")
