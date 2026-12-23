@@ -13,6 +13,14 @@ from PySide6.QtSvg import QSvgRenderer
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BRANDING_JSON_PATH = ROOT_DIR / "branding.json"
 
+# Biến màu thương hiệu CỐ ĐỊNH — tách riêng hoàn toàn khỏi Theme giao diện!
+# Dù người dùng đổi sang Theme nào, Logo Demo98 VietSub vẫn giữ đúng Đen (#080808) · Trắng (#FFFFFF) · Đỏ (#FF0033).
+BRAND_BACKGROUND = "#080808"
+BRAND_WHITE = "#FFFFFF"
+BRAND_RED = "#FF0033"
+BRAND_RED_HOVER = "#FF264D"
+BRAND_RED_PRESSED = "#D9002B"
+
 
 @dataclass(frozen=True)
 class BrandConfig:
@@ -25,13 +33,11 @@ class BrandConfig:
     logo_vertical: str = "assets/branding/Demo98_vertical.svg"
     icon: str = "assets/branding/Demo98.ico"
     executable: str = "Demo98VietSub.exe"
-    primary_color: str = "#FF174D"
-    secondary_color: str = "#FF453A"
-    accent_color: str = "#00D9FF"
-    bg_color: str = "#0B0B0F"
-    surface_color: str = "#17171F"
-    text_color: str = "#F5F7FA"
-    muted_color: str = "#9CA3AF"
+    brand_background: str = BRAND_BACKGROUND
+    brand_white: str = BRAND_WHITE
+    brand_red: str = BRAND_RED
+    brand_red_hover: str = BRAND_RED_HOVER
+    brand_red_pressed: str = BRAND_RED_PRESSED
 
     @property
     def logo_path(self) -> Path:
@@ -56,7 +62,7 @@ def get_branding() -> BrandConfig:
     if BRANDING_JSON_PATH.is_file():
         try:
             raw: dict[str, Any] = json.loads(BRANDING_JSON_PATH.read_text(encoding="utf-8"))
-            cols = raw.get("colors", {}) if isinstance(raw.get("colors"), dict) else {}
+            bc = raw.get("brand_colors", {}) if isinstance(raw.get("brand_colors"), dict) else {}
             return BrandConfig(
                 app_name=str(raw.get("app_name") or "Demo98 VietSub"),
                 short_name=str(raw.get("short_name") or "D98"),
@@ -67,13 +73,11 @@ def get_branding() -> BrandConfig:
                 logo_vertical=str(raw.get("logo_vertical") or "assets/branding/Demo98_vertical.svg"),
                 icon=str(raw.get("icon") or "assets/branding/Demo98.ico"),
                 executable=str(raw.get("executable") or "Demo98VietSub.exe"),
-                primary_color=str(cols.get("primary") or "#FF174D"),
-                secondary_color=str(cols.get("secondary") or "#FF453A"),
-                accent_color=str(cols.get("accent") or "#00D9FF"),
-                bg_color=str(cols.get("background") or "#0B0B0F"),
-                surface_color=str(cols.get("surface") or "#17171F"),
-                text_color=str(cols.get("text") or "#F5F7FA"),
-                muted_color=str(cols.get("muted") or "#9CA3AF"),
+                brand_background=str(bc.get("BrandBackground") or BRAND_BACKGROUND),
+                brand_white=str(bc.get("BrandWhite") or BRAND_WHITE),
+                brand_red=str(bc.get("BrandRed") or BRAND_RED),
+                brand_red_hover=str(bc.get("BrandRedHover") or BRAND_RED_HOVER),
+                brand_red_pressed=str(bc.get("BrandRedPressed") or BRAND_RED_PRESSED),
             )
         except Exception:
             pass
@@ -82,14 +86,15 @@ def get_branding() -> BrandConfig:
 
 def render_brand_logo_pixmap(
     size: int = 40,
-    primary_color: str = "#FF174D",
-    secondary_color: str = "#00D9FF",
+    _ignored_primary: str | None = None,
+    _ignored_secondary: str | None = None,
     *,
     variant: str = "icon",
     width: int | None = None,
     height: int | None = None,
 ) -> QPixmap:
-    """Render logo vector D98 (icon / horizontal / vertical) nền trong suốt, sắc nét ở mọi kích thước."""
+    """Render logo vector D98 (icon / horizontal / vertical) với màu thương hiệu CỐ ĐỊNH
+    (#080808 · #FFFFFF · #FF0033), hoàn toàn độc lập với Theme giao diện."""
     brand = get_branding()
     if variant == "horizontal":
         svg_path = brand.logo_horizontal_path
@@ -109,12 +114,8 @@ def render_brand_logo_pixmap(
     if not svg_path.is_file():
         return pm
     try:
-        svg_text = svg_path.read_text(encoding="utf-8")
-        if primary_color and primary_color.upper() != "#FF174D":
-            svg_text = svg_text.replace("#FF174D", primary_color)
-        if secondary_color and secondary_color.upper() != "#00D9FF":
-            svg_text = svg_text.replace("#00D9FF", secondary_color)
-        renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
+        svg_bytes = svg_path.read_bytes()
+        renderer = QSvgRenderer(QByteArray(svg_bytes))
         if renderer.isValid():
             p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -126,16 +127,14 @@ def render_brand_logo_pixmap(
     return pm
 
 
-def get_app_icon(primary_color: str | None = None, secondary_color: str | None = None) -> QIcon:
-    """Trả về QIcon ứng dụng (ưu tiên Demo98.ico đa kích thước 16..256px, fallback SVG D98)."""
+def get_app_icon() -> QIcon:
+    """Trả về QIcon ứng dụng (ưu tiên Demo98.ico đa kích thước 16..256px, nền đen #080808 + D98 trắng đỏ)."""
     brand = get_branding()
-    if primary_color is None and brand.icon_path.is_file():
+    if brand.icon_path.is_file():
         ico = QIcon(str(brand.icon_path))
         if not ico.isNull():
             return ico
     icon = QIcon()
-    p_col = primary_color or brand.primary_color
-    s_col = secondary_color or brand.accent_color
     for sz in (16, 24, 32, 48, 64, 128, 256):
-        icon.addPixmap(render_brand_logo_pixmap(sz, p_col, s_col))
+        icon.addPixmap(render_brand_logo_pixmap(sz, variant="icon"))
     return icon

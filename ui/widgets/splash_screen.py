@@ -15,7 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
-from core.branding import get_branding, render_brand_logo_pixmap
+from core.branding import BRAND_BACKGROUND, BRAND_RED, BRAND_RED_HOVER, BRAND_WHITE, get_branding, render_brand_logo_pixmap
 
 
 class Demo98PixelSplashScreen(QWidget):
@@ -88,47 +88,36 @@ class Demo98PixelSplashScreen(QWidget):
         w, h = float(self.width()), float(self.height())
         card_rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
 
-        # 1. Nền khung bo góc 18px + Gradient 125deg (#080808 -> #1c080d -> #450b16)
+        # 1. Nền khung bo góc 18px phẳng sang trọng (#080808) — Black-White-Red
         clip = QPainterPath()
         clip.addRoundedRect(card_rect, 18.0, 18.0)
         p.setClipPath(clip)
+        p.fillRect(card_rect, QColor(BRAND_BACKGROUND))
 
-        bg = QLinearGradient(0.0, 0.0, w * 0.88, h)
-        bg.setColorAt(0.15, QColor("#080808"))
-        bg.setColorAt(0.60, QColor("#1c080d"))
-        bg.setColorAt(1.00, QColor("#450b16"))
-        p.fillRect(card_rect, bg)
-
-        # Ánh sáng nền mờ phía sau lá bài Át cơ
-        glow = QRadialGradient(QPointF(w - 160.0, 152.0), 170.0)
-        glow.setColorAt(0.0, QColor(255, 22, 59, 52))
-        glow.setColorAt(1.0, QColor(255, 22, 59, 0))
-        p.fillRect(card_rect, glow)
-
-        # 2. Nhãn thương hiệu + Logo vector D98 trên cùng bên trái
-        d98_pm = render_brand_logo_pixmap(36, "#FF174D", "#00D9FF", variant="icon")
-        p.drawPixmap(40, 24, d98_pm)
+        # 2. Nhãn thương hiệu + Logo vector D98 (nền đen #080808, D trắng #FFFFFF, 98/Play đỏ #FF0033)
+        d98_pm = render_brand_logo_pixmap(42, variant="icon")
+        p.drawPixmap(40, 22, d98_pm)
         f_brand = QFont("Segoe UI", 10, QFont.Weight.Bold)
         f_brand.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4.5)
         p.setFont(f_brand)
-        p.setPen(QColor("#00D9FF"))
-        p.drawText(QRectF(86.0, 30.0, 380.0, 24.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "D98 / TECHNOLOGY")
+        p.setPen(QColor(BRAND_RED))
+        p.drawText(QRectF(92.0, 31.0, 380.0, 24.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "D98 / TECHNOLOGY")
 
-        # 3. Tiêu đề lớn: DEMO (trắng) + 98 (#ed1638) + phụ đề PROFESSIONAL TOOL SYSTEM
+        # 3. Tiêu đề lớn: DEMO (trắng #FFFFFF) + 98 (đỏ #FF0033) + phụ đề VIETSUB (#FFFFFF)
         f_hero = QFont("Segoe UI", 56, QFont.Weight.Black)
         f_hero.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -3.0)
         p.setFont(f_hero)
         fm_hero = p.fontMetrics()
         demo_w = fm_hero.horizontalAdvance("DEMO")
-        p.setPen(QColor("#F5F7FA"))
+        p.setPen(QColor(BRAND_WHITE))
         p.drawText(QPointF(40.0, 178.0), "DEMO")
-        p.setPen(QColor("#FF174D"))
+        p.setPen(QColor(BRAND_RED))
         p.drawText(QPointF(40.0 + demo_w - 2.0, 178.0), "98")
 
         f_sub = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
         f_sub.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4.5)
         p.setFont(f_sub)
-        p.setPen(QColor("#9CA3AF"))
+        p.setPen(QColor(BRAND_WHITE))
         p.drawText(
             QRectF(42.0, 192.0, 480.0, 22.0),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -152,7 +141,7 @@ class Demo98PixelSplashScreen(QWidget):
         p.setFont(f_info)
         p.setPen(QColor("#f1f1f5"))
         p.drawText(QRectF(bar_left, bar_y - 26.0, bar_w - 70.0, 20.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._status_for(pct_int))
-        p.setPen(QColor("#ff405b"))
+        p.setPen(QColor(BRAND_RED))
         p.drawText(QRectF(bar_left + bar_w - 70.0, bar_y - 26.0, 70.0, 20.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{pct_int}%")
 
         # Track 6px
@@ -161,19 +150,11 @@ class Demo98PixelSplashScreen(QWidget):
         p.setBrush(QColor(255, 255, 255, 26))
         p.drawRoundedRect(track_rect, 3.0, 3.0)
 
-        # Fill phát sáng + tia năng lượng chạy dọc thanh tiến trình
+        # Fill đỏ tươi #FF0033 phẳng sắc nét + tia năng lượng trắng chạy qua
         fill_w = max(0.0, bar_w * (self._progress / 100.0))
         if fill_w > 1.0:
             fill_rect = QRectF(bar_left, bar_y, fill_w, 6.0)
-            # Glow nhẹ quanh thanh fill
-            p.setBrush(QColor(255, 20, 61, 65))
-            p.drawRoundedRect(fill_rect.adjusted(-2.0, -3.0, 2.0, 3.0), 5.0, 5.0)
-
-            fg = QLinearGradient(bar_left, bar_y, bar_left + fill_w, bar_y)
-            fg.setColorAt(0.0, QColor("#740719"))
-            fg.setColorAt(0.75, QColor("#ff1239"))
-            fg.setColorAt(1.0, QColor("#ffffff"))
-            p.setBrush(fg)
+            p.setBrush(QColor(BRAND_RED))
             p.drawRoundedRect(fill_rect, 3.0, 3.0)
 
             # Tia sáng energy chạy qua vùng fill

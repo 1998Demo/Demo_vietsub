@@ -35,18 +35,28 @@ def test_branding_json_and_assets(qapp):
     assert raw["logo_vertical"] == "assets/branding/Demo98_vertical.svg"
     assert raw["icon"] == "assets/branding/Demo98.ico"
     assert raw["executable"] == "Demo98VietSub.exe"
-    assert raw["colors"]["primary"] == "#FF174D"
-    assert raw["colors"]["accent"] == "#00D9FF"
+    bc = raw["brand_colors"]
+    assert bc["BrandBackground"] == "#080808"
+    assert bc["BrandWhite"] == "#FFFFFF"
+    assert bc["BrandRed"] == "#FF0033"
+    assert bc["BrandRedHover"] == "#FF264D"
+    assert bc["BrandRedPressed"] == "#D9002B"
 
     brand = get_branding()
     assert brand.logo_path.is_file()
     assert brand.logo_horizontal_path.is_file()
     assert brand.logo_vertical_path.is_file()
 
-    # Render đủ 3 phiên bản SVG (icon, horizontal, vertical)
-    pm_icon = render_brand_logo_pixmap(64, "#FF174D", "#00D9FF", variant="icon")
-    pm_horiz = render_brand_logo_pixmap(100, "#FF174D", "#00D9FF", variant="horizontal")
-    pm_vert = render_brand_logo_pixmap(128, "#FF174D", "#00D9FF", variant="vertical")
+    # Xác nhận logo chỉ dùng bảng màu cố định Đen (#080808) · Trắng (#FFFFFF) · Đỏ (#FF0033), không chứa cyan/xanh
+    for svg_p in (brand.logo_path, brand.logo_horizontal_path, brand.logo_vertical_path):
+        txt = svg_p.read_text(encoding="utf-8")
+        assert "#080808" in txt and "#FFFFFF" in txt and "#FF0033" in txt
+        assert "#00D9FF" not in txt and "cyan" not in txt.lower()
+
+    # Render đủ 3 phiên bản SVG (icon, horizontal, vertical) — cố định màu dù truyền màu theme khác
+    pm_icon = render_brand_logo_pixmap(64, variant="icon")
+    pm_horiz = render_brand_logo_pixmap(100, variant="horizontal")
+    pm_vert = render_brand_logo_pixmap(128, variant="vertical")
     assert not pm_icon.isNull() and pm_icon.width() == 64
     assert not pm_horiz.isNull() and pm_horiz.width() > pm_horiz.height()
     assert not pm_vert.isNull() and pm_vert.width() == 128

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.branding import get_branding
+from core.branding import get_branding, render_brand_logo_pixmap
 from core.config_manager import ConfigManager
 from core.models import ConnectionStatus
 from core.provider_setup import format_bytes
@@ -151,6 +151,9 @@ class SupportDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
+        logo_lbl = QLabel()
+        logo_lbl.setPixmap(render_brand_logo_pixmap(76, variant="horizontal", width=244, height=76))
+        root.addWidget(logo_lbl)
         root.addWidget(
             QLabel(
                 f"<h3>{brand.app_name} v{vinfo.get('version', '2.4.0')}</h3>"
