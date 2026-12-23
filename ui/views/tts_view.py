@@ -515,40 +515,73 @@ class TTSView(QWidget):
         zone = QFrame()
         zone.setObjectName("DubDropZone")
         zone.setStyleSheet(
-            "QFrame#DubDropZone { background-color: rgba(15, 16, 20, 0.72); "
-            "border: 1.5px dashed #3A3C44; border-radius: 12px; }"
+            "QFrame#DubDropZone { background-color: rgba(16, 17, 20, 0.78); "
+            "border: 1.5px dashed #2E3039; border-radius: 14px; }"
         )
         zl = QVBoxLayout(zone)
+        zl.setSpacing(10)
         zl.addStretch()
 
         self._lbl_drop_ico = QLabel()
         self._lbl_drop_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._lbl_drop_ico.setStyleSheet("background: transparent; border: none;")
+        self._lbl_drop_ico.setFixedSize(76, 76)
+        self._lbl_drop_ico.setStyleSheet(
+            "QLabel { background-color: rgba(255, 121, 0, 0.08); "
+            "border: 1px solid rgba(255, 121, 0, 0.28); border-radius: 16px; }"
+        )
         self._refresh_drop_icon()
         get_theme_manager().theme_changed.connect(lambda _t: self._refresh_drop_icon())
-        zl.addWidget(self._lbl_drop_ico)
 
-        title = QLabel("<h2 style='margin:6px 0 2px 0; color:#F5F5F5;'>Kéo thả video vào đây</h2>")
+        ico_wrap = QHBoxLayout()
+        ico_wrap.addStretch()
+        ico_wrap.addWidget(self._lbl_drop_ico)
+        ico_wrap.addStretch()
+        zl.addLayout(ico_wrap)
+
+        title = QLabel("<h2 style='margin:4px 0 2px 0; color:#F5F5F5; font-weight:600;'>Kéo thả video vào đây</h2>")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("background: transparent; border: none;")
         zl.addWidget(title)
 
+        flat_btn_qss = (
+            "QPushButton { background-color: #18181B; border: 1px solid #2A2A32; border-radius: 11px; "
+            "color: #F4F4F5; font-size: 13px; font-weight: 600; padding: 0 16px; }"
+            "QPushButton:hover { background-color: #23232A; border-color: #3F3F46; color: #FFFFFF; }"
+            "QPushButton:pressed { background-color: #1F1F25; }"
+        )
+        primary_btn_qss = (
+            "QPushButton { background-color: #FF7900; border: 1px solid #FF9500; border-radius: 11px; "
+            "color: #FFFFFF; font-size: 13px; font-weight: 600; padding: 0 18px; }"
+            "QPushButton:hover { background-color: #FF8C1A; border-color: #FFAA33; }"
+            "QPushButton:pressed { background-color: #E86500; }"
+        )
+
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         btn_row.addStretch()
-        btn_vid = QPushButton(" Chọn video")
-        btn_vid.setIcon(make_svg_icon("video", "#FFFFFF", 16))
-        btn_vid.setProperty("primary", True)
-        btn_vid.setMinimumHeight(34)
+
+        btn_vid = QPushButton("  Chọn video")
+        btn_vid.setIcon(make_svg_icon("film_play", "#FFFFFF", 22))
+        btn_vid.setIconSize(QSize(22, 22))
+        btn_vid.setMinimumHeight(40)
+        btn_vid.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_vid.setStyleSheet(primary_btn_qss)
         btn_vid.clicked.connect(self._pick_video)
 
-        btn_dir = QPushButton(" Chọn thư mục")
-        btn_dir.setIcon(make_svg_icon("folder_open", "#D4D4DC", 16))
-        btn_dir.setMinimumHeight(34)
+        btn_dir = QPushButton("  Chọn thư mục")
+        btn_dir.setIcon(make_svg_icon("folder_open", "#FACC15", 22))
+        btn_dir.setIconSize(QSize(22, 22))
+        btn_dir.setMinimumHeight(40)
+        btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dir.setStyleSheet(flat_btn_qss)
         btn_dir.clicked.connect(self._pick_video_folder)
 
-        btn_dl = QPushButton(" Tải video")
-        btn_dl.setIcon(make_svg_icon("download", "#D4D4DC", 16))
-        btn_dl.setMinimumHeight(34)
+        btn_dl = QPushButton("  Tải video")
+        btn_dl.setIcon(make_svg_icon("cloud_download", "#FFFFFF", 22))
+        btn_dl.setIconSize(QSize(22, 22))
+        btn_dl.setMinimumHeight(40)
+        btn_dl.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dl.setStyleSheet(flat_btn_qss)
         btn_dl.clicked.connect(lambda: QMessageBox.information(self, "Tải video", "Chức năng tải video từ URL đang được hoàn thiện. Bạn có thể chọn video hoặc thư mục từ máy tính ngay bây giờ."))
 
         for b in (btn_vid, btn_dir, btn_dl):
@@ -556,18 +589,33 @@ class TTSView(QWidget):
         btn_row.addStretch()
         zl.addLayout(btn_row)
 
-        fmt_lbl = QLabel("Hỗ trợ định dạng: MP4 · MKV · MOV · WEBM · AVI")
-        fmt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        fmt_lbl.setStyleSheet("color: #A1A1AA; font-size: 11.5px; background: transparent; border: none; padding-top: 4px;")
-        zl.addWidget(fmt_lbl)
+        drop_pill = QFrame()
+        drop_pill.setStyleSheet(
+            "QFrame { background-color: rgba(34, 211, 238, 0.06); "
+            "border: 1px solid rgba(34, 211, 238, 0.22); border-radius: 10px; }"
+        )
+        dp_lay = QHBoxLayout(drop_pill)
+        dp_lay.setContentsMargins(12, 6, 14, 6)
+        dp_lay.setSpacing(8)
+        dp_ico = QLabel()
+        dp_ico.setPixmap(make_svg_icon("file_video", "#22D3EE", 22).pixmap(22, 22))
+        dp_ico.setStyleSheet("background: transparent; border: none;")
+        dp_txt = QLabel("Kéo thả video trực tiếp · Hỗ trợ MP4 · MKV · MOV · WEBM · AVI")
+        dp_txt.setStyleSheet("color: #A1A1AA; font-size: 12px; background: transparent; border: none;")
+        dp_lay.addWidget(dp_ico)
+        dp_lay.addWidget(dp_txt)
+
+        dp_wrap = QHBoxLayout()
+        dp_wrap.addStretch()
+        dp_wrap.addWidget(drop_pill)
+        dp_wrap.addStretch()
+        zl.addLayout(dp_wrap)
         zl.addStretch()
         return zone
 
     def _refresh_drop_icon(self) -> None:
         if hasattr(self, "_lbl_drop_ico"):
-            self._lbl_drop_ico.setPixmap(
-                get_icon_manager().duotone_badge_pixmap("film", get_theme_manager().tokens().accent, size=56, active=True)
-            )
+            self._lbl_drop_ico.setPixmap(make_svg_icon("film_play", "#FF7900", 54).pixmap(54, 54))
 
     def _build_dialogue_table_page(self) -> QWidget:
         page = QWidget()

@@ -448,31 +448,61 @@ class ReviewView(QWidget):
 
         self.stage_stack = QStackedWidget()
 
-        # Trang 0: Màn hình "Chọn video để bắt đầu"
+        # Trang 0: Màn hình "Chọn video để bắt đầu" (2D Flat Design phong cách Linear / Figma / Vercel)
         empty_page = QWidget()
         ep_layout = QVBoxLayout(empty_page)
+        ep_layout.setSpacing(10)
         ep_layout.addStretch()
 
         hero_ico = QLabel()
         hero_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hero_ico.setPixmap(make_svg_icon("video_srt", gradient=True, size=48).pixmap(48, 48))
-        ep_layout.addWidget(hero_ico)
+        hero_ico.setFixedSize(76, 76)
+        hero_ico.setStyleSheet(
+            "QLabel { background-color: rgba(255, 121, 0, 0.08); "
+            "border: 1px solid rgba(255, 121, 0, 0.28); border-radius: 16px; }"
+        )
+        hero_ico.setPixmap(make_svg_icon("film_play", "#FF7900", 54).pixmap(54, 54))
+        hero_ico_row = QHBoxLayout()
+        hero_ico_row.addStretch()
+        hero_ico_row.addWidget(hero_ico)
+        hero_ico_row.addStretch()
+        ep_layout.addLayout(hero_ico_row)
 
-        hero_title = QLabel("<h2 style='margin:6px 0;'>Chọn video để bắt đầu</h2>")
+        hero_title = QLabel("<h2 style='margin:4px 0; color:#F5F5F5; font-weight:600;'>Chọn video để bắt đầu</h2>")
         hero_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_title.setStyleSheet("background: transparent; border: none;")
         ep_layout.addWidget(hero_title)
 
+        flat_btn_qss = (
+            "QPushButton { background-color: #18181B; border: 1px solid #2A2A32; border-radius: 11px; "
+            "color: #F4F4F5; font-size: 13px; font-weight: 600; padding: 0 16px; }"
+            "QPushButton:hover { background-color: #23232A; border-color: #3F3F46; color: #FFFFFF; }"
+            "QPushButton:pressed { background-color: #1F1F25; }"
+        )
+        primary_btn_qss = (
+            "QPushButton { background-color: #FF7900; border: 1px solid #FF9500; border-radius: 11px; "
+            "color: #FFFFFF; font-size: 13px; font-weight: 600; padding: 0 18px; }"
+            "QPushButton:hover { background-color: #FF8C1A; border-color: #FFAA33; }"
+            "QPushButton:pressed { background-color: #E86500; }"
+        )
+
         hero_btns = QHBoxLayout()
+        hero_btns.setSpacing(10)
         hero_btns.addStretch()
         btn_pick_video = QPushButton("  Chọn video")
-        btn_pick_video.setIcon(make_svg_icon("video_srt", "#ffffff", 16))
-        btn_pick_video.setProperty("primary", True)
-        btn_pick_video.setMinimumSize(145, 38)
+        btn_pick_video.setIcon(make_svg_icon("film_play", "#FFFFFF", 22))
+        btn_pick_video.setIconSize(QSize(22, 22))
+        btn_pick_video.setMinimumSize(156, 40)
+        btn_pick_video.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_video.setStyleSheet(primary_btn_qss)
         btn_pick_video.clicked.connect(self._add_videos_to_queue)
 
         btn_pick_folder = QPushButton("  Chọn thư mục")
-        btn_pick_folder.setIcon(make_svg_icon("folder", "#c8c0da", 16))
-        btn_pick_folder.setMinimumSize(145, 38)
+        btn_pick_folder.setIcon(make_svg_icon("folder_open", "#FACC15", 22))
+        btn_pick_folder.setIconSize(QSize(22, 22))
+        btn_pick_folder.setMinimumSize(166, 40)
+        btn_pick_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_folder.setStyleSheet(flat_btn_qss)
         btn_pick_folder.clicked.connect(self._add_folder_to_queue)
         hero_btns.addWidget(btn_pick_video)
         hero_btns.addWidget(btn_pick_folder)
@@ -482,13 +512,11 @@ class ReviewView(QWidget):
         dl_row = QHBoxLayout()
         dl_row.addStretch()
         btn_dl_url = QPushButton("  Tải video")
-        btn_dl_url.setIcon(make_svg_icon("models", "#38bdf8", 16))
-        btn_dl_url.setMinimumSize(190, 38)
-        btn_dl_url.setStyleSheet(
-            "QPushButton { background-color: rgba(14, 116, 144, 0.25); border: 1px solid #0891b2; "
-            "border-radius: 10px; color: #38bdf8; font-weight: 600; }"
-            "QPushButton:hover { background-color: rgba(14, 116, 144, 0.40); }"
-        )
+        btn_dl_url.setIcon(make_svg_icon("cloud_download", "#FFFFFF", 22))
+        btn_dl_url.setIconSize(QSize(22, 22))
+        btn_dl_url.setMinimumSize(196, 40)
+        btn_dl_url.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dl_url.setStyleSheet(flat_btn_qss)
         btn_dl_url.clicked.connect(self._prompt_download_video_url)
         dl_row.addWidget(btn_dl_url)
         dl_row.addStretch()
@@ -496,18 +524,28 @@ class ReviewView(QWidget):
 
         lbl_hint = QLabel("Hỗ trợ tải video lẻ và quét toàn bộ kênh")
         lbl_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_hint.setStyleSheet("color: #9e93b8; font-size: 12px; margin-top: 4px;")
+        lbl_hint.setStyleSheet("color: #A1A1AA; font-size: 12px; margin-top: 2px; background: transparent; border: none;")
         ep_layout.addWidget(lbl_hint)
 
-        lbl_drop = QLabel("Kéo-thả video trực tiếp · MP4 · MKV · MOV · WEBM")
-        lbl_drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_drop.setStyleSheet(
-            "QLabel { color: #8c82a8; border: 1px solid #2e2642; border-radius: 10px; "
-            "padding: 4px 12px; font-size: 11px; }"
+        drop_pill = QFrame()
+        drop_pill.setStyleSheet(
+            "QFrame { background-color: rgba(34, 211, 238, 0.06); "
+            "border: 1px solid rgba(34, 211, 238, 0.22); border-radius: 10px; }"
         )
+        dp_lay = QHBoxLayout(drop_pill)
+        dp_lay.setContentsMargins(12, 6, 14, 6)
+        dp_lay.setSpacing(8)
+        dp_ico = QLabel()
+        dp_ico.setPixmap(make_svg_icon("file_video", "#22D3EE", 22).pixmap(22, 22))
+        dp_ico.setStyleSheet("background: transparent; border: none;")
+        lbl_drop = QLabel("Kéo-thả video trực tiếp · MP4 · MKV · MOV · WEBM")
+        lbl_drop.setStyleSheet("color: #A1A1AA; font-size: 12px; background: transparent; border: none;")
+        dp_lay.addWidget(dp_ico)
+        dp_lay.addWidget(lbl_drop)
+
         drop_row = QHBoxLayout()
         drop_row.addStretch()
-        drop_row.addWidget(lbl_drop)
+        drop_row.addWidget(drop_pill)
         drop_row.addStretch()
         ep_layout.addLayout(drop_row)
         ep_layout.addStretch()
