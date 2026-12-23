@@ -44,6 +44,7 @@ from ui.icons import make_3d_icon, make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.color_grade import ColorFilterPanel
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
@@ -868,7 +869,7 @@ class ReviewView(QWidget):
         self.btn_start_review.clicked.connect(self._trigger_generate)
         bottom_row.addWidget(self.btn_start_review)
         f_layout.addLayout(bottom_row)
-        right_col.addWidget(footer_box)
+        right_col.addWidget(make_horizontal_scroll_strip(footer_box))
 
         self.main_h_splitter.addWidget(right_container)
         self.main_h_splitter.setStretchFactor(0, 0)

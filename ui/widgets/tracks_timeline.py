@@ -37,6 +37,7 @@ from core.hv_tracks import AutoTrackCue, extract_audio_waveform_peaks, speaker_c
 from core.timeline_media import TimelineMediaData, TimelineMediaLoader
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.resizable_panels import ProSplitter
 
 
@@ -1170,7 +1171,7 @@ class TracksTimelineWidget(QWidget):
         self.lbl_sel_count = QLabel("")
         self.lbl_sel_count.setStyleSheet("color: #F59E0B; font-size: 10.5px; font-weight: 700; padding-left: 6px; border: none; background: transparent;")
         tb.addWidget(self.lbl_sel_count)
-        root.addWidget(tb_frame)
+        root.addWidget(make_horizontal_scroll_strip(tb_frame))
 
         # ===== KHU VỰC TRACK HEADERS (TRÁI, KÉO ĐỔI RỘNG) + TIMELINE CANVAS (PHẢI) =====
         self.header_splitter = ProSplitter(Qt.Orientation.Horizontal)

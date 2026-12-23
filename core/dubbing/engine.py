@@ -629,12 +629,29 @@ class VocalSeparatorAndMixer:
         duck_ratio = max(1.5, 1.0 + (mix.ducking_pct / 100.0) * 8.0)
 
         # Trường hợp tắt âm thanh gốc và không có nhạc nền phụ -> xuất trực tiếp giọng AI đã chuẩn hóa
-        has_video_audio = bool(video_path and video_path.is_file() and mix.mode != "mute_orig")
+        has_video_audio = bool(video_path and video_path.is_file() and mix.mode != "mute_orig" and orig_vol > 0.001)
         has_sep_bgm = bool(mix.mode == "ai_separate" and mix.separated_bgm_path and Path(mix.separated_bgm_path).is_file())
-        has_extra_bgm = bool(mix.bgm_file and Path(mix.bgm_file).is_file())
+        has_extra_bgm = bool(mix.bgm_file and Path(mix.bgm_file).is_file() and bgm_vol > 0.001)
+        use_sidechain = bool(
+            has_sep_bgm or (has_video_audio and mix.mode == "duck_orig" and mix.ducking_pct > 0)
+        )
 
+        vid_dur_s = 0.0
+        if video_path and video_path.is_file():
+            vid_dur_ms = self.audio_engine.get_duration_ms(video_path)
+            if vid_dur_ms > 0:
+                vid_dur_s = vid_dur_ms / 1000.0
+
+        pad_chain = f",apad=whole_dur={vid_dur_s:.3f}" if vid_dur_s > 0 else ""
         cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(dub_wav)]
-        fc: list[str] = [f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f},asplit=2[ai_mix][ai_sc]"]
+        if use_sidechain:
+            fc: list[str] = [
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f}{pad_chain},asplit=2[ai_mix][ai_sc]"
+            ]
+        else:
+            fc = [
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f}{pad_chain}[ai_mix]"
+            ]
         mix_inputs = ["[ai_mix]"]
         inp_idx = 1
 
@@ -646,7 +663,7 @@ class VocalSeparatorAndMixer:
             inp_idx += 1
         elif has_video_audio and video_path is not None:
             cmd.extend(["-i", str(video_path)])
-            if mix.mode == "duck_orig":
+            if use_sidechain:
                 fc.append(f"[{inp_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={orig_vol:.2f}[orig_raw]")
                 fc.append(f"[orig_raw][ai_sc]sidechaincompress=threshold=0.02:ratio={duck_ratio:.1f}:attack=30:release=250[orig_duck]")
                 mix_inputs.append("[orig_duck]")
@@ -662,7 +679,7 @@ class VocalSeparatorAndMixer:
             inp_idx += 1
 
         if len(mix_inputs) > 1:
-            fc.append(f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0[mixed]")
+            fc.append(f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:normalize=0[mixed]")
         else:
             fc.append("[ai_mix]acopy[mixed]")
 
@@ -748,11 +765,23 @@ class DubExporter:
                 raise FileNotFoundError("Cần nạp video gốc để xuất Video MP4 lồng tiếng.")
             cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path), "-i", str(mixed_wav)]
             vf_parts: list[str] = []
+            tmp_burn_srt: Path | None = None
             if options.resolution in self._RES_MAP:
                 vf_parts.append(self._RES_MAP[options.resolution])
             if fmt == "mp4_with_sub" and options.subtitle_srt_path and Path(options.subtitle_srt_path).is_file():
-                esc = Path(options.subtitle_srt_path).resolve().as_posix().replace(":", "\\:")
-                vf_parts.append(f"subtitles='{esc}'")
+                import tempfile
+                import uuid
+
+                # Chép SRT sang đường dẫn ASCII tạm (UTF-8) để FFmpeg/libass trên Windows không lỗi với tên thư mục Unicode/tiếng Trung
+                tmp_burn_srt = Path(tempfile.gettempdir()) / f"hvsub_burn_{uuid.uuid4().hex[:8]}.srt"
+                raw_srt = Path(options.subtitle_srt_path).read_text(encoding="utf-8", errors="replace")
+                tmp_burn_srt.write_text(raw_srt, encoding="utf-8")
+                esc = tmp_burn_srt.resolve().as_posix().replace(":", "\\:")
+                style = options.subtitle_force_style or (
+                    "FontName=Segoe UI,FontSize=16,Bold=1,PrimaryColour=&H00FFFFFF,"
+                    "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=24"
+                )
+                vf_parts.append(f"subtitles='{esc}':charenc=UTF-8:force_style='{style}'")
             cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
             if vf_parts:
                 cmd.extend(["-vf", ",".join(vf_parts), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
@@ -760,6 +789,15 @@ class DubExporter:
                 # Giữ nguyên 100% chất lượng & FPS gốc bằng stream copy
                 cmd.extend(["-c:v", "copy"])
             cmd.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", str(out)])
+
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+            finally:
+                if tmp_burn_srt is not None:
+                    tmp_burn_srt.unlink(missing_ok=True)
+            if res.returncode != 0 or not out.exists():
+                raise RuntimeError(f"Xuất {fmt} thất bại: {res.stderr.strip()[:300]}")
+            return out
 
         res = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
         if res.returncode != 0 or not out.exists():

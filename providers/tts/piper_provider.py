@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import re
 import time
+import unicodedata
 import wave
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,117 @@ from core.models import (
     VoiceInfo,
 )
 from providers.tts.base import TTSProvider
+
+
+_VI_DIGITS = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"]
+
+
+def _vi_read_under_1000(n: int, full_hundred: bool = False) -> str:
+    h, rem = divmod(n, 100)
+    t, u = divmod(rem, 10)
+    parts: list[str] = []
+    if h > 0 or full_hundred:
+        parts.append(f"{_VI_DIGITS[h]} trăm")
+        if t == 0 and u > 0:
+            parts.append("lẻ")
+    if t > 1:
+        parts.append(f"{_VI_DIGITS[t]} mươi")
+        if u == 1:
+            parts.append("mốt")
+        elif u == 4:
+            parts.append("tư")
+        elif u == 5:
+            parts.append("lăm")
+        elif u > 0:
+            parts.append(_VI_DIGITS[u])
+    elif t == 1:
+        parts.append("mười")
+        if u == 5:
+            parts.append("lăm")
+        elif u > 0:
+            parts.append(_VI_DIGITS[u])
+    elif u > 0:
+        parts.append(_VI_DIGITS[u])
+    return " ".join(parts)
+
+
+def _vi_number_to_words(num_str: str) -> str:
+    try:
+        n = int(num_str)
+    except ValueError:
+        return num_str
+    if n == 0:
+        return "không"
+    if n < 0:
+        return "âm " + _vi_number_to_words(str(-n))
+    if n >= 1_000_000_000_000:
+        return " ".join(_VI_DIGITS[int(ch)] for ch in num_str if ch.isdigit())
+
+    units = [(1_000_000_000, "tỷ"), (1_000_000, "triệu"), (1_000, "nghìn"), (1, "")]
+    parts: list[str] = []
+    started = False
+    for div, label in units:
+        chunk, n = divmod(n, div)
+        if chunk > 0:
+            words = _vi_read_under_1000(chunk, full_hundred=started and chunk < 100)
+            parts.append(f"{words} {label}".strip())
+            started = True
+    return " ".join(parts)
+
+
+_VI_VOWELS_RE = re.compile(r"[aăâeêioôơuưyàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]", re.IGNORECASE)
+_ABBR_MAP = {
+    "OK": "ô kê",
+    "AI": "ây ai",
+    "VIP": "víp",
+    "CEO": "xi i ô",
+    "MC": "em xi",
+    "TV": "ti vi",
+    "SRT": "ét a ti",
+    "VS": "với",
+}
+
+
+def normalize_vietnamese_for_tts(text: str) -> str:
+    """Chuẩn hóa văn bản tiếng Việt trước khi đưa vào Piper/espeak-ng để tránh đọc sai số, chữ hoa, ký hiệu."""
+    t = unicodedata.normalize("NFC", text or "")
+    # Bỏ ký tự CJK/dấu ngoặc đặc biệt còn sót
+    t = re.sub(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", " ", t)
+    # Chuẩn hóa dấu câu thông minh
+    t = t.replace("…", ". ").replace("...", ". ")
+    t = t.replace("—", ", ").replace("–", ", ").replace("\n", ", ")
+    t = re.sub(r'["""\'\'«»\(\)\[\]\{\}\*_#<>|~`]', " ", t)
+    t = t.replace("&", " và ").replace("+", " cộng ")
+
+    # Số phần trăm và đơn vị (kể cả số thập phân như 3.5km, 100%)
+    t = re.sub(r"(\d+)[,.](\d+)\s*%", lambda m: f"{_vi_number_to_words(m.group(1))} phẩy {_vi_number_to_words(m.group(2))} phần trăm", t)
+    t = re.sub(r"(\d+)\s*%", lambda m: f"{_vi_number_to_words(m.group(1))} phần trăm", t)
+    t = re.sub(r"(\d+)[,.](\d+)\s*km\b", lambda m: f"{_vi_number_to_words(m.group(1))} phẩy {_vi_number_to_words(m.group(2))} ki lô mét", t, flags=re.IGNORECASE)
+    t = re.sub(r"(\d+)[,.](\d+)\s*kg\b", lambda m: f"{_vi_number_to_words(m.group(1))} phẩy {_vi_number_to_words(m.group(2))} ki lô gam", t, flags=re.IGNORECASE)
+    t = re.sub(r"(\d+)[,.](\d+)\s*cm\b", lambda m: f"{_vi_number_to_words(m.group(1))} phẩy {_vi_number_to_words(m.group(2))} xen ti mét", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b(\d+)\s*km\b", lambda m: f"{_vi_number_to_words(m.group(1))} ki lô mét", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b(\d+)\s*kg\b", lambda m: f"{_vi_number_to_words(m.group(1))} ki lô gam", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b(\d+)\s*cm\b", lambda m: f"{_vi_number_to_words(m.group(1))} xen ti mét", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b(\d+)\s*h\b", lambda m: f"{_vi_number_to_words(m.group(1))} giờ", t, flags=re.IGNORECASE)
+    t = re.sub(r"(\d+)[,.](\d+)", lambda m: f"{_vi_number_to_words(m.group(1))} phẩy {_vi_number_to_words(m.group(2))}", t)
+
+    # Số nguyên thông thường
+    t = re.sub(r"\b\d+\b", lambda m: _vi_number_to_words(m.group(0)), t)
+
+    # Từ viết tắt & chuyển từ VIẾT HOA TOÀN BỘ sang chữ thường (tránh espeak đánh vần từng chữ cái)
+    def _fix_word(m: re.Match[str]) -> str:
+        w = m.group(0)
+        up = w.upper()
+        if up in _ABBR_MAP and w.isupper():
+            return _ABBR_MAP[up]
+        if len(w) >= 2 and w.isupper() and _VI_VOWELS_RE.search(w):
+            return w.lower()
+        return w
+
+    t = re.sub(r"\b[^\W\d_]{2,}\b", _fix_word, t, flags=re.UNICODE)
+    t = re.sub(r"\s*([,\.!?;:])\s*", r"\1 ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t or text.strip()
 
 
 def _import_piper_voice() -> tuple[Any, Any]:
@@ -137,14 +250,15 @@ class PiperTTSProvider(TTSProvider):
         speed = max(0.5, min(2.0, float(options.speed or 1.0)))
         length_scale = 1.0 / speed
         syn_cfg = SynthesisConfig(length_scale=length_scale) if SynthesisConfig is not None else None
+        clean_text = normalize_vietnamese_for_tts(text)
 
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             if hasattr(voice, "synthesize_wav"):
                 if syn_cfg is not None:
-                    voice.synthesize_wav(text, wf, syn_config=syn_cfg)
+                    voice.synthesize_wav(clean_text, wf, syn_config=syn_cfg)
                 else:
-                    voice.synthesize_wav(text, wf)
+                    voice.synthesize_wav(clean_text, wf)
             else:
-                voice.synthesize(text, wf, length_scale=length_scale)
+                voice.synthesize(clean_text, wf, length_scale=length_scale)
         return buf.getvalue(), ".wav"

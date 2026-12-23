@@ -61,7 +61,7 @@ from core.subtitle_io import ms_to_srt_time
 from ui.icons import get_icon_manager, make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.color_grade import ColorFilterPanel
-from ui.widgets.compact_ui import CompactSliderRow
+from ui.widgets.compact_ui import CompactSliderRow, make_horizontal_scroll_strip
 from ui.widgets.dub_tool_panels import (
     OverlayStudioPanel,
     SubtitleStudioPanel,
@@ -219,7 +219,7 @@ class TTSView(QWidget):
         self._esc_sc.activated.connect(self._on_esc_pressed)
 
         # ===== FOOTER CỐ ĐỊNH =====
-        root.addWidget(self._build_footer())
+        root.addWidget(make_horizontal_scroll_strip(self._build_footer()))
 
         # Kết nối Auto-Tracks Bridge & Timeline trực tiếp trên UI Thread
         self.tracks_bridge.subtitle_cue_ready.connect(self._on_bridge_subtitle_ready)
@@ -286,7 +286,7 @@ class TTSView(QWidget):
 
     def _build_left_accordion_panel(self) -> QWidget:
         wrap = QWidget()
-        wrap.setMinimumWidth(260)
+        wrap.setMinimumWidth(285)
         wrap.setMaximumWidth(420)
         wl = QVBoxLayout(wrap)
         wl.setContentsMargins(0, 0, 0, 0)
@@ -344,35 +344,48 @@ class TTSView(QWidget):
         # --- NHÓM 3: PHỤ ĐỀ VÀ NHẠC NỀN ---
         g3 = _AccordionGroup("Phụ đề & Nhạc nền", "captions", expanded=True)
         sub_row1 = QHBoxLayout()
+        sub_row1.setSpacing(6)
         btn_imp_srt = QPushButton(" Nhập SRT/TXT")
         btn_imp_srt.setIcon(make_svg_icon("upload", "#D4D4DC", 14))
+        btn_imp_srt.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         btn_imp_srt.clicked.connect(self._pick_srt)
         btn_sync_tr = QPushButton(" Lấy bản dịch")
         btn_sync_tr.setIcon(make_svg_icon("languages", "#D4D4DC", 14))
+        btn_sync_tr.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         btn_sync_tr.clicked.connect(self.sync_from_translate_requested.emit)
-        sub_row1.addWidget(btn_imp_srt)
-        sub_row1.addWidget(btn_sync_tr)
+        sub_row1.addWidget(btn_imp_srt, 1)
+        sub_row1.addWidget(btn_sync_tr, 1)
         g3.body_layout.addLayout(sub_row1)
 
-        auto_row = QHBoxLayout()
-        self.chk_auto_stt = QCheckBox("Tự nhận dạng từ video")
-        self.chk_auto_tr = QCheckBox("Tự động dịch")
-        auto_row.addWidget(self.chk_auto_stt)
-        auto_row.addWidget(self.chk_auto_tr)
-        g3.body_layout.addLayout(auto_row)
+        self.chk_auto_stt = QCheckBox("Tự nhận dạng từ video (lấy SRT)")
+        self.chk_auto_stt.setChecked(True)
+        self.chk_auto_tr = QCheckBox("Tự động dịch phụ đề")
+        self.chk_auto_tr.setChecked(True)
+        g3.body_layout.addWidget(self.chk_auto_stt)
+        g3.body_layout.addWidget(self.chk_auto_tr)
 
         quick_row = QHBoxLayout()
+        quick_row.setSpacing(5)
         btn_edit_srt = QPushButton("Sửa SRT")
+        btn_edit_srt.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         btn_edit_srt.clicked.connect(lambda: self._switch_center_mode(2))
         btn_dict = QPushButton("Từ điển")
+        btn_dict.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         btn_dict.clicked.connect(self._open_glossary_hint)
         btn_read = QPushButton("Cách đọc")
+        btn_read.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         btn_read.clicked.connect(lambda: self._open_voice_config_tab(0))
+        for w in (btn_edit_srt, btn_dict, btn_read):
+            quick_row.addWidget(w, 1)
+        g3.body_layout.addLayout(quick_row)
+
+        lang_row = QHBoxLayout()
+        lang_row.setSpacing(6)
+        lang_row.addWidget(QLabel("Ngôn ngữ:"))
         self.cmb_src_lang = QComboBox()
         self.cmb_src_lang.addItems(["Nguồn: Trung", "Nguồn: Anh", "Nguồn: Nhật", "Nguồn: Hàn", "Tự động"])
-        for w in (btn_edit_srt, btn_dict, btn_read, self.cmb_src_lang):
-            quick_row.addWidget(w)
-        g3.body_layout.addLayout(quick_row)
+        lang_row.addWidget(self.cmb_src_lang, 1)
+        g3.body_layout.addLayout(lang_row)
 
         # Nhạc nền
         bgm_row = QHBoxLayout()
@@ -493,7 +506,7 @@ class TTSView(QWidget):
             tbl.addWidget(b)
 
         self.btn_toggle_voice_panel = self._top_tool_buttons["voiceRole"]
-        lay.addWidget(tb)
+        lay.addWidget(make_horizontal_scroll_strip(tb))
 
         # --- VÙNG HIỂN THỊ TRUNG TÂM (0=Kéo-thả | 1=Video Preview + Timeline | 2=Bảng lời thoại 11 cột) ---
         self.center_stack = QStackedWidget()
@@ -505,10 +518,10 @@ class TTSView(QWidget):
         lay.addWidget(self.center_stack, 1)
 
         # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS ---
-        lay.addWidget(self._build_auto_tracks_preview_bar())
+        lay.addWidget(make_horizontal_scroll_strip(self._build_auto_tracks_preview_bar()))
 
         # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (ÂM THANH GỐC 20% · GIỌNG LỒNG 100% · NHẠC NỀN 15%) ---
-        lay.addWidget(self._build_audio_mixer_bar())
+        lay.addWidget(make_horizontal_scroll_strip(self._build_audio_mixer_bar()))
         return w
 
     def _build_drop_zone(self) -> QWidget:
@@ -766,7 +779,7 @@ class TTSView(QWidget):
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(0, max_val)
             sl.setValue(default_val)
-            sl.setFixedWidth(115)
+            sl.setFixedWidth(88)
             sl.setToolTip(f"{label} (0–{max_val}% · Nhấp đúp để đặt lại {default_val}%)")
             sl.mouseDoubleClickEvent = lambda _e, s=sl, d=default_val: s.setValue(d)  # type: ignore[assignment]
 
@@ -1289,6 +1302,60 @@ class TTSView(QWidget):
     def current_video_id(self) -> str:
         return self._current_video_id
 
+    def current_video_path(self) -> Path | None:
+        if self._video_path and Path(self._video_path).is_file():
+            return Path(self._video_path)
+        item = self.video_queue_panel.active_item() if hasattr(self.video_queue_panel, "active_item") else None
+        if item is not None:
+            p = Path(getattr(item, "file_path", "") or getattr(item, "path", ""))
+            if p.is_file():
+                return p
+        return None
+
+    def selected_source_language(self) -> str:
+        txt = self.cmb_src_lang.currentText().lower()
+        if "trung" in txt:
+            return "zh"
+        if "anh" in txt:
+            return "en"
+        if "nhật" in txt:
+            return "ja"
+        if "hàn" in txt:
+            return "ko"
+        return "auto"
+
+    def is_auto_stt_enabled(self) -> bool:
+        return self.chk_auto_stt.isChecked()
+
+    def is_auto_translate_enabled(self) -> bool:
+        return self.chk_auto_tr.isChecked()
+
+    def subtitle_burn_enabled(self) -> bool:
+        opt_sub = self._option_checkboxes.get("opt_auto_sub")
+        panel_on = bool(getattr(self, "subtitle_panel", None) and self.subtitle_panel.chk_enabled.isChecked())
+        return panel_on or bool(opt_sub is not None and opt_sub.isChecked())
+
+    def build_subtitle_force_style(self) -> str:
+        """Tạo chuỗi force_style chuẩn ASS/FFmpeg từ cấu hình Phụ đề Studio."""
+        cfg = getattr(getattr(self, "subtitle_panel", None), "_cfg", None)
+        font = str(getattr(cfg, "font_family", "Segoe UI") or "Segoe UI").replace(",", " ")
+        # Cỡ chữ ASS trên khung 360x640 / 1080p tỷ lệ hợp lý (mặc định ~16–20)
+        raw_sz = int(getattr(cfg, "font_size", 28) or 28)
+        ass_sz = max(12, min(28, int(round(raw_sz * 0.62))))
+        bold = 1 if getattr(cfg, "bold", True) else 0
+        italic = 1 if getattr(cfg, "italic", False) else 0
+        outline = max(0, min(6, int(getattr(cfg, "outline_px", 2) or 2)))
+        shadow = 1 if getattr(cfg, "shadow", True) else 0
+        align_map = {"left": 1, "center": 2, "right": 3}
+        align = align_map.get(str(getattr(cfg, "align", "center") or "center"), 2)
+        margin_pct = max(2, min(35, int(getattr(cfg, "margin_bottom_pct", 8) or 8)))
+        margin_v = max(12, int(round(margin_pct * 3.0)))
+        return (
+            f"FontName={font},FontSize={ass_sz},Bold={bold},Italic={italic},"
+            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,"
+            f"Outline={outline},Shadow={shadow},Alignment={align},MarginV={margin_v}"
+        )
+
     def _populate_timeline_from_cues(self, cues: list[AutoTrackCue]) -> None:
         tl = self.video_player.tracks_widget
         for cue in cues:
@@ -1658,6 +1725,13 @@ class TTSView(QWidget):
         self.lbl_sep_status.setText(f"Đã tách BGM: {Path(bgm_path).name}")
 
     def current_audio_params(self) -> DubAudioParams:
+        sync_mode = str(self.cmb_sync_mode.currentData() or "auto_fit")
+        opt_sync = self._option_checkboxes.get("opt_sync_time")
+        if opt_sync is not None:
+            if opt_sync.isChecked() and sync_mode == "natural_voice":
+                sync_mode = "keep_timing"
+            elif not opt_sync.isChecked():
+                sync_mode = "natural_voice"
         return DubAudioParams(
             speed=float(self.sl_speed.value()),
             volume_pct=int(self.sl_bar_dub.value()),
@@ -1668,7 +1742,7 @@ class TTSView(QWidget):
             fade_in_ms=int(self.sl_fade_in.value()),
             fade_out_ms=int(self.sl_fade_out.value()),
             emotion=str(self.cmb_emotion.currentData() or "tự nhiên"),
-            sync_mode=str(self.cmb_sync_mode.currentData() or "auto_fit"),
+            sync_mode=sync_mode,
         )
 
     def current_mix_config(self) -> DubMixConfig:

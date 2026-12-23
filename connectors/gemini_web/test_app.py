@@ -111,10 +111,13 @@ class _ApiWorker(QObject):
 
 
 def _ensure_local_server_running() -> bool:
-    """Tự động khởi chạy Local FastAPI server (127.0.0.1:2052) trên luồng nền an toàn cho pythonw.exe."""
-    from connectors.gemini_web.server import start_background_server
+    """Tự động khởi chạy Local FastAPI server trên luồng nền an toàn cho pythonw.exe."""
+    global API_BASE
+    from connectors.gemini_web.server import get_active_base_url, start_background_server
 
-    return start_background_server()
+    ok = start_background_server()
+    API_BASE = get_active_base_url()
+    return ok
 
 
 class GeminiBridgeTestWindow(QMainWindow):

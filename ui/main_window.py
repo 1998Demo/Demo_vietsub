@@ -43,6 +43,7 @@ from core.model_hub import ModelAsset, ModelHubManager
 from core.resource_manager import load_app_version
 from core.models import (
     CharacterVoiceConfig,
+    ConnectionStatus,
     Project,
     ProviderSpec,
     Segment,
@@ -74,6 +75,7 @@ from ui.theme import (
     get_theme_manager,
 )
 from ui.widgets.animated_button import Animated3DButton
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.sidebar_nav import HVSubSidebar
 from ui.views.connections_view import ConnectionsView
 from ui.views.models_view import ModelsView
@@ -95,7 +97,8 @@ class HVSubMainWindow(QMainWindow):
         brand = get_branding()
         self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
         self.setWindowIcon(get_app_icon())
-        self.resize(1240, 780)
+        self.setMinimumSize(960, 620)
+        self._fit_initial_window_geometry()
 
         # Khởi tạo lớp core & registry
         self.config = ConfigManager(root_dir)
@@ -141,6 +144,21 @@ class HVSubMainWindow(QMainWindow):
                 self._activate_gemini_web_as_default()
         except Exception:
             pass
+
+    def _fit_initial_window_geometry(self) -> None:
+        """Đảm bảo cửa sổ khởi động luôn vừa vặn trong vùng khả dụng của màn hình."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1240, 760)
+            return
+        avail = screen.availableGeometry()
+        w = min(1360, max(960, avail.width() - 32))
+        h = min(820, max(620, avail.height() - 32))
+        self.resize(w, h)
+        self.move(
+            avail.x() + max(0, (avail.width() - w) // 2),
+            avail.y() + max(0, (avail.height() - h) // 2),
+        )
 
     def _build_ui(self) -> None:
         brand = get_branding()
@@ -230,7 +248,7 @@ class HVSubMainWindow(QMainWindow):
             btn_hdr_ai,
         ):
             th_layout.addWidget(hb)
-        outer.addWidget(top_header)
+        outer.addWidget(make_horizontal_scroll_strip(top_header))
 
         # ===== BỐ CỤC CHÍNH: SIDEBAR HVSUB STUDIO (240px / 64px, kéo 200-300px) + VÙNG NỘI DUNG =====
         self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -977,6 +995,23 @@ class HVSubMainWindow(QMainWindow):
             for cfg in self.current_voice_map.values():
                 self.db.save_character_voice(self.current_project.id, cfg)
 
+    def _default_dub_voice(self) -> CharacterVoiceConfig:
+        """Ưu tiên giọng TTS cục bộ (Piper ONNX tiếng Việt) nếu đã tải model trong models/piper/."""
+        try:
+            piper = self.registry.get_tts_provider("piper")
+            voices = piper.list_voices()
+            if voices:
+                chosen = next((v for v in voices if "vais1000" in v.name.lower()), voices[0])
+                return CharacterVoiceConfig(
+                    speaker_id="NV1",
+                    display_name=f"Local {chosen.name}",
+                    provider_id="piper",
+                    voice_id=chosen.id,
+                )
+        except Exception:
+            pass
+        return CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+
     def _run_smart_dubbing(self, params: DubAudioParams, target_indices: list[int] | None = None, only_failed: bool = False) -> None:
         if not self.current_project or not self.current_segments:
             QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề hoặc lấy bản dịch trước.")
@@ -985,7 +1020,11 @@ class HVSubMainWindow(QMainWindow):
         export_root = self.config.resolve_path("export_dir") / self.current_project.name
         lines_dir = export_root / "dub_lines"
         merged_path = export_root / f"{self.current_project.name}_dubbed.wav"
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        default_voice = self._default_dub_voice()
+        active_video = self.tts_view.current_video_path()
+        mix_cfg = self.tts_view.current_mix_config()
+        burn_sub = self.tts_view.subtitle_burn_enabled()
+        sub_style = self.tts_view.build_subtitle_force_style()
         compute_mode = str(self.config.get("compute_mode", "gpu"))
 
         engine = SmartDubbingEngine(
@@ -1045,6 +1084,7 @@ class HVSubMainWindow(QMainWindow):
                 if s.tts_audio_path and Path(s.tts_audio_path).is_file()
             ]
             out_merged: Path | None = None
+            out_video: Path | None = None
             if clips:
                 out_merged = self.audio_engine.merge_segments_to_timeline(
                     clips,
@@ -1052,21 +1092,63 @@ class HVSubMainWindow(QMainWindow):
                     control=control,
                     on_progress=progress,
                 )
-            return stats, out_merged
+                if active_video is not None and out_merged is not None and out_merged.is_file():
+                    progress(92, 100, "Đang phối âm & ghép giọng lồng vào video MP4...")
+                    mixed_wav = export_root / f"{self.current_project.name}_mixed_final.wav"
+                    mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
+                    final_audio = mixer.mix_final_audio(
+                        dub_wav=out_merged,
+                        output_wav=mixed_wav,
+                        mix=mix_cfg,
+                        video_path=active_video,
+                        normalize=True,
+                    )
+                    out_mp4 = export_root / f"{self.current_project.name}_dubbed.mp4"
+                    exporter = DubExporter(audio_engine=self.audio_engine)
+                    vi_srt = export_root / f"{self.current_project.name}_vi.srt"
+                    export_subtitle(
+                        SubtitleDocument(format="srt", source_path=str(vi_srt), segments=self.current_segments),
+                        vi_srt,
+                        use_translated=True,
+                    )
+                    exp_opts = DubExportOptions(
+                        export_format="mp4_with_sub" if burn_sub else "mp4",
+                        subtitle_srt_path=str(vi_srt) if burn_sub else "",
+                        subtitle_force_style=sub_style if burn_sub else "",
+                    )
+                    out_video = exporter.export(
+                        mixed_wav=final_audio,
+                        output_path=out_mp4,
+                        options=exp_opts,
+                        video_path=active_video,
+                        segments=self.current_segments,
+                    )
+            return stats, out_merged, out_video
 
         def _done(result):
-            stats, out_merged = result
+            stats, out_merged, out_video = result
             for s in self.current_segments:
                 self.db.update_segment(s)
-            self.tts_view.set_data(self.current_segments, self.current_voice_map)
-            if out_merged is not None:
+            if out_video is not None and out_video.is_file():
+                self.tts_view.video_player.load_video(out_video)
+                self.tts_view.set_merged_output(out_video)
+                self.tts_view.lbl_video_status.setText(f"{out_video.name} · Đã ghép giọng lồng")
+            elif out_merged is not None:
                 self.tts_view.set_merged_output(out_merged)
+            # Nạp lại dữ liệu & Auto-Tracks SAU load_video để giữ nguyên các clip phụ đề & giọng lồng trên Timeline
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
             if stats.failed > 0:
                 QMessageBox.warning(
                     self,
                     "Hoàn tất có câu lỗi",
                     f"Đã tạo thành công {stats.completed}/{stats.total} câu, có {stats.failed} câu lỗi.\n"
                     "Bạn có thể bấm 'Chạy lại dòng lỗi' để thử lại các câu bị lỗi mà không mất câu đã xong.",
+                )
+            elif out_video is not None and out_video.is_file():
+                QMessageBox.information(
+                    self,
+                    "Đã ghép giọng lồng vào video",
+                    f"Hoàn tất tạo giọng local và ghép vào video:\n{out_video}",
                 )
 
         title = "Lồng tiếng AI toàn bộ" if target_indices is None and not only_failed else "Tạo giọng AI theo lựa chọn"
@@ -1079,7 +1161,375 @@ class HVSubMainWindow(QMainWindow):
         self._run_smart_dubbing(params=params, target_indices=rows, only_failed=False)
 
     def start_dub_all(self, params: DubAudioParams) -> None:
+        video_path = self.tts_view.current_video_path()
+        has_segments = bool(self.current_project and self.current_segments)
+        is_different_video = bool(
+            video_path is not None
+            and self.tts_view.is_auto_stt_enabled()
+            and (self.current_project is None or self.current_project.name != video_path.stem)
+        )
+        has_untranslated = has_segments and any(
+            not (s.translated_text or "").strip() for s in self.current_segments
+        )
+
+        # Nếu chưa có SRT hoặc vừa đổi sang video mới -> luôn bắt đầu từ Bước 1: Lấy SRT -> Dịch -> Tạo giọng khớp SRT -> Ghép video
+        if (not has_segments) or is_different_video:
+            if video_path is not None:
+                self._run_auto_video_dub_pipeline(video_path=video_path, params=params, force_extract=is_different_video)
+                return
+            QMessageBox.information(
+                self,
+                "Chưa có dữ liệu",
+                "Vui lòng chọn video hoặc nhập tệp phụ đề trước.",
+            )
+            return
+
+        # Nếu đã có phụ đề nhưng chưa dịch và đang bật "Tự động dịch" -> dịch rồi tạo giọng khớp SRT & ghép video
+        if has_untranslated and self.tts_view.is_auto_translate_enabled():
+            self._run_auto_video_dub_pipeline(video_path=None, params=params, force_extract=False)
+            return
+
         self._run_smart_dubbing(params=params, target_indices=None, only_failed=False)
+
+    def _run_auto_video_dub_pipeline(
+        self,
+        video_path: Path | None,
+        params: DubAudioParams,
+        force_extract: bool = False,
+    ) -> None:
+        """Quy trình tự động 4 bước: Lấy SRT -> Dịch SRT -> Tạo giọng local khớp SRT -> Ghép vào video MP4."""
+        provider_id = str(self.translate_view.provider_combo.currentData() or "")
+        model_id = str(self.translate_view.model_combo.currentData() or "")
+        src_lang = self.tts_view.selected_source_language()
+        auto_tr = self.tts_view.is_auto_translate_enabled()
+        vid_id = self.tts_view.current_video_id()
+        active_video = video_path or self.tts_view.current_video_path()
+        mix_cfg = self.tts_view.current_mix_config()
+        burn_sub = self.tts_view.subtitle_burn_enabled()
+        sub_style = self.tts_view.build_subtitle_force_style()
+        compute_mode = str(self.config.get("compute_mode", "gpu"))
+
+        state: dict[str, object] = {
+            "project": self.current_project,
+            "segments": list(self.current_segments),
+            "voice_map": dict(self.current_voice_map),
+            "used_provider": provider_id,
+        }
+
+        def _scale_progress(progress, start_pct: int, end_pct: int, prefix: str):
+            span = max(1, end_pct - start_pct)
+
+            def _cb(cur: int, tot: int, msg: str) -> None:
+                ratio = (cur / tot) if tot and tot > 0 else 0.0
+                pct = start_pct + int(min(1.0, max(0.0, ratio)) * span)
+                progress(pct, 100, f"{prefix}: {msg}" if msg else prefix)
+
+            return _cb
+
+        def _resolve_translate_provider():
+            # 1. Nếu người dùng đã cấu hình Gemini API Key ở tab Dịch -> dùng Google AI Studio API
+            if provider_id == "gemini":
+                try:
+                    prov = self.registry.get_translate_provider("gemini")
+                    chk = prov.check_connection()
+                    if chk.status == ConnectionStatus.CONNECTED:
+                        return prov, model_id, "gemini"
+                except Exception:
+                    pass
+
+            # 2. Luôn ưu tiên gửi trực tiếp lên Google AI Studio (Gemini Web Bridge)
+            from connectors.gemini_web.server import get_active_base_url, start_background_server
+
+            if not start_background_server(wait_ready_sec=4.0):
+                raise RuntimeError(
+                    "Không thể khởi động cầu nối Google AI Studio nội bộ. Vui lòng thử lại."
+                )
+            base_url = get_active_base_url()
+            try:
+                import httpx
+
+                r = httpx.get(f"{base_url}/api/status", timeout=3.0)
+                st = r.json() if r.status_code == 200 else {}
+            except Exception as exc:
+                raise RuntimeError(f"Không thể kiểm tra trạng thái Google AI Studio: {exc}") from exc
+
+            if not st.get("logged_in"):
+                raise RuntimeError(
+                    "CHUA_DANG_NHAP_AI_STUDIO: Chưa đăng nhập Google AI Studio.\n"
+                    "Hãy đăng nhập trong cửa sổ Google AI Studio vừa mở, sau đó bấm 'Bắt đầu xử lý' để tiếp tục dịch & lồng tiếng (SRT đã được lưu sẵn)."
+                )
+
+            prov = self.registry.get_translate_provider("gemini_web")
+            use_m = model_id if (provider_id == "gemini_web" and model_id) else "gemini-web-active"
+            return prov, use_m, "gemini_web"
+
+        def _job(control, progress):
+            control.check_point()
+            project: Project | None = state["project"]  # type: ignore[assignment]
+            segments: list[Segment] = state["segments"]  # type: ignore[assignment]
+            voice_map: dict[str, CharacterVoiceConfig] = state["voice_map"]  # type: ignore[assignment]
+
+            # ===== BƯỚC 1: LẤY SRT TỪ VIDEO =====
+            if video_path is not None and (force_extract or not segments):
+                progress(2, 100, f"Bước 1/4 · Đang lấy phụ đề SRT từ {video_path.name}...")
+                out_srt = self.config.resolve_path("export_dir") / "extracted_srt" / f"{video_path.stem}.srt"
+                embedded = self.video_extractor.probe_subtitle_streams(video_path)
+                if embedded:
+                    srt_path = self.video_extractor.extract_embedded_srt(
+                        video_path,
+                        embedded[0].stream_index,
+                        out_srt,
+                        on_progress=_scale_progress(progress, 2, 35, "Bước 1/4 · Tách phụ đề nhúng SRT"),
+                    )
+                else:
+                    models = self.video_extractor.list_available_whisper_models()
+                    model_ref = models[0][1] if models else "small"
+                    srt_path = self.video_extractor.transcribe_to_srt(
+                        media_path=video_path,
+                        output_srt=out_srt,
+                        model_ref=model_ref,
+                        language=src_lang,
+                        control=control,
+                        on_progress=_scale_progress(progress, 2, 35, "Bước 1/4 · Bóc băng lấy SRT (Whisper)"),
+                    )
+
+                doc = load_subtitle(srt_path)
+                if not doc.segments:
+                    raise RuntimeError("Không nhận dạng được lời thoại nào trong video.")
+
+                project = self.db.create_project(
+                    Project(
+                        name=video_path.stem,
+                        source_path=str(srt_path),
+                        source_format=doc.format,
+                        ass_header=doc.ass_header,
+                    )
+                )
+                assert project.id is not None
+                self.db.replace_segments(project.id, doc.segments)
+                segments = self.db.list_segments(project.id)
+                voice_map = self.db.list_character_voices(project.id)
+                state["project"] = project
+                state["segments"] = segments
+                state["voice_map"] = voice_map
+
+            if project is None or project.id is None or not segments:
+                raise RuntimeError("Không có dữ liệu phụ đề để xử lý.")
+
+            # ===== BƯỚC 2: DỊCH PHỤ ĐỀ TỰ ĐỘNG =====
+            untranslated = [s for s in segments if not (s.translated_text or "").strip()]
+            if auto_tr and untranslated:
+                control.check_point()
+                prov, use_model, used_pid = _resolve_translate_provider()
+                state["used_provider"] = used_pid
+                tr_label = "Google AI Studio (Gemini Web)" if used_pid == "gemini_web" else used_pid
+                progress(36, 100, f"Bước 2/4 · Đang gửi {len(untranslated)} câu lên {tr_label}...")
+
+                pid = project.id
+                glossary = self.db.list_glossary(pid)
+                pronouns = self.db.list_pronouns(pid)
+                tr_pipeline = TranslatePipeline(
+                    batch_size=int(self.config.get("translate_batch_size", 15)),
+                    context_window=int(self.config.get("translate_context_window", 3)),
+                    max_retries=int(self.config.get("translate_max_retries", 2)),
+                )
+
+                def _on_seg_tr(seg: Segment) -> None:
+                    try:
+                        self.tts_view.tracks_bridge.on_segment_translated(vid_id, seg, auto_save=True)
+                    except Exception:
+                        pass
+
+                def _save_batch(saved_segs: list[Segment]) -> None:
+                    for s in saved_segs:
+                        self.db.update_segment(s)
+
+                tr_pipeline.translate_segments(
+                    provider=prov,
+                    segments=segments,
+                    glossary=glossary,
+                    pronouns=pronouns,
+                    model=use_model,
+                    indices=None,
+                    skip_completed=True,
+                    control=control,
+                    on_progress=_scale_progress(progress, 36, 65, "Bước 2/3 · Dịch phụ đề"),
+                    on_batch_saved=_save_batch,
+                    on_segment_translated=_on_seg_tr,
+                )
+                for s in segments:
+                    self.db.update_segment(s)
+
+            # Lưu file SRT tiếng Việt đã dịch ngay trong thư mục xuất của dự án
+            export_root = self.config.resolve_path("export_dir") / project.name
+            export_root.mkdir(parents=True, exist_ok=True)
+            vi_srt_path = export_root / f"{project.name}_vi.srt"
+            export_subtitle(
+                SubtitleDocument(
+                    format="srt",
+                    source_path=str(vi_srt_path),
+                    segments=segments,
+                ),
+                vi_srt_path,
+                use_translated=True,
+            )
+
+            # ===== BƯỚC 3: LỒNG TIẾNG AI LOCAL (TTS) KHỚP THỜI GIAN SRT & GHÉP TIMELINE =====
+            control.check_point()
+            progress(66, 100, f"Bước 3/4 · Đang tạo giọng local khớp SRT ({len(segments)} câu)...")
+            lines_dir = export_root / "dub_lines"
+            merged_path = export_root / f"{project.name}_dubbed.wav"
+            default_voice = self._default_dub_voice()
+
+            engine = SmartDubbingEngine(
+                cache=self.cache,
+                audio_engine=self.audio_engine,
+                speed_min=float(self.config.get("tts_speed_min", 0.5)),
+                speed_max=float(self.config.get("tts_speed_max", 2.0)),
+            )
+
+            def _on_line_saved(seg: Segment) -> None:
+                try:
+                    self.db.update_segment(seg)
+                except Exception:
+                    pass
+                try:
+                    vcfg = voice_map.get(seg.speaker_id, default_voice)
+                    self.tts_view.tracks_bridge.on_segment_synthesized(
+                        vid_id,
+                        seg,
+                        voice_id=vcfg.voice_id,
+                        provider_id=vcfg.provider_id,
+                        auto_save=True,
+                    )
+                except Exception:
+                    pass
+
+            stats = engine.synthesize_batch_resilient(
+                provider_resolver=self.registry.get_tts_provider,
+                segments=segments,
+                voice_map=voice_map,
+                default_voice=default_voice,
+                params=params,
+                output_dir=lines_dir,
+                indices=None,
+                compute_mode=compute_mode,
+                clone_consent_confirmed=self.clone_consent_confirmed,
+                control=control,
+                on_progress=_scale_progress(progress, 66, 86, "Bước 3/4 · Lồng tiếng AI"),
+                on_line_saved=_on_line_saved,
+            )
+
+            clips = [
+                (s.start_ms, Path(s.tts_audio_path), s.index)
+                for s in segments
+                if s.tts_audio_path and Path(s.tts_audio_path).is_file()
+            ]
+            out_merged: Path | None = None
+            out_video: Path | None = None
+            if clips:
+                out_merged = self.audio_engine.merge_segments_to_timeline(
+                    clips,
+                    merged_path,
+                    control=control,
+                    on_progress=_scale_progress(progress, 86, 92, "Bước 3/4 · Ghép âm thanh"),
+                )
+                # ===== BƯỚC 4: PHỐI ÂM & GHÉP GIỌNG LỒNG VÀO VIDEO MP4 =====
+                if active_video is not None and out_merged is not None and out_merged.is_file():
+                    control.check_point()
+                    progress(93, 100, "Bước 4/4 · Đang phối âm & ghép giọng lồng vào video MP4...")
+                    mixed_wav = export_root / f"{project.name}_mixed_final.wav"
+                    mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
+                    final_audio = mixer.mix_final_audio(
+                        dub_wav=out_merged,
+                        output_wav=mixed_wav,
+                        mix=mix_cfg,
+                        video_path=active_video,
+                        normalize=True,
+                    )
+                    out_mp4 = export_root / f"{project.name}_dubbed.mp4"
+                    exporter = DubExporter(audio_engine=self.audio_engine)
+                    exp_opts = DubExportOptions(
+                        export_format="mp4_with_sub" if burn_sub else "mp4",
+                        subtitle_srt_path=str(vi_srt_path) if burn_sub else "",
+                        subtitle_force_style=sub_style if burn_sub else "",
+                    )
+                    out_video = exporter.export(
+                        mixed_wav=final_audio,
+                        output_path=out_mp4,
+                        options=exp_opts,
+                        video_path=active_video,
+                        segments=segments,
+                    )
+                    progress(100, 100, f"Hoàn tất ghép video: {out_mp4.name}")
+            return project, segments, voice_map, stats, out_merged, out_video
+
+        def _sync_ui_state(project: Project | None, segments: list[Segment], voice_map: dict[str, CharacterVoiceConfig]) -> None:
+            if project is not None:
+                self.current_project = project
+                self.current_segments = segments
+                self.current_voice_map = voice_map
+                self.lbl_active_project.setText(
+                    f"Dự án: <b>{project.name}</b> ({len(segments)} dòng)"
+                )
+                self._refresh_projects()
+                self.translate_view.set_segments(segments)
+                self.tts_view.set_data(segments, voice_map)
+                self.review_view.set_default_movie_title(project.name)
+
+        def _done(result):
+            project, segments, voice_map, stats, out_merged, out_video = result
+            for s in segments:
+                self.db.update_segment(s)
+            if out_video is not None and out_video.is_file():
+                self.tts_view.video_player.load_video(out_video)
+                self.tts_view.set_merged_output(out_video)
+                self.tts_view.lbl_video_status.setText(f"{out_video.name} · Đã ghép giọng lồng")
+            elif out_merged is not None:
+                self.tts_view.set_merged_output(out_merged)
+            # Nạp lại dữ liệu & Auto-Tracks SAU load_video để Timeline luôn hiển thị đủ clip phụ đề + giọng lồng
+            _sync_ui_state(project, segments, voice_map)
+            if stats.failed > 0:
+                QMessageBox.warning(
+                    self,
+                    "Hoàn tất có câu lỗi",
+                    f"Đã bóc băng, dịch và tạo giọng {stats.completed}/{stats.total} câu (có {stats.failed} câu lỗi).\n"
+                    "Bạn có thể bấm 'Chạy lại dòng lỗi' để thử lại các câu bị lỗi.",
+                )
+            elif out_video is not None and out_video.is_file():
+                QMessageBox.information(
+                    self,
+                    "Hoàn tất ghép video lồng tiếng",
+                    f"Đã lấy SRT, dịch, tạo giọng local (Piper) và ghép vào video:\n{out_video}",
+                )
+
+        def _failed(err_msg: str):
+            _sync_ui_state(
+                state.get("project"),  # type: ignore[arg-type]
+                state.get("segments") or [],  # type: ignore[arg-type]
+                state.get("voice_map") or {},  # type: ignore[arg-type]
+            )
+            clean_msg = err_msg.split("\nTraceback (most recent call last):")[0].strip()
+            if "CHUA_DANG_NHAP_AI_STUDIO" in clean_msg:
+                clean_msg = clean_msg.replace("CHUA_DANG_NHAP_AI_STUDIO:", "").strip()
+                self.open_gemini_web_bridge_window()
+                QMessageBox.information(
+                    self,
+                    "Cần đăng nhập Google AI Studio",
+                    clean_msg,
+                )
+                return
+            QMessageBox.warning(
+                self,
+                "Lỗi quy trình tự động",
+                f"Quy trình lấy SRT → dịch (Google AI Studio) → lồng tiếng gặp lỗi:\n\n{clean_msg}",
+            )
+
+        title = f"Tự động xử lý: {video_path.name}" if video_path is not None else "Dịch & Lồng tiếng AI tự động"
+        try:
+            self.task_manager.submit(title, _job, on_finished=_done, on_failed=_failed)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
 
     def start_dub_failed(self, params: DubAudioParams) -> None:
         self._run_smart_dubbing(params=params, target_indices=None, only_failed=True)
@@ -1199,6 +1649,8 @@ class HVSubMainWindow(QMainWindow):
                     srt_path,
                 )
                 export_opts.subtitle_srt_path = str(srt_path)
+                if not export_opts.subtitle_force_style:
+                    export_opts.subtitle_force_style = self.tts_view.build_subtitle_force_style()
             res = exporter.export(
                 mixed_wav=final_audio,
                 output_path=out_path,
@@ -1535,8 +1987,10 @@ class HVSubMainWindow(QMainWindow):
 
             def _trigger_login() -> None:
                 try:
+                    from connectors.gemini_web.server import get_active_base_url
+
                     with httpx.Client(timeout=45.0) as cli:
-                        r = cli.post("http://127.0.0.1:2052/api/login", json={})
+                        r = cli.post(f"{get_active_base_url()}/api/login", json={})
                         if r.status_code == 200 and r.json().get("status", {}).get("logged_in"):
                             self._activate_gemini_web_as_default()
                 except Exception:

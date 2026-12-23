@@ -126,6 +126,7 @@ class DubExportOptions:
     keep_fps: bool = True
     normalize_audio: bool = True
     subtitle_srt_path: str = ""
+    subtitle_force_style: str = ""
 
 
 @dataclass

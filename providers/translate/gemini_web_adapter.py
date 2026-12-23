@@ -77,7 +77,12 @@ class GeminiWebTranslateProvider(TranslateProvider):
         self.config = config
 
     def _base_url(self) -> str:
-        return str(self.spec.default_options.get("base_url") or DEFAULT_BRIDGE_URL).rstrip("/")
+        try:
+            from connectors.gemini_web.server import get_active_base_url
+
+            return get_active_base_url().rstrip("/")
+        except Exception:
+            return str(self.spec.default_options.get("base_url") or DEFAULT_BRIDGE_URL).rstrip("/")
 
     def _timeout_sec(self) -> float:
         try:

@@ -22,6 +22,7 @@ from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme, get_theme_manager
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 
 
 class _ConnCheckWorker(QObject):
@@ -87,8 +88,11 @@ class TranslateView(QWidget):
         lbl_t.setStyleSheet("color: #FFFFFF; font-size: 20px; font-weight: 700; background: transparent;")
         hc_lay.addWidget(lbl_t)
 
-        # Thanh công cụ
-        bar = QHBoxLayout()
+        # Thanh công cụ (cuộn ngang mượt trên màn hình nhỏ)
+        bar_wrap = QWidget()
+        bar_wrap.setStyleSheet("background: transparent;")
+        bar = QHBoxLayout(bar_wrap)
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
         bar.addWidget(QLabel("Nguồn dịch:"))
         self.provider_combo = QComboBox()
@@ -141,7 +145,7 @@ class TranslateView(QWidget):
         self.btn_export.clicked.connect(self._pick_export)
         bar.addWidget(self.btn_export)
 
-        hc_lay.addLayout(bar)
+        hc_lay.addWidget(make_horizontal_scroll_strip(bar_wrap))
 
         # Dòng trạng thái kết nối 6 cấp (chỉ báo 'Sẵn sàng dịch' sau khi xác minh thành công!)
         status_row = QHBoxLayout()

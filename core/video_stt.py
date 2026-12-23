@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,9 +189,33 @@ class VideoSRTExtractor:
     def _get_whisper_cls(self) -> Any:
         if self._whisper_model_cls is not None:
             return self._whisper_model_cls
+        self._register_cuda_dll_dirs()
         from faster_whisper import WhisperModel  # type: ignore
 
         return WhisperModel
+
+    @staticmethod
+    def _register_cuda_dll_dirs() -> None:
+        """Đăng ký thư mục DLL của nvidia-cublas-cu12 / nvidia-cudnn-cu12 trong .venv trên Windows."""
+        if sys.platform != "win32":
+            return
+        nv_root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
+        if not nv_root.is_dir():
+            return
+        cur_path = os.environ.get("PATH", "")
+        added: list[str] = []
+        for bin_dir in nv_root.glob("*/bin"):
+            if not bin_dir.is_dir():
+                continue
+            bstr = str(bin_dir)
+            try:
+                os.add_dll_directory(bstr)
+            except Exception:
+                pass
+            if bstr.lower() not in cur_path.lower():
+                added.append(bstr)
+        if added:
+            os.environ["PATH"] = os.pathsep.join(added) + os.pathsep + cur_path
 
     def transcribe_to_srt(
         self,
@@ -236,36 +262,50 @@ class VideoSRTExtractor:
                 on_progress(18, 100, "Đang nhận dạng giọng nói và tạo mốc thời gian SRT...")
 
             lang_arg = None if (not language or language == "auto") else language
-            seg_iter, _info = model.transcribe(
-                str(wav_tmp),
-                language=lang_arg,
-                vad_filter=True,
-                beam_size=5,
-            )
 
-            segments: list[Segment] = []
-            idx = 1
-            for item in seg_iter:
-                if control:
-                    control.check_point()
-                text = str(getattr(item, "text", "")).strip()
-                if not text:
-                    continue
-                start_ms = max(0, int(round(float(getattr(item, "start", 0.0)) * 1000)))
-                end_ms = max(start_ms + 200, int(round(float(getattr(item, "end", 0.0)) * 1000)))
-                segments.append(
-                    Segment(
-                        index=idx,
-                        start_ms=start_ms,
-                        end_ms=end_ms,
-                        speaker_id="NV1",
-                        source_text=text,
-                    )
+            def _run_transcribe(mdl: Any) -> list[Segment]:
+                seg_iter, _info = mdl.transcribe(
+                    str(wav_tmp),
+                    language=lang_arg,
+                    vad_filter=True,
+                    beam_size=5,
                 )
-                idx += 1
-                if on_progress:
-                    pct = 18 + int(round(min(1.0, end_ms / total_ms) * 78))
-                    on_progress(pct, 100, f"Đang nhận dạng... đã tách {len(segments)} dòng phụ đề")
+                out_segs: list[Segment] = []
+                idx = 1
+                for item in seg_iter:
+                    if control:
+                        control.check_point()
+                    text = str(getattr(item, "text", "")).strip()
+                    if not text:
+                        continue
+                    start_ms = max(0, int(round(float(getattr(item, "start", 0.0)) * 1000)))
+                    end_ms = max(start_ms + 200, int(round(float(getattr(item, "end", 0.0)) * 1000)))
+                    out_segs.append(
+                        Segment(
+                            index=idx,
+                            start_ms=start_ms,
+                            end_ms=end_ms,
+                            speaker_id="NV1",
+                            source_text=text,
+                        )
+                    )
+                    idx += 1
+                    if on_progress:
+                        pct = 18 + int(round(min(1.0, end_ms / total_ms) * 78))
+                        on_progress(pct, 100, f"Đang nhận dạng... đã tách {len(out_segs)} dòng phụ đề")
+                return out_segs
+
+            try:
+                segments = _run_transcribe(model)
+            except Exception as exc:
+                err_low = str(exc).lower()
+                if any(k in err_low for k in ("cublas", "cudnn", "cudart", "cuda", "dll")):
+                    if on_progress:
+                        on_progress(15, 100, "Thiếu thư viện CUDA — tự động chuyển sang chạy Whisper CPU...")
+                    cpu_model = WhisperModel(model_ref, device="cpu", compute_type="int8")
+                    segments = _run_transcribe(cpu_model)
+                else:
+                    raise
 
             doc = SubtitleDocument(format="srt", source_path=str(media_p), segments=segments)
             export_subtitle(doc, out_p, use_translated=False)

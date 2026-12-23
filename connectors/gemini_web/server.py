@@ -144,35 +144,69 @@ app = create_app()
 
 _SERVER_THREAD: "threading.Thread | None" = None
 _SERVER_START_LOCK: "threading.Lock | None" = None
+_ACTIVE_PORT: int = PORT
+
+
+def get_active_base_url() -> str:
+    return f"http://{HOST}:{_ACTIVE_PORT}"
+
+
+def _is_our_bridge(host: str, port: int) -> bool:
+    try:
+        import httpx
+
+        r = httpx.get(f"http://{host}:{port}/api/status", timeout=0.6)
+        if r.status_code == 200:
+            data = r.json()
+            return isinstance(data, dict) and "tos_warning" in data
+    except Exception:
+        pass
+    return False
 
 
 def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: float = 4.0) -> bool:
-    """Khởi chạy Local FastAPI server trên luồng nền an toàn cho cả `pythonw.exe` (stdout=None) và Playwright Windows."""
+    """Khởi chạy Local FastAPI server trên luồng nền an toàn cho cả `pythonw.exe` (stdout=None) và Playwright Windows.
+
+    Nếu cổng mặc định (2052) đang bị ứng dụng khác chiếm, tự động chọn cổng trống kế tiếp (2053..2070).
+    """
     import asyncio
     import socket
     import sys
     import threading
     import uvicorn
 
-    global _SERVER_THREAD, _SERVER_START_LOCK
+    global _SERVER_THREAD, _SERVER_START_LOCK, _ACTIVE_PORT
     if _SERVER_START_LOCK is None:
         _SERVER_START_LOCK = threading.Lock()
 
-    def _port_open() -> bool:
+    def _port_open(p: int) -> bool:
         try:
-            with socket.create_connection((host, port), timeout=0.3):
+            with socket.create_connection((host, p), timeout=0.3):
                 return True
         except OSError:
             return False
 
-    if _port_open():
+    if _is_our_bridge(host, _ACTIVE_PORT):
         return True
 
     with _SERVER_START_LOCK:
-        if _port_open():
+        if _is_our_bridge(host, _ACTIVE_PORT):
             return True
+
+        chosen_port = port
+        if _port_open(chosen_port):
+            if _is_our_bridge(host, chosen_port):
+                _ACTIVE_PORT = chosen_port
+                return True
+            # Cổng mặc định đang bị ứng dụng khác sử dụng -> tìm cổng trống kế tiếp
+            for cand in range(port + 1, port + 20):
+                if not _port_open(cand):
+                    chosen_port = cand
+                    break
+        _ACTIVE_PORT = chosen_port
+
         if _SERVER_THREAD is None or not _SERVER_THREAD.is_alive():
-            def _serve() -> None:
+            def _serve(bind_port: int = chosen_port) -> None:
                 if sys.platform == "win32":
                     try:
                         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -183,7 +217,7 @@ def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: 
                 cfg = uvicorn.Config(
                     app,
                     host=host,
-                    port=port,
+                    port=bind_port,
                     log_config=None,
                     access_log=False,
                 )
@@ -193,7 +227,6 @@ def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: 
                 try:
                     loop.run_until_complete(srv.serve())
                 except BaseException:
-                    # Bỏ qua lỗi xung đột cổng (Errno 10048) hoặc tắt luồng nền để không làm sập ứng dụng chính
                     pass
                 finally:
                     try:
@@ -205,13 +238,13 @@ def start_background_server(host: str = HOST, port: int = PORT, wait_ready_sec: 
             _SERVER_THREAD.start()
 
     if wait_ready_sec <= 0.0:
-        return _port_open()
+        return _is_our_bridge(host, _ACTIVE_PORT)
     deadline = time.monotonic() + wait_ready_sec
     while time.monotonic() < deadline:
-        if _port_open():
+        if _is_our_bridge(host, _ACTIVE_PORT):
             return True
         time.sleep(0.1)
-    return _port_open()
+    return _is_our_bridge(host, _ACTIVE_PORT)
 
 
 def run_server(host: str = HOST, port: int = PORT) -> None:
