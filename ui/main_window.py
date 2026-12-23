@@ -4,12 +4,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -81,6 +82,7 @@ from ui.views.review_view import ReviewView
 from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
+from ui.views.video_merge_view import VideoMergeView
 
 
 class HVSubMainWindow(QMainWindow):
@@ -329,6 +331,10 @@ class HVSubMainWindow(QMainWindow):
             on_clear_cache=self.cache.clear,
             on_appearance_changed=self.apply_appearance,
         )
+        self.video_merge_view = VideoMergeView(
+            config=self.config,
+            on_continue_editing=self._open_merged_video_in_editor,
+        )
 
         self.stack.addWidget(self.projects_view)
         self.stack.addWidget(self.translate_view)
@@ -337,6 +343,7 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.connections_view)
         self.stack.addWidget(self.models_view)
         self.stack.addWidget(self.settings_view)
+        self.stack.addWidget(self.video_merge_view)
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
         self._main_splitter.setStretchFactor(1, 1)
@@ -480,6 +487,8 @@ class HVSubMainWindow(QMainWindow):
         elif item_id == "cut_thumb":
             self.switch_page(3)
             self.review_view._trigger_thumbnail()
+        elif item_id == "cut_merge_batch":
+            self.switch_page(7)
         elif item_id == "translate_srt":
             self.switch_page(1)
         elif item_id in ("extract_sub", "vt_stt"):
@@ -504,7 +513,16 @@ class HVSubMainWindow(QMainWindow):
                 parent=self,
             ).exec()
 
+    def _open_merged_video_in_editor(self, path: Path) -> None:
+        self.switch_page(3)
+        if hasattr(self.review_view, "video_player") and path.exists():
+            try:
+                self.review_view.video_player.load_video(str(path))
+            except Exception:
+                pass
+
     def switch_page(self, index: int) -> None:
+        prev_idx = self.stack.currentIndex()
         self.stack.setCurrentIndex(index)
         tok = get_theme_manager().tokens()
         page_to_sidebar = {
@@ -515,11 +533,33 @@ class HVSubMainWindow(QMainWindow):
             4: ("provider_connections", "Kết nối nhà cung cấp"),
             5: ("resource_manager", "Quản lý tài nguyên"),
             6: ("general_settings", "Cài đặt chung"),
+            7: ("cut_merge_batch", "Ghép video"),
         }
         brand = get_branding()
         sb_id, label = page_to_sidebar.get(index, ("review_ai", brand.app_name))
         self._sidebar.set_active_item(sb_id)
         self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>{brand.app_name} · {label}</b>")
+
+        # Chuyển module mượt 250ms EaseOut khi hiệu ứng giao diện đang bật
+        ap = get_theme_manager().appearance()
+        if prev_idx != index and ap.bg_motion_enabled and (not ap.reduced_motion):
+            target = self.stack.currentWidget()
+            if target is not None and target.isVisible():
+                eff = QGraphicsOpacityEffect(target)
+                eff.setOpacity(0.15)
+                target.setGraphicsEffect(eff)
+                anim = QPropertyAnimation(eff, b"opacity", self)
+                anim.setDuration(250)
+                anim.setStartValue(0.15)
+                anim.setEndValue(1.0)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+                def _clear_eff() -> None:
+                    target.setGraphicsEffect(None)
+
+                anim.finished.connect(_clear_eff)
+                self._page_fade_anim = anim
+                anim.start()
 
     def _select_theme(self, theme_id: str) -> None:
         self.config.set("theme", theme_id)
@@ -535,6 +575,8 @@ class HVSubMainWindow(QMainWindow):
             app.setStyleSheet(get_stylesheet(tok.id, appearance))
         if hasattr(self, "_bg_root"):
             self._bg_root.apply_theme_state(tok, appearance)
+        if hasattr(self, "video_merge_view"):
+            self.video_merge_view.apply_appearance_settings()
 
     def apply_theme(self, theme: str) -> None:
         tm = get_theme_manager()

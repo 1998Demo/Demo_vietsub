@@ -81,7 +81,7 @@ SIDEBAR_MENU_REGISTRY: list[MenuItemSpec] = [
             SubMenuItemSpec("cut_thumb", "Tạo Thumbnail", "image", True),
             SubMenuItemSpec("cut_speed", "Điều chỉnh tốc độ", "gauge", True),
             SubMenuItemSpec("cut_extract_audio", "Tách âm thanh", "audio_lines", True),
-            SubMenuItemSpec("cut_merge_batch", "Ghép / Chia video nâng cao", "layers", False, "Đang phát triển"),
+            SubMenuItemSpec("cut_merge_batch", "Ghép video", "film_merge", True),
         ),
     ),
     # --- 2. NHÓM ÂM THANH & PHỤ ĐỀ ---
