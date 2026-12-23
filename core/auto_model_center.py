@@ -566,44 +566,55 @@ class AutoModelCenter:
 
         req = urllib.request.Request(url, headers=headers)
         t0 = time.monotonic()
-        with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as resp:
-            status = getattr(resp, "status", 200)
-            clen = int(resp.headers.get("Content-Length") or 0)
-            if status == 206:
-                total = existing + clen
-                mode = "ab"
-                downloaded = existing
+        downloaded = existing
+        total = int(entry.size_mb * 1024 * 1024)
+        try:
+            resp_ctx = urllib.request.urlopen(req, timeout=30, context=_ssl_context())
+        except urllib.error.HTTPError as he:
+            if he.code == 416 and part_file.exists() and existing > 0:
+                resp_ctx = None
             else:
-                total = clen if clen > 0 else int(entry.size_mb * 1024 * 1024)
-                mode = "wb"
-                downloaded = 0
+                raise
 
-            with part_file.open(mode) as out_fh:
-                last_emit = 0.0
-                while True:
-                    if control is not None:
-                        control.check_point()
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    out_fh.write(chunk)
-                    downloaded += len(chunk)
-                    now = time.monotonic()
-                    if now - last_emit >= 0.12:
-                        elapsed = max(0.05, now - t0)
-                        spd = ((downloaded - (existing if status == 206 else 0)) / (1024 * 1024)) / elapsed
-                        eta = ((total - downloaded) / (spd * 1024 * 1024)) if spd > 0.01 and total > downloaded else 0.0
-                        pct = min(88.0, (downloaded / total * 88.0)) if total > 0 else 15.0
-                        emit(
-                            "downloading",
-                            pct,
-                            downloaded,
-                            total,
-                            spd,
-                            eta,
-                            f"Đang tải {entry.name}: {downloaded / (1024*1024):.1f} / {total / (1024*1024):.1f} MB ({spd:.1f} MB/s)",
-                        )
-                        last_emit = now
+        if resp_ctx is not None:
+            with resp_ctx as resp:
+                status = getattr(resp, "status", 200)
+                clen = int(resp.headers.get("Content-Length") or 0)
+                if status == 206:
+                    total = existing + clen
+                    mode = "ab"
+                    downloaded = existing
+                else:
+                    total = clen if clen > 0 else int(entry.size_mb * 1024 * 1024)
+                    mode = "wb"
+                    downloaded = 0
+
+                with part_file.open(mode) as out_fh:
+                    last_emit = 0.0
+                    while True:
+                        if control is not None:
+                            control.check_point()
+                        chunk = resp.read(262144)
+                        if not chunk:
+                            break
+                        out_fh.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.12:
+                            elapsed = max(0.05, now - t0)
+                            spd = ((downloaded - (existing if status == 206 else 0)) / (1024 * 1024)) / elapsed
+                            eta = ((total - downloaded) / (spd * 1024 * 1024)) if spd > 0.01 and total > downloaded else 0.0
+                            pct = min(88.0, (downloaded / total * 88.0)) if total > 0 else 15.0
+                            emit(
+                                "downloading",
+                                pct,
+                                downloaded,
+                                total,
+                                spd,
+                                eta,
+                                f"Đang tải {entry.name}: {downloaded / (1024*1024):.1f} / {total / (1024*1024):.1f} MB ({spd:.1f} MB/s)",
+                            )
+                            last_emit = now
 
         if done_file.exists():
             done_file.unlink()
