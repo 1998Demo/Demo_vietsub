@@ -116,6 +116,15 @@ class TranslatePipeline:
 
                 last_len = len(candidate)
                 if last_len == len(batch_segments):
+                    # Không chấp nhận bản dịch trống toàn bộ
+                    non_empty = sum(1 for t in candidate if (t or "").strip())
+                    if non_empty == 0:
+                        if attempt < self.max_retries:
+                            time.sleep(1.0)
+                            continue
+                        raise RuntimeError(
+                            f"Kết quả dịch ở lô {batch_segments[0].index}–{batch_segments[-1].index} bị trống hoàn toàn."
+                        )
                     translated_batch = candidate
                     break
 
@@ -127,7 +136,18 @@ class TranslatePipeline:
 
             saved_segs: list[Segment] = []
             for pos, text in zip(batch_positions, translated_batch):
-                segments[pos].translated_text = text
+                cleaned = (text or "").strip()
+                segments[pos].translated_text = cleaned
+                # Duration-Aware check: ước lượng tốc độ nói tiếng Việt (~5.8 từ/giây tối đa để khớp thời lượng)
+                dur_sec = max(0.3, (segments[pos].end_ms - segments[pos].start_ms) / 1000.0)
+                word_cnt = len(cleaned.split())
+                if not cleaned:
+                    segments[pos].duration_warning = "LỖI: Bản dịch trống"
+                elif word_cnt > max(6, int(round(dur_sec * 6.2))):
+                    segments[pos].duration_warning = f"Dài so với thời lượng ({word_cnt} từ / {dur_sec:.1f}s)"
+                else:
+                    if not (segments[pos].duration_warning or "").startswith("LỖI"):
+                        segments[pos].duration_warning = ""
                 saved_segs.append(segments[pos])
                 if on_segment_translated:
                     on_segment_translated(segments[pos])

@@ -136,6 +136,9 @@ class TTSView(QWidget):
     separate_vocals_requested = Signal(Path)
     export_dub_requested = Signal(object, object, object, Path)
     retranslate_cue_requested = Signal(int)  # row index for single-line re-translation
+    video_changed = Signal(Path)  # phát khi nạp video mới để MainWindow cô lập Project/Video ID
+    auto_pipeline_requested = Signal(Path)  # nút "Dịch & Lồng tiếng tự động"
+    diarize_requested = Signal(Path)  # phân vai nhân vật theo âm thanh gốc
 
     def __init__(
         self,
@@ -795,7 +798,30 @@ class TTSView(QWidget):
         self.btn_mix_bgm_mute, self.sl_bar_bgm, self.sp_bar_bgm, self.vu_bgm = _make_channel(
             "music", "Nhạc nền", 200, 15, self._on_bar_bgm_changed, self._on_bar_bgm_muted
         )
+        self.btn_solo_ai = QPushButton(" Chỉ nghe giọng AI")
+        self.btn_solo_ai.setCheckable(True)
+        self.btn_solo_ai.setFixedHeight(26)
+        self.btn_solo_ai.setIcon(make_svg_icon("headphones", "#E4E4E7", 14))
+        self.btn_solo_ai.setToolTip("Tắt tạm thời âm thanh gốc và nhạc nền để kiểm tra riêng giọng lồng AI")
+        self.btn_solo_ai.toggled.connect(self._toggle_solo_ai_voice)
+
+        self.btn_check_audio = QPushButton(" Kiểm tra âm thanh")
+        self.btn_check_audio.setFixedHeight(26)
+        self.btn_check_audio.setIcon(make_svg_icon("audio_waveform", "#E4E4E7", 14))
+        self.btn_check_audio.setToolTip("Kiểm định tín hiệu RMS/Peak của toàn bộ file giọng lồng AI hiện tại")
+        self.btn_check_audio.clicked.connect(self._run_audio_health_check)
+
+        self.btn_auto_pipeline = QPushButton(" Dịch & Lồng tiếng tự động")
+        self.btn_auto_pipeline.setProperty("primary", True)
+        self.btn_auto_pipeline.setFixedHeight(26)
+        self.btn_auto_pipeline.setIcon(make_svg_icon("sparkles", "#FFFFFF", 14))
+        self.btn_auto_pipeline.setToolTip("Tự động tách thoại, nhận diện nhân vật, dịch, tạo giọng AI và xuất MP4 có phụ đề Việt")
+        self.btn_auto_pipeline.clicked.connect(self._trigger_auto_pipeline)
+
         hl.addStretch()
+        hl.addWidget(self.btn_solo_ai)
+        hl.addWidget(self.btn_check_audio)
+        hl.addWidget(self.btn_auto_pipeline)
         return bar
 
     def _build_footer(self) -> QFrame:
@@ -1693,18 +1719,102 @@ class TTSView(QWidget):
             self.toggle_tool_panel("voiceRole")
         self.right_tabs.setCurrentIndex(tab_idx)
 
+    def reset_for_new_video(self, path: Path) -> None:
+        """Reset sạch hoàn toàn trạng thái, Audio Player, Timeline và bản dịch cũ trước khi nạp video mới."""
+        # 1. Dừng & giải phóng Audio Player cũ
+        try:
+            self.dub_syncer.stop()
+            self.dub_syncer.set_cues([])
+            self.dub_syncer.set_bgm_path(None)
+        except Exception:
+            pass
+        if hasattr(self, "_cue_player"):
+            try:
+                self._cue_player.stop()
+            except Exception:
+                pass
+
+        # 2. Reset biến trạng thái dự án hiện tại
+        self._segments = []
+        self._merged_output = None
+        self._predub_audio_path = None
+        self._bgm_path = None
+
+        # 3. Reset Timeline & Preview Canvas (xóa sạch phụ đề & audio của video cũ)
+        try:
+            self.video_player.video_canvas.set_subtitle_cues([])
+            self.video_player.tracks_widget.clear_auto_tracks()
+        except Exception:
+            pass
+        if hasattr(self, "table"):
+            self.table.setRowCount(0)
+
     def _load_video_into_preview(self, path: Path) -> None:
+        self.reset_for_new_video(path)
         self._video_path = path
         self._current_video_id = make_video_id(path)
         self.video_player.load_video(path)
         self.lbl_video_status.setText(f"{path.name} · Sẵn sàng")
         self._switch_center_mode(1)
-        # Khôi phục Timeline độc lập của video vừa chọn
+        # Thông báo cho MainWindow cô lập Project ID / Fingerprint & chặn ghi đè từ tác vụ cũ
+        self.video_changed.emit(path)
+        # Chỉ khôi phục Timeline độc lập khi khớp ĐÚNG video_id (đã gắn Source Fingerprint SHA-256)
         cues = self.tracks_bridge.store.load_video_state(self._current_video_id)
         if cues:
             self._populate_timeline_from_cues(cues)
             self._refresh_solo_speakers(cues)
             self._refresh_dirty_badge()
+
+    def _toggle_solo_ai_voice(self, checked: bool) -> None:
+        if checked:
+            self.btn_mix_orig_mute.setChecked(True)
+            self.btn_mix_bgm_mute.setChecked(True)
+            self.btn_mix_dub_mute.setChecked(False)
+            if self.sl_bar_dub.value() < 80:
+                self.sl_bar_dub.setValue(100)
+        else:
+            self.btn_mix_orig_mute.setChecked(False)
+            self.btn_mix_bgm_mute.setChecked(False)
+
+    def _run_audio_health_check(self) -> None:
+        from core.project_isolation import validate_audio_signal
+
+        if not self._segments:
+            QMessageBox.information(self, "Kiểm tra âm thanh", "Chưa có câu thoại nào trong dự án hiện tại.")
+            return
+        ok_cnt = 0
+        bad_lines: list[str] = []
+        for seg in self._segments:
+            if not seg.tts_audio_path:
+                bad_lines.append(f"#{seg.index}: Chưa tạo file TTS")
+                continue
+            r = validate_audio_signal(seg.tts_audio_path)
+            if r.valid:
+                ok_cnt += 1
+            else:
+                bad_lines.append(f"#{seg.index}: {r.reason}")
+        if not bad_lines:
+            QMessageBox.information(
+                self,
+                "Kiểm tra âm thanh đạt chuẩn",
+                f"Toàn bộ {ok_cnt}/{len(self._segments)} câu lồng tiếng AI đều có tín hiệu âm thanh hợp lệ (không im lặng, không hỏng).",
+            )
+        else:
+            preview_err = "\n".join(bad_lines[:10])
+            if len(bad_lines) > 10:
+                preview_err += f"\n... và {len(bad_lines) - 10} câu khác."
+            QMessageBox.warning(
+                self,
+                "Phát hiện câu âm thanh lỗi",
+                f"Hợp lệ: {ok_cnt}/{len(self._segments)} câu · Lỗi: {len(bad_lines)} câu:\n\n{preview_err}\n\n"
+                "Hãy bấm 'Chạy lại dòng lỗi' để tạo lại các câu này.",
+            )
+
+    def _trigger_auto_pipeline(self) -> None:
+        if self._video_path is None or not self._video_path.is_file():
+            self._pick_video()
+        if self._video_path is not None and self._video_path.is_file():
+            self.auto_pipeline_requested.emit(self._video_path)
 
     def _on_queue_video_selected(self, item_id: str) -> None:
         it = self.video_queue_panel.store.get(item_id)
@@ -2000,26 +2110,129 @@ class TTSView(QWidget):
         self.separate_vocals_requested.emit(self._video_path)
 
     def _open_export_dialog(self) -> None:
-        items = [lbl for _, lbl in EXPORT_FORMATS]
-        chosen, ok = QInputDialog.getItem(self, "Xuất Video / Âm thanh lồng tiếng", "Chọn định dạng xuất:", items, 0, False)
-        if not ok or not chosen:
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QSpinBox
+        from core.hardsub_ass import HardSubStyle
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Xuất Video Lồng Tiếng & Phụ Đề HardSub — Demo98 VietSub")
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        cmb_fmt = QComboBox()
+        for code, lbl in EXPORT_FORMATS:
+            cmb_fmt.addItem(lbl, code)
+        idx_sub = cmb_fmt.findData("mp4_with_sub")
+        if idx_sub >= 0:
+            cmb_fmt.setCurrentIndex(idx_sub)
+        form.addRow("Định dạng xuất:", cmb_fmt)
+
+        chk_vi_hard = QCheckBox("Hiển thị & Xuất video có phụ đề tiếng Việt (HardSub libass)")
+        chk_vi_hard.setChecked(True)
+        chk_orig = QCheckBox("Hiển thị phụ đề gốc")
+        chk_biling = QCheckBox("Hiển thị phụ đề song ngữ (Gốc + Việt)")
+        chk_srt = QCheckBox("Xuất riêng file SRT")
+        chk_ass = QCheckBox("Xuất riêng file ASS")
+        chk_soft = QCheckBox("Nhúng phụ đề có thể bật/tắt (SoftSub)")
+        chk_nosub = QCheckBox("Xuất video không phụ đề")
+
+        for cb in (chk_vi_hard, chk_orig, chk_biling, chk_srt, chk_ass, chk_soft, chk_nosub):
+            lay.addWidget(cb)
+
+        cmb_font = QComboBox()
+        for fn in ("Be Vietnam Pro SemiBold", "Segoe UI", "Arial", "Roboto", "Tahoma"):
+            cmb_font.addItem(fn)
+        sp_size = QSpinBox()
+        sp_size.setRange(20, 80)
+        sp_size.setValue(44)
+        sp_margin = QSpinBox()
+        sp_margin.setRange(2, 25)
+        sp_margin.setValue(8)
+        sp_margin.setSuffix("%")
+        cmb_pos = QComboBox()
+        cmb_pos.addItem("Căn giữa phía dưới (Mặc định)", "bottom")
+        cmb_pos.addItem("Giữa khung hình", "middle")
+        cmb_pos.addItem("Phía trên", "top")
+        chk_bg = QCheckBox("Bật nền đen bán trong suốt sau phụ đề")
+
+        form.addRow("Font tiếng Việt:", cmb_font)
+        form.addRow("Kích thước chữ:", sp_size)
+        form.addRow("Vị trí hiển thị:", cmb_pos)
+        form.addRow("Khoảng cách mép dưới:", sp_margin)
+        lay.addLayout(form)
+        lay.addWidget(chk_bg)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        fmt_code = next((c for c, l in EXPORT_FORMATS if l == chosen), "mp4")
-        ext_map = {"mp4": "MP4 (*.mp4)", "mp4_with_sub": "MP4 (*.mp4)", "mkv_multi": "MKV (*.mkv)", "wav": "WAV (*.wav)", "mp3": "MP3 (*.mp3)", "aac": "AAC (*.aac)", "srt": "SRT (*.srt)"}
+
+        fmt_code = str(cmb_fmt.currentData() or "mp4_with_sub")
+        ext_map = {
+            "mp4": "MP4 (*.mp4)",
+            "mp4_with_sub": "MP4 (*.mp4)",
+            "mkv_multi": "MKV (*.mkv)",
+            "wav": "WAV (*.wav)",
+            "mp3": "MP3 (*.mp3)",
+            "aac": "AAC (*.aac)",
+            "srt": "SRT (*.srt)",
+        }
+        default_stem = f"{self._video_path.stem}_vietsub" if self._video_path else "dubbed_output"
         if fmt_code == "lines_folder":
             folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục xuất từng câu thoại")
             if not folder:
                 return
             out_p = Path(folder)
         else:
-            path, _ = QFileDialog.getSaveFileName(self, f"Lưu {chosen}", f"dubbed_output.{fmt_code.split('_')[0]}", ext_map.get(fmt_code, "*.*"))
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Lưu file thành phẩm",
+                f"{default_stem}.{fmt_code.split('_')[0]}",
+                ext_map.get(fmt_code, "*.*"),
+            )
             if not path:
                 return
             out_p = Path(path)
+
+        if chk_nosub.isChecked():
+            sub_mode = "none"
+            hard_on = False
+            if fmt_code == "mp4_with_sub":
+                fmt_code = "mp4"
+        elif chk_biling.isChecked():
+            sub_mode = "bilingual"
+            hard_on = True
+        elif chk_orig.isChecked():
+            sub_mode = "orig"
+            hard_on = True
+        elif chk_vi_hard.isChecked():
+            sub_mode = "vi"
+            hard_on = True
+        else:
+            sub_mode = "none"
+            hard_on = False
+
+        style = HardSubStyle(
+            font_name=cmb_font.currentText(),
+            font_size=int(sp_size.value()),
+            position=str(cmb_pos.currentData() or "bottom"),
+            margin_bottom_pct=float(sp_margin.value()),
+            bg_box_enabled=chk_bg.isChecked(),
+        )
         opts = DubExportOptions(
             export_format=fmt_code,
             resolution=str(self.cmb_exp_res.currentData() or "source"),
             keep_fps=(int(self.cmb_exp_fps.currentData() or 0) == 0),
             normalize_audio=self._option_checkboxes.get("adv_lufs14", QCheckBox()).isChecked(),
+            hardsub_enabled=hard_on,
+            subtitle_mode=sub_mode,
+            embed_softsub=chk_soft.isChecked(),
+            export_srt_sidecar=chk_srt.isChecked(),
+            export_ass_sidecar=chk_ass.isChecked(),
+            hardsub_style=style,
         )
         self.export_dub_requested.emit(self._video_path, self.current_mix_config(), opts, out_p)

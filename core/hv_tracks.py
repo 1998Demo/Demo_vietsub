@@ -38,9 +38,14 @@ def speaker_color_hex(speaker_id: str) -> str:
 
 
 def make_video_id(video_path: str | Path | None, fallback: str = "default_project") -> str:
-    """Tạo video_id ổn định cho từng video trong hàng đợi để mỗi video có Timeline độc lập."""
+    """Tạo video_id ổn định gắn với Source Fingerprint nội dung (chống trùng tên file khác nội dung)."""
     if not video_path:
         return fallback
+    p = Path(str(video_path).strip())
+    if p.exists() and p.is_file():
+        from core.project_isolation import make_fingerprinted_video_id
+
+        return make_fingerprinted_video_id(p, fallback=fallback)
     raw = str(video_path).strip().lower().replace("\\", "/")
     if not raw:
         return fallback

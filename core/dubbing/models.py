@@ -105,9 +105,9 @@ class DubAudioParams:
 @dataclass
 class DubMixConfig:
     mode: str = "duck_orig"  # keep_orig | duck_orig | mute_orig | ai_separate
-    ai_voice_pct: int = 120  # 0..200%
-    orig_voice_pct: int = 25  # 0..100%
-    bgm_pct: int = 85  # 0..150%
+    ai_voice_pct: int = 100  # Mặc định chuẩn: Giọng lồng AI 100%
+    orig_voice_pct: int = 20  # Mặc định chuẩn: Âm thanh gốc 20%
+    bgm_pct: int = 15  # Mặc định chuẩn: Nhạc nền 15%
     sfx_pct: int = 100  # 0..150%
     ducking_pct: int = 65  # 0..100%
     bgm_file: str = ""
@@ -121,11 +121,18 @@ class DubMixConfig:
 
 @dataclass
 class DubExportOptions:
-    export_format: str = "mp4"
+    export_format: str = "mp4_with_sub"
     resolution: str = "source"  # source | 720p | 1080p | 2k | 4k
     keep_fps: bool = True
     normalize_audio: bool = True
     subtitle_srt_path: str = ""
+    subtitle_ass_path: str = ""
+    hardsub_enabled: bool = True
+    subtitle_mode: str = "vi"  # vi | orig | bilingual | none
+    embed_softsub: bool = False
+    export_srt_sidecar: bool = False
+    export_ass_sidecar: bool = False
+    hardsub_style: Any = None
 
 
 @dataclass

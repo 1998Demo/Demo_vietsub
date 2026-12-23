@@ -535,6 +535,13 @@ class SmartDubbingEngine:
                         compute_mode=compute_mode,
                         clone_consent_confirmed=clone_consent_confirmed,
                     )
+                    # Kiểm định tín hiệu âm thanh thực tế (RMS/Peak/Duration) — cấm công nhận file rỗng/im lặng
+                    from core.project_isolation import validate_audio_signal
+
+                    ff = self.audio_engine._resolve_ffmpeg() or "ffmpeg"
+                    vchk = validate_audio_signal(seg.tts_audio_path or "", ffmpeg_path=str(ff))
+                    if not vchk.valid:
+                        raise RuntimeError(f"Audio TTS không hợp lệ: {vchk.reason}")
                     ok = True
                     break
                 except Exception as exc:
@@ -628,10 +635,17 @@ class VocalSeparatorAndMixer:
         bgm_vol = max(0.0, mix.bgm_pct / 100.0)
         duck_ratio = max(1.5, 1.0 + (mix.ducking_pct / 100.0) * 8.0)
 
-        # Trường hợp tắt âm thanh gốc và không có nhạc nền phụ -> xuất trực tiếp giọng AI đã chuẩn hóa
-        has_video_audio = bool(video_path and video_path.is_file() and mix.mode != "mute_orig")
+        # Kiểm tra video gốc có thực sự chứa audio stream hay không (tránh lỗi [1:a] trên video câm)
+        from core.video_merger import probe_video_clip
+
+        video_has_audio = False
+        if video_path and video_path.is_file() and mix.mode != "mute_orig" and orig_vol > 0.001:
+            vp = probe_video_clip(video_path, ffmpeg_path=str(ffmpeg))
+            video_has_audio = bool(vp.has_audio)
+
+        has_video_audio = video_has_audio
         has_sep_bgm = bool(mix.mode == "ai_separate" and mix.separated_bgm_path and Path(mix.separated_bgm_path).is_file())
-        has_extra_bgm = bool(mix.bgm_file and Path(mix.bgm_file).is_file())
+        has_extra_bgm = bool(mix.bgm_file and Path(mix.bgm_file).is_file() and bgm_vol > 0.001)
 
         cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(dub_wav)]
         fc: list[str] = [f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f},asplit=2[ai_mix][ai_sc]"]
@@ -743,25 +757,97 @@ class DubExporter:
                 "-shortest", str(out),
             ]
         else:
-            # mp4 hoặc mp4_with_sub
+            # mp4 hoặc mp4_with_sub — hỗ trợ đầy đủ HardSub libass chuẩn Unicode, SoftSub, Sidecar SRT/ASS
             if not video_path or not video_path.is_file():
                 raise FileNotFoundError("Cần nạp video gốc để xuất Video MP4 lồng tiếng.")
+
+            from core.hardsub_ass import (
+                HardSubStyle,
+                escape_ffmpeg_ass_filter_path,
+                generate_ass_file,
+            )
+            from core.project_isolation import validate_audio_signal
+            from core.video_merger import detect_hardware_h264_encoder, probe_video_clip
+
+            # Kiểm định âm thanh đầu vào trước khi ghép vào video
+            aud_chk = validate_audio_signal(mixed_wav, ffmpeg_path=str(ffmpeg))
+            if not aud_chk.valid:
+                raise RuntimeError(f"Âm thanh lồng tiếng đầu vào không hợp lệ: {aud_chk.reason}")
+
+            v_info = probe_video_clip(video_path, ffmpeg_path=str(ffmpeg))
+            vw = v_info.width if v_info.width > 0 else 1920
+            vh = v_info.height if v_info.height > 0 else 1080
+
+            # Xuất sidecar SRT / ASS nếu người dùng chọn
+            if options.export_srt_sidecar and segments:
+                srt_side = out.with_suffix(".srt")
+                export_subtitle(SubtitleDocument(format="srt", source_path=str(srt_side), segments=segments), srt_side, use_translated=True)
+
+            want_hardsub = (
+                (fmt == "mp4_with_sub" or options.hardsub_enabled)
+                and options.subtitle_mode != "none"
+                and bool(segments or options.subtitle_ass_path or options.subtitle_srt_path)
+            )
+
+            ass_file: Path | None = None
+            if (want_hardsub or options.export_ass_sidecar) and segments:
+                ass_target = out.with_suffix(".ass") if options.export_ass_sidecar else out.parent / f".{out.stem}_burn.ass"
+                st = options.hardsub_style if isinstance(options.hardsub_style, HardSubStyle) else HardSubStyle()
+                ass_file = generate_ass_file(
+                    segments=segments,
+                    out_ass=ass_target,
+                    video_width=vw,
+                    video_height=vh,
+                    style=st,
+                    mode=options.subtitle_mode if options.subtitle_mode in ("vi", "orig", "bilingual") else "vi",
+                )
+            elif options.subtitle_ass_path and Path(options.subtitle_ass_path).is_file():
+                ass_file = Path(options.subtitle_ass_path)
+
             cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path), "-i", str(mixed_wav)]
+            soft_sub_srt: Path | None = None
+            if options.embed_softsub and segments:
+                soft_sub_srt = out.parent / f".{out.stem}_soft.srt"
+                export_subtitle(SubtitleDocument(format="srt", source_path=str(soft_sub_srt), segments=segments), soft_sub_srt, use_translated=True)
+                cmd.extend(["-i", str(soft_sub_srt)])
+
             vf_parts: list[str] = []
             if options.resolution in self._RES_MAP:
                 vf_parts.append(self._RES_MAP[options.resolution])
-            if fmt == "mp4_with_sub" and options.subtitle_srt_path and Path(options.subtitle_srt_path).is_file():
-                esc = Path(options.subtitle_srt_path).resolve().as_posix().replace(":", "\\:")
-                vf_parts.append(f"subtitles='{esc}'")
-            cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
-            if vf_parts:
-                cmd.extend(["-vf", ",".join(vf_parts), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
-            else:
-                # Giữ nguyên 100% chất lượng & FPS gốc bằng stream copy
-                cmd.extend(["-c:v", "copy"])
-            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", str(out)])
+            if want_hardsub:
+                if ass_file and ass_file.is_file():
+                    esc = escape_ffmpeg_ass_filter_path(ass_file)
+                    vf_parts.append(f"ass='{esc}'")
+                elif options.subtitle_srt_path and Path(options.subtitle_srt_path).is_file():
+                    esc = escape_ffmpeg_ass_filter_path(Path(options.subtitle_srt_path))
+                    vf_parts.append(f"subtitles='{esc}'")
 
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+            cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+            if soft_sub_srt is not None:
+                cmd.extend(["-map", "2:s:0", "-c:s", "mov_text", "-metadata:s:s:0", "language=vie"])
+
+            if vf_parts:
+                # KHÔNG dùng Stream Copy khi Burn-in phụ đề hoặc resize
+                enc, _ = detect_hardware_h264_encoder(str(ffmpeg))
+                if enc == "h264_nvenc":
+                    v_enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20", "-pix_fmt", "yuv420p"]
+                elif enc == "h264_qsv":
+                    v_enc = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20", "-pix_fmt", "yuv420p"]
+                elif enc == "h264_amf":
+                    v_enc = ["-c:v", "h264_amf", "-quality", "balanced", "-pix_fmt", "yuv420p"]
+                else:
+                    v_enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"]
+                cmd.extend(["-vf", ",".join(vf_parts), *v_enc])
+            else:
+                cmd.extend(["-c:v", "copy"])
+
+            # Đồng bộ độ dài audio theo đúng video gốc bằng apad + không dùng -shortest tùy tiện cắt video
+            v_dur = v_info.duration_sec if v_info.duration_sec > 0 else 0.0
+            if v_dur > 0:
+                cmd.extend(["-af", f"apad,atrim=0:{v_dur:.6f}"])
+            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window_kwargs())
         if res.returncode != 0 or not out.exists():
-            raise RuntimeError(f"Xuất {fmt} thất bại: {res.stderr.strip()[:300]}")
+            raise RuntimeError(f"Xuất {fmt} thất bại: {res.stderr.strip()[:350]}")
         return out
