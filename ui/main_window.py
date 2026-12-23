@@ -1816,7 +1816,7 @@ class HVSubMainWindow(QMainWindow):
 def run_app() -> int:
     import ctypes
     import os
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QObject, QThread, QTimer, Signal
     from ui.widgets.splash_screen import Demo98PixelSplashScreen
 
     brand = get_branding()
@@ -1833,33 +1833,82 @@ def run_app() -> int:
     app.setOrganizationName(brand.developer)
     app.setWindowIcon(get_app_icon())
 
-    splash: Demo98PixelSplashScreen | None = None
-    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-        app_ver = str(load_app_version().get("version", "2.4.0"))
-        splash = Demo98PixelSplashScreen(app_version=app_ver)
-        splash.set_progress(15)
-        splash.show()
-        app.processEvents()
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        win = HVSubMainWindow()
+        win.show()
+        return app.exec()
 
-    win = HVSubMainWindow()
-    if splash is not None:
-        splash.set_progress(100)
-        app.processEvents()
-    win.show()
-    if splash is not None:
-        QTimer.singleShot(420, splash.close)
+    app_ver = str(load_app_version().get("version", "2.4.0"))
+    splash = Demo98PixelSplashScreen(app_version=app_ver)
+    splash.set_progress(10, "Đang khởi động hệ thống...")
+    splash.show()
 
-    # Khởi chạy Local Gemini Web Bridge (:2052) bất đồng bộ SAU khi cửa sổ chính đã hiển thị
-    # để lỗi mạng / xung đột cổng không bao giờ chặn khởi động giao diện chính!
-    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-        def _boot_bridge_async() -> None:
-            try:
-                from connectors.gemini_web.server import start_background_server
+    # Worker chạy kiểm tra nhẹ trên QThread nền — Event Loop chạy 60 FPS ngay lập tức, KHÔNG đứng 15%!
+    class _BootPrecheckWorker(QObject):
+        step = Signal(int, str)
+        ready = Signal()
 
-                start_background_server(wait_ready_sec=0.0)
-            except Exception:
-                pass
+        def run(self) -> None:
+            import importlib.util
+            import shutil
 
-        QTimer.singleShot(500, _boot_bridge_async)
+            self.step.emit(22, "Đang đọc cấu hình...")
+            _ = ConfigManager()
+            self.step.emit(40, "Đang kiểm tra thành phần...")
+            _ = shutil.which("ffmpeg")
+            self.step.emit(58, "Đang chuẩn bị bộ xử lý video...")
+            _ = shutil.which("ffprobe")
+            self.step.emit(72, "Đang chuẩn bị bộ xử lý âm thanh...")
+            _ = importlib.util.find_spec("onnxruntime")
+            self.step.emit(84, "Đang kiểm tra thư viện AI...")
+            _ = importlib.util.find_spec("faster_whisper")
+            self.ready.emit()
+
+    boot_state: dict[str, object] = {}
+    boot_thread = QThread()
+    boot_worker = _BootPrecheckWorker()
+    boot_worker.moveToThread(boot_thread)
+    boot_thread.started.connect(boot_worker.run)
+    boot_worker.step.connect(splash.set_progress)
+
+    def _on_precheck_ready() -> None:
+        if boot_thread.isRunning():
+            boot_thread.quit()
+
+    def _on_boot_thread_finished() -> None:
+        boot_worker.deleteLater()
+        boot_thread.deleteLater()
+        splash.set_progress(92, "Đang tải giao diện...")
+        QTimer.singleShot(40, _build_and_show_main_window)
+
+    def _build_and_show_main_window() -> None:
+        try:
+            win = HVSubMainWindow()
+            boot_state["main_window"] = win
+            splash.finish_and_transition(win, fade_ms=300)
+
+            def _boot_bridge_async() -> None:
+                try:
+                    from connectors.gemini_web.server import start_background_server
+
+                    start_background_server(wait_ready_sec=0.0)
+                except Exception:
+                    pass
+
+            QTimer.singleShot(500, _boot_bridge_async)
+        except Exception as exc:
+            splash.close()
+            QMessageBox.critical(
+                None,
+                "Lỗi khởi động — Demo98 VietSub",
+                f"Không thể khởi tạo giao diện chính:\n{exc}",
+            )
+            app.quit()
+
+    boot_worker.ready.connect(_on_precheck_ready)
+    boot_thread.finished.connect(_on_boot_thread_finished)
+    boot_state["thread"] = boot_thread
+    boot_state["worker"] = boot_worker
+    QTimer.singleShot(80, boot_thread.start)
 
     return app.exec()

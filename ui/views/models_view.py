@@ -260,7 +260,13 @@ class ModelsView(QWidget):
         tm = get_theme_manager()
         tm.theme_changed.connect(self._apply_module_theme)
         self._apply_module_theme(tm.tokens())
-        self.refresh_table()
+        # Tránh khóa Main Thread khi khởi động trên Desktop (scan_inventory chạy sau khi cửa sổ chính mở)
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self.refresh_table()
+        else:
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(180, self.refresh_table)
 
     def _apply_module_theme(self, tokens) -> None:
         """Áp dụng trực tiếp QSS + QPalette tối đồng bộ Theme Manager cho toàn bộ 9 tab, 10 nút & bảng."""
