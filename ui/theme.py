@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import QObject, QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPalette, QPixmap, QRadialGradient
+from PySide6.QtWidgets import QAbstractItemView, QWidget
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -518,41 +518,57 @@ QComboBox QAbstractItemView {{
     selection-color: #FFFFFF;
     outline: none;
 }}
-QTableWidget, QTableView {{
-    background-color: {_rgba_from_hex("#121214", max(0.84, p_alpha)) if use_grad else "#121214"};
-    alternate-background-color: {_rgba_from_hex("#18181B", max(0.84, p_alpha)) if use_grad else "#18181B"};
-    gridline-color: #26262C;
-    border: 1px solid {panel_border};
-    border-radius: {card_radius}px;
-    selection-background-color: rgba({t.accent_rgb}, 0.18);
+QTableWidget, QTableView, QAbstractItemView {{
+    background-color: #121214;
+    alternate-background-color: #1C1C20;
+    color: #EAEAEA;
+    gridline-color: #303034;
+    border: 1px solid #303034;
+    border-radius: 8px;
+    selection-background-color: #480019;
     selection-color: #FFFFFF;
     outline: none;
 }}
-QTableWidget::corner, QTableView::corner {{
-    background-color: {card_bg};
-    border: none;
+QTableWidget::item, QTableView::item {{
+    background-color: #161618;
+    color: #EAEAEA;
+    padding: 5px 8px;
 }}
-QTableWidget::item {{
-    padding: 4px 6px;
+QTableWidget::item:alternate, QTableView::item:alternate {{
+    background-color: #1C1C20;
 }}
-QTableWidget::item:selected {{
-    background-color: rgba({t.accent_rgb}, 0.16);
+QTableWidget::item:hover, QTableView::item:hover {{
+    background-color: #29292F;
+    color: #FFFFFF;
+}}
+QTableWidget::item:selected, QTableView::item:selected {{
+    background-color: #480019;
     border-left: 2px solid {t.accent};
     color: #FFFFFF;
 }}
-QTableWidget QLineEdit {{
+QTableCornerButton::section {{
+    background-color: #202024;
+    border: none;
+    border-right: 1px solid #303034;
+    border-bottom: 1px solid #303034;
+}}
+QTableWidget QLineEdit, QTableView QLineEdit {{
     border: 1.5px solid {t.accent};
     background-color: {t.bg_input};
+    color: #FFFFFF;
     border-radius: 4px;
     padding: 2px 6px;
 }}
+QHeaderView {{
+    background-color: #202024;
+}}
 QHeaderView::section {{
-    background-color: {card_bg};
-    color: #D4D4D8;
-    padding: 7px 8px;
+    background-color: #202024;
+    color: #FFFFFF;
+    padding: 8px 10px;
     border: none;
-    border-right: 1px solid #2A2B31;
-    border-bottom: 1px solid {panel_border};
+    border-right: 1px solid #303034;
+    border-bottom: 1px solid #303034;
     font-weight: 600;
     font-size: 12px;
 }}
@@ -1015,3 +1031,83 @@ def get_theme_manager() -> ThemeManager:
 
 def get_stylesheet(theme: str, appearance: ThemeAppearanceConfig | None = None) -> str:
     return get_theme_manager().stylesheet_for(theme, appearance)
+
+
+def build_app_palette(tokens: ThemeTokens) -> QPalette:
+    """Tạo QPalette đầy đủ (đặc biệt Base/AlternateBase/Highlight) để Windows 11 không bao giờ rơi về nền trắng mặc định."""
+    pal = QPalette()
+    if tokens.is_dark:
+        pal.setColor(QPalette.ColorRole.Window, QColor(tokens.bg_main))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.Base, QColor("#121214"))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#1C1C20"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#181818"))
+        pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.Text, QColor("#EAEAEA"))
+        pal.setColor(QPalette.ColorRole.Button, QColor("#181818"))
+        pal.setColor(QPalette.ColorRole.ButtonText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.BrightText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor("#480019"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor("#A1A1AA"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor("#686870"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#686870"))
+    else:
+        pal.setColor(QPalette.ColorRole.Window, QColor("#F8F9FA"))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor("#18181B"))
+        pal.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#F4F4F5"))
+        pal.setColor(QPalette.ColorRole.Text, QColor("#18181B"))
+        pal.setColor(QPalette.ColorRole.Button, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.ButtonText, QColor("#18181B"))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor("#FFE4E6"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#18181B"))
+    return pal
+
+
+def apply_dark_table_theme(table: QAbstractItemView, tokens: ThemeTokens | None = None) -> None:
+    """Ép trực tiếp QPalette + viewport + QSS lên từng QTableWidget/QTableView để triệt tiêu 100% nền trắng trên Windows."""
+    tok = tokens or get_theme_manager().tokens()
+    if not tok.is_dark:
+        table.setStyleSheet("")
+        table.setPalette(build_app_palette(tok))
+        if table.viewport() is not None:
+            table.viewport().setPalette(build_app_palette(tok))
+        return
+
+    pal = build_app_palette(tok)
+    pal.setColor(QPalette.ColorRole.Window, QColor("#121214"))
+    pal.setColor(QPalette.ColorRole.Base, QColor("#121214"))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#1C1C20"))
+    pal.setColor(QPalette.ColorRole.Text, QColor("#EAEAEA"))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor("#480019"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+
+    table.setPalette(pal)
+    table.setAutoFillBackground(True)
+    vp = table.viewport()
+    if vp is not None:
+        vp.setPalette(pal)
+        vp.setAutoFillBackground(True)
+
+    table.setStyleSheet(
+        "QTableWidget, QTableView, QAbstractItemView {"
+        "  background-color: #121214; alternate-background-color: #1C1C20; color: #EAEAEA;"
+        "  gridline-color: #303034; border: 1px solid #303034; border-radius: 8px;"
+        "  selection-background-color: #480019; selection-color: #FFFFFF; outline: none;"
+        "}"
+        "QTableWidget::item, QTableView::item { background-color: #161618; color: #EAEAEA; padding: 6px 8px; }"
+        "QTableWidget::item:alternate, QTableView::item:alternate { background-color: #1C1C20; }"
+        "QTableWidget::item:hover, QTableView::item:hover { background-color: #29292F; color: #FFFFFF; }"
+        "QTableWidget::item:selected, QTableView::item:selected { background-color: #480019; color: #FFFFFF; border-left: 2px solid #FF0033; }"
+        "QHeaderView { background-color: #202024; }"
+        "QHeaderView::section { background-color: #202024; color: #FFFFFF; padding: 8px 10px; border: none; border-right: 1px solid #303034; border-bottom: 1px solid #303034; font-weight: 600; font-size: 12px; }"
+        "QTableCornerButton::section { background-color: #202024; border: none; border-right: 1px solid #303034; border-bottom: 1px solid #303034; }"
+        "QScrollBar:vertical { background: #121214; width: 8px; margin: 2px; }"
+        "QScrollBar::handle:vertical { background: #45454D; border-radius: 4px; min-height: 28px; }"
+        "QScrollBar::handle:vertical:hover { background: #FF0033; }"
+        "QScrollBar:horizontal { background: #121214; height: 8px; margin: 2px; }"
+        "QScrollBar::handle:horizontal { background: #45454D; border-radius: 4px; min-width: 28px; }"
+        "QScrollBar::handle:horizontal:hover { background: #FF0033; }"
+        "QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; width: 0px; height: 0px; }"
+    )

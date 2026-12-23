@@ -21,7 +21,7 @@ from core.models import ConnectionStatus, Segment
 from core.subtitle_io import ms_to_srt_time
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
 from ui.icons import make_svg_icon
-from ui.theme import get_theme_manager
+from ui.theme import apply_dark_table_theme, get_theme_manager
 
 
 class _ConnCheckWorker(QObject):
@@ -83,7 +83,9 @@ class TranslateView(QWidget):
         hc_lay.setContentsMargins(12, 10, 12, 10)
         hc_lay.setSpacing(8)
 
-        hc_lay.addWidget(QLabel("<h2 style='margin:0;'>Dịch thuật SRT đa ngôn ngữ</h2>"))
+        lbl_t = QLabel("Dịch thuật SRT đa ngôn ngữ")
+        lbl_t.setStyleSheet("color: #FFFFFF; font-size: 20px; font-weight: 700; background: transparent;")
+        hc_lay.addWidget(lbl_t)
 
         # Thanh công cụ
         bar = QHBoxLayout()
@@ -163,7 +165,10 @@ class TranslateView(QWidget):
         self.table.setColumnWidth(1, 185)
         self.table.setColumnWidth(2, 95)
         self.table.setColumnWidth(3, 330)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMouseTracking(True)
         self.table.itemChanged.connect(self._on_item_changed)
+        apply_dark_table_theme(self.table)
         layout.addWidget(self.table, 1)
 
         self.provider_combo.currentIndexChanged.connect(self.reload_models)
@@ -176,6 +181,7 @@ class TranslateView(QWidget):
         self.btn_glossary.setIcon(make_svg_icon("book_open", ico_col, 15))
         self.btn_retranslate.setIcon(make_svg_icon("refresh_cw", ico_col, 15))
         self.btn_export.setIcon(make_svg_icon("download", ico_col, 15))
+        apply_dark_table_theme(self.table, tokens)
 
     def reload_providers(self) -> None:
         self.provider_combo.blockSignals(True)

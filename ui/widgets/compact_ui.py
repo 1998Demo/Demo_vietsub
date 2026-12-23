@@ -362,7 +362,7 @@ class AccordionSection(QWidget):
         col = "#FF1744" if accent_title else "#F5F5F5"
         self.btn_toggle.setStyleSheet(
             f"QPushButton {{ background: transparent; border: none; color: {col}; "
-            "font-size: 12px; font-weight: 700; text-align: left; padding: 0; min-height: 22px; }}"
+            "font-size: 12px; font-weight: 700; text-align: left; padding: 0; min-height: 22px; }"
             "QPushButton:hover { color: #FFFFFF; }"
         )
         self.btn_toggle.clicked.connect(self.toggle)

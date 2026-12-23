@@ -68,6 +68,7 @@ from ui.icons import make_3d_icon, make_svg_icon
 from ui.theme import (
     DynamicGradientBackground,
     ThemeAppearanceConfig,
+    build_app_palette,
     get_stylesheet,
     get_theme_manager,
 )
@@ -530,6 +531,7 @@ class HVSubMainWindow(QMainWindow):
         tok = tm.tokens()
         app = QApplication.instance()
         if app is not None:
+            app.setPalette(build_app_palette(tok))
             app.setStyleSheet(get_stylesheet(tok.id, appearance))
         if hasattr(self, "_bg_root"):
             self._bg_root.apply_theme_state(tok, appearance)
@@ -540,6 +542,7 @@ class HVSubMainWindow(QMainWindow):
         ap = tm.appearance()
         app = QApplication.instance()
         if app is not None:
+            app.setPalette(build_app_palette(tok))
             app.setStyleSheet(get_stylesheet(tok.id, ap))
         if hasattr(self, "_bg_root"):
             self._bg_root.apply_theme_state(tok, ap)
@@ -1538,6 +1541,8 @@ def run_app() -> int:
             pass
 
     app = QApplication.instance() or QApplication(sys.argv)
+    # Ép Fusion style để Windows 11 không rơi về giao diện bảng trắng/nút OS mặc định
+    app.setStyle("Fusion")
     app.setApplicationName(brand.app_name)
     app.setOrganizationName(brand.developer)
     app.setWindowIcon(get_app_icon())

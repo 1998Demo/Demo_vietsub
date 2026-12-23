@@ -41,7 +41,7 @@ from core.resource_manager import (
 )
 from core.task_queue import TaskCancelledError, TaskControl
 from ui.icons import make_svg_icon
-from ui.theme import get_theme_manager
+from ui.theme import apply_dark_table_theme, get_theme_manager
 
 
 class _ResourceWorker(QObject):
@@ -247,6 +247,12 @@ class ModelsView(QWidget):
         self.btn_resume.setIcon(make_svg_icon("play", ico_col, 15))
         self.btn_open_storage.setIcon(make_svg_icon("folder_open", ico_col, 15))
         self.btn_rollback.setIcon(make_svg_icon("history", ico_col, 15))
+        for tbl, _ in self._tables_map.values():
+            apply_dark_table_theme(tbl, tokens)
+        if hasattr(self, "voices_table"):
+            apply_dark_table_theme(self.voices_table, tokens)
+        if hasattr(self, "history_table"):
+            apply_dark_table_theme(self.history_table, tokens)
 
     # ------------------------------------------------------------------
     # Xây dựng các Tab
@@ -329,6 +335,8 @@ class ModelsView(QWidget):
         tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         tbl.horizontalHeader().setStretchLastSection(True)
+        tbl.verticalHeader().setVisible(False)
+        tbl.setMouseTracking(True)
         tbl.setColumnWidth(0, 230)
         tbl.setColumnWidth(1, 145)
         tbl.setColumnWidth(2, 100)
@@ -336,6 +344,7 @@ class ModelsView(QWidget):
         tbl.setColumnWidth(4, 95)
         tbl.setColumnWidth(5, 130)
         tbl.setColumnWidth(6, 135)
+        apply_dark_table_theme(tbl)
         lay.addWidget(tbl, 1)
         self._tables_map[tab_key] = (tbl, [])
         return w
@@ -347,10 +356,13 @@ class ModelsView(QWidget):
         self.voices_table.setHorizontalHeaderLabels(["Tên giọng", "Giới tính / Vùng", "Engine", "Loại", "Trạng thái"])
         self.voices_table.setAlternatingRowColors(True)
         self.voices_table.horizontalHeader().setStretchLastSection(True)
+        self.voices_table.verticalHeader().setVisible(False)
+        self.voices_table.setMouseTracking(True)
         self.voices_table.setColumnWidth(0, 220)
         self.voices_table.setColumnWidth(1, 150)
         self.voices_table.setColumnWidth(2, 160)
         self.voices_table.setColumnWidth(3, 95)
+        apply_dark_table_theme(self.voices_table)
         lay.addWidget(self.voices_table, 1)
         return w
 
@@ -378,10 +390,13 @@ class ModelsView(QWidget):
         self.history_table.setHorizontalHeaderLabels(["Thời gian (UTC)", "Thao tác", "Đối tượng", "Kết quả", "Chi tiết"])
         self.history_table.setAlternatingRowColors(True)
         self.history_table.horizontalHeader().setStretchLastSection(True)
+        self.history_table.verticalHeader().setVisible(False)
+        self.history_table.setMouseTracking(True)
         self.history_table.setColumnWidth(0, 155)
         self.history_table.setColumnWidth(1, 150)
         self.history_table.setColumnWidth(2, 190)
         self.history_table.setColumnWidth(3, 95)
+        apply_dark_table_theme(self.history_table)
         lay.addWidget(self.history_table, 1)
         return w
 
