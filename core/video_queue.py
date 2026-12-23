@@ -53,6 +53,13 @@ class VideoItemConfig:
     last_position_ms: int = 0
     video_speed: float = 1.0
     voice_speed_pct: int = 120
+    voice_muted: bool = False
+    orig_audio_pct: int = 20
+    orig_audio_muted: bool = False
+    auto_ducking: bool = False
+    ducking_reduction_pct: int = 70
+    ducking_attack_ms: int = 150
+    ducking_release_ms: int = 500
     bgm_path: str = ""
     bgm_volume: float = 0.30
     aspect_ratio: str = "original"

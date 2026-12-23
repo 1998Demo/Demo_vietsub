@@ -547,7 +547,7 @@ class TracksTimelineWidget(QWidget):
         def _btn(
             text: str,
             icon_name: str | None = None,
-            color: str = "#cbd0e6",
+            color: str = "#D4D4DC",
             tip: str = "",
             checkable: bool = False,
             checked: bool = False,
@@ -556,10 +556,12 @@ class TracksTimelineWidget(QWidget):
         ) -> QPushButton:
             b = QPushButton(f" {text}" if (text and icon_name) else text)
             if icon_name:
-                b.setIcon(make_svg_icon(icon_name, color, 13))
-                b.setIconSize(QSize(13, 13))
+                b.setIcon(make_svg_icon(icon_name, color, 16))
+                b.setIconSize(QSize(16, 16))
             if not text:
-                b.setFixedWidth(24)
+                b.setFixedSize(28, 28)
+            else:
+                b.setMinimumHeight(28)
             if tip:
                 b.setToolTip(tip)
             if checkable:
@@ -567,9 +569,9 @@ class TracksTimelineWidget(QWidget):
                 b.setChecked(checked)
             if danger:
                 b.setStyleSheet(
-                    "QPushButton { background-color: rgba(255, 23, 68, 0.18); border: 1px solid #FF1744; "
-                    "border-radius: 4px; padding: 1px 5px; min-height: 17px; max-height: 18px; }"
-                    "QPushButton:hover { background-color: rgba(255, 23, 68, 0.36); }"
+                    "QPushButton { background-color: rgba(239, 68, 68, 0.16); border: 1px solid #EF4444; "
+                    "border-radius: 6px; padding: 2px 6px; min-height: 26px; max-height: 28px; }"
+                    "QPushButton:hover { background-color: rgba(239, 68, 68, 0.34); }"
                 )
             if slot is not None:
                 if checkable:
@@ -578,32 +580,32 @@ class TracksTimelineWidget(QWidget):
                     b.clicked.connect(slot)
             return b
 
-        tb.addWidget(_btn("", "undo", "#b9bed4", "Hoàn tác (Undo)", slot=self.undo))
-        tb.addWidget(_btn("", "redo", "#b9bed4", "Làm lại (Redo)", slot=self.redo))
+        tb.addWidget(_btn("", "undo_2", "#D4D4DC", "Hoàn tác (Undo)", slot=self.undo))
+        tb.addWidget(_btn("", "redo_2", "#D4D4DC", "Làm lại (Redo)", slot=self.redo))
         tb.addWidget(_div())
 
-        tb.addWidget(_btn("Tách", "scissors", "#FF1744", "Tách clip tại đầu phát (Video & Audio cùng tách)", slot=self.split_selected_clip))
-        tb.addWidget(_btn("Nhân đôi", "copy", "#a78bfa", "Nhân đôi clip đang chọn", slot=self.duplicate_selected_clip))
-        tb.addWidget(_btn("", "clipboard", "#93c5fd", "Sao chép / Dán clip tại đầu phát", slot=self.copy_or_paste_clip))
-        tb.addWidget(_btn("", "pin", "#fbbf24", "Đánh dấu mốc tại đầu phát", slot=self.add_marker_at_playhead))
-        tb.addWidget(_btn("Gộp", "group", "#c4b5fd", "Gộp các clip trên track", slot=self.group_active_track_clips))
-        tb.addWidget(_btn("Tách nhóm", "ungroup", "#cbd0e6", "Tách nhóm clip", slot=self.ungroup_active_track_clips))
+        tb.addWidget(_btn("Tách", "scissors", "#D4D4DC", "Tách clip tại đầu phát (Video & Audio cùng tách)", slot=self.split_selected_clip))
+        tb.addWidget(_btn("Nhân đôi", "copy", "#D4D4DC", "Nhân đôi clip đang chọn", slot=self.duplicate_selected_clip))
+        tb.addWidget(_btn("", "clipboard", "#D4D4DC", "Sao chép / Dán clip tại đầu phát", slot=self.copy_or_paste_clip))
+        tb.addWidget(_btn("", "pin", "#F59E0B", "Đánh dấu mốc tại đầu phát", slot=self.add_marker_at_playhead))
+        tb.addWidget(_btn("Gộp", "combine", "#D4D4DC", "Gộp các clip trên track", slot=self.group_active_track_clips))
+        tb.addWidget(_btn("Tách nhóm", "ungroup", "#D4D4DC", "Tách nhóm clip", slot=self.ungroup_active_track_clips))
         tb.addWidget(_btn("Khép trống", "close_gaps", "#22D3EE", "Khép toàn bộ khoảng trống giữa clip", slot=self.close_gaps_active_track))
-        tb.addWidget(_btn("Tách âm thanh", "volume_on", "#22D3EE", "Tách âm thanh gốc ra Track Audio độc lập", slot=self.detach_audio_from_selected_clip))
-        tb.addWidget(_btn("Tắt âm", "volume_off", "#fca5a5", "Tắt / bật âm thanh clip", slot=self.toggle_mute_selected))
-        tb.addWidget(_btn("", "trash", "#FF1744", "Xóa clip đang chọn", danger=True, slot=self.delete_selected_clip))
+        tb.addWidget(_btn("Tách âm", "audio_lines", "#22D3EE", "Tách âm thanh gốc ra Track Audio độc lập", slot=self.detach_audio_from_selected_clip))
+        tb.addWidget(_btn("Tắt âm", "volume_x", "#D4D4DC", "Tắt / bật âm thanh clip", slot=self.toggle_mute_selected))
+        tb.addWidget(_btn("", "trash_2", "#EF4444", "Xóa clip đang chọn", danger=True, slot=self.delete_selected_clip))
         tb.addWidget(_div())
 
-        tb.addWidget(_btn("+V", None, tip="Thêm track Video", slot=lambda: self.add_track("V")))
-        tb.addWidget(_btn("+A", None, tip="Thêm track Nhạc nền / Giọng AI", slot=lambda: self.add_track("A")))
-        tb.addWidget(_btn("+T", None, tip="Thêm track Văn bản / Phụ đề", slot=lambda: self.add_track("T")))
-        self.btn_snap = _btn("", "magnet", "#FF1744", "Bật/tắt bám dính từ tính", checkable=True, checked=True, slot=self._on_snap_toggled)
+        tb.addWidget(_btn("+V", "video", "#D4D4DC", tip="Thêm track Video", slot=lambda: self.add_track("V")))
+        tb.addWidget(_btn("+A", "music", "#D4D4DC", tip="Thêm track Nhạc nền / Giọng AI", slot=lambda: self.add_track("A")))
+        tb.addWidget(_btn("+T", "type", "#D4D4DC", tip="Thêm track Văn bản / Phụ đề", slot=lambda: self.add_track("T")))
+        self.btn_snap = _btn("", "magnet", "#FF8500", "Bật/tắt bám dính từ tính", checkable=True, checked=True, slot=self._on_snap_toggled)
         tb.addWidget(self.btn_snap)
 
         tb.addStretch()
 
         # Điều chỉnh chiều cao Track Video+Audio (44px – 110px, mặc định 68px)
-        tb.addWidget(_btn("", "height_resize", "#a78bfa", "Thu nhỏ chiều cao Track", slot=lambda: self.adjust_track_height(-6)))
+        tb.addWidget(_btn("", "move_vertical", "#D4D4DC", "Thu nhỏ chiều cao Track", slot=lambda: self.adjust_track_height(-6)))
         self.height_slider = QSlider(Qt.Orientation.Horizontal)
         self.height_slider.setRange(44, 110)
         self.height_slider.setValue(68)
@@ -611,17 +613,16 @@ class TracksTimelineWidget(QWidget):
         self.height_slider.setToolTip("Chiều cao Track Video+Audio (mặc định 68px)")
         self.height_slider.setStyleSheet(
             "QSlider::groove:horizontal { height: 3px; background: #2c2f40; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #FF1744; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #FF1744; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
+            "QSlider::sub-page:horizontal { background: #FF8500; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #FF8500; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
         )
         self.height_slider.valueChanged.connect(self.set_track_height)
         tb.addWidget(self.height_slider)
         tb.addWidget(_div())
 
         # Fit & Zoom ngang
-        tb.addWidget(_btn("Fit", "fit_view", "#cbd0e6", "Thu gọn vừa khung nhìn", slot=self.fit_to_view))
-        btn_z_out = _btn("−", None, tip="Thu nhỏ timeline", slot=lambda: self.zoom_slider.setValue(max(8, self.zoom_slider.value() - 8)))
-        btn_z_out.setFixedWidth(20)
+        tb.addWidget(_btn("Fit", "scan", "#D4D4DC", "Thu gọn vừa khung nhìn Timeline", slot=self.fit_to_view))
+        btn_z_out = _btn("", "zoom_out", "#D4D4DC", tip="Thu nhỏ timeline", slot=lambda: self.zoom_slider.setValue(max(8, self.zoom_slider.value() - 8)))
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(8, 160)
         self.zoom_slider.setValue(42)
@@ -629,12 +630,11 @@ class TracksTimelineWidget(QWidget):
         self.zoom_slider.setToolTip("Phóng to / Thu nhỏ Timeline (tự điều chỉnh mật độ thumbnail)")
         self.zoom_slider.setStyleSheet(
             "QSlider::groove:horizontal { height: 3px; background: #2c2f40; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #FF1744; border-radius: 2px; }"
-            "QSlider::handle:horizontal { background: #FF1744; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
+            "QSlider::sub-page:horizontal { background: #FF8500; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #FF8500; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }"
         )
         self.zoom_slider.valueChanged.connect(self._on_zoom_changed)
-        btn_z_in = _btn("+", None, tip="Phóng to timeline", slot=lambda: self.zoom_slider.setValue(min(160, self.zoom_slider.value() + 8)))
-        btn_z_in.setFixedWidth(20)
+        btn_z_in = _btn("", "zoom_in", "#D4D4DC", tip="Phóng to timeline", slot=lambda: self.zoom_slider.setValue(min(160, self.zoom_slider.value() + 8)))
 
         tb.addWidget(btn_z_out)
         tb.addWidget(self.zoom_slider)

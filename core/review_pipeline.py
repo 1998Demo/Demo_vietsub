@@ -32,6 +32,13 @@ class ReviewRenderOptions:
     fps: int = 60  # 0 = gốc, 24, 30, 60
     video_speed: float = 1.0
     voice_speed_pct: int = 120
+    voice_muted: bool = False
+    orig_audio_pct: int = 20
+    orig_audio_muted: bool = False
+    auto_ducking: bool = False
+    ducking_reduction_pct: int = 70
+    ducking_attack_ms: int = 150
+    ducking_release_ms: int = 500
     flip_horizontal: bool = False
     flip_vertical: bool = False
     che_sub_enabled: bool = False
@@ -443,6 +450,12 @@ class ReviewPhimPipeline:
                     cmd.extend(["-vf", ",".join(vf_chain)])
                 if opts.fps > 0:
                     cmd.extend(["-r", str(opts.fps)])
+                # Áp dụng mức âm thanh gốc thực tế (0–200% hoặc tắt tiếng) kèm Limiter chống vỡ tiếng
+                orig_gain = 0.0 if opts.orig_audio_muted else max(0.0, min(2.0, opts.orig_audio_pct / 100.0))
+                if orig_gain <= 0.001:
+                    cmd.extend(["-af", "volume=0.0"])
+                elif abs(orig_gain - 1.0) >= 0.01:
+                    cmd.extend(["-af", f"volume={orig_gain:.2f},alimiter=limit=0.95"])
                 cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(clip_out)])
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
                 if proc.returncode == 0 and clip_out.exists():

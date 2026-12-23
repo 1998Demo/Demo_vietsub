@@ -6,6 +6,8 @@ from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -139,92 +141,158 @@ class VideoTimelinePlayer(QWidget):
         self.timeline_slider.sliderMoved.connect(self._on_slider_moved)
         dock_layout.addWidget(self.timeline_slider)
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(4)
+        # ===== THANH ĐIỀU KHIỂN PHÁT VIDEO 3 KHU VỰC (PLAY/PAUSE LUÔN Ở CHÍNH TÂM NGANG) =====
+        self._loop_enabled = False
+        self._preview_last_vol = 85
+        self._is_preview_fullscreen = False
 
+        transport_bar = QFrame()
+        transport_bar.setObjectName("VideoTransportBar")
+        transport_bar.setFixedHeight(44)
+        transport_bar.setStyleSheet("QFrame#VideoTransportBar { background: transparent; border: none; }")
+        t_grid = QGridLayout(transport_bar)
+        t_grid.setContentsMargins(4, 2, 4, 2)
+        t_grid.setHorizontalSpacing(6)
+        t_grid.setColumnStretch(0, 1)
+        t_grid.setColumnStretch(1, 0)
+        t_grid.setColumnStretch(2, 1)
+
+        def _icon_btn(icon_name: str, tip: str, size: int = 18, checkable: bool = False) -> QPushButton:
+            b = QPushButton("")
+            b.setFixedSize(30, 30)
+            b.setIcon(make_svg_icon(icon_name, "#D4D4DC", size))
+            b.setIconSize(QSize(size, size))
+            b.setToolTip(tip)
+            b.setCheckable(checkable)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 0; }"
+                "QPushButton:hover { background-color: rgba(255, 255, 255, 0.08); }"
+                "QPushButton:checked { background-color: rgba(255, 133, 0, 0.18); border-color: rgba(255, 133, 0, 0.55); }"
+            )
+            return b
+
+        # --- KHU VỰC TRÁI: Thời gian hiện tại / Tổng thời lượng (HH:MM:SS) + Trim gọn ---
+        left_w = QWidget()
+        left_w.setStyleSheet("background: transparent;")
+        left_l = QHBoxLayout(left_w)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(6)
         self.lbl_time = QLabel("00:00:00 / 00:00:00")
-        self.lbl_time.setStyleSheet("color: #d8d0ec; font-family: Consolas, monospace; font-size: 10px;")
-        bar.addWidget(self.lbl_time)
+        self.lbl_time.setStyleSheet("color: #E4E4EC; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600;")
+        left_l.addWidget(self.lbl_time)
 
-        compact_btn_qss = "QPushButton { padding: 1px 6px; font-size: 10px; min-height: 18px; max-height: 20px; border-radius: 4px; }"
-
-        btn_back5 = QPushButton(" -5s")
-        btn_back5.setIcon(make_svg_icon("skip_back", "#cbd0e6", 11))
-        btn_back5.setIconSize(QSize(11, 11))
-        btn_back5.setStyleSheet(compact_btn_qss)
-        btn_back5.setToolTip("Lùi 5 giây")
-        btn_back5.clicked.connect(lambda: self.seek_relative(-5000))
-
-        self.btn_play = QPushButton(" Phát")
-        self.btn_play.setIcon(make_svg_icon("play", "#ffffff", 11))
-        self.btn_play.setIconSize(QSize(11, 11))
-        self.btn_play.setProperty("primary", True)
-        self.btn_play.setStyleSheet("QPushButton { padding: 1px 8px; font-size: 10px; min-height: 18px; max-height: 20px; border-radius: 4px; }")
-        self.btn_play.clicked.connect(self.toggle_play)
-
-        btn_fwd5 = QPushButton(" +5s")
-        btn_fwd5.setIcon(make_svg_icon("skip_fwd", "#cbd0e6", 11))
-        btn_fwd5.setIconSize(QSize(11, 11))
-        btn_fwd5.setStyleSheet(compact_btn_qss)
-        btn_fwd5.setToolTip("Tua tới 5 giây")
-        btn_fwd5.clicked.connect(lambda: self.seek_relative(5000))
-
-        bar.addWidget(btn_back5)
-        bar.addWidget(self.btn_play)
-        bar.addWidget(btn_fwd5)
-
-        bar.addSpacing(4)
-        btn_set_in = QPushButton("[ Đầu")
-        btn_set_in.setStyleSheet(compact_btn_qss)
+        compact_trim_qss = "QPushButton { padding: 1px 6px; font-size: 10px; min-height: 22px; max-height: 24px; border-radius: 5px; }"
+        btn_set_in = QPushButton("[ In")
+        btn_set_in.setStyleSheet(compact_trim_qss)
         btn_set_in.setToolTip("Đặt mốc bắt đầu (In) tại vị trí đang xem")
         btn_set_in.clicked.connect(self.mark_in_at_current)
 
-        btn_set_out = QPushButton("Cuối ]")
-        btn_set_out.setStyleSheet(compact_btn_qss)
+        btn_set_out = QPushButton("Out ]")
+        btn_set_out.setStyleSheet(compact_trim_qss)
         btn_set_out.setToolTip("Đặt mốc kết thúc (Out) tại vị trí đang xem")
         btn_set_out.clicked.connect(self.mark_out_at_current)
 
-        btn_reset_trim = QPushButton()
-        btn_reset_trim.setIcon(make_svg_icon("refresh", "#93c5fd", 11))
-        btn_reset_trim.setIconSize(QSize(11, 11))
-        btn_reset_trim.setStyleSheet(compact_btn_qss)
-        btn_reset_trim.setToolTip("Đặt lại đoạn chọn toàn bộ video")
-        btn_reset_trim.setFixedWidth(22)
+        btn_reset_trim = _icon_btn("rotate_ccw", "Đặt lại đoạn chọn toàn bộ video", size=14)
+        btn_reset_trim.setFixedSize(24, 24)
         btn_reset_trim.clicked.connect(self.reset_trim)
 
-        self.lbl_trim = QLabel("Đoạn: Toàn bộ")
-        self.lbl_trim.setStyleSheet("color: #c4b5fd; font-size: 10px;")
+        self.lbl_trim = QLabel("")
+        self.lbl_trim.setStyleSheet("color: #A1A1AA; font-size: 10px;")
 
-        bar.addWidget(btn_set_in)
-        bar.addWidget(btn_set_out)
-        bar.addWidget(btn_reset_trim)
-        bar.addWidget(self.lbl_trim)
-        bar.addStretch()
+        left_l.addWidget(btn_set_in)
+        left_l.addWidget(btn_set_out)
+        left_l.addWidget(btn_reset_trim)
+        left_l.addWidget(self.lbl_trim)
+        left_l.addStretch()
 
-        self.btn_mute = QPushButton()
-        self.btn_mute.setIcon(make_svg_icon("volume_on", "#cbd0e6", 12))
-        self.btn_mute.setIconSize(QSize(12, 12))
-        self.btn_mute.setCheckable(True)
-        self.btn_mute.setStyleSheet(compact_btn_qss)
-        self.btn_mute.setFixedWidth(24)
+        # --- KHU VỰC CHÍNH GIỮA: Về đầu · -5s · -1f · [PLAY/PAUSE TRÒN] · +1f · +5s · Đến cuối · Lặp lại ---
+        self._center_transport = QWidget()
+        self._center_transport.setStyleSheet("background: transparent;")
+        center_l = QHBoxLayout(self._center_transport)
+        center_l.setContentsMargins(0, 0, 0, 0)
+        center_l.setSpacing(8)
+
+        self.btn_to_start = _icon_btn("skip_back", "Về đầu video", size=18)
+        self.btn_to_start.clicked.connect(lambda: self.seek_ms(0))
+
+        self.btn_back5 = _icon_btn("rotate_ccw_5", "Lùi 5 giây", size=18)
+        self.btn_back5.clicked.connect(lambda: self.seek_relative(-5000))
+
+        self.btn_step_back = _icon_btn("step_back", "Lùi 1 khung hình", size=18)
+        self.btn_step_back.clicked.connect(lambda: self.seek_relative(-33))
+
+        self.btn_play = QPushButton("")
+        self.btn_play.setFixedSize(38, 38)
+        self.btn_play.setIconSize(QSize(19, 19))
+        self.btn_play.setToolTip("Phát / Tạm dừng (Space)")
+        self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_play.clicked.connect(self.toggle_play)
+
+        self.btn_step_fwd = _icon_btn("step_forward", "Tiến 1 khung hình", size=18)
+        self.btn_step_fwd.clicked.connect(lambda: self.seek_relative(33))
+
+        self.btn_fwd5 = _icon_btn("rotate_cw_5", "Tiến 5 giây", size=18)
+        self.btn_fwd5.clicked.connect(lambda: self.seek_relative(5000))
+
+        self.btn_to_end = _icon_btn("skip_forward", "Đến cuối video", size=18)
+        self.btn_to_end.clicked.connect(lambda: self.seek_ms(max(0, self._duration_ms - 100)))
+
+        self.btn_repeat = _icon_btn("repeat", "Phát lặp lại", size=18, checkable=True)
+        self.btn_repeat.toggled.connect(lambda c: setattr(self, "_loop_enabled", bool(c)))
+
+        for w in (
+            self.btn_to_start,
+            self.btn_back5,
+            self.btn_step_back,
+            self.btn_play,
+            self.btn_step_fwd,
+            self.btn_fwd5,
+            self.btn_to_end,
+            self.btn_repeat,
+        ):
+            center_l.addWidget(w)
+
+        # --- KHU VỰC PHẢI: Bật/tắt âm Preview · Thanh âm lượng Preview · Vừa khung · Toàn màn hình ---
+        right_w = QWidget()
+        right_w.setStyleSheet("background: transparent;")
+        right_l = QHBoxLayout(right_w)
+        right_l.setContentsMargins(0, 0, 0, 0)
+        right_l.setSpacing(6)
+        right_l.addStretch()
+
+        self.btn_mute = _icon_btn("volume_2", "Bật / tắt âm thanh Preview (không ảnh hưởng âm lượng xuất)", size=18, checkable=True)
         self.btn_mute.toggled.connect(self._on_mute_toggled)
+
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(85)
-        self.vol_slider.setFixedWidth(60)
-        self.vol_slider.valueChanged.connect(lambda v: self.audio_output.setVolume(v / 100.0))
-        bar.addWidget(self.btn_mute)
-        bar.addWidget(self.vol_slider)
+        self.vol_slider.setFixedWidth(74)
+        self.vol_slider.setToolTip("Âm lượng nghe thử Preview trên máy (không đổi âm lượng video xuất)")
+        self.vol_slider.valueChanged.connect(self._on_preview_vol_changed)
+
+        self.btn_fit_frame = _icon_btn("scan", "Vừa khung hình Preview (khôi phục tỷ lệ 80/20)", size=17)
+        self.btn_fit_frame.clicked.connect(self.reset_split_ratio)
+
+        self.btn_fullscreen = _icon_btn("maximize", "Phóng lớn / Thu nhỏ khung Preview", size=17, checkable=True)
+        self.btn_fullscreen.toggled.connect(self._toggle_preview_maximize)
 
         self.corner_handle = CornerResizeHandle(
             mode="nwse",
             tooltip="Kéo góc để điều chỉnh đồng thời chiều rộng và chiều cao khung Video / Timeline",
         )
         self.corner_handle.dragged.connect(self._on_corner_dragged)
-        bar.addWidget(self.corner_handle)
 
-        dock_layout.addLayout(bar)
+        for w in (self.btn_mute, self.vol_slider, self.btn_fit_frame, self.btn_fullscreen, self.corner_handle):
+            right_l.addWidget(w)
+
+        t_grid.addWidget(left_w, 0, 0)
+        t_grid.addWidget(self._center_transport, 0, 1, alignment=Qt.AlignmentFlag.AlignCenter)
+        t_grid.addWidget(right_w, 0, 2)
+        dock_layout.addWidget(transport_bar)
+
+        self._style_play_button()
+        get_theme_manager().theme_changed.connect(lambda _t: self._style_play_button())
 
         self.tracks_widget = TracksTimelineWidget()
         self.tracks_widget.playhead_seeked.connect(self.seek_ms)
@@ -453,14 +521,37 @@ class VideoTimelinePlayer(QWidget):
         self._update_trim_label()
         self.time_updated.emit(self.current_position_ms(), self._duration_ms)
 
+    def _style_play_button(self) -> None:
+        tok = get_theme_manager().tokens()
+        is_playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.btn_play.setStyleSheet(
+            f"QPushButton {{ background-color: {tok.accent}; border: none; border-radius: 19px; padding: 0; }}"
+            f"QPushButton:hover {{ background-color: {tok.accent_hover}; }}"
+            f"QPushButton:pressed {{ background-color: {tok.accent_active}; }}"
+        )
+        self.btn_play.setIcon(make_svg_icon("pause" if is_playing else "play", tok.text_on_accent, 19))
+
+    def _on_preview_vol_changed(self, v: int) -> None:
+        if v > 0:
+            self._preview_last_vol = v
+        self.audio_output.setVolume(v / 100.0)
+
+    def _toggle_preview_maximize(self, checked: bool) -> None:
+        self._is_preview_fullscreen = checked
+        self.tracks_widget.setVisible(not checked)
+        self.btn_fullscreen.setIcon(make_svg_icon("minimize" if checked else "maximize", "#D4D4DC", 17))
+
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
-        if state == QMediaPlayer.PlaybackState.PlayingState:
-            self.btn_play.setText(" Tạm dừng")
-            self.btn_play.setIcon(make_svg_icon("pause", "#ffffff", 15))
-        else:
-            self.btn_play.setText(" Phát")
-            self.btn_play.setIcon(make_svg_icon("play", "#ffffff", 15))
+        self._style_play_button()
+        if (
+            self._loop_enabled
+            and state == QMediaPlayer.PlaybackState.StoppedState
+            and self._duration_ms > 0
+            and self.player.position() >= self._duration_ms - 300
+        ):
+            self.player.setPosition(0)
+            self.player.play()
 
     def _on_mute_toggled(self, muted: bool) -> None:
         self.audio_output.setMuted(muted)
-        self.btn_mute.setIcon(make_svg_icon("volume_off" if muted else "volume_on", "#fb7185" if muted else "#cbd0e6", 14))
+        self.btn_mute.setIcon(make_svg_icon("volume_x" if muted else "volume_2", "#EF4444" if muted else "#D4D4DC", 18))

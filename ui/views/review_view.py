@@ -419,10 +419,12 @@ class ReviewView(QWidget):
         stage_layout.setSpacing(4)
 
         stage_switch_row = QHBoxLayout()
-        self.btn_tab_stage = QPushButton("Chọn / Kéo-thả")
+        self.btn_tab_stage = QPushButton(" Chọn / Kéo-thả")
+        self.btn_tab_stage.setIcon(make_svg_icon("folder_open", "#D4D4DC", 15))
         self.btn_tab_player = QPushButton(" Xem & Phát Video")
-        self.btn_tab_player.setIcon(make_svg_icon("play", "#c8c0da", 14))
-        self.btn_tab_script = QPushButton("Kịch bản phân cảnh")
+        self.btn_tab_player.setIcon(make_svg_icon("monitor_play", "#D4D4DC", 15))
+        self.btn_tab_script = QPushButton(" Kịch bản phân cảnh")
+        self.btn_tab_script.setIcon(make_svg_icon("clapperboard", "#D4D4DC", 15))
         for b in (self.btn_tab_stage, self.btn_tab_player, self.btn_tab_script):
             b.setCheckable(True)
         self.btn_tab_stage.setChecked(True)
@@ -435,10 +437,10 @@ class ReviewView(QWidget):
         stage_switch_row.addStretch()
 
         btn_tts = QPushButton(" Đẩy sang TTS")
-        btn_tts.setIcon(make_svg_icon("tts", "#c8c0da", 15))
+        btn_tts.setIcon(make_svg_icon("speech", "#D4D4DC", 15))
         btn_tts.clicked.connect(self._trigger_send_to_tts)
         btn_save_script = QPushButton(" Lưu kịch bản")
-        btn_save_script.setIcon(make_svg_icon("export", "#c8c0da", 15))
+        btn_save_script.setIcon(make_svg_icon("save", "#D4D4DC", 15))
         btn_save_script.clicked.connect(self._trigger_export_script)
         stage_switch_row.addWidget(btn_tts)
         stage_switch_row.addWidget(btn_save_script)
@@ -613,29 +615,42 @@ class ReviewView(QWidget):
         self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 11px;")
         ctrl_row.addWidget(self.lbl_timecode)
 
-        self.btn_flip_h = QPushButton("⇆ Lật ngang")
+        def _vsep() -> QFrame:
+            s = QFrame()
+            s.setFixedWidth(1)
+            s.setFixedHeight(20)
+            s.setStyleSheet("background-color: rgba(255, 255, 255, 0.10);")
+            return s
+
+        self.btn_flip_h = QPushButton(" Lật ngang")
+        self.btn_flip_h.setIcon(make_svg_icon("flip_horizontal", "#D4D4DC", 15))
         self.btn_flip_h.setCheckable(True)
         self.btn_flip_h.toggled.connect(lambda c: (setattr(self, "_flip_h", c), self.video_player.video_canvas.set_flip(c, self._flip_v)))
-        self.btn_flip_v = QPushButton("⇅ Lật dọc")
+        self.btn_flip_v = QPushButton(" Lật dọc")
+        self.btn_flip_v.setIcon(make_svg_icon("flip_vertical", "#D4D4DC", 15))
         self.btn_flip_v.setCheckable(True)
         self.btn_flip_v.toggled.connect(lambda c: (setattr(self, "_flip_v", c), self.video_player.video_canvas.set_flip(self._flip_h, c)))
         ctrl_row.addWidget(self.btn_flip_h)
         ctrl_row.addWidget(self.btn_flip_v)
+        ctrl_row.addWidget(_vsep())
 
-        ctrl_row.addSpacing(8)
+        # --- TỐC ĐỘ VIDEO ---
+        ico_spd = QLabel()
+        ico_spd.setPixmap(make_svg_icon("gauge", "#D4D4DC", 15).pixmap(15, 15))
+        ctrl_row.addWidget(ico_spd)
         ctrl_row.addWidget(QLabel("Tốc độ"))
         btn_spd_dec = QPushButton("−")
         btn_spd_dec.setFixedWidth(22)
         self.vid_speed_slider = self._make_purple_slider(50, 200, 100)
-        self.vid_speed_slider.setFixedWidth(82)
+        self.vid_speed_slider.setFixedWidth(86)
         btn_spd_inc = QPushButton("+")
         btn_spd_inc.setFixedWidth(22)
         self.lbl_vid_speed = QLabel("1.00×")
         self.lbl_vid_speed.setFixedWidth(36)
         btn_spd_reset = QPushButton()
-        btn_spd_reset.setIcon(make_svg_icon("refresh", "#38bdf8", 12))
+        btn_spd_reset.setIcon(make_svg_icon("rotate_ccw", "#D4D4DC", 13))
         btn_spd_reset.setFixedWidth(24)
-        btn_spd_reset.setToolTip("Đặt lại 1.00×")
+        btn_spd_reset.setToolTip("Khôi phục tốc độ 1.00×")
 
         self.vid_speed_slider.valueChanged.connect(self._on_video_speed_changed)
         btn_spd_dec.clicked.connect(lambda: self.vid_speed_slider.setValue(max(50, self.vid_speed_slider.value() - 5)))
@@ -647,24 +662,95 @@ class ReviewView(QWidget):
         ctrl_row.addWidget(btn_spd_inc)
         ctrl_row.addWidget(self.lbl_vid_speed)
         ctrl_row.addWidget(btn_spd_reset)
+        ctrl_row.addWidget(_vsep())
 
-        ctrl_row.addSpacing(8)
-        ctrl_row.addWidget(QLabel("Giọng Review"))
+        # --- A. GIỌNG REVIEW (0–200%, mặc định 120%, Mute độc lập, Double-click Reset) ---
+        self._voice_last_vol = 120
+        self.btn_voice_mute = QPushButton()
+        self.btn_voice_mute.setIcon(make_svg_icon("mic", "#D4D4DC", 15))
+        self.btn_voice_mute.setFixedSize(24, 24)
+        self.btn_voice_mute.setCheckable(True)
+        self.btn_voice_mute.setToolTip("Bật / tắt Giọng Review (nhớ mức âm lượng trước khi tắt)")
+        self.btn_voice_mute.toggled.connect(self._on_review_voice_mute_toggled)
+
         btn_v_dec = QPushButton("−")
         btn_v_dec.setFixedWidth(22)
-        self.voice_speed_slider = self._make_purple_slider(50, 200, 120)
-        self.voice_speed_slider.setFixedWidth(82)
+        self.voice_speed_slider = self._make_purple_slider(0, 200, 120)
+        self.voice_speed_slider.setFixedWidth(100)
+        self.voice_speed_slider.setToolTip("Âm lượng Giọng Review (0–200% · Nhấp đúp để đặt lại 120%)")
+        self.voice_speed_slider.mouseDoubleClickEvent = lambda _e: self.voice_speed_slider.setValue(120)  # type: ignore[assignment]
         btn_v_inc = QPushButton("+")
         btn_v_inc.setFixedWidth(22)
+        self.sp_voice_pct = QSpinBox()
+        self.sp_voice_pct.setRange(0, 200)
+        self.sp_voice_pct.setValue(120)
+        self.sp_voice_pct.setSuffix("%")
+        self.sp_voice_pct.setFixedWidth(56)
         self.lbl_voice_speed = QLabel("120%")
-        self.lbl_voice_speed.setFixedWidth(34)
-        self.voice_speed_slider.valueChanged.connect(lambda v: self.lbl_voice_speed.setText(f"{v}%"))
-        btn_v_dec.clicked.connect(lambda: self.voice_speed_slider.setValue(max(50, self.voice_speed_slider.value() - 5)))
+        self.lbl_voice_speed.setVisible(False)  # giữ tương thích code cũ đọc .text()
+
+        self.voice_speed_slider.valueChanged.connect(self._on_review_voice_vol_changed)
+        self.sp_voice_pct.valueChanged.connect(lambda v: self.voice_speed_slider.setValue(v) if self.voice_speed_slider.value() != v else None)
+        btn_v_dec.clicked.connect(lambda: self.voice_speed_slider.setValue(max(0, self.voice_speed_slider.value() - 5)))
         btn_v_inc.clicked.connect(lambda: self.voice_speed_slider.setValue(min(200, self.voice_speed_slider.value() + 5)))
+
+        ctrl_row.addWidget(self.btn_voice_mute)
+        ctrl_row.addWidget(QLabel("Giọng Review"))
         ctrl_row.addWidget(btn_v_dec)
         ctrl_row.addWidget(self.voice_speed_slider)
         ctrl_row.addWidget(btn_v_inc)
-        ctrl_row.addWidget(self.lbl_voice_speed)
+        ctrl_row.addWidget(self.sp_voice_pct)
+        ctrl_row.addWidget(_vsep())
+
+        # --- B. ÂM THANH GỐC (0–200%, mặc định 20%, Mute độc lập, nhập trực tiếp, Double-click Reset) ---
+        self._orig_last_vol = 20
+        self.btn_orig_mute = QPushButton()
+        self.btn_orig_mute.setIcon(make_svg_icon("volume_2", "#D4D4DC", 15))
+        self.btn_orig_mute.setFixedSize(24, 24)
+        self.btn_orig_mute.setCheckable(True)
+        self.btn_orig_mute.setToolTip("Bật / tắt Âm thanh gốc của video (nhớ mức âm lượng trước khi tắt)")
+        self.btn_orig_mute.toggled.connect(self._on_orig_audio_mute_toggled)
+
+        btn_o_dec = QPushButton("−")
+        btn_o_dec.setFixedWidth(22)
+        self.orig_audio_slider = self._make_purple_slider(0, 200, 20)
+        self.orig_audio_slider.setFixedWidth(100)
+        self.orig_audio_slider.setToolTip("Âm thanh gốc video (0–200% · Nhấp đúp để đặt lại 20%)")
+        self.orig_audio_slider.mouseDoubleClickEvent = lambda _e: self.orig_audio_slider.setValue(20)  # type: ignore[assignment]
+        btn_o_inc = QPushButton("+")
+        btn_o_inc.setFixedWidth(22)
+        self.sp_orig_pct = QSpinBox()
+        self.sp_orig_pct.setRange(0, 200)
+        self.sp_orig_pct.setValue(20)
+        self.sp_orig_pct.setSuffix("%")
+        self.sp_orig_pct.setFixedWidth(56)
+
+        self.orig_audio_slider.valueChanged.connect(self._on_orig_audio_vol_changed)
+        self.sp_orig_pct.valueChanged.connect(lambda v: self.orig_audio_slider.setValue(v) if self.orig_audio_slider.value() != v else None)
+        btn_o_dec.clicked.connect(lambda: self.orig_audio_slider.setValue(max(0, self.orig_audio_slider.value() - 5)))
+        btn_o_inc.clicked.connect(lambda: self.orig_audio_slider.setValue(min(200, self.orig_audio_slider.value() + 5)))
+
+        ctrl_row.addWidget(self.btn_orig_mute)
+        ctrl_row.addWidget(QLabel("Âm thanh gốc"))
+        ctrl_row.addWidget(btn_o_dec)
+        ctrl_row.addWidget(self.orig_audio_slider)
+        ctrl_row.addWidget(btn_o_inc)
+        ctrl_row.addWidget(self.sp_orig_pct)
+
+        # --- C. AUTO DUCKING (Mặc định TẮT + Popup thông số nâng cao 70% / 150ms / 500ms) ---
+        self._ducking_reduction_pct = 70
+        self._ducking_attack_ms = 150
+        self._ducking_release_ms = 500
+        self.chk_auto_ducking = QCheckBox("Auto Ducking")
+        self.chk_auto_ducking.setChecked(False)
+        self.chk_auto_ducking.setToolTip("Tự động giảm âm thanh gốc khi có giọng Review và khôi phục mềm mại khi kết thúc")
+        self.btn_ducking_cfg = QPushButton()
+        self.btn_ducking_cfg.setIcon(make_svg_icon("settings_2", "#D4D4DC", 14))
+        self.btn_ducking_cfg.setFixedSize(24, 24)
+        self.btn_ducking_cfg.setToolTip("Cấu hình Auto Ducking (Mức giảm, Attack, Release)")
+        self.btn_ducking_cfg.clicked.connect(self._open_ducking_popup)
+        ctrl_row.addWidget(self.chk_auto_ducking)
+        ctrl_row.addWidget(self.btn_ducking_cfg)
         ctrl_row.addStretch()
 
         self.ratio_combo = QComboBox()
@@ -1250,6 +1336,77 @@ class ReviewView(QWidget):
             f"Tốc độ video: {self.lbl_vid_speed.text()} · Giọng Review: {self.lbl_voice_speed.text()}",
         )
 
+    def _on_review_voice_vol_changed(self, v: int) -> None:
+        if v > 0:
+            self._voice_last_vol = v
+        self.lbl_voice_speed.setText(f"{v}%")
+        if self.sp_voice_pct.value() != v:
+            self.sp_voice_pct.blockSignals(True)
+            self.sp_voice_pct.setValue(v)
+            self.sp_voice_pct.blockSignals(False)
+
+    def _on_review_voice_mute_toggled(self, muted: bool) -> None:
+        if muted:
+            if self.voice_speed_slider.value() > 0:
+                self._voice_last_vol = self.voice_speed_slider.value()
+            self.voice_speed_slider.setValue(0)
+            self.btn_voice_mute.setIcon(make_svg_icon("volume_x", "#EF4444", 15))
+        else:
+            restore = self._voice_last_vol if self._voice_last_vol > 0 else 120
+            self.voice_speed_slider.setValue(restore)
+            self.btn_voice_mute.setIcon(make_svg_icon("mic", "#D4D4DC", 15))
+
+    def _on_orig_audio_vol_changed(self, v: int) -> None:
+        if v > 0:
+            self._orig_last_vol = v
+        if self.sp_orig_pct.value() != v:
+            self.sp_orig_pct.blockSignals(True)
+            self.sp_orig_pct.setValue(v)
+            self.sp_orig_pct.blockSignals(False)
+        # Cập nhật ngay âm thanh gốc đang phát trên Preview mà không dừng video
+        preview_master = self.video_player.vol_slider.value() / 100.0
+        self.video_player.audio_output.setVolume(max(0.0, min(1.0, (v / 100.0) * preview_master)))
+
+    def _on_orig_audio_mute_toggled(self, muted: bool) -> None:
+        if muted:
+            if self.orig_audio_slider.value() > 0:
+                self._orig_last_vol = self.orig_audio_slider.value()
+            self.orig_audio_slider.setValue(0)
+            self.btn_orig_mute.setIcon(make_svg_icon("volume_x", "#EF4444", 15))
+        else:
+            restore = self._orig_last_vol if self._orig_last_vol > 0 else 20
+            self.orig_audio_slider.setValue(restore)
+            self.btn_orig_mute.setIcon(make_svg_icon("volume_2", "#D4D4DC", 15))
+
+    def _open_ducking_popup(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Cấu hình Auto Ducking (Tự giảm âm thanh gốc)")
+        dlg.resize(340, 200)
+        fl = QFormLayout(dlg)
+        sp_red = QSpinBox()
+        sp_red.setRange(10, 95)
+        sp_red.setValue(self._ducking_reduction_pct)
+        sp_red.setSuffix("%")
+        sp_att = QSpinBox()
+        sp_att.setRange(20, 1000)
+        sp_att.setValue(self._ducking_attack_ms)
+        sp_att.setSuffix(" ms")
+        sp_rel = QSpinBox()
+        sp_rel.setRange(50, 2000)
+        sp_rel.setValue(self._ducking_release_ms)
+        sp_rel.setSuffix(" ms")
+        fl.addRow("Mức giảm âm thanh gốc:", sp_red)
+        fl.addRow("Thời gian Attack:", sp_att)
+        fl.addRow("Thời gian Release:", sp_rel)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        fl.addRow(bb)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._ducking_reduction_pct = int(sp_red.value())
+            self._ducking_attack_ms = int(sp_att.value())
+            self._ducking_release_ms = int(sp_rel.value())
+
     def build_render_options(self) -> ReviewRenderOptions:
         return ReviewRenderOptions(
             aspect_ratio=str(self.ratio_combo.currentData() or "original"),
@@ -1257,6 +1414,13 @@ class ReviewView(QWidget):
             fps=int(self.fps_combo.currentData() or 0),
             video_speed=self.vid_speed_slider.value() / 100.0,
             voice_speed_pct=self.voice_speed_slider.value(),
+            voice_muted=self.btn_voice_mute.isChecked(),
+            orig_audio_pct=self.orig_audio_slider.value(),
+            orig_audio_muted=self.btn_orig_mute.isChecked(),
+            auto_ducking=self.chk_auto_ducking.isChecked(),
+            ducking_reduction_pct=self._ducking_reduction_pct,
+            ducking_attack_ms=self._ducking_attack_ms,
+            ducking_release_ms=self._ducking_release_ms,
             flip_horizontal=self._flip_h,
             flip_vertical=self._flip_v,
             che_sub_enabled=bool(self.sub_mask_panel.regions()),
@@ -1377,6 +1541,13 @@ class ReviewView(QWidget):
             last_position_ms=self.video_player.current_position_ms(),
             video_speed=self.vid_speed_slider.value() / 100.0,
             voice_speed_pct=self.voice_speed_slider.value(),
+            voice_muted=self.btn_voice_mute.isChecked(),
+            orig_audio_pct=self.orig_audio_slider.value(),
+            orig_audio_muted=self.btn_orig_mute.isChecked(),
+            auto_ducking=self.chk_auto_ducking.isChecked(),
+            ducking_reduction_pct=self._ducking_reduction_pct,
+            ducking_attack_ms=self._ducking_attack_ms,
+            ducking_release_ms=self._ducking_release_ms,
             bgm_path=str(self._bgm_path) if self._bgm_path else "",
             bgm_volume=self.bgm_volume,
             aspect_ratio=str(self.ratio_combo.currentData() or "original"),
@@ -1411,7 +1582,14 @@ class ReviewView(QWidget):
             return
         cfg = it.config
         self.vid_speed_slider.setValue(max(50, min(200, int(round(cfg.video_speed * 100)))))
-        self.voice_speed_slider.setValue(max(50, min(200, int(cfg.voice_speed_pct))))
+        self.voice_speed_slider.setValue(max(0, min(200, int(cfg.voice_speed_pct))))
+        self.btn_voice_mute.setChecked(bool(cfg.voice_muted))
+        self.orig_audio_slider.setValue(max(0, min(200, int(cfg.orig_audio_pct))))
+        self.btn_orig_mute.setChecked(bool(cfg.orig_audio_muted))
+        self.chk_auto_ducking.setChecked(bool(cfg.auto_ducking))
+        self._ducking_reduction_pct = int(cfg.ducking_reduction_pct)
+        self._ducking_attack_ms = int(cfg.ducking_attack_ms)
+        self._ducking_release_ms = int(cfg.ducking_release_ms)
         self._bgm_path = Path(cfg.bgm_path) if cfg.bgm_path and Path(cfg.bgm_path).is_file() else None
         self.bgm_name_edit.setText(self._bgm_path.name if self._bgm_path else "")
         self.bgm_slider.setValue(max(0, min(100, int(round(cfg.bgm_volume * 100)))))
