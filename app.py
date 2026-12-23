@@ -48,4 +48,16 @@ if __name__ == "__main__":
         _write_error_log(err_text)
         if sys.stderr is not None:
             sys.stderr.write("LỖI KHỞI ĐỘNG DEMO98 VIETSUB:\n" + err_text + "\n")
+        if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            try:
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    f"Demo98 VietSub gặp lỗi khi khởi động.\n\nChi tiết đã được lưu tại:\n{STARTUP_LOG}\n\n{err_text.splitlines()[-1]}",
+                    "Lỗi khởi động — Demo98 VietSub",
+                    0x10,
+                )
+            except Exception:
+                pass
         sys.exit(1)
