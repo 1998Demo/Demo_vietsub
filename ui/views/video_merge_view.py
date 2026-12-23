@@ -279,10 +279,10 @@ class VideoMergeView(QWidget):
         self.cmb_mode = QComboBox()
         self.cmb_mode.setObjectName("MergeCombo")
         self.cmb_mode.setFixedHeight(36)
-        self.cmb_mode.setMinimumWidth(235)
-        self.cmb_mode.addItem("Tự động tối ưu (Khuyên dùng)", "auto")
-        self.cmb_mode.addItem("Ghép nhanh không nén (Stream Copy)", "copy")
-        self.cmb_mode.addItem("Chuẩn hóa đồng bộ khung hình", "normalize")
+        self.cmb_mode.setMinimumWidth(260)
+        self.cmb_mode.addItem("Ghép An Toàn (Mặc định · Khuyên dùng)", "safe")
+        self.cmb_mode.addItem("Ghép Tự Động (Nhanh nếu tương thích)", "auto")
+        self.cmb_mode.addItem("Ghép Nhanh (Stream Copy · Cùng thông số)", "fast")
         hdr.addWidget(lbl_mode)
         hdr.addWidget(self.cmb_mode)
         root.addLayout(hdr)
@@ -1000,7 +1000,7 @@ class VideoMergeView(QWidget):
         self._control = TaskControl()
         self._set_busy(True, paused=False)
 
-        mode = str(self.cmb_mode.currentData() or "auto")
+        mode = str(self.cmb_mode.currentData() or "safe")
         th = QThread(self)
         worker = _MergeWorker(
             clips=list(self._clips),
@@ -1020,7 +1020,11 @@ class VideoMergeView(QWidget):
     def _on_merge_progress(self, info: MergeProgressInfo) -> None:
         self.progress_bar.set_value(info.percent)
         self.lbl_prog_pct.setText(f"{info.percent:.1f}%")
-        self.lbl_prog_clip.setText(f"Đang xử lý: {info.current_name}")
+        mode_prefix = f"[{info.active_mode_label}] " if info.active_mode_label else ""
+        if info.phase == "verifying":
+            self.lbl_prog_clip.setText(f"{mode_prefix}Đang kiểm tra thời lượng, âm thanh & giải mã...")
+        else:
+            self.lbl_prog_clip.setText(f"{mode_prefix}Đang xử lý: {info.current_name}")
         self.lbl_prog_count.setText(f"Tập: {info.current_index + 1} / {info.total_clips}")
         self.lbl_prog_speed.setText(f"Tốc độ: {info.speed_x:.2f}x" if info.speed_x > 0 else "Tốc độ: —")
         self.lbl_prog_eta.setText(f"Còn lại: {_fmt_duration(info.eta_seconds)}" if info.eta_seconds > 0 else "Còn lại: —")
@@ -1055,10 +1059,11 @@ class VideoMergeView(QWidget):
             self.lbl_prog_eta.setText("Còn lại: 00:00")
             self.preview_widget.set_merge_state("completed", 100.0, res.clip_count - 1)
 
+            mode_txt = "Ghép An Toàn" if res.mode_used == "safe" else "Ghép Nhanh (Stream Copy)"
             self.lbl_done_meta.setText(
                 f"Tổng thời lượng: {_fmt_duration(res.total_duration_sec)} · "
                 f"Dung lượng: {format_bytes(res.output_size_bytes)} · "
-                f"Thời gian xử lý: {res.elapsed_sec:.1f}s"
+                f"{mode_txt} ({res.encoder_used}) · Đạt hậu kiểm"
             )
             self._show_completion_card_smooth()
         else:
