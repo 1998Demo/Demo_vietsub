@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import array
+import hashlib
+import json
+import math
+import subprocess
+import wave
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from core.models import Segment
+from core.subprocess_utils import no_window_kwargs
+
+# Bảng màu phân biệt nhân vật NV1, NV2, NV3... rõ ràng trên nền Dark Mode
+SPEAKER_COLORS: list[str] = [
+    "#06B6D4",  # NV1 - Cyan
+    "#F59E0B",  # NV2 - Amber
+    "#10B981",  # NV3 - Emerald
+    "#EC4899",  # NV4 - Pink
+    "#8B5CF6",  # NV5 - Violet
+    "#3B82F6",  # NV6 - Blue
+    "#F97316",  # NV7 - Orange
+    "#84CC16",  # NV8 - Lime
+]
+
+
+def speaker_color_hex(speaker_id: str) -> str:
+    """Trả về mã màu ổn định theo mã nhân vật NV1, NV2, NV3..."""
+    sid = (speaker_id or "NV1").strip().upper()
+    digits = "".join(ch for ch in sid if ch.isdigit())
+    if digits:
+        idx = max(0, int(digits) - 1) % len(SPEAKER_COLORS)
+        return SPEAKER_COLORS[idx]
+    h = int(hashlib.md5(sid.encode("utf-8")).hexdigest()[:6], 16)
+    return SPEAKER_COLORS[h % len(SPEAKER_COLORS)]
+
+
+def make_video_id(video_path: str | Path | None, fallback: str = "default_project") -> str:
+    """Tạo video_id ổn định cho từng video trong hàng đợi để mỗi video có Timeline độc lập."""
+    if not video_path:
+        return fallback
+    raw = str(video_path).strip().lower().replace("\\", "/")
+    if not raw:
+        return fallback
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    stem = Path(raw).stem[:24]
+    safe = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in stem) or "vid"
+    return f"{safe}_{digest}"
+
+
+def make_cue_id(index: int, seg_id: int | None = None) -> str:
+    """Tạo cue_id ổn định liên kết chặt chẽ Subtitle Clip và Audio Clip."""
+    if seg_id is not None and seg_id > 0:
+        return f"cue_{seg_id:05d}"
+    return f"cue_idx_{int(index):05d}"
+
+
+@dataclass
+class SyncIssue:
+    """Cảnh báo đồng bộ phát hiện tự động trên Timeline (không tự ý cắt lời thoại)."""
+
+    cue_id: str
+    index: int
+    code: str  # tts_longer_than_sub | overlap | untranslated | missing_tts | missing_audio_file | exceeds_video
+    severity: str  # "warning" | "error"
+    message: str
+
+
+@dataclass
+class AutoTrackCue:
+    """Đơn vị liên kết 1-1 giữa Subtitle Clip (phụ đề) và Audio Clip (giọng lồng) trên Timeline."""
+
+    cue_id: str
+    video_id: str
+    index: int
+    speaker_id: str = "NV1"
+
+    orig_start_ms: int = 0
+    orig_end_ms: int = 1000
+
+    sub_start_ms: int = 0
+    sub_end_ms: int = 1000
+
+    audio_start_ms: int = 0
+    audio_end_ms: int = 1000
+
+    source_text: str = ""
+    translated_text: str = ""
+
+    audio_path: str = ""
+    audio_duration_ms: int = 0
+    voice_id: str = ""
+    provider_id: str = ""
+
+    speed: float = 1.0
+    volume: float = 1.0
+    delay_ms: int = 0
+    linked: bool = True
+    dirty_tts: bool = False
+    manual_audio_pos: bool = False
+
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def effective_audio_start_ms(self) -> int:
+        return max(0, int(self.audio_start_ms) + int(self.delay_ms))
+
+    @property
+    def effective_audio_end_ms(self) -> int:
+        dur = self.audio_duration_ms if self.audio_duration_ms > 0 else max(100, self.audio_end_ms - self.audio_start_ms)
+        return self.effective_audio_start_ms + max(100, int(round(dur / max(0.25, self.speed))))
+
+    @property
+    def sub_duration_ms(self) -> int:
+        return max(100, int(self.sub_end_ms) - int(self.sub_start_ms))
+
+    @property
+    def color_hex(self) -> str:
+        return speaker_color_hex(self.speaker_id)
+
+    def has_valid_audio(self) -> bool:
+        return bool(self.audio_path and Path(self.audio_path).is_file() and Path(self.audio_path).stat().st_size > 44)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AutoTrackCue":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+    @classmethod
+    def from_segment(cls, video_id: str, seg: Segment, voice_id: str = "", provider_id: str = "") -> "AutoTrackCue":
+        cue_id = make_cue_id(seg.index, seg.id)
+        dur = seg.tts_duration_ms if seg.tts_duration_ms > 0 else max(100, seg.end_ms - seg.start_ms)
+        return cls(
+            cue_id=cue_id,
+            video_id=video_id,
+            index=seg.index,
+            speaker_id=seg.speaker_id or "NV1",
+            orig_start_ms=seg.start_ms,
+            orig_end_ms=seg.end_ms,
+            sub_start_ms=seg.start_ms,
+            sub_end_ms=seg.end_ms,
+            audio_start_ms=seg.start_ms,
+            audio_end_ms=seg.start_ms + dur,
+            source_text=seg.source_text or "",
+            translated_text=seg.translated_text or "",
+            audio_path=seg.tts_audio_path or "",
+            audio_duration_ms=seg.tts_duration_ms or 0,
+            voice_id=voice_id,
+            provider_id=provider_id,
+            speed=seg.tts_speed_applied if seg.tts_speed_applied > 0 else 1.0,
+        )
+
+
+def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> list[SyncIssue]:
+    """Phát hiện 6 loại lỗi đồng bộ trên toàn Timeline và gắn cảnh báo trực tiếp vào từng Cue."""
+    issues: list[SyncIssue] = []
+    for c in cues:
+        c.warnings = []
+
+    ordered = sorted(cues, key=lambda x: (x.effective_audio_start_ms, x.index))
+
+    for i, c in enumerate(ordered):
+        # 1. Câu chưa được dịch
+        if (c.source_text or "").strip() and not (c.translated_text or "").strip():
+            msg = f"Câu #{c.index} chưa được dịch"
+            c.warnings.append(msg)
+            issues.append(SyncIssue(c.cue_id, c.index, "untranslated", "warning", msg))
+
+        # 2. File âm thanh bị thiếu hoặc câu chưa tạo giọng
+        if c.audio_path:
+            if not c.has_valid_audio():
+                msg = f"Câu #{c.index}: File âm thanh bị thiếu hoặc hỏng"
+                c.warnings.append(msg)
+                issues.append(SyncIssue(c.cue_id, c.index, "missing_audio_file", "error", msg))
+        elif (c.translated_text or "").strip():
+            msg = f"Câu #{c.index} chưa tạo giọng đọc"
+            c.warnings.append(msg)
+            issues.append(SyncIssue(c.cue_id, c.index, "missing_tts", "warning", msg))
+
+        # 3. Giọng đọc dài hơn thời lượng phụ đề
+        if c.has_valid_audio() and c.audio_duration_ms > 0:
+            eff_dur = c.effective_audio_end_ms - c.effective_audio_start_ms
+            if eff_dur > c.sub_duration_ms + 80:
+                over_ms = eff_dur - c.sub_duration_ms
+                msg = f"Câu #{c.index}: Giọng đọc dài hơn phụ đề +{over_ms}ms"
+                c.warnings.append(msg)
+                issues.append(SyncIssue(c.cue_id, c.index, "tts_longer_than_sub", "warning", msg))
+
+            # 4. Giọng đọc vượt quá thời lượng video
+            if video_duration_ms > 0 and c.effective_audio_end_ms > video_duration_ms + 50:
+                msg = f"Câu #{c.index}: Giọng đọc vượt quá thời lượng video"
+                c.warnings.append(msg)
+                issues.append(SyncIssue(c.cue_id, c.index, "exceeds_video", "error", msg))
+
+            # 5. Hai câu thoại bị chồng lấn
+            if i + 1 < len(ordered):
+                nxt = ordered[i + 1]
+                if nxt.has_valid_audio() and c.effective_audio_end_ms > nxt.effective_audio_start_ms + 30:
+                    ov = c.effective_audio_end_ms - nxt.effective_audio_start_ms
+                    msg = f"Câu #{c.index} chồng lấn với câu #{nxt.index} ({ov}ms)"
+                    c.warnings.append(msg)
+                    issues.append(SyncIssue(c.cue_id, c.index, "overlap", "error", msg))
+
+    return issues
+
+
+def extract_audio_waveform_peaks(audio_path: str | Path, num_bars: int = 80, ffmpeg_bin: str | None = None) -> list[float]:
+    """Trích xuất sóng âm thực tế (0.0..1.0) cho từng Audio Clip trên Timeline.
+    Đọc trực tiếp PCM WAV siêu nhanh bằng Python stdlib (không spawn tiến trình), fallback FFmpeg nếu là MP3."""
+    p = Path(audio_path)
+    if not p.is_file() or p.stat().st_size <= 44:
+        return []
+    bars = max(8, min(240, int(num_bars)))
+
+    # Đường nhanh cho file WAV chuẩn (16-bit PCM)
+    if p.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(p), "rb") as wf:
+                sampwidth = wf.getsampwidth()
+                n_frames = wf.getnframes()
+                n_ch = wf.getnchannels()
+                if sampwidth == 2 and n_frames > 0:
+                    raw = wf.readframes(n_frames)
+                    samples = array.array("h")
+                    samples.frombytes(raw)
+                    total = len(samples)
+                    step = max(1, total // bars)
+                    peaks: list[float] = []
+                    for b in range(bars):
+                        s0 = b * step
+                        s1 = min(total, s0 + step)
+                        if s0 >= total:
+                            peaks.append(0.05)
+                            continue
+                        # Lấy mẫu thưa để siêu nhanh kể cả câu dài 20 giây
+                        stride = max(1, (s1 - s0) // 64)
+                        mx = 0
+                        for k in range(s0, s1, stride):
+                            v = abs(samples[k])
+                            if v > mx:
+                                mx = v
+                        peaks.append(round(min(1.0, mx / 32768.0), 3))
+                    return peaks
+        except Exception:
+            pass
+
+    # Fallback FFmpeg (MP3 / OGG / WAV nén)
+    if ffmpeg_bin:
+        try:
+            cmd = [
+                str(ffmpeg_bin),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(p),
+                "-ac",
+                "1",
+                "-ar",
+                "4000",
+                "-f",
+                "s16le",
+                "-",
+            ]
+            res = subprocess.run(cmd, capture_output=True, check=False, timeout=8, **no_window_kwargs())
+            if res.returncode == 0 and res.stdout:
+                samples = array.array("h")
+                samples.frombytes(res.stdout[: len(res.stdout) - (len(res.stdout) % 2)])
+                total = len(samples)
+                if total > 0:
+                    step = max(1, total // bars)
+                    peaks = []
+                    for b in range(bars):
+                        s0 = b * step
+                        s1 = min(total, s0 + step)
+                        mx = max((abs(samples[k]) for k in range(s0, s1, max(1, (s1 - s0) // 32))), default=0)
+                        peaks.append(round(min(1.0, mx / 32768.0), 3))
+                    return peaks
+        except Exception:
+            pass
+    return []
+
+
+class AutoTrackProjectStore:
+    """Kho lưu trữ & khôi phục Timeline độc lập cho từng video trong hàng đợi.
+    Tự động lưu sau mỗi câu dịch / TTS, bảo toàn vị trí đã chỉnh thủ công và dùng chung cho Preview & Export."""
+
+    def __init__(self, storage_dir: Path | None = None) -> None:
+        self.storage_dir = Path(storage_dir) if storage_dir else (Path(__file__).resolve().parent.parent / "data" / "auto_tracks")
+        self.storage_dir.mkdir(parents=True, exist_ok=True)
+        self._mem: dict[str, dict[str, AutoTrackCue]] = {}
+        self._video_durations: dict[str, int] = {}
+
+    def _file_for(self, video_id: str) -> Path:
+        safe = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in video_id) or "default"
+        return self.storage_dir / f"{safe}.json"
+
+    def set_video_duration(self, video_id: str, duration_ms: int) -> None:
+        self._video_durations[video_id] = max(0, int(duration_ms))
+
+    def get_video_duration(self, video_id: str) -> int:
+        return self._video_durations.get(video_id, 0)
+
+    def get_cues(self, video_id: str) -> list[AutoTrackCue]:
+        bucket = self._mem.get(video_id)
+        if bucket is None:
+            self.load_video_state(video_id)
+            bucket = self._mem.get(video_id, {})
+        return sorted(bucket.values(), key=lambda c: (c.index, c.sub_start_ms))
+
+    def get_cue(self, video_id: str, cue_id: str) -> AutoTrackCue | None:
+        bucket = self._mem.get(video_id)
+        if bucket is None:
+            self.load_video_state(video_id)
+            bucket = self._mem.get(video_id, {})
+        return bucket.get(cue_id)
+
+    def upsert_cue(self, cue: AutoTrackCue, auto_save: bool = True) -> AutoTrackCue:
+        bucket = self._mem.setdefault(cue.video_id, {})
+        bucket[cue.cue_id] = cue
+        if auto_save:
+            self.save_video_state(cue.video_id)
+        return cue
+
+    def remove_cue(self, video_id: str, cue_id: str, auto_save: bool = True) -> bool:
+        bucket = self._mem.get(video_id, {})
+        if cue_id in bucket:
+            del bucket[cue_id]
+            if auto_save:
+                self.save_video_state(video_id)
+            return True
+        return False
+
+    def save_video_state(self, video_id: str) -> Path:
+        path = self._file_for(video_id)
+        cues = self.get_cues(video_id)
+        payload = {
+            "schema_version": 1,
+            "video_id": video_id,
+            "video_duration_ms": self._video_durations.get(video_id, 0),
+            "cues": [c.to_dict() for c in cues],
+        }
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        return path
+
+    def load_video_state(self, video_id: str) -> list[AutoTrackCue]:
+        path = self._file_for(video_id)
+        bucket: dict[str, AutoTrackCue] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                self._video_durations[video_id] = int(raw.get("video_duration_ms", 0) or 0)
+                for item in raw.get("cues", []):
+                    cue = AutoTrackCue.from_dict(item)
+                    cue.video_id = video_id
+                    bucket[cue.cue_id] = cue
+            except Exception:
+                pass
+        self._mem[video_id] = bucket
+        return self.get_cues(video_id)
+
+    def sync_with_segments(
+        self,
+        video_id: str,
+        segments: list[Segment],
+        voice_map: dict[str, Any] | None = None,
+        video_duration_ms: int = 0,
+    ) -> list[AutoTrackCue]:
+        """Khôi phục trạng thái đã lưu của video, gộp với danh sách Segment mới mà KHÔNG làm mất vị trí đã chỉnh thủ công."""
+        self.load_video_state(video_id)
+        if video_duration_ms > 0:
+            self._video_durations[video_id] = video_duration_ms
+        bucket = self._mem.setdefault(video_id, {})
+        vmap = voice_map or {}
+
+        for seg in segments:
+            cid = make_cue_id(seg.index, seg.id)
+            vcfg = vmap.get(seg.speaker_id)
+            vid = getattr(vcfg, "voice_id", "") if vcfg else ""
+            pid = getattr(vcfg, "provider_id", "") if vcfg else ""
+            existing = bucket.get(cid)
+            if existing is None:
+                bucket[cid] = AutoTrackCue.from_segment(video_id, seg, voice_id=vid, provider_id=pid)
+            else:
+                existing.index = seg.index
+                existing.speaker_id = seg.speaker_id or existing.speaker_id
+                existing.orig_start_ms = seg.start_ms
+                existing.orig_end_ms = seg.end_ms
+                existing.source_text = seg.source_text or existing.source_text
+                if (seg.translated_text or "").strip():
+                    existing.translated_text = seg.translated_text
+                if seg.tts_audio_path and Path(seg.tts_audio_path).is_file():
+                    existing.audio_path = seg.tts_audio_path
+                    if seg.tts_duration_ms > 0:
+                        existing.audio_duration_ms = seg.tts_duration_ms
+                        existing.audio_end_ms = existing.audio_start_ms + seg.tts_duration_ms
+                if vid:
+                    existing.voice_id = vid
+                if pid:
+                    existing.provider_id = pid
+
+        cues = self.get_cues(video_id)
+        detect_sync_issues(cues, self._video_durations.get(video_id, 0))
+        self.save_video_state(video_id)
+        return cues
+
+    def build_export_audio_clips(self, video_id: str) -> list[tuple[int, Path, int]]:
+        """Trả về danh sách (start_ms, audio_path, index) đúng theo vị trí Timeline để Preview & Export dùng chung 1 nguồn dữ liệu."""
+        out: list[tuple[int, Path, int]] = []
+        for c in self.get_cues(video_id):
+            if c.has_valid_audio():
+                out.append((c.effective_audio_start_ms, Path(c.audio_path), c.index))
+        return out

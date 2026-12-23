@@ -39,6 +39,7 @@ class TranslatePipeline:
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
         on_batch_saved: Callable[[list[Segment]], None] | None = None,
+        on_segment_translated: Callable[[Segment], None] | None = None,
     ) -> list[Segment]:
         glossary_list = glossary or []
         pronoun_list = pronouns or []
@@ -128,6 +129,8 @@ class TranslatePipeline:
             for pos, text in zip(batch_positions, translated_batch):
                 segments[pos].translated_text = text
                 saved_segs.append(segments[pos])
+                if on_segment_translated:
+                    on_segment_translated(segments[pos])
 
             # Tự động lưu ngay từng lô dịch thành công để không mất dữ liệu nếu lô sau gặp lỗi
             if on_batch_saved:

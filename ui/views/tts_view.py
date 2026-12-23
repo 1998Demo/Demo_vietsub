@@ -5,8 +5,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.bridge import AutoTracksBridge
 from core.dubbing import (
     DUB_EMOTIONS,
     EXPORT_FORMATS,
@@ -52,6 +54,7 @@ from core.dubbing import (
     get_audio_sep_model_status,
     get_diarization_model_status,
 )
+from core.hv_tracks import AutoTrackCue, SyncIssue, make_cue_id, make_video_id
 from core.models import CharacterVoiceConfig, Segment
 from core.subtitle_io import ms_to_srt_time
 from ui.icons import get_icon_manager, make_svg_icon
@@ -131,6 +134,7 @@ class TTSView(QWidget):
     clone_voice_save_requested = Signal(str, Path, float, float, bool, bool)
     separate_vocals_requested = Signal(Path)
     export_dub_requested = Signal(object, object, object, Path)
+    retranslate_cue_requested = Signal(int)  # row index for single-line re-translation
 
     def __init__(
         self,
@@ -173,6 +177,18 @@ class TTSView(QWidget):
         self.active_panel: str | None = None
         self._panel_indices: dict[str, int] = {}
 
+        # Auto-Tracks Bridge (luồng dịch + TTS tự động đổ xuống Timeline từng câu)
+        self.tracks_bridge = AutoTracksBridge(parent=self)
+        self._current_video_id: str = "default_project"
+        self._selected_cue_id: str = ""
+        self._sync_issues: list[SyncIssue] = []
+        self._issue_cursor: int = 0
+        self._cue_loop_active: bool = False
+        self._cue_audio_out = QAudioOutput(self)
+        self._cue_player = QMediaPlayer(self)
+        self._cue_player.setAudioOutput(self._cue_audio_out)
+        self._cue_player.mediaStatusChanged.connect(self._on_cue_player_status)
+
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 4)
         root.setSpacing(6)
@@ -202,6 +218,18 @@ class TTSView(QWidget):
 
         # ===== FOOTER CỐ ĐỊNH =====
         root.addWidget(self._build_footer())
+
+        # Kết nối Auto-Tracks Bridge & Timeline trực tiếp trên UI Thread
+        self.tracks_bridge.subtitle_cue_ready.connect(self._on_bridge_subtitle_ready)
+        self.tracks_bridge.audio_cue_ready.connect(self._on_bridge_audio_ready)
+        self.tracks_bridge.cue_updated.connect(self._on_bridge_cue_updated)
+        self.tracks_bridge.sync_issues_updated.connect(self._on_bridge_sync_issues)
+
+        tl = self.video_player.tracks_widget
+        tl.cue_selected.connect(self._on_timeline_cue_selected)
+        tl.cue_double_clicked.connect(self._on_timeline_cue_double_clicked)
+        tl.cue_timing_edited.connect(self._on_timeline_cue_timing_edited)
+        tl.audio_clip_context_action.connect(self._on_audio_clip_context_action)
 
         self._refresh_voice_library()
 
@@ -454,6 +482,9 @@ class TTSView(QWidget):
         self.center_stack.addWidget(self._build_dialogue_table_page())
         lay.addWidget(self.center_stack, 1)
 
+        # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS ---
+        lay.addWidget(self._build_auto_tracks_preview_bar())
+
         # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (ÂM THANH GỐC 20% · GIỌNG LỒNG 100% · NHẠC NỀN 15%) ---
         lay.addWidget(self._build_audio_mixer_bar())
         return w
@@ -562,6 +593,76 @@ class TTSView(QWidget):
         self.table.currentCellChanged.connect(self._on_table_row_selected)
         pl.addWidget(self.table, 1)
         return page
+
+    def _build_auto_tracks_preview_bar(self) -> QFrame:
+        """Thanh nghe thử & đối chiếu Auto-Tracks: Solo NV, chế độ nghe Gốc/Lồng/Kết hợp, Lặp câu, Trước/Sau, Phụ đề gốc & Cảnh báo đồng bộ."""
+        bar = QFrame()
+        bar.setStyleSheet("QFrame { background-color: #13141a; border: 1px solid #2b2d38; border-radius: 8px; }")
+        vl = QVBoxLayout(bar)
+        vl.setContentsMargins(8, 4, 8, 4)
+        vl.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+
+        self.cmb_listen_mode = QComboBox()
+        self.cmb_listen_mode.addItem("Nghe: Kết hợp", "combined")
+        self.cmb_listen_mode.addItem("Nghe: Âm thanh gốc", "orig_only")
+        self.cmb_listen_mode.addItem("Nghe: Giọng lồng", "dub_only")
+        self.cmb_listen_mode.setToolTip("Chọn chế độ nghe thử (không phát trùng âm thanh gốc và giọng lồng)")
+        self.cmb_listen_mode.currentIndexChanged.connect(self._apply_listen_mode)
+        top.addWidget(self.cmb_listen_mode)
+
+        self.cmb_solo_speaker = QComboBox()
+        self.cmb_solo_speaker.addItem("Solo NV: Tắt", "")
+        self.cmb_solo_speaker.setToolTip("Solo riêng giọng của một nhân vật trên Timeline")
+        self.cmb_solo_speaker.currentIndexChanged.connect(
+            lambda _i: self.video_player.tracks_widget.set_solo_speaker(str(self.cmb_solo_speaker.currentData() or ""))
+        )
+        top.addWidget(self.cmb_solo_speaker)
+
+        btn_prev_cue = QPushButton("◀ Câu trước")
+        btn_prev_cue.setToolTip("Chuyển đến câu thoại trước")
+        btn_prev_cue.clicked.connect(lambda: self._step_cue(-1))
+
+        self.btn_loop_cue = QPushButton(" Phát lặp câu")
+        self.btn_loop_cue.setIcon(make_svg_icon("repeat", "#D4D4DC", 13))
+        self.btn_loop_cue.setCheckable(True)
+        self.btn_loop_cue.setToolTip("Phát lặp lại riêng câu thoại đang chọn")
+        self.btn_loop_cue.toggled.connect(self._on_toggle_cue_loop)
+
+        btn_next_cue = QPushButton("Câu sau ▶")
+        btn_next_cue.setToolTip("Chuyển đến câu thoại tiếp theo")
+        btn_next_cue.clicked.connect(lambda: self._step_cue(1))
+
+        self.chk_show_orig_track = QCheckBox("Phụ đề gốc")
+        self.chk_show_orig_track.setToolTip("Bật/tắt Track phụ đề gốc trên Timeline để đối chiếu")
+        self.chk_show_orig_track.toggled.connect(
+            lambda on: self.video_player.tracks_widget.set_show_original_subtitle_track(
+                on, self.tracks_bridge.store.get_cues(self._current_video_id)
+            )
+        )
+
+        self.btn_sync_issues = QPushButton("● 0 cảnh báo")
+        self.btn_sync_issues.setToolTip("Nhấp để nhảy tới câu bị lỗi đồng bộ (quá dài, chồng lấn, thiếu file...)")
+        self.btn_sync_issues.setStyleSheet("QPushButton { color: #22C55E; border: 1px solid #2b2d38; border-radius: 5px; padding: 2px 8px; }")
+        self.btn_sync_issues.clicked.connect(self._jump_next_sync_issue)
+
+        self.btn_regen_dirty = QPushButton(" Tạo lại giọng câu sửa (0)")
+        self.btn_regen_dirty.setIcon(make_svg_icon("refresh_cw", "#F59E0B", 13))
+        self.btn_regen_dirty.setVisible(False)
+        self.btn_regen_dirty.setToolTip("Chỉ tạo lại TTS cho các câu vừa chỉnh sửa bản dịch, giữ nguyên câu khác")
+        self.btn_regen_dirty.clicked.connect(self._regen_dirty_cues)
+
+        for w in (btn_prev_cue, self.btn_loop_cue, btn_next_cue, self.chk_show_orig_track, self.btn_sync_issues, self.btn_regen_dirty):
+            top.addWidget(w)
+        top.addStretch()
+        vl.addLayout(top)
+
+        self.lbl_cue_compare = QLabel("Chọn một Clip phụ đề hoặc giọng lồng trên Timeline để đối chiếu lời gốc · bản dịch · giọng đọc.")
+        self.lbl_cue_compare.setStyleSheet("color: #A1A1AA; font-size: 11px; border: none; background: transparent;")
+        vl.addWidget(self.lbl_cue_compare)
+        return bar
 
     def _build_audio_mixer_bar(self) -> QFrame:
         bar = QFrame()
@@ -1093,6 +1194,276 @@ class TTSView(QWidget):
             btn_reg.clicked.connect(lambda _=False, row=r: self.dub_selected_requested.emit([row], self.current_audio_params()))
             self.table.setCellWidget(r, 10, btn_reg)
         self._suppress_edit = False
+        # Đồng bộ & khôi phục Auto-Tracks cho video hiện tại (giữ nguyên chỉnh sửa thủ công)
+        cues = self.tracks_bridge.load_video_timeline(
+            self._current_video_id,
+            segments,
+            voice_map=self._voice_map,
+            video_duration_ms=self.video_player.duration_ms(),
+        )
+        self._populate_timeline_from_cues(cues)
+        self._refresh_solo_speakers(cues)
+        self._refresh_dirty_badge()
+
+    def current_video_id(self) -> str:
+        return self._current_video_id
+
+    def _populate_timeline_from_cues(self, cues: list[AutoTrackCue]) -> None:
+        tl = self.video_player.tracks_widget
+        for cue in cues:
+            if (cue.translated_text or cue.source_text or "").strip():
+                tl.upsert_subtitle_cue(cue)
+            if cue.has_valid_audio():
+                tl.upsert_audio_cue(cue)
+
+    def _refresh_solo_speakers(self, cues: list[AutoTrackCue]) -> None:
+        cur = str(self.cmb_solo_speaker.currentData() or "")
+        speakers = sorted({c.speaker_id for c in cues if c.speaker_id})
+        self.cmb_solo_speaker.blockSignals(True)
+        self.cmb_solo_speaker.clear()
+        self.cmb_solo_speaker.addItem("Solo NV: Tắt", "")
+        for spk in speakers:
+            self.cmb_solo_speaker.addItem(f"Solo: {spk}", spk)
+        idx = self.cmb_solo_speaker.findData(cur)
+        self.cmb_solo_speaker.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cmb_solo_speaker.blockSignals(False)
+
+    def _refresh_dirty_badge(self) -> None:
+        dirty = [c for c in self.tracks_bridge.store.get_cues(self._current_video_id) if c.dirty_tts]
+        self.btn_regen_dirty.setVisible(len(dirty) > 0)
+        self.btn_regen_dirty.setText(f" Tạo lại giọng câu sửa ({len(dirty)})")
+
+    # --- Handlers nhận sự kiện streaming từ AutoTracksBridge (trên UI Thread) ---
+    def _on_bridge_subtitle_ready(self, video_id: str, cue: AutoTrackCue) -> None:
+        if video_id != self._current_video_id:
+            return
+        self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+        self._refresh_solo_speakers(self.tracks_bridge.store.get_cues(video_id))
+        self._refresh_dirty_badge()
+
+    def _on_bridge_audio_ready(self, video_id: str, cue: AutoTrackCue) -> None:
+        if video_id != self._current_video_id:
+            return
+        self.video_player.tracks_widget.upsert_audio_cue(cue)
+        self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+        self._refresh_dirty_badge()
+
+    def _on_bridge_cue_updated(self, video_id: str, cue: AutoTrackCue) -> None:
+        if video_id != self._current_video_id:
+            return
+        self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+        if cue.audio_path:
+            self.video_player.tracks_widget.upsert_audio_cue(cue)
+        self._refresh_dirty_badge()
+        if cue.cue_id == self._selected_cue_id:
+            self._update_cue_compare_bar(cue)
+
+    def _on_bridge_sync_issues(self, video_id: str, issues: list[SyncIssue]) -> None:
+        if video_id != self._current_video_id:
+            return
+        self._sync_issues = list(issues)
+        n = len(self._sync_issues)
+        if n == 0:
+            self.btn_sync_issues.setText("● 0 cảnh báo")
+            self.btn_sync_issues.setStyleSheet("QPushButton { color: #22C55E; border: 1px solid #2b2d38; border-radius: 5px; padding: 2px 8px; }")
+        else:
+            has_err = any(it.severity == "error" for it in self._sync_issues)
+            col = "#EF4444" if has_err else "#F59E0B"
+            self.btn_sync_issues.setText(f"⚠ {n} cảnh báo đồng bộ")
+            self.btn_sync_issues.setStyleSheet(f"QPushButton {{ color: {col}; border: 1px solid {col}; border-radius: 5px; padding: 2px 8px; font-weight: 600; }}")
+
+    def _find_segment_row_by_cue(self, cue_id: str) -> int:
+        for r, seg in enumerate(self._segments):
+            if make_cue_id(seg.index, seg.id) == cue_id:
+                return r
+        return -1
+
+    def _update_cue_compare_bar(self, cue: AutoTrackCue) -> None:
+        orig = (cue.source_text or "—").replace("\n", " ")[:70]
+        vi = (cue.translated_text or "Chưa dịch").replace("\n", " ")[:85]
+        voice_txt = cue.voice_id or "Mặc định"
+        warn_txt = f"  |  ⚠ {cue.warnings[0]}" if cue.warnings else ""
+        self.lbl_cue_compare.setText(f"[{cue.speaker_id} · #{cue.index} · {voice_txt}]  Việt: {vi}  |  Gốc: {orig}{warn_txt}")
+
+    # --- Handlers tương tác trực tiếp trên Timeline ---
+    def _on_timeline_cue_selected(self, cue_id: str, kind: str) -> None:
+        self._selected_cue_id = cue_id
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is None:
+            return
+        self._update_cue_compare_bar(cue)
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < self.table.rowCount():
+            self.table.blockSignals(True)
+            self.table.selectRow(row)
+            self.table.blockSignals(False)
+        if kind == "sub":
+            self.video_player.seek_ms(cue.sub_start_ms)
+
+    def _on_timeline_cue_double_clicked(self, cue_id: str, _kind: str) -> None:
+        self._edit_cue_translation_dialog(cue_id)
+
+    def _on_timeline_cue_timing_edited(self, cue_id: str, is_audio: bool, start_ms: int, end_ms: int) -> None:
+        self.tracks_bridge.update_cue_timing(self._current_video_id, cue_id, is_audio, start_ms, end_ms)
+
+    def _edit_cue_translation_dialog(self, cue_id: str) -> None:
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is None:
+            return
+        new_txt, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Chỉnh sửa bản dịch · Câu #{cue.index} ({cue.speaker_id})",
+            f"Lời gốc:\n{cue.source_text or '(trống)'}\n\nBản dịch tiếng Việt:",
+            cue.translated_text or "",
+        )
+        if not ok:
+            return
+        self.tracks_bridge.mark_translation_edited(self._current_video_id, cue_id, new_txt.strip())
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            self._segments[row].translated_text = new_txt.strip()
+            self.segment_text_edited.emit(row, new_txt.strip())
+
+    def _play_single_cue(self, cue_id: str, loop: bool = False) -> None:
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is None or not cue.has_valid_audio():
+            QMessageBox.information(self, "Chưa có giọng đọc", "Câu thoại này chưa có file âm thanh TTS hợp lệ.")
+            return
+        self._cue_loop_active = loop
+        self.btn_loop_cue.blockSignals(True)
+        self.btn_loop_cue.setChecked(loop)
+        self.btn_loop_cue.blockSignals(False)
+        # Dừng video preview nếu đang phát để tránh phát trùng âm thanh gốc và giọng lồng
+        if hasattr(self.video_player, "player"):
+            self.video_player.player.pause()
+        self._cue_audio_out.setVolume(max(0.0, min(1.0, cue.volume * (self.sl_bar_dub.value() / 100.0))))
+        self._cue_player.setSource(QUrl.fromLocalFile(str(Path(cue.audio_path).resolve())))
+        self._cue_player.play()
+
+    def _on_cue_player_status(self, status) -> None:
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._cue_loop_active:
+            self._cue_player.setPosition(0)
+            self._cue_player.play()
+
+    def _on_toggle_cue_loop(self, checked: bool) -> None:
+        self._cue_loop_active = checked
+        if checked and self._selected_cue_id:
+            self._play_single_cue(self._selected_cue_id, loop=True)
+        elif not checked:
+            self._cue_player.stop()
+
+    def _apply_listen_mode(self) -> None:
+        mode = str(self.cmb_listen_mode.currentData() or "combined")
+        if mode == "orig_only":
+            self.btn_mix_orig_mute.setChecked(False)
+            self.btn_mix_dub_mute.setChecked(True)
+            self._cue_player.stop()
+        elif mode == "dub_only":
+            self.btn_mix_orig_mute.setChecked(True)
+            self.btn_mix_dub_mute.setChecked(False)
+        else:
+            self.btn_mix_orig_mute.setChecked(False)
+            self.btn_mix_dub_mute.setChecked(False)
+
+    def _step_cue(self, delta: int) -> None:
+        cues = self.tracks_bridge.store.get_cues(self._current_video_id)
+        if not cues:
+            return
+        ids = [c.cue_id for c in cues]
+        idx = ids.index(self._selected_cue_id) if self._selected_cue_id in ids else -1
+        nxt = max(0, min(len(cues) - 1, idx + delta))
+        cue = cues[nxt]
+        self._selected_cue_id = cue.cue_id
+        self.video_player.tracks_widget.select_cue(cue.cue_id, move_playhead=True)
+        self._update_cue_compare_bar(cue)
+
+    def _jump_next_sync_issue(self) -> None:
+        if not self._sync_issues:
+            QMessageBox.information(self, "Đồng bộ tốt", "Không phát hiện lỗi đồng bộ nào trên Timeline hiện tại.")
+            return
+        issue = self._sync_issues[self._issue_cursor % len(self._sync_issues)]
+        self._issue_cursor += 1
+        self._selected_cue_id = issue.cue_id
+        self.video_player.tracks_widget.select_cue(issue.cue_id, move_playhead=True)
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, issue.cue_id)
+        if cue:
+            self._update_cue_compare_bar(cue)
+
+    def _regen_dirty_cues(self) -> None:
+        dirty_rows = []
+        for c in self.tracks_bridge.store.get_cues(self._current_video_id):
+            if c.dirty_tts:
+                r = self._find_segment_row_by_cue(c.cue_id)
+                if r >= 0:
+                    dirty_rows.append(r)
+        if dirty_rows:
+            self.dub_selected_requested.emit(dirty_rows, self.current_audio_params())
+
+    def _on_audio_clip_context_action(self, action: str, cue_id: str) -> None:
+        """Xử lý đầy đủ 14 thao tác menu chuột phải trên Audio Clip."""
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is None:
+            return
+        row = self._find_segment_row_by_cue(cue_id)
+
+        if action == "preview_cue":
+            self._play_single_cue(cue_id, loop=False)
+        elif action == "loop_cue":
+            self._play_single_cue(cue_id, loop=True)
+        elif action == "show_source":
+            QMessageBox.information(
+                self,
+                f"Lời thoại gốc · Câu #{cue.index} ({cue.speaker_id})",
+                f"Lời gốc:\n{cue.source_text or '(trống)'}\n\nBản dịch:\n{cue.translated_text or '(chưa dịch)'}",
+            )
+        elif action == "edit_translation":
+            self._edit_cue_translation_dialog(cue_id)
+        elif action == "retranslate_cue":
+            if row >= 0:
+                self.retranslate_cue_requested.emit(row)
+        elif action == "resynthesize_cue":
+            if row >= 0:
+                self.dub_selected_requested.emit([row], self.current_audio_params())
+        elif action == "change_speaker":
+            spk, ok = QInputDialog.getText(self, "Thay đổi nhân vật", "Nhập mã nhân vật (VD: NV1, NV2, NV3):", text=cue.speaker_id)
+            if ok and spk.strip():
+                cue.speaker_id = spk.strip()
+                self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+                self.tracks_bridge.cue_updated.emit(self._current_video_id, cue)
+                if row >= 0:
+                    self.on_speaker_edited(row, cue.speaker_id)
+        elif action == "change_voice":
+            self._open_voice_config_tab(0)
+        elif action == "adjust_speed":
+            val, ok = QInputDialog.getDouble(self, "Điều chỉnh tốc độ", "Tốc độ giọng đọc (0.5x – 2.0x):", cue.speed, 0.5, 2.0, 2)
+            if ok:
+                cue.speed = float(val)
+                self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+                self.tracks_bridge.cue_updated.emit(self._current_video_id, cue)
+        elif action == "adjust_volume":
+            val, ok = QInputDialog.getInt(self, "Điều chỉnh âm lượng Clip", "Âm lượng (0 – 200%):", int(round(cue.volume * 100)), 0, 200, 5)
+            if ok:
+                cue.volume = round(val / 100.0, 2)
+                self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+                self.tracks_bridge.cue_updated.emit(self._current_video_id, cue)
+        elif action == "adjust_delay":
+            val, ok = QInputDialog.getInt(self, "Điều chỉnh độ trễ âm thanh", "Độ trễ (mili giây, âm = sớm hơn, dương = trễ hơn):", cue.delay_ms, -5000, 5000, 50)
+            if ok:
+                cue.delay_ms = int(val)
+                self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+                self.tracks_bridge.cue_updated.emit(self._current_video_id, cue)
+        elif action == "fit_to_sub":
+            self.tracks_bridge.fit_audio_to_subtitle(self._current_video_id, cue_id)
+        elif action == "toggle_link":
+            cue.linked = not cue.linked
+            self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+            self.tracks_bridge.cue_updated.emit(self._current_video_id, cue)
+        elif action == "restore_pos":
+            self.tracks_bridge.restore_original_timing(self._current_video_id, cue_id)
+        elif action == "delete_clip":
+            self.tracks_bridge.store.remove_cue(self._current_video_id, cue_id, auto_save=True)
+            self.video_player.tracks_widget.remove_cue_clips(cue_id)
+            self._refresh_dirty_badge()
 
     def set_merged_output(self, path: Path | None) -> None:
         self._merged_output = path
@@ -1144,9 +1515,16 @@ class TTSView(QWidget):
 
     def _load_video_into_preview(self, path: Path) -> None:
         self._video_path = path
+        self._current_video_id = make_video_id(path)
         self.video_player.load_video(path)
         self.lbl_video_status.setText(f"{path.name} · Sẵn sàng")
         self._switch_center_mode(1)
+        # Khôi phục Timeline độc lập của video vừa chọn
+        cues = self.tracks_bridge.store.load_video_state(self._current_video_id)
+        if cues:
+            self._populate_timeline_from_cues(cues)
+            self._refresh_solo_speakers(cues)
+            self._refresh_dirty_badge()
 
     def _on_queue_video_selected(self, item_id: str) -> None:
         it = self.video_queue_panel.store.get(item_id)

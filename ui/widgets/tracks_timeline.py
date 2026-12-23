@@ -6,7 +6,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
+    QContextMenuEvent,
     QFont,
     QMouseEvent,
     QPainter,
@@ -19,14 +21,17 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from core.hv_tracks import AutoTrackCue, extract_audio_waveform_peaks, speaker_color_hex
 from core.timeline_media import TimelineMediaData, TimelineMediaLoader
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
@@ -47,6 +52,21 @@ class TimelineClip:
     has_embedded_audio: bool = True
     volume: float = 1.0  # 0.0..2.0
     speed: float = 1.0
+    # Liên kết Auto-Tracks (Phụ đề <-> Giọng lồng)
+    cue_id: str = ""
+    video_id: str = ""
+    speaker_id: str = ""
+    source_text: str = ""
+    translated_text: str = ""
+    voice_id: str = ""
+    color_hex: str = ""
+    linked: bool = True
+    dirty_tts: bool = False
+    warnings: list[str] = field(default_factory=list)
+    delay_ms: int = 0
+    orig_start_ms: int = 0
+    orig_end_ms: int = 0
+    waveform_peaks: list[float] = field(default_factory=list)
 
     @property
     def duration_ms(self) -> int:
@@ -59,6 +79,8 @@ class TimelineTrack:
     kind: str  # "T" | "V" | "A"
     name: str
     muted: bool = False
+    solo: bool = False
+    height_override: int = 0
     clips: list[TimelineClip] = field(default_factory=list)
 
 
@@ -73,9 +95,11 @@ class _TracksCanvas(QWidget):
 
     playhead_moved = Signal(int)
     clip_selected = Signal(str, str)
+    clip_double_clicked = Signal(str, str)
     clip_timing_changed = Signal(str, int, int)  # (clip_id, start_ms, end_ms)
     clip_volume_changed = Signal(str, float)  # (clip_id, volume 0..2)
     track_selected = Signal(str)
+    audio_clip_action = Signal(str, str)  # (action_code, cue_id)
 
     RULER_H = 20
 
@@ -90,19 +114,25 @@ class _TracksCanvas(QWidget):
         self.markers_ms: list[int] = []
         self.active_track_id: str = "V1"
         self.selected_clip_id: str = ""
+        self.linked_cue_id: str = ""
+        self.solo_speaker_id: str = ""
         self.media_by_path: dict[str, TimelineMediaData] = {}
         self._dragging_playhead = False
         self._dragging_clip: tuple[TimelineTrack, TimelineClip, int] | None = None
+        self._resizing_clip: tuple[TimelineTrack, TimelineClip, str] | None = None
         self._dragging_volume: tuple[TimelineClip, QRectF] | None = None
+        self._snap_guide_ms: int | None = None
         self.setMouseTracking(True)
         self.setMinimumHeight(self.RULER_H + self.track_h + 24)
 
     def row_height_for(self, track: TimelineTrack) -> int:
+        if track.height_override >= 20:
+            return track.height_override
         if track.kind == "V":
             return max(44, self.track_h)
         if track.kind == "A":
-            return max(26, min(46, int(round(self.track_h * 0.48))))
-        return max(18, min(32, int(round(self.track_h * 0.34))))
+            return max(32, min(58, int(round(self.track_h * 0.56))))
+        return max(22, min(42, int(round(self.track_h * 0.40))))
 
     def track_y_bounds(self, idx: int) -> tuple[int, int]:
         y = self.RULER_H
@@ -187,6 +217,7 @@ class _TracksCanvas(QWidget):
                 p.drawEllipse(mx - 3, self.RULER_H - 8, 6, 6)
 
         # 2. Vẽ từng làn Track & Clip (chỉ vẽ vùng đang hiển thị trên viewport)
+        any_solo = any(t.solo for t in self.tracks)
         cur_y = self.RULER_H
         for track in self.tracks:
             rh = self.row_height_for(track)
@@ -196,6 +227,7 @@ class _TracksCanvas(QWidget):
             p.drawLine(vis_left, cur_y + rh - 1, vis_right, cur_y + rh - 1)
 
             pad_y = 3 if track.kind == "V" else 2
+            track_eff_muted = track.muted or (any_solo and not track.solo)
             for clip in track.clips:
                 x1 = self._ms_to_x(clip.start_ms)
                 x2 = max(x1 + 14, self._ms_to_x(clip.end_ms))
@@ -203,8 +235,11 @@ class _TracksCanvas(QWidget):
                     continue
 
                 rect = QRectF(float(x1), float(cur_y + pad_y), float(x2 - x1), float(max(12, rh - pad_y * 2)))
-                is_sel = clip.clip_id == self.selected_clip_id
-                is_muted = clip.muted or track.muted
+                is_sel = (clip.clip_id == self.selected_clip_id) or (
+                    bool(self.linked_cue_id) and clip.cue_id == self.linked_cue_id
+                )
+                speaker_muted = bool(self.solo_speaker_id) and bool(clip.speaker_id) and (clip.speaker_id != self.solo_speaker_id)
+                is_muted = clip.muted or track_eff_muted or speaker_muted
 
                 if track.kind == "V":
                     self._paint_combined_video_clip(p, clip, rect, vis_left, vis_right, is_sel, is_muted)
@@ -214,6 +249,13 @@ class _TracksCanvas(QWidget):
                     self._paint_text_clip(p, clip, rect, is_sel, is_muted)
 
             cur_y += rh
+
+        # 2.5 Đường căn chỉnh thông minh (Smart Alignment Guide) khi kéo/snap Clip
+        if self._snap_guide_ms is not None:
+            gx = float(self._ms_to_x(self._snap_guide_ms))
+            if vis_left - 4 <= gx <= vis_right + 4:
+                p.setPen(QPen(QColor("#22D3EE"), 1.2, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(gx, float(self.RULER_H)), QPointF(gx, float(h)))
 
         # 3. Playhead theo màu điểm nhấn Theme hiện tại có đầu kéo hình tam giác ngược
         accent_c = QColor(get_theme_manager().tokens().accent)
@@ -337,20 +379,45 @@ class _TracksCanvas(QWidget):
         clip_path = QPainterPath()
         clip_path.addRoundedRect(rect, 4.0, 4.0)
         p.setClipPath(clip_path)
+
+        spk_col = QColor(clip.color_hex or speaker_color_hex(clip.speaker_id or "NV1"))
+        bg_col = QColor("#151820") if is_muted else QColor(spk_col.red(), spk_col.green(), spk_col.blue(), 34)
         p.fillRect(rect, QColor("#10141a"))
+        p.fillRect(rect, bg_col)
+
+        # Thanh màu phân biệt nhân vật bên trái clip
+        p.fillRect(QRectF(rect.left(), rect.top(), 4.0, rect.height()), QColor("#475569") if is_muted else spk_col)
 
         media = self._media_for(clip)
-        draw_left = max(rect.left(), float(vis_left))
+        draw_left = max(rect.left() + 4.0, float(vis_left))
         draw_right = min(rect.right(), float(vis_right))
         self._paint_waveform_strip(p, clip, media, rect, draw_left, draw_right, is_muted)
 
-        p.setPen(QColor("#e2e8f0"))
-        p.setFont(QFont("Segoe UI", 7))
-        p.drawText(rect.adjusted(6, 1, -6, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, clip.label)
+        # Nhãn nhân vật + thời lượng thực tế + trạng thái cần tạo lại giọng
+        dur_s = clip.duration_ms / 1000.0
+        prefix = "[M] " if is_muted else ""
+        dirty_tag = " [Sửa→Tạo lại]" if clip.dirty_tts else ""
+        warn_tag = " [!]" if clip.warnings else ""
+        title = f"{prefix}{clip.speaker_id} · {dur_s:.1f}s{dirty_tag}{warn_tag}" if clip.speaker_id else f"{prefix}{clip.label}"
+        p.setPen(QColor("#f8fafc"))
+        p.setFont(QFont("Segoe UI", 7, QFont.Weight.DemiBold))
+        p.drawText(rect.adjusted(7, 1, -6, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, title)
         p.restore()
 
+        if is_sel:
+            b_col = QColor(get_theme_manager().tokens().accent)
+            b_w = 2.0
+        elif clip.dirty_tts:
+            b_col = QColor("#F59E0B")
+            b_w = 1.6
+        elif clip.warnings:
+            b_col = QColor("#EF4444")
+            b_w = 1.6
+        else:
+            b_col = QColor(spk_col.red(), spk_col.green(), spk_col.blue(), 150)
+            b_w = 1.1
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#1e3a4c"), 2.0 if is_sel else 1.0))
+        p.setPen(QPen(b_col, b_w))
         p.drawRoundedRect(rect, 4.0, 4.0)
 
     def _paint_waveform_strip(
@@ -364,18 +431,27 @@ class _TracksCanvas(QWidget):
         is_muted: bool,
     ) -> None:
         mid_y = wave_rect.center().y()
-        max_amp = max(2.0, (wave_rect.height() * 0.44))
+        max_amp = max(2.0, (wave_rect.height() * 0.42))
         vol_scale = 0.0 if is_muted else max(0.0, min(2.0, clip.volume))
 
         # Đường trục giữa mờ
         p.setPen(QColor(34, 211, 238, 45))
         p.drawLine(QPointF(draw_left, mid_y), QPointF(draw_right, mid_y))
 
-        if media and media.waveform_peaks and wave_rect.width() > 4:
-            bar_step = 2.0
-            vis_w = max(2.0, draw_right - draw_left)
-            num_bars = max(1, int(vis_w / bar_step))
-            # Tính chính xác đoạn thời gian tương ứng với [draw_left, draw_right]
+        peaks: list[float] = []
+        bar_step = 2.0
+        vis_w = max(2.0, draw_right - draw_left)
+        num_bars = max(1, int(vis_w / bar_step))
+        if clip.waveform_peaks and wave_rect.width() > 4:
+            # Sóng âm thực tế riêng của Audio Clip TTS
+            f0 = max(0.0, min(1.0, (draw_left - wave_rect.left()) / max(1.0, wave_rect.width())))
+            f1 = max(f0 + 0.0001, min(1.0, (draw_right - wave_rect.left()) / max(1.0, wave_rect.width())))
+            n_src = len(clip.waveform_peaks)
+            for i in range(num_bars):
+                frac = f0 + (f1 - f0) * (i / max(1, num_bars))
+                idx = min(n_src - 1, max(0, int(frac * n_src)))
+                peaks.append(clip.waveform_peaks[idx])
+        elif media and media.waveform_peaks and wave_rect.width() > 4:
             src_in = clip.source_in_ms
             src_span = (clip.source_out_ms - clip.source_in_ms) if clip.source_out_ms > clip.source_in_ms else clip.duration_ms
             f0 = max(0.0, min(1.0, (draw_left - wave_rect.left()) / max(1.0, wave_rect.width())))
@@ -384,7 +460,9 @@ class _TracksCanvas(QWidget):
             e_ms = src_in + int(round(f1 * src_span * clip.speed))
             peaks = media.waveform_slice(s_ms, e_ms, num_bars)
 
-            wave_col = QColor("#475569") if is_muted else QColor("#22D3EE")
+        if peaks:
+            base_wave = QColor(clip.color_hex) if clip.color_hex else QColor("#22D3EE")
+            wave_col = QColor("#475569") if is_muted else base_wave
             p.setPen(QPen(wave_col, 1.4))
             for i, pk in enumerate(peaks):
                 x = draw_left + i * bar_step
@@ -397,6 +475,25 @@ class _TracksCanvas(QWidget):
         p.drawLine(QPointF(draw_left, vol_y), QPointF(draw_right, vol_y))
 
     def _paint_text_clip(self, p: QPainter, clip: TimelineClip, rect: QRectF, is_sel: bool, is_muted: bool) -> None:
+        if clip.cue_id:
+            spk_col = QColor(clip.color_hex or speaker_color_hex(clip.speaker_id or "NV1"))
+            fill = QColor("#2a2c36") if is_muted else QColor(spk_col.red(), spk_col.green(), spk_col.blue(), 55)
+            border = (
+                QColor(get_theme_manager().tokens().accent)
+                if is_sel
+                else (QColor("#F59E0B") if clip.dirty_tts else (QColor("#EF4444") if clip.warnings else spk_col))
+            )
+            p.setBrush(fill)
+            p.setPen(QPen(border, 2.0 if is_sel else 1.2))
+            p.drawRoundedRect(rect, 4.0, 4.0)
+            p.fillRect(QRectF(rect.left(), rect.top(), 3.0, rect.height()), spk_col)
+            p.setPen(QColor("#ffffff"))
+            p.setFont(QFont("Segoe UI", 8))
+            tag = f"{clip.speaker_id}: " if clip.speaker_id else ""
+            warn = " [!]" if clip.warnings else ""
+            p.drawText(rect.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{tag}{clip.label}{warn}")
+            return
+
         fill = QColor("#363345") if is_muted else (QColor("#b91c1c") if clip.clip_id.startswith("mask_") else QColor("#7c3aed"))
         p.setBrush(fill)
         p.setPen(QPen(QColor(get_theme_manager().tokens().accent) if is_sel else QColor("#4a4563"), 2.0 if is_sel else 1.0))
@@ -411,6 +508,24 @@ class _TracksCanvas(QWidget):
     # Mouse Interaction (Scrub, Drag Clip, Direct Waveform Volume Drag)
     # ------------------------------------------------------------------
 
+    def _hit_test_clip(self, x: float, y: float) -> tuple[TimelineTrack | None, TimelineClip | None, str]:
+        """Trả về (track, clip, edge: 'left'|'right'|'body'|'')."""
+        track_idx = self.track_at_y(y)
+        if not (0 <= track_idx < len(self.tracks)):
+            return None, None, ""
+        track = self.tracks[track_idx]
+        for clip in track.clips:
+            x1 = float(self._ms_to_x(clip.start_ms))
+            x2 = max(x1 + 14.0, float(self._ms_to_x(clip.end_ms)))
+            if x1 - 4.0 <= x <= x2 + 4.0:
+                if abs(x - x1) <= 6.0 and (x2 - x1) >= 20.0:
+                    return track, clip, "left"
+                if abs(x - x2) <= 6.0 and (x2 - x1) >= 20.0:
+                    return track, clip, "right"
+                if x1 <= x <= x2:
+                    return track, clip, "body"
+        return track, None, ""
+
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         pos = event.position()
         x, y = pos.x(), pos.y()
@@ -423,35 +538,89 @@ class _TracksCanvas(QWidget):
 
         track_idx = self.track_at_y(y)
         if 0 <= track_idx < len(self.tracks):
-            track = self.tracks[track_idx]
+            track, hit_clip, edge = self._hit_test_clip(x, y)
+            assert track is not None
             ty, rh = self.track_y_bounds(track_idx)
             self.active_track_id = track.track_id
             self.track_selected.emit(track.track_id)
             click_ms = self._x_to_ms(x)
-            hit_clip = None
-            for clip in track.clips:
-                if clip.start_ms <= click_ms <= clip.end_ms:
-                    hit_clip = clip
-                    break
+
             if hit_clip is not None:
                 self.selected_clip_id = hit_clip.clip_id
+                self.linked_cue_id = hit_clip.cue_id
                 self.clip_selected.emit(track.track_id, hit_clip.clip_id)
 
-                # Nếu Shift+Kéo hoặc kéo ngay vùng 25% waveform dưới -> chỉnh âm lượng trực tiếp!
-                pad_y = 3 if track.kind == "V" else 2
-                clip_h = max(12, rh - pad_y * 2)
-                wave_top = ty + pad_y + (clip_h * 0.75 if (track.kind == "V" and hit_clip.has_embedded_audio) else 0.0)
-                if (track.kind == "A" or (track.kind == "V" and hit_clip.has_embedded_audio)) and y >= wave_top and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
-                    wrect = QRectF(0.0, wave_top, float(self.width()), max(8.0, (ty + rh - pad_y) - wave_top))
-                    self._dragging_volume = (hit_clip, wrect)
-                    self._apply_volume_from_y(hit_clip, wrect, y)
+                if event.button() == Qt.MouseButton.RightButton:
+                    self.update()
+                    return
+
+                if edge in ("left", "right"):
+                    self._resizing_clip = (track, hit_clip, edge)
                 else:
-                    self._dragging_clip = (track, hit_clip, click_ms - hit_clip.start_ms)
+                    pad_y = 3 if track.kind == "V" else 2
+                    clip_h = max(12, rh - pad_y * 2)
+                    wave_top = ty + pad_y + (clip_h * 0.75 if (track.kind == "V" and hit_clip.has_embedded_audio) else 0.0)
+                    if (track.kind == "A" or (track.kind == "V" and hit_clip.has_embedded_audio)) and y >= wave_top and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                        wrect = QRectF(0.0, wave_top, float(self.width()), max(8.0, (ty + rh - pad_y) - wave_top))
+                        self._dragging_volume = (hit_clip, wrect)
+                        self._apply_volume_from_y(hit_clip, wrect, y)
+                    else:
+                        self._dragging_clip = (track, hit_clip, click_ms - hit_clip.start_ms)
             else:
                 self.selected_clip_id = ""
+                self.linked_cue_id = ""
                 self.playhead_ms = click_ms
                 self.playhead_moved.emit(self.playhead_ms)
             self.update()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position()
+        track, hit_clip, _edge = self._hit_test_clip(pos.x(), pos.y())
+        if track is not None and hit_clip is not None:
+            self.selected_clip_id = hit_clip.clip_id
+            self.linked_cue_id = hit_clip.cue_id
+            self.clip_double_clicked.emit(track.track_id, hit_clip.clip_id)
+            self.update()
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # type: ignore[override]
+        pos = event.pos()
+        track, hit_clip, _edge = self._hit_test_clip(float(pos.x()), float(pos.y()))
+        if track is None or hit_clip is None or not hit_clip.cue_id or track.kind != "A":
+            return
+        self.selected_clip_id = hit_clip.clip_id
+        self.linked_cue_id = hit_clip.cue_id
+        self.clip_selected.emit(track.track_id, hit_clip.clip_id)
+        self.update()
+
+        menu = QMenu(self)
+        link_lbl = "Tách liên kết phụ đề & audio" if hit_clip.linked else "Liên kết lại phụ đề & audio"
+        actions = [
+            ("preview_cue", "Nghe thử câu này"),
+            ("loop_cue", "Phát lặp câu này"),
+            ("show_source", "Xem lời thoại gốc"),
+            ("edit_translation", "Chỉnh sửa bản dịch"),
+            ("retranslate_cue", "Dịch lại câu này"),
+            ("resynthesize_cue", "Tạo lại giọng câu này"),
+            ("---", ""),
+            ("change_speaker", "Thay đổi nhân vật"),
+            ("change_voice", "Thay đổi giọng đọc"),
+            ("adjust_speed", "Điều chỉnh tốc độ"),
+            ("adjust_volume", "Điều chỉnh âm lượng"),
+            ("adjust_delay", "Điều chỉnh độ trễ (ms)"),
+            ("fit_to_sub", "Khớp thời gian với phụ đề"),
+            ("toggle_link", link_lbl),
+            ("restore_pos", "Khôi phục vị trí ban đầu"),
+            ("---", ""),
+            ("delete_clip", "Xóa Clip"),
+        ]
+        for code, title in actions:
+            if code == "---":
+                menu.addSeparator()
+                continue
+            act = QAction(title, menu)
+            act.triggered.connect(lambda _=False, c=code, cid=hit_clip.cue_id: self.audio_clip_action.emit(c, cid))
+            menu.addAction(act)
+        menu.exec(event.globalPos())
 
     def _apply_volume_from_y(self, clip: TimelineClip, wrect: QRectF, y: float) -> None:
         ratio = 1.0 - max(0.0, min(1.0, (y - wrect.top()) / max(1.0, wrect.height())))
@@ -464,14 +633,38 @@ class _TracksCanvas(QWidget):
             self.playhead_ms = self._x_to_ms(x)
             self.playhead_moved.emit(self.playhead_ms)
             self.update()
-        elif self._dragging_volume is not None:
+            return
+        if self._dragging_volume is not None:
             clip, wrect = self._dragging_volume
             self._apply_volume_from_y(clip, wrect, y)
             self.update()
-        elif self._dragging_clip is not None:
+            return
+        if self._resizing_clip is not None:
+            track, clip, edge = self._resizing_clip
+            target_ms = max(0, self._x_to_ms(x))
+            self._snap_guide_ms = None
+            if self.snap_enabled:
+                snap_targets = [0, self.playhead_ms]
+                for other in track.clips:
+                    if other.clip_id != clip.clip_id:
+                        snap_targets.extend([other.start_ms, other.end_ms])
+                for t in snap_targets:
+                    if abs(target_ms - t) <= 200:
+                        target_ms = t
+                        self._snap_guide_ms = t
+                        break
+            if edge == "left":
+                clip.start_ms = min(clip.end_ms - 120, target_ms)
+            else:
+                clip.end_ms = max(clip.start_ms + 120, target_ms)
+            self.clip_timing_changed.emit(clip.clip_id, clip.start_ms, clip.end_ms)
+            self.update()
+            return
+        if self._dragging_clip is not None:
             track, clip, grab_offset = self._dragging_clip
             dur = clip.duration_ms
             new_start = max(0, self._x_to_ms(x) - grab_offset)
+            self._snap_guide_ms = None
             if self.snap_enabled:
                 snap_targets = [0, self.playhead_ms]
                 for other in track.clips:
@@ -480,21 +673,51 @@ class _TracksCanvas(QWidget):
                 for t in snap_targets:
                     if abs(new_start - t) <= 250:
                         new_start = t
+                        self._snap_guide_ms = t
                         break
             clip.start_ms = new_start
             clip.end_ms = new_start + dur
             self.clip_timing_changed.emit(clip.clip_id, clip.start_ms, clip.end_ms)
             self.update()
+            return
+
+        # Hover: đổi con trỏ khi chạm cạnh trái/phải Clip + Tooltip lời gốc/bản dịch/cảnh báo
+        track, hit_clip, edge = self._hit_test_clip(x, y)
+        if hit_clip is not None and edge in ("left", "right"):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        if hit_clip is not None and hit_clip.cue_id:
+            parts = []
+            if hit_clip.speaker_id:
+                parts.append(f"[{hit_clip.speaker_id}] {hit_clip.start_ms/1000:.2f}s → {hit_clip.end_ms/1000:.2f}s ({hit_clip.duration_ms/1000:.2f}s)")
+            if hit_clip.translated_text:
+                parts.append(f"Bản dịch: {hit_clip.translated_text}")
+            if hit_clip.source_text:
+                parts.append(f"Lời gốc: {hit_clip.source_text}")
+            if hit_clip.voice_id:
+                parts.append(f"Giọng đọc: {hit_clip.voice_id} · Tốc độ: {hit_clip.speed:.2f}x")
+            if hit_clip.dirty_tts:
+                parts.append("⚠ Bản dịch vừa sửa — bấm 'Tạo lại giọng' để cập nhật")
+            for w in hit_clip.warnings:
+                parts.append(f"⚠ {w}")
+            QToolTip.showText(event.globalPosition().toPoint(), "\n".join(parts), self)
+        else:
+            QToolTip.hideText()
 
     def mouseReleaseEvent(self, _event: QMouseEvent) -> None:  # type: ignore[override]
         self._dragging_playhead = False
         self._dragging_clip = None
+        self._resizing_clip = None
         self._dragging_volume = None
+        if self._snap_guide_ms is not None:
+            self._snap_guide_ms = None
+            self.update()
 
 
 class TracksTimelineWidget(QWidget):
     """Bảng điều khiển & hiển thị Tracks hiện đại với Combined Video+Audio Track
-    (75% Filmstrip Thumbnails + 25% Sóng âm #22D3EE), Tách âm thanh, và cột tên kéo rộng được."""
+    (75% Filmstrip Thumbnails + 25% Sóng âm #22D3EE), Tách âm thanh, Auto-Tracks Phụ đề/Giọng lồng và cột tên kéo rộng được."""
 
     playhead_seeked = Signal(int)
     tracks_changed = Signal()
@@ -502,6 +725,10 @@ class TracksTimelineWidget(QWidget):
     text_clip_timing_changed = Signal(str, int, int)  # (layer_id, start_ms, end_ms)
     header_width_changed = Signal(int)
     clip_volume_changed = Signal(float)  # âm lượng 0..2 khi chỉnh trực tiếp trên waveform
+    cue_selected = Signal(str, str)  # (cue_id, "sub" | "audio")
+    cue_double_clicked = Signal(str, str)  # (cue_id, "sub" | "audio")
+    cue_timing_edited = Signal(str, bool, int, int)  # (cue_id, is_audio, start_ms, end_ms)
+    audio_clip_context_action = Signal(str, str)  # (action_code, cue_id)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -668,6 +895,12 @@ class TracksTimelineWidget(QWidget):
         self.canvas.playhead_moved.connect(self.playhead_seeked.emit)
         self.canvas.track_selected.connect(lambda _: self._rebuild_headers())
         self.canvas.clip_volume_changed.connect(lambda _cid, vol: self.clip_volume_changed.emit(vol))
+        self.canvas.clip_selected.connect(self._on_canvas_clip_selected)
+        self.canvas.clip_double_clicked.connect(self._on_canvas_clip_double_clicked)
+        self.canvas.clip_timing_changed.connect(self._on_canvas_clip_timing_changed)
+        self.canvas.audio_clip_action.connect(self.audio_clip_context_action.emit)
+        self._show_orig_sub_track = False
+        self._waveform_cache: dict[str, list[float]] = {}
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
@@ -1178,6 +1411,25 @@ class TracksTimelineWidget(QWidget):
             )
             rl.addWidget(lbl, 1)
 
+            # Nút Solo (S) và phóng to/thu nhỏ chiều cao riêng từng Track
+            btn_solo = QPushButton("S")
+            btn_solo.setFixedSize(16, 16)
+            btn_solo.setToolTip("Solo riêng Track này")
+            btn_solo.setStyleSheet(
+                f"QPushButton {{ border: none; border-radius: 3px; font-size: 9px; font-weight: 700; "
+                f"background: {'#F59E0B' if tr.solo else 'transparent'}; color: {'#111' if tr.solo else '#8e95ab'}; }}"
+                "QPushButton:hover { background-color: #26293a; color: #fff; }"
+            )
+            btn_solo.clicked.connect(lambda _=False, i=idx: self._toggle_track_solo(i))
+            rl.addWidget(btn_solo)
+
+            btn_tall = QPushButton("+")
+            btn_tall.setFixedSize(14, 16)
+            btn_tall.setToolTip("Phóng to chiều cao Track này")
+            btn_tall.setStyleSheet("QPushButton { border: none; background: transparent; color: #8e95ab; font-size: 10px; } QPushButton:hover { color: #fff; }")
+            btn_tall.clicked.connect(lambda _=False, i=idx: self._adjust_single_track_height(i, 12))
+            rl.addWidget(btn_tall)
+
             for ico_name, ico_col_b, tip, fn in [
                 ("volume_off" if tr.muted else "volume_on", "#FF1744" if tr.muted else "#8e95ab", "Tắt/bật tiếng track", lambda _=False, i=idx: self._toggle_track_mute(i)),
                 ("arrow_up", "#8e95ab", "Đưa track lên", lambda _=False, i=idx: self._move_track(i, -1)),
@@ -1199,3 +1451,247 @@ class TracksTimelineWidget(QWidget):
             self.headers_layout.addWidget(row)
 
         self.headers_layout.addStretch()
+
+    # ------------------------------------------------------------------
+    # Auto-Tracks: Đưa từng câu Dịch & Giọng lồng xuống Timeline tăng dần
+    # (Không render lại toàn bộ Timeline, không đổi vị trí Playhead)
+    # ------------------------------------------------------------------
+    def _ensure_auto_track(self, track_id: str, kind: str, name: str) -> TimelineTrack:
+        existing = self._find_track(track_id)
+        if existing is not None:
+            return existing
+        tr = TimelineTrack(track_id=track_id, kind=kind, name=name)
+        self.tracks.append(tr)
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
+        return tr
+
+    def upsert_subtitle_cue(self, cue: AutoTrackCue) -> TimelineClip:
+        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong."""
+        tr_vi = self._ensure_auto_track("SUB_VI", "T", "Phụ đề Việt")
+        clip_id = f"sub_{cue.cue_id}"
+        label = (cue.translated_text or cue.source_text or f"Câu #{cue.index}").strip()
+        clip = next((c for c in tr_vi.clips if c.clip_id == clip_id), None)
+        if clip is None:
+            clip = TimelineClip(
+                clip_id=clip_id,
+                label=label,
+                start_ms=cue.sub_start_ms,
+                end_ms=max(cue.sub_start_ms + 100, cue.sub_end_ms),
+                has_embedded_audio=False,
+                cue_id=cue.cue_id,
+                video_id=cue.video_id,
+                speaker_id=cue.speaker_id,
+                source_text=cue.source_text,
+                translated_text=cue.translated_text,
+                voice_id=cue.voice_id,
+                color_hex=cue.color_hex,
+                linked=cue.linked,
+                dirty_tts=cue.dirty_tts,
+                warnings=list(cue.warnings),
+                orig_start_ms=cue.orig_start_ms,
+                orig_end_ms=cue.orig_end_ms,
+            )
+            tr_vi.clips.append(clip)
+        else:
+            clip.label = label
+            clip.start_ms = cue.sub_start_ms
+            clip.end_ms = max(cue.sub_start_ms + 100, cue.sub_end_ms)
+            clip.speaker_id = cue.speaker_id
+            clip.source_text = cue.source_text
+            clip.translated_text = cue.translated_text
+            clip.voice_id = cue.voice_id
+            clip.color_hex = cue.color_hex
+            clip.linked = cue.linked
+            clip.dirty_tts = cue.dirty_tts
+            clip.warnings = list(cue.warnings)
+
+        # Nếu đang bật Track phụ đề gốc để đối chiếu -> đồng bộ luôn câu gốc
+        if self._show_orig_sub_track and (cue.source_text or "").strip():
+            tr_orig = self._ensure_auto_track("SUB_ORIG", "T", "Phụ đề gốc")
+            oid = f"orig_{cue.cue_id}"
+            oclip = next((c for c in tr_orig.clips if c.clip_id == oid), None)
+            if oclip is None:
+                tr_orig.clips.append(
+                    TimelineClip(
+                        clip_id=oid,
+                        label=cue.source_text.strip(),
+                        start_ms=cue.orig_start_ms,
+                        end_ms=max(cue.orig_start_ms + 100, cue.orig_end_ms),
+                        has_embedded_audio=False,
+                        cue_id=cue.cue_id,
+                        video_id=cue.video_id,
+                        speaker_id=cue.speaker_id,
+                        source_text=cue.source_text,
+                        translated_text=cue.translated_text,
+                        color_hex="#64748B",
+                    )
+                )
+            else:
+                oclip.label = cue.source_text.strip()
+
+        if clip.end_ms + 2000 > self.canvas.duration_ms:
+            self.canvas.duration_ms = clip.end_ms + 2000
+            self.canvas.sync_size()
+        else:
+            self.canvas.update()
+        return clip
+
+    def upsert_audio_cue(self, cue: AutoTrackCue) -> TimelineClip | None:
+        """Tạo hoặc cập nhật tăng dần Audio Clip + Waveform thực tế ngay khi TTS tạo xong 1 câu."""
+        if not cue.audio_path:
+            return None
+        tr_dub = self._ensure_auto_track("DUB_AI", "A", "Giọng lồng AI")
+        clip_id = f"aud_{cue.cue_id}"
+        start_ms = cue.effective_audio_start_ms
+        end_ms = cue.effective_audio_end_ms
+
+        peaks = self._waveform_cache.get(cue.audio_path)
+        if peaks is None:
+            peaks = extract_audio_waveform_peaks(cue.audio_path, num_bars=72)
+            if peaks:
+                self._waveform_cache[cue.audio_path] = peaks
+
+        clip = next((c for c in tr_dub.clips if c.clip_id == clip_id), None)
+        if clip is None:
+            clip = TimelineClip(
+                clip_id=clip_id,
+                label=f"{cue.speaker_id} · #{cue.index}",
+                start_ms=start_ms,
+                end_ms=max(start_ms + 100, end_ms),
+                source_path=cue.audio_path,
+                has_embedded_audio=False,
+                volume=cue.volume,
+                speed=cue.speed,
+                cue_id=cue.cue_id,
+                video_id=cue.video_id,
+                speaker_id=cue.speaker_id,
+                source_text=cue.source_text,
+                translated_text=cue.translated_text,
+                voice_id=cue.voice_id,
+                color_hex=cue.color_hex,
+                linked=cue.linked,
+                dirty_tts=cue.dirty_tts,
+                warnings=list(cue.warnings),
+                delay_ms=cue.delay_ms,
+                orig_start_ms=cue.orig_start_ms,
+                orig_end_ms=cue.orig_end_ms,
+                waveform_peaks=list(peaks or []),
+            )
+            tr_dub.clips.append(clip)
+        else:
+            clip.label = f"{cue.speaker_id} · #{cue.index}"
+            clip.start_ms = start_ms
+            clip.end_ms = max(start_ms + 100, end_ms)
+            clip.source_path = cue.audio_path
+            clip.volume = cue.volume
+            clip.speed = cue.speed
+            clip.speaker_id = cue.speaker_id
+            clip.source_text = cue.source_text
+            clip.translated_text = cue.translated_text
+            clip.voice_id = cue.voice_id
+            clip.color_hex = cue.color_hex
+            clip.linked = cue.linked
+            clip.dirty_tts = cue.dirty_tts
+            clip.warnings = list(cue.warnings)
+            clip.delay_ms = cue.delay_ms
+            if peaks:
+                clip.waveform_peaks = list(peaks)
+
+        if clip.end_ms + 2000 > self.canvas.duration_ms:
+            self.canvas.duration_ms = clip.end_ms + 2000
+            self.canvas.sync_size()
+        else:
+            self.canvas.update()
+        return clip
+
+    def remove_cue_clips(self, cue_id: str) -> None:
+        for tr in self.tracks:
+            tr.clips = [c for c in tr.clips if c.cue_id != cue_id]
+        if self.canvas.linked_cue_id == cue_id:
+            self.canvas.linked_cue_id = ""
+            self.canvas.selected_clip_id = ""
+        self.canvas.update()
+
+    def set_show_original_subtitle_track(self, visible: bool, cues: list[AutoTrackCue] | None = None) -> None:
+        self._show_orig_sub_track = bool(visible)
+        if not visible:
+            self.tracks = [t for t in self.tracks if t.track_id != "SUB_ORIG"]
+            self.canvas.tracks = self.tracks
+            self._rebuild_headers()
+            self.canvas.sync_size()
+        else:
+            self._ensure_auto_track("SUB_ORIG", "T", "Phụ đề gốc")
+            for c in cues or []:
+                self.upsert_subtitle_cue(c)
+
+    def select_cue(self, cue_id: str, move_playhead: bool = False) -> None:
+        self.canvas.linked_cue_id = cue_id
+        for tr in self.tracks:
+            for c in tr.clips:
+                if c.cue_id == cue_id:
+                    self.canvas.selected_clip_id = c.clip_id
+                    if move_playhead:
+                        self.canvas.playhead_ms = c.start_ms
+                        self.playhead_seeked.emit(c.start_ms)
+                    break
+        self.canvas.update()
+
+    def set_solo_speaker(self, speaker_id: str) -> None:
+        self.canvas.solo_speaker_id = (speaker_id or "").strip()
+        self.canvas.update()
+
+    def _toggle_track_solo(self, idx: int) -> None:
+        if 0 <= idx < len(self.tracks):
+            self.tracks[idx].solo = not self.tracks[idx].solo
+            self._rebuild_headers()
+            self.canvas.update()
+
+    def _adjust_single_track_height(self, idx: int, delta: int) -> None:
+        if 0 <= idx < len(self.tracks):
+            tr = self.tracks[idx]
+            cur = self.canvas.row_height_for(tr)
+            nxt = cur + delta
+            if nxt > 120:
+                nxt = 32
+            tr.height_override = max(22, nxt)
+            self._rebuild_headers()
+            self.canvas.sync_size()
+
+    def _find_clip_by_id(self, track_id: str, clip_id: str) -> tuple[TimelineTrack | None, TimelineClip | None]:
+        tr = self._find_track(track_id)
+        if tr is None:
+            return None, None
+        for c in tr.clips:
+            if c.clip_id == clip_id:
+                return tr, c
+        return tr, None
+
+    def _on_canvas_clip_selected(self, track_id: str, clip_id: str) -> None:
+        tr, clip = self._find_clip_by_id(track_id, clip_id)
+        if tr is None or clip is None:
+            return
+        if clip.cue_id:
+            self.canvas.linked_cue_id = clip.cue_id
+            kind = "audio" if tr.kind == "A" else "sub"
+            self.cue_selected.emit(clip.cue_id, kind)
+        elif tr.kind == "T":
+            self.text_clip_selected.emit(clip.clip_id)
+
+    def _on_canvas_clip_double_clicked(self, track_id: str, clip_id: str) -> None:
+        tr, clip = self._find_clip_by_id(track_id, clip_id)
+        if tr is None or clip is None or not clip.cue_id:
+            return
+        kind = "audio" if tr.kind == "A" else "sub"
+        self.cue_double_clicked.emit(clip.cue_id, kind)
+
+    def _on_canvas_clip_timing_changed(self, clip_id: str, start_ms: int, end_ms: int) -> None:
+        for tr in self.tracks:
+            for c in tr.clips:
+                if c.clip_id == clip_id:
+                    if c.cue_id:
+                        self.cue_timing_edited.emit(c.cue_id, tr.kind == "A", start_ms, end_ms)
+                    elif tr.kind == "T":
+                        self.text_clip_timing_changed.emit(clip_id, start_ms, end_ms)
+                    return

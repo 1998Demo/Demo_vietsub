@@ -283,6 +283,7 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.clone_voice_save_requested.connect(self.on_save_clone_voice)
         self.tts_view.separate_vocals_requested.connect(self.start_separate_vocals)
         self.tts_view.export_dub_requested.connect(self.start_dub_export)
+        self.tts_view.retranslate_cue_requested.connect(lambda row: self.start_translation(indices=[row]))
         self.review_view = ReviewView(
             registry=self.registry,
             on_generate_review=self.start_review_generation,
@@ -723,6 +724,14 @@ class HVSubMainWindow(QMainWindow):
             max_retries=int(self.config.get("translate_max_retries", 2)),
         )
 
+        vid_id = self.tts_view.current_video_id()
+
+        def _on_seg_translated(seg: Segment) -> None:
+            try:
+                self.tts_view.tracks_bridge.on_segment_translated(vid_id, seg, auto_save=True)
+            except Exception:
+                pass
+
         def _save_batch(saved_segs: list[Segment]) -> None:
             for s in saved_segs:
                 self.db.update_segment(s)
@@ -739,6 +748,7 @@ class HVSubMainWindow(QMainWindow):
                 control=control,
                 on_progress=progress,
                 on_batch_saved=_save_batch,
+                on_segment_translated=_on_seg_translated,
             )
 
         def _done(_segs):
@@ -937,9 +947,22 @@ class HVSubMainWindow(QMainWindow):
                 QMessageBox.information(self, "Không có dòng lỗi", "Tất cả các câu thoại đã được tạo giọng thành công.")
                 return
 
+        vid_id = self.tts_view.current_video_id()
+
         def _on_line_saved(seg: Segment) -> None:
             try:
                 self.db.update_segment(seg)
+            except Exception:
+                pass
+            try:
+                vcfg = self.current_voice_map.get(seg.speaker_id, default_voice)
+                self.tts_view.tracks_bridge.on_segment_synthesized(
+                    vid_id,
+                    seg,
+                    voice_id=vcfg.voice_id,
+                    provider_id=vcfg.provider_id,
+                    auto_save=True,
+                )
             except Exception:
                 pass
 
@@ -1072,7 +1095,17 @@ class HVSubMainWindow(QMainWindow):
             progress(10, 100, "Đang chuẩn bị dữ liệu xuất lồng tiếng...")
             final_dub_wav = merged_dub
             if export_opts.export_format not in {"srt", "lines_folder"}:
-                if not final_dub_wav or not Path(final_dub_wav).is_file():
+                # Ưu tiên lấy đúng vị trí & danh sách Audio Clip từ Timeline Auto-Tracks (Preview & Export cùng nguồn)
+                timeline_clips = self.tts_view.tracks_bridge.store.build_export_audio_clips(self.tts_view.current_video_id())
+                if timeline_clips:
+                    final_dub_wav = export_root / f"{proj_name}_dubbed.wav"
+                    self.audio_engine.merge_segments_to_timeline(
+                        timeline_clips,
+                        final_dub_wav,
+                        control=_control,
+                        on_progress=progress,
+                    )
+                elif not final_dub_wav or not Path(final_dub_wav).is_file():
                     clips = [
                         (s.start_ms, Path(s.tts_audio_path), s.index)
                         for s in self.current_segments
