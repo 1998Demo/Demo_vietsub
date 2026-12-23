@@ -1,0 +1,150 @@
+{
+  "schema": "demo98-uvr-catalog-v1",
+  "vr_download_list": [
+    {
+      "name": "UVR-DeNoise.pth",
+      "arch": "VR",
+      "function": "Lọc tạp âm AI (DeNoise)",
+      "size_mb": 42,
+      "sample_rate": 44100,
+      "primary_stem": "Noise",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/vr/UVR-DeNoise.pth",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-DeNoise.pth"
+    },
+    {
+      "name": "UVR-DeNoise-Lite.pth",
+      "arch": "VR",
+      "function": "Lọc tạp âm nhẹ (DeNoise Lite)",
+      "size_mb": 21,
+      "sample_rate": 44100,
+      "primary_stem": "Noise",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/vr/UVR-DeNoise-Lite.pth",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-DeNoise-Lite.pth"
+    },
+    {
+      "name": "UVR-DeEcho-DeReverb.pth",
+      "arch": "VR",
+      "function": "Khử tiếng vang & vọng (DeEcho/DeReverb)",
+      "size_mb": 48,
+      "sample_rate": 44100,
+      "primary_stem": "No Reverb",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/vr/UVR-DeEcho-DeReverb.pth",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-DeEcho-DeReverb.pth"
+    }
+  ],
+  "mdx_download_list": [
+    {
+      "name": "UVR-MDX-NET-Inst_HQ_3.onnx",
+      "arch": "MDX-Net",
+      "function": "Tách nhạc nền & hiệu ứng phim (HQ 3)",
+      "size_mb": 56,
+      "sample_rate": 44100,
+      "n_fft": 6144,
+      "dim_f": 3072,
+      "dim_t": 256,
+      "hop_length": 1024,
+      "compensate": 1.035,
+      "primary_stem": "Instrumental",
+      "backend": "onnxruntime",
+      "local_rel": "audio_sep/mdxnet-models/UVR-MDX-NET-Inst_HQ_3.onnx",
+      "url": "https://huggingface.co/quocvinh1710/hikaristudio/resolve/main/mdxnet-models.zip"
+    },
+    {
+      "name": "Kim_Vocal_2.onnx",
+      "arch": "MDX-Net",
+      "function": "Tách giọng nói nhân vật sắc nét (Kim Vocal 2)",
+      "size_mb": 64,
+      "sample_rate": 44100,
+      "n_fft": 6144,
+      "dim_f": 3072,
+      "dim_t": 256,
+      "hop_length": 1024,
+      "compensate": 1.035,
+      "primary_stem": "Vocals",
+      "backend": "onnxruntime",
+      "local_rel": "audio_sep/mdxnet-models/Kim_Vocal_2.onnx",
+      "url": "https://huggingface.co/quocvinh1710/hikaristudio/resolve/main/mdxnet-models.zip"
+    },
+    {
+      "name": "UVR-MDX-NET-Inst_HQ_5.onnx",
+      "arch": "MDX-Net",
+      "function": "Tách nhạc nền & hiệu ứng phim thế hệ 5 (HQ 5)",
+      "size_mb": 60,
+      "sample_rate": 44100,
+      "n_fft": 6144,
+      "dim_f": 3072,
+      "dim_t": 256,
+      "hop_length": 1024,
+      "compensate": 1.035,
+      "primary_stem": "Instrumental",
+      "backend": "onnxruntime",
+      "local_rel": "audio_sep/mdxnet-models/UVR-MDX-NET-Inst_HQ_5.onnx",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_5.onnx"
+    }
+  ],
+  "demucs_download_list": [
+    {
+      "name": "htdemucs.onnx",
+      "arch": "Demucs v4",
+      "function": "Tách 4 track độc lập (Vocals · Drums · Bass · Other)",
+      "size_mb": 168,
+      "sample_rate": 44100,
+      "chunk_samples": 343980,
+      "stems": ["drums", "bass", "other", "vocals"],
+      "primary_stem": "Vocals",
+      "backend": "onnxruntime",
+      "local_rel": "audio_sep/htdemucs-onnx/htdemucs.onnx",
+      "url": "https://huggingface.co/quocvinh1710/hikaristudio/resolve/main/htdemucs-onnx.zip"
+    },
+    {
+      "name": "htdemucs_ft",
+      "arch": "Demucs v4",
+      "function": "Demucs v4 Fine-Tuned 4 track (cần PyTorch/audio-separator)",
+      "size_mb": 320,
+      "sample_rate": 44100,
+      "stems": ["drums", "bass", "other", "vocals"],
+      "primary_stem": "Vocals",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/demucs/htdemucs_ft.yaml",
+      "url": ""
+    }
+  ],
+  "mdx23_download_list": [],
+  "mdx23c_download_list": [
+    {
+      "name": "MDX23C-8KFFT-InstVoc_HQ.ckpt",
+      "arch": "MDX23C",
+      "function": "Tách giọng & nhạc nền chất lượng cao 8KFFT (cần PyTorch/audio-separator)",
+      "size_mb": 420,
+      "sample_rate": 44100,
+      "primary_stem": "Vocals",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/mdx23c/MDX23C-8KFFT-InstVoc_HQ.ckpt",
+      "config_rel": "audio_sep/mdx23c/model_2_stem_full_band_8k.yaml",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/MDX23C-8KFFT-InstVoc_HQ.ckpt"
+    }
+  ],
+  "roformer_download_list": [
+    {
+      "name": "BS-Roformer-Viperx-1297",
+      "arch": "BS-RoFormer",
+      "function": "Tách giọng cấp phòng thu BS-RoFormer (cần PyTorch/audio-separator)",
+      "size_mb": 640,
+      "sample_rate": 44100,
+      "primary_stem": "Vocals",
+      "backend": "audio_separator",
+      "local_rel": "audio_sep/roformer/model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+      "config_rel": "audio_sep/roformer/model_bs_roformer_ep_317_sdr_12.9755.yaml",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+    }
+  ],
+  "other_network_list": [],
+  "other_network_list_new": [],
+  "mdx_download_vip_list": [],
+  "mdx23c_download_vip_list": [],
+  "vr_download_vip_list": [],
+  "demucs_download_vip_list": []
+}

@@ -293,6 +293,8 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.retranslate_cue_requested.connect(lambda row: self.start_translation(indices=[row]))
         self.tts_view.video_changed.connect(self.on_dub_video_loaded)
         self.tts_view.auto_pipeline_requested.connect(self.start_auto_dub_pipeline)
+        self.tts_view.ai_separate_requested.connect(self.start_ai_audio_separation)
+        self.tts_view.play_audio_file_requested.connect(self.play_audio_file)
         self._active_project_token: str = ""
         self.review_view = ReviewView(
             registry=self.registry,
@@ -1300,12 +1302,62 @@ class HVSubMainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Không thể lưu giọng Clone", str(exc))
 
+    def start_ai_audio_separation(self, video_path: Path, sep_opts: object) -> None:
+        """Chạy DEMO98 AI AUDIO SEPARATOR (UVR MDX-Net / HTDemucs ONNX thật) trong Job Workspace độc lập."""
+        from core.job_manager import JobManager
+        from core.uvr_engine import Demo98AudioSeparator, SeparationOptions
+
+        jm = JobManager()
+        opts = sep_opts if isinstance(sep_opts, SeparationOptions) else SeparationOptions(mode="auto")
+        job_ctx = jm.create_job(video_path, models_used={"uvr_mode": opts.mode}, always_fresh=True)
+        ff = self.audio_engine._resolve_ffmpeg() or "ffmpeg"
+        sep = Demo98AudioSeparator(models_root=self.model_hub.models_root, ffmpeg_path=str(ff))
+
+        def _job(control, progress):
+            job_ctx.set_stage("uvr_separation", "running", f"mode={opts.mode}")
+            res = sep.separate(
+                media_path=video_path,
+                out_dir=job_ctx.separated_dir,
+                options=opts,
+                control=control,
+                on_progress=progress,
+            )
+            job_ctx.set_stage("uvr_separation", "done", res.model_used)
+            return res
+
+        def _done(res):
+            self.tts_view.set_separated_tracks(str(res.clean_vocals_wav), str(res.background_wav))
+            if hasattr(self.tts_view, "ai_sep_panel"):
+                self.tts_view.ai_sep_panel.set_separation_result(res)
+            QMessageBox.information(
+                self,
+                "Tách âm thanh AI hoàn tất",
+                f"Model: {res.model_used} ({res.device_used})\n"
+                f"Thời lượng: {res.duration_sec:.1f}s\n"
+                f"• Giọng đã làm sạch: {res.clean_vocals_wav}\n"
+                f"• Nhạc nền & Hiệu ứng: {res.background_wav}",
+            )
+
+        try:
+            self.task_manager.submit("DEMO98 AI Audio Separator (UVR)", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
     def start_separate_vocals(self, video_path: Path) -> None:
-        out_dir = self.config.resolve_path("export_dir") / (self.current_project.name if self.current_project else "dubbing") / "separated"
+        from core.job_manager import JobManager
+
+        job_ctx = JobManager().create_job(video_path, always_fresh=True)
+        out_dir = job_ctx.separated_dir
         mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
 
-        def _job(_control, progress):
-            vocals_wav, bgm_wav, note = mixer.separate_vocals_and_bgm(video_path, out_dir, on_progress=progress)
+        def _job(control, progress):
+            vocals_wav, bgm_wav, note = mixer.separate_vocals_and_bgm(
+                video_path,
+                out_dir,
+                on_progress=progress,
+                models_root=self.model_hub.models_root,
+                control=control,
+            )
             return vocals_wav, bgm_wav, note
 
         def _done(res):

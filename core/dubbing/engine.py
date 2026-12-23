@@ -578,19 +578,46 @@ class VocalSeparatorAndMixer:
         video_path: Path,
         out_dir: Path,
         on_progress: Callable[[int, int, str], None] | None = None,
+        models_root: Path | None = None,
+        options: Any = None,
+        control: Any = None,
     ) -> tuple[Path, Path, str]:
-        """Tách track giọng gốc (vocals) và nhạc nền (bgm) từ video bằng FFmpeg/AI."""
+        """Tách track giọng gốc (vocals) và nhạc nền/hiệu ứng (background) bằng DEMO98 AI AUDIO SEPARATOR (UVR/Demucs ONNX)."""
         ffmpeg = self.audio_engine._resolve_ffmpeg()
         if not ffmpeg:
             raise RuntimeError("Không tìm thấy FFmpeg để tách âm thanh.")
         out_dir.mkdir(parents=True, exist_ok=True)
+
+        # Ưu tiên tuyệt đối chạy inference AI thật bằng UVR MDX-Net / HTDemucs ONNX nếu đã cài model
+        m_root = Path(models_root) if models_root else Path("models")
+        try:
+            from core.uvr_engine import Demo98AudioSeparator, SeparationOptions
+
+            sep = Demo98AudioSeparator(models_root=m_root, ffmpeg_path=str(ffmpeg))
+            sep_opts = options if isinstance(options, SeparationOptions) else SeparationOptions(mode="auto")
+            if sep.select_best_ready_model(sep_opts.mode, sep_opts.custom_model_name) is not None:
+                res = sep.separate(
+                    media_path=video_path,
+                    out_dir=out_dir,
+                    options=sep_opts,
+                    control=control,
+                    on_progress=on_progress,
+                )
+                note = (
+                    f"Đã tách âm thanh AI bằng {res.model_used} ({res.device_used} · {res.duration_sec:.1f}s).\n"
+                    f"Giữ tối đa nhạc nền & hiệu ứng môi trường, thời lượng chuẩn trục video gốc."
+                )
+                return res.clean_vocals_wav, res.background_wav, note
+        except Exception as exc:
+            if on_progress:
+                on_progress(15, 100, f"Không chạy được UVR ONNX ({exc}), chuyển dự phòng FFmpeg...")
+
         vocals_wav = out_dir / f"{video_path.stem}_vocals.wav"
         bgm_wav = out_dir / f"{video_path.stem}_bgm.wav"
 
         if on_progress:
-            on_progress(20, 100, "Đang trích xuất và tách track giọng gốc / nhạc nền...")
+            on_progress(20, 100, "Đang trích xuất và tách track giọng gốc / nhạc nền (dự phòng FFmpeg)...")
 
-        # Tách kênh giữa (giọng nói) và phần nền stereo (nhạc nền + hiệu ứng) bằng bộ lọc pha/tần số FFmpeg thực tế
         cmd_bgm = [
             str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(video_path), "-vn",
@@ -607,10 +634,7 @@ class VocalSeparatorAndMixer:
         r2 = subprocess.run(cmd_voc, capture_output=True, check=False, **no_window_kwargs())
         if r1.returncode != 0 or r2.returncode != 0:
             raise RuntimeError("Không thể tách âm thanh từ video gốc.")
-        sep_stat = get_audio_sep_model_status()
-        note = "Đã tách riêng track Giọng gốc & Nhạc nền (sẵn sàng chỉnh độc lập)."
-        if sep_stat["htdemucs"][0] or sep_stat["mdxnet"][0]:
-            note += " [Đã phát hiện kho model Demucs/MDX ONNX]"
+        note = "Đã tách giọng gốc & nhạc nền (dự phòng FFmpeg — cài model UVR ONNX để đạt chất lượng AI)."
         if on_progress:
             on_progress(100, 100, note)
         return vocals_wav, bgm_wav, note

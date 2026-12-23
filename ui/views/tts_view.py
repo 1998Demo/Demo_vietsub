@@ -139,6 +139,8 @@ class TTSView(QWidget):
     video_changed = Signal(Path)  # phát khi nạp video mới để MainWindow cô lập Project/Video ID
     auto_pipeline_requested = Signal(Path)  # nút "Dịch & Lồng tiếng tự động"
     diarize_requested = Signal(Path)  # phân vai nhân vật theo âm thanh gốc
+    ai_separate_requested = Signal(Path, object)  # (video_path, SeparationOptions)
+    play_audio_file_requested = Signal(Path)
 
     def __init__(
         self,
@@ -1055,8 +1057,20 @@ class TTSView(QWidget):
         self.right_tabs.addTab(self._build_params_tab(), "Thông số")
         self.right_tabs.addTab(self._build_clone_tab(), "Clone")
         self.right_tabs.addTab(self._build_mixer_tab(), "Tách & Phối")
+        from ui.widgets.ai_audio_separator_panel import AIAudioSeparatorPanel
+
+        self.ai_sep_panel = AIAudioSeparatorPanel(models_root=Path("models"), parent=self)
+        self.ai_sep_panel.separate_requested.connect(self._on_ai_separate_clicked)
+        self.ai_sep_panel.play_audio_requested.connect(self.play_audio_file_requested.emit)
+        self.right_tabs.addTab(self.ai_sep_panel, "Âm thanh AI (UVR)")
         rp.addWidget(self.right_tabs, 1)
         return panel
+
+    def _on_ai_separate_clicked(self, sep_opts: object) -> None:
+        if self._video_path is None or not self._video_path.is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video trước khi tách âm thanh AI.")
+            return
+        self.ai_separate_requested.emit(self._video_path, sep_opts)
 
     def _build_voices_and_casting_tab(self) -> QWidget:
         w = QWidget()
