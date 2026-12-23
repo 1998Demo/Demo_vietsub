@@ -666,6 +666,28 @@ class Demo98AudioSeparator:
                 effects_path = write_wav_float32(out_dir / "effects.wav", eff, sr)
             has_indep = True
         elif entry.backend == "onnxruntime":
+            # Tự động đọc đúng thông số từng model từ mdx_model_data.json (KHÔNG hardcode dùng chung!)
+            from core.mdx_model_manager import MDXModelConfigManager
+
+            cfg_mgr = MDXModelConfigManager(self.models_root)
+            _, meta, _ = cfg_mgr.resolve_file_metadata(model_path)
+            if meta is not None and meta.is_direct_mdx:
+                entry = UVRModelEntry(
+                    name=entry.name,
+                    group=entry.group,
+                    arch=meta.architecture,
+                    function=entry.function,
+                    size_mb=entry.size_mb,
+                    sample_rate=entry.sample_rate,
+                    primary_stem=meta.primary_stem,
+                    backend="onnxruntime",
+                    local_rel=entry.local_rel,
+                    n_fft=meta.mdx_n_fft_scale_set,
+                    dim_f=meta.mdx_dim_f_set,
+                    dim_t=meta.resolved_dim_t,  # Đã chuyển đổi lũy thừa 2 đúng 1 lần duy nhất
+                    hop_length=entry.hop_length,
+                    compensate=meta.compensate,  # Áp dụng compensate đúng 1 lần trong separate_with_mdx_onnx
+                )
             voc, bg = separate_with_mdx_onnx(
                 audio, model_path, entry, providers, control=control, on_progress=_sub_prog
             )
@@ -706,6 +728,142 @@ class Demo98AudioSeparator:
             has_independent_stems=has_indep,
             music_wav=music_path,
             effects_wav=effects_path,
+        )
+
+    def separate_cinematic(
+        self,
+        media_path: Path,
+        out_dir: Path,
+        options: SeparationOptions | None = None,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> tuple[SeparationResult, str]:
+        """AI CINEMATIC AUDIO SEPARATION: ưu tiên model 3-track (Bandit/Bandit v2 -> Dialogue/Music/Effects).
+
+        Nếu chưa có model 3-track sẵn sàng, tự động chuyển sang tách 2-track bảo toàn tối đa nhạc nền & hiệu ứng phim
+        (ưu tiên UVR-MDX-NET-Inst_HQ_3/5 hoặc HTDemucs) và thông báo giới hạn rõ ràng.
+        """
+        from core.mdx_model_manager import MDXModelConfigManager
+
+        opts = options or SeparationOptions(mode="balanced", prioritize_sfx=True)
+        mgr = MDXModelConfigManager(self.models_root)
+        recs = mgr.build_model_center_records()
+        ready_bandit = [r for r in recs if r.role_category == "cinematic_dialogue" and r.compat_status == "ready"]
+
+        if ready_bandit:
+            opts.mode = "custom"
+            opts.custom_model_name = ready_bandit[0].name
+            res = self.separate(media_path, out_dir, options=opts, control=control, on_progress=on_progress)
+            return res, f"Đã chạy AI Cinematic 3-track bằng {ready_bandit[0].name}."
+
+        # Chưa có model Bandit 3-track -> dùng tách 2-track ưu tiên giữ hiệu ứng môi trường & báo rõ giới hạn
+        opts.mode = "balanced"
+        res = self.separate(media_path, out_dir, options=opts, control=control, on_progress=on_progress)
+        note = (
+            f"Chưa có model 3-track Bandit/Bandit v2 sẵn sàng — đã tự động chuyển sang tách 2-track bằng {res.model_used} "
+            "(bảo toàn tối đa nhạc nền & hiệu ứng phim trong track background.wav)."
+        )
+        return res, note
+
+    def separate_ensemble(
+        self,
+        media_path: Path,
+        out_dir: Path,
+        model_names: list[str],
+        weights: list[float] | None = None,
+        method: str = "weighted_average",  # weighted_average | median | spectral
+        preview_duration_sec: float = 0.0,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> SeparationResult:
+        """AI ENSEMBLE: kết hợp nhiều model tương thích với đồng bộ sample rate, số mẫu, kênh & loại stem."""
+        if not model_names:
+            raise ValueError("Cần chọn ít nhất 1 model cho chế độ AI Ensemble.")
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        orig_wav = out_dir / "original_audio.wav"
+        audio, sr = extract_wav_stereo_44k(
+            media_path, orig_wav, ffmpeg_path=self.ffmpeg_path, duration_limit_sec=preview_duration_sec
+        )
+        target_len = audio.shape[1]
+
+        voc_list: list[np.ndarray] = []
+        bg_list: list[np.ndarray] = []
+        used_names: list[str] = []
+        eff_weights: list[float] = []
+        raw_w = weights if (weights and len(weights) == len(model_names)) else [1.0] * len(model_names)
+
+        for idx, (mname, w_val) in enumerate(zip(model_names, raw_w)):
+            if control is not None:
+                control.check_point()
+            sub_dir = out_dir / f"ens_{idx}_{mname.replace('.', '_')[:24]}"
+            sub_opts = SeparationOptions(mode="custom", custom_model_name=mname, preview_duration_sec=preview_duration_sec)
+
+            def _p(c: int, t: int, m: str, i: int = idx) -> None:
+                if on_progress:
+                    base = int((i / len(model_names)) * 90)
+                    span = int((1 / len(model_names)) * 90)
+                    on_progress(base + int((c / max(1, t)) * span), 100, f"[Ensemble {i + 1}/{len(model_names)}] {m}")
+
+            sub_res = self.separate(media_path, sub_dir, options=sub_opts, control=control, on_progress=_p)
+            v_arr, _ = read_wav_float32(sub_res.vocals_wav)
+            b_arr, _ = read_wav_float32(sub_res.background_wav)
+
+            # Đồng bộ tuyệt đối số mẫu về target_len trước khi kết hợp
+            def _align(a: np.ndarray) -> np.ndarray:
+                if a.shape[1] > target_len:
+                    return a[:, :target_len]
+                if a.shape[1] < target_len:
+                    return np.pad(a, ((0, 0), (0, target_len - a.shape[1])))
+                return a
+
+            voc_list.append(_align(v_arr))
+            bg_list.append(_align(b_arr))
+            used_names.append(sub_res.model_used)
+            eff_weights.append(max(0.01, float(w_val)))
+
+        w_norm = np.array(eff_weights, dtype=np.float32)
+        w_norm /= float(np.sum(w_norm))
+
+        def _combine(arrays: list[np.ndarray]) -> np.ndarray:
+            if len(arrays) == 1:
+                return arrays[0]
+            stack = np.stack(arrays, axis=0)  # (M, 2, N)
+            if method == "median":
+                return np.median(stack, axis=0).astype(np.float32)
+            if method == "spectral":
+                # Spectral Ensemble: kết hợp phổ biên độ theo trọng số & giữ pha trung bình không méo thời gian
+                out = np.zeros((2, target_len), dtype=np.float32)
+                for ch in range(2):
+                    specs = np.stack([np.fft.rfft(a[ch]) for a in arrays], axis=0)
+                    mag = np.tensordot(w_norm, np.abs(specs), axes=([0], [0]))
+                    avg_cplx = np.tensordot(w_norm, specs, axes=([0], [0]))
+                    phase = np.angle(avg_cplx)
+                    out[ch] = np.fft.irfft(mag * np.exp(1j * phase), n=target_len).astype(np.float32)
+                return out
+            # Mặc định: Weighted Average
+            return np.tensordot(w_norm, stack, axes=([0], [0])).astype(np.float32)
+
+        comb_voc = _combine(voc_list)
+        comb_bg = _combine(bg_list)
+
+        voc_wav = write_wav_float32(out_dir / "vocals.wav", comb_voc, sr)
+        bg_wav = write_wav_float32(out_dir / "background.wav", comb_bg, sr)
+        clean_wav = postprocess_clean_vocals(voc_wav, out_dir / "clean_vocals.wav", denoise=True, ffmpeg_path=self.ffmpeg_path)
+
+        if on_progress:
+            on_progress(100, 100, f"Hoàn tất AI Ensemble ({method}): {' + '.join(used_names)}")
+
+        return SeparationResult(
+            original_audio=orig_wav,
+            vocals_wav=voc_wav,
+            background_wav=bg_wav,
+            clean_vocals_wav=clean_wav,
+            model_used=f"Ensemble[{method}]({' + '.join(used_names)})",
+            backend_used="onnxruntime",
+            device_used=get_onnx_providers(True)[1],
+            sample_rate=sr,
+            duration_sec=round(target_len / float(sr), 3),
         )
 
 

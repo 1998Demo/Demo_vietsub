@@ -240,7 +240,7 @@ class AIAudioSeparatorPanel(QWidget):
             self.cmb_mode.addItem(lbl, code)
         row_m.addWidget(self.cmb_mode, 1)
 
-        self.btn_models = QPushButton(" Quản lý model AI")
+        self.btn_models = QPushButton(" AI Model Center")
         self.btn_models.setIcon(make_svg_icon("package", "#E4E4E7", 15))
         self.btn_models.clicked.connect(self._open_model_manager)
         row_m.addWidget(self.btn_models)
@@ -337,7 +337,9 @@ class AIAudioSeparatorPanel(QWidget):
             self.lbl_active_model.setText("○ Chưa có model UVR ONNX sẵn sàng trong models/audio_sep")
 
     def _open_model_manager(self) -> None:
-        dlg = UVRModelManagerDialog(self.separator, parent=self)
+        from ui.widgets.ai_model_center_dialog import AIModelCenterDialog
+
+        dlg = AIModelCenterDialog(models_root=self.models_root, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_model_name:
             self._custom_model_name = dlg.selected_model_name
             idx = self.cmb_mode.findData("custom")
