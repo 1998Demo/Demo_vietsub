@@ -35,6 +35,13 @@ from PySide6.QtWidgets import (
 )
 
 from core.audio_engine import AudioEngine
+from core.auto_model_center import (
+    MODEL_STATE_META,
+    AutoModelCenter,
+    AutoModelEntry,
+    DownloadProgressEvent,
+    ModelInstallResult,
+)
 from core.branding import get_branding
 from core.dubbing import VoiceLibraryManager
 from core.model_hub import ModelAsset, ModelHubManager
@@ -55,6 +62,7 @@ from core.resource_manager import (
 from core.task_queue import TaskCancelledError, TaskControl
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme, build_app_palette, get_theme_manager
+from ui.widgets.download_manager_drawer import DownloadManagerDrawer
 from ui.widgets.premium_ui_kit import (
     PREMIUM_PALETTE,
     DonutProgressChart,
@@ -121,6 +129,8 @@ class ModelsView(QWidget):
         )
         self.voice_lib = VoiceLibraryManager(registry) if registry is not None else None
         self.online_mgr = OnlineModelManager(models_root=hub.models_root)
+        self.auto_center = AutoModelCenter(models_root=hub.models_root)
+        self._live_model_progress: dict[str, DownloadProgressEvent] = {}
 
         self._snapshot: InventorySnapshot | None = None
         self._tables_map: dict[str, tuple[QTableWidget, list[ManagedResource]]] = {}
@@ -333,8 +343,12 @@ class ModelsView(QWidget):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs, 1)
 
-        # Slide-Over Detail Drawer (trượt từ cạnh phải khi xem chi tiết Model AI)
+        # Slide-Over Detail Drawer & Download Manager Drawer
         self.detail_drawer = SlideOverDrawer(self, width=390)
+        self.download_drawer = DownloadManagerDrawer(self.auto_center, self)
+        self.download_drawer.model_progress.connect(self._on_auto_model_progress)
+        self.download_drawer.model_finished.connect(self._on_auto_model_finished)
+        self.download_drawer.queue_changed.connect(self._on_download_queue_changed)
 
         # Giám sát phần cứng thời gian thực (mỗi 2 giây, tự dừng khi ẩn tab)
         self._hw_monitor = HardwareLiveMonitor(self.hub.models_root, interval_ms=2000, parent=self)
@@ -410,6 +424,8 @@ class ModelsView(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.detail_drawer.sync_geometry()
+        if hasattr(self, "download_drawer"):
+            self.download_drawer.sync_geometry()
         want_4col = self.width() >= 1040
         if want_4col != self._stat_cards_4col and hasattr(self, "_stat_grid"):
             self._reflow_stat_cards(want_4col)
@@ -1236,8 +1252,25 @@ class ModelsView(QWidget):
         self.cmb_model_sort.addItem("Dung lượng (Nặng → Nhẹ)", "size_desc")
         self.cmb_model_sort.currentIndexChanged.connect(self._render_model_ai_table)
 
+        self.btn_recommended_pack = QPushButton("  Cài bộ Model đề xuất")
+        self.btn_recommended_pack.setObjectName("ModelsBtn_primary")
+        self.btn_recommended_pack.setIcon(make_svg_icon("sparkles", "#FFFFFF", 15))
+        self.btn_recommended_pack.setFixedHeight(38)
+        self.btn_recommended_pack.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recommended_pack.setToolTip("Tự động đề xuất 5 gói model tối ưu theo CPU / RAM / NVIDIA GPU của máy")
+        self.btn_recommended_pack.clicked.connect(self._open_recommended_packs_dialog)
+
+        self.btn_open_dl_mgr = QPushButton("  Trình tải xuống")
+        self.btn_open_dl_mgr.setObjectName("ModelsBtn_secondary")
+        self.btn_open_dl_mgr.setIcon(make_svg_icon("cloud_download", "#F5F6FA", 15))
+        self.btn_open_dl_mgr.setFixedHeight(38)
+        self.btn_open_dl_mgr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_dl_mgr.clicked.connect(lambda: self.download_drawer.open_drawer())
+
         search_row.addWidget(self.edt_model_search, 1)
         search_row.addWidget(self.cmb_model_sort)
+        search_row.addWidget(self.btn_recommended_pack)
+        search_row.addWidget(self.btn_open_dl_mgr)
         lay.addLayout(search_row)
 
         # 9 bộ lọc nhanh dạng Pill (cuộn ngang ẩn để không kéo giãn minWidth khi thu nhỏ cửa sổ)
@@ -1524,8 +1557,15 @@ class ModelsView(QWidget):
         btn_dir.setFixedHeight(36)
         btn_dir.clicked.connect(self._open_storage_dir)
 
+        btn_rm = QPushButton("Gỡ")
+        btn_rm.setObjectName("ModelsBtn_danger")
+        btn_rm.setFixedHeight(36)
+        btn_rm.setToolTip("Gỡ cài đặt model này khỏi ổ đĩa")
+        btn_rm.clicked.connect(lambda _c=False, r=res: self._uninstall_single_resource(r))
+
         self.detail_drawer.footer_layout.addWidget(btn_dl, 1)
         self.detail_drawer.footer_layout.addWidget(btn_dir)
+        self.detail_drawer.footer_layout.addWidget(btn_rm)
         self.detail_drawer.open_drawer()
 
     # ------------------------------------------------------------------
@@ -2107,7 +2147,124 @@ class ModelsView(QWidget):
             return items[row]
         return None
 
+    def _on_auto_model_progress(self, ev: DownloadProgressEvent) -> None:
+        self._live_model_progress[ev.model_id] = ev
+        self.lbl_op_status.setText(ev.message)
+        self.op_progress.setValue(int(round(ev.percent)))
+        self.op_progress_visual.set_value(ev.percent)
+
+    def _on_auto_model_finished(self, res: ModelInstallResult) -> None:
+        self._live_model_progress.pop(res.model_id, None)
+        self.refresh_table()
+        self.resources_changed.emit()
+
+    def _on_download_queue_changed(self, total_count: int) -> None:
+        if hasattr(self, "btn_open_dl_mgr"):
+            self.btn_open_dl_mgr.setText(f"  Trình tải xuống ({total_count})" if total_count > 0 else "  Trình tải xuống")
+
+    def _uninstall_single_resource(self, res: ManagedResource) -> None:
+        ans = QMessageBox.question(
+            self,
+            "Xác nhận gỡ cài đặt model",
+            f"Bạn có chắc muốn gỡ cài đặt '{res.name}' khỏi máy không?",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg = self.auto_center.uninstall_model(res.id)
+        if not ok and getattr(res, "path", ""):
+            p = Path(str(res.path))
+            try:
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+                elif p.is_dir():
+                    import shutil as _sh
+                    _sh.rmtree(p, ignore_errors=True)
+                ok, msg = True, f"Đã gỡ cài đặt {res.name}."
+            except Exception as exc:
+                ok, msg = False, str(exc)
+        show_toast(self, msg, "success" if ok else "error")
+        self.detail_drawer.close_drawer()
+        self.refresh_table()
+        self.resources_changed.emit()
+
+    def _open_recommended_packs_dialog(self) -> None:
+        hw = self._snapshot.hardware if self._snapshot else None
+        packs = self.auto_center.get_recommended_packs(
+            vram_gb=hw.vram_total_gb if hw else 0.0,
+            ram_gb=hw.ram_total_gb if hw else 16.0,
+            has_cuda=bool(hw.cuda_available) if hw else False,
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Cài đặt bộ Model đề xuất — Demo98 VietSub")
+        dlg.setMinimumWidth(560)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        gpu_txt = f"{hw.gpu_name} ({hw.vram_total_gb:.0f} GB VRAM)" if hw and hw.vram_total_gb > 0 else "CPU Only"
+        lbl_top = QLabel(
+            f"<b style='font-size:15px;'>Đề xuất bộ Model AI tối ưu cho máy hiện tại</b><br>"
+            f"<span style='color:#A0A6B8;'>Phần cứng phát hiện: {gpu_txt} · RAM: {hw.ram_total_gb if hw else 16:.1f} GB</span>"
+        )
+        lay.addWidget(lbl_top)
+
+        from PySide6.QtWidgets import QRadioButton
+
+        radios: list[tuple[QRadioButton, Any]] = []
+        for idx, pk in enumerate(packs):
+            rb = QRadioButton(f"{pk.name}  (~{pk.est_total_mb:.0f} MB cần tải · {len(pk.missing_model_ids)}/{len(pk.model_ids)} model chưa cài)")
+            rb.setStyleSheet("font-weight: 700; font-size: 13px;")
+            if pk.recommended_for_current_hw or (idx == 0 and not any(x.recommended_for_current_hw for x in packs)):
+                rb.setChecked(True)
+            lbl_sub = QLabel(f"    {pk.subtitle}\n    Model: {', '.join(pk.model_ids)}")
+            lbl_sub.setWordWrap(True)
+            lbl_sub.setStyleSheet("color: #A0A6B8; font-size: 12px; margin-bottom: 4px;")
+            lay.addWidget(rb)
+            lay.addWidget(lbl_sub)
+            radios.append((rb, pk))
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Bắt đầu tải bộ đã chọn")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        for rb, pk in radios:
+            if rb.isChecked():
+                if not pk.missing_model_ids:
+                    show_toast(self, f"Tất cả model trong '{pk.name}' đã được cài đặt sẵn!", "success")
+                    return
+                self.download_drawer.open_drawer()
+                self.download_drawer.enqueue_many(pk.missing_model_ids)
+                show_toast(self, f"Đã đưa {len(pk.missing_model_ids)} model vào hàng đợi tải tự động!", "info")
+                return
+
     def _download_single_resource(self, res: ManagedResource) -> None:
+        # Ưu tiên tải trực tiếp trong phần mềm bằng AutoModelCenter (KHÔNG mở trình duyệt!)
+        auto_entry = self.auto_center.get_model(res.id)
+        if auto_entry is not None:
+            if auto_entry.download_method == "unverified":
+                show_toast(self, f"'{auto_entry.name}' chưa có nguồn tải chính thức được xác minh.", "warning")
+                return
+            hf_token = ""
+            if auto_entry.download_method == "gated_hf":
+                from PySide6.QtWidgets import QInputDialog
+
+                tok, ok_t = QInputDialog.getText(
+                    self,
+                    "Xác thực Hugging Face",
+                    f"Model '{auto_entry.name}' ({auto_entry.repo_id}) yêu cầu Hugging Face Access Token.\nNhập token (không lưu vào log):",
+                    QLineEdit.EchoMode.Password,
+                )
+                if not ok_t or not tok.strip():
+                    return
+                hf_token = tok.strip()
+            self.detail_drawer.close_drawer()
+            self.download_drawer.open_drawer()
+            self.download_drawer.enqueue(auto_entry.id, hf_token=hf_token, force_update=(res.status == "update_available"))
+            return
+
         if res.install_type == "external":
             if res.url:
                 webbrowser.open(res.url)
@@ -2141,10 +2298,17 @@ class ModelsView(QWidget):
 
     def download_selected_resource(self) -> None:
         if self._checked_model_ids:
-            targets = [r for r in self._model_ai_all_items if r.id in self._checked_model_ids]
+            ids = list(self._checked_model_ids)
+            self._checked_model_ids.clear()
+            self._update_context_bar_visibility()
+            auto_ids = [mid for mid in ids if self.auto_center.get_model(mid) is not None]
+            if auto_ids:
+                self.download_drawer.open_drawer()
+                self.download_drawer.enqueue_many(auto_ids)
+                show_toast(self, f"Đã thêm {len(auto_ids)} model vào hàng đợi tải tự động.", "info")
+                return
+            targets = [r for r in self._model_ai_all_items if r.id in ids]
             if targets:
-                self._checked_model_ids.clear()
-                self._update_context_bar_visibility()
                 self._download_single_resource(targets[0])
                 return
         res = self._current_selected_resource()
