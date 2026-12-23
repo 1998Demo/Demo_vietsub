@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.uvr_engine import (
+    DEVICE_MODES,
     UVR_MODES,
     Demo98AudioSeparator,
     SeparationOptions,
@@ -246,16 +247,34 @@ class AIAudioSeparatorPanel(QWidget):
         row_m.addWidget(self.btn_models)
         g2l.addLayout(row_m)
 
+        row_dev = QHBoxLayout()
+        row_dev.addWidget(QLabel("Thiết bị:"))
+        self.cmb_device_mode = QComboBox()
+        for code, lbl in DEVICE_MODES:
+            self.cmb_device_mode.addItem(lbl, code)
+        row_dev.addWidget(self.cmb_device_mode, 1)
+
+        row_dev.addWidget(QLabel("Đoạn thử:"))
+        self.cmb_preview_sec = QComboBox()
+        for sec in (5, 10, 15, 30):
+            self.cmb_preview_sec.addItem(f"{sec} giây", float(sec))
+        self.cmb_preview_sec.setCurrentIndex(2)  # Mặc định 15 giây
+        row_dev.addWidget(self.cmb_preview_sec)
+        g2l.addLayout(row_dev)
+
         self.lbl_active_model = QLabel("Model sẵn sàng: đang kiểm tra...")
         self.lbl_active_model.setStyleSheet("color: #A1A1AA; font-size: 11px;")
         g2l.addWidget(self.lbl_active_model)
         self._custom_model_name = ""
+        self._ab_toggle_after = False
         self._refresh_ready_label()
 
         row_run = QHBoxLayout()
-        self.btn_sep_preview15 = QPushButton(" Tách thử 15 giây")
+        self.btn_sep_preview15 = QPushButton(" Tách thử đoạn mẫu")
         self.btn_sep_preview15.setIcon(make_svg_icon("play", "#E4E4E7", 15))
-        self.btn_sep_preview15.clicked.connect(lambda: self.separate_requested.emit(self.current_options(preview_sec=15.0)))
+        self.btn_sep_preview15.clicked.connect(
+            lambda: self.separate_requested.emit(self.current_options(preview_sec=float(self.cmb_preview_sec.currentData() or 15.0)))
+        )
 
         self.btn_sep_full = QPushButton(" Tách âm toàn bộ video")
         self.btn_sep_full.setProperty("primary", True)
@@ -293,9 +312,11 @@ class AIAudioSeparatorPanel(QWidget):
         self.sl_vi_voice, _ = _mk_slider("Giọng lồng Việt:", 200, 100)
         self.sl_orig_voice, _ = _mk_slider("Giọng nhân vật gốc:", 100, 0)
         self.sl_bgm, _ = _mk_slider("Nhạc nền & Hiệu ứng:", 150, 35)
+        self.sl_denoise_str, _ = _mk_slider("Cường độ lọc nhiễu:", 100, 50)
+        self.sl_dereverb_str, _ = _mk_slider("Cường độ khử vang:", 100, 0)
         self.sl_master, _ = _mk_slider("Âm lượng tổng:", 150, 100)
 
-        # 5 nút nghe thử + tiện ích
+        # 5 nút nghe thử + So sánh A/B + tiện ích
         p_grid = QGridLayout()
         p_grid.setSpacing(6)
         self.btn_play_orig = QPushButton(" Nghe bản gốc")
@@ -303,6 +324,7 @@ class AIAudioSeparatorPanel(QWidget):
         self.btn_play_bgm = QPushButton(" Nghe nhạc nền")
         self.btn_play_dub = QPushButton(" Nghe lồng tiếng")
         self.btn_play_mix = QPushButton(" Nghe bản phối")
+        self.btn_compare_ab = QPushButton(" So sánh A/B")
         self.btn_reset_def = QPushButton(" Đặt lại mặc định")
         self.btn_open_out = QPushButton(" Mở thư mục kết quả")
 
@@ -311,18 +333,18 @@ class AIAudioSeparatorPanel(QWidget):
         self.btn_play_bgm.clicked.connect(lambda: self._play_if_exists(self._last_result.background_wav if self._last_result else None, "nhạc nền"))
         self.btn_play_dub.clicked.connect(lambda: self._play_if_exists(self._dub_wav, "lồng tiếng Việt"))
         self.btn_play_mix.clicked.connect(lambda: self._play_if_exists(self._final_mix_wav, "bản phối hoàn chỉnh"))
+        self.btn_compare_ab.clicked.connect(self._play_ab_compare)
         self.btn_reset_def.clicked.connect(self._reset_defaults)
         self.btn_open_out.clicked.connect(self._open_result_folder)
 
         for i, b in enumerate((
             self.btn_play_orig, self.btn_play_voc, self.btn_play_bgm,
-            self.btn_play_dub, self.btn_play_mix, self.btn_reset_def,
+            self.btn_play_dub, self.btn_play_mix, self.btn_compare_ab,
+            self.btn_reset_def, self.btn_open_out,
         )):
             b.setFixedHeight(30)
             p_grid.addWidget(b, i // 2, i % 2)
         g3l.addLayout(p_grid)
-        self.btn_open_out.setFixedHeight(30)
-        g3l.addWidget(self.btn_open_out)
         lay.addWidget(g3)
         lay.addStretch(1)
 
@@ -355,13 +377,28 @@ class AIAudioSeparatorPanel(QWidget):
             keep_bgm=self.chk_keep_bgm.isChecked(),
             prioritize_sfx=self.chk_prio_sfx.isChecked(),
             denoise_ai=self.chk_denoise.isChecked(),
+            denoise_strength=int(self.sl_denoise_str.value()),
             dereverb_ai=self.chk_dereverb.isChecked(),
+            dereverb_strength=int(self.sl_dereverb_str.value()),
             normalize_lufs=self.chk_lufs.isChecked(),
             anti_clipping=self.chk_limiter.isChecked(),
             auto_device=self.chk_auto_dev.isChecked(),
+            device_mode=str(self.cmb_device_mode.currentData() or "auto_device"),
             export_stems=self.chk_export_stems.isChecked(),
             preview_duration_sec=preview_sec,
         )
+
+    def _play_ab_compare(self) -> None:
+        if not self._last_result:
+            QMessageBox.information(self, "So sánh A/B", "Hãy chạy tách thử đoạn mẫu trước khi so sánh A/B.")
+            return
+        self._ab_toggle_after = not self._ab_toggle_after
+        if self._ab_toggle_after:
+            self.btn_compare_ab.setText(" So sánh A/B (Đang phát: Sau)")
+            self.play_audio_requested.emit(self._last_result.clean_vocals_wav)
+        else:
+            self.btn_compare_ab.setText(" So sánh A/B (Đang phát: Gốc)")
+            self.play_audio_requested.emit(self._last_result.original_audio)
 
     def set_separation_result(self, result: SeparationResult | None) -> None:
         self._last_result = result

@@ -110,11 +110,12 @@ def test_4_ai_model_center_dialog_ui():
     app = QApplication.instance() or QApplication([])
     dlg = AIModelCenterDialog(models_root=Path("models"))
     try:
-        assert dlg.cmb_filter.count() == 10
+        assert dlg.cmb_filter.count() == 14
         assert dlg.table.columnCount() == 10
         assert dlg.table.rowCount() >= 3
-        # Lọc "Đã cài đặt" phải thấy ít nhất 3 model ONNX thật (Kim_Vocal_2, Inst_HQ_3, htdemucs)
-        dlg.cmb_filter.setCurrentIndex(1)
+        # Lọc "Model đã cài đặt" phải thấy ít nhất 3 model ONNX thật (Kim_Vocal_2, Inst_HQ_3, htdemucs)
+        idx_inst = dlg.cmb_filter.findData("installed")
+        dlg.cmb_filter.setCurrentIndex(idx_inst)
         app.processEvents()
         assert dlg.table.rowCount() >= 3
     finally:

@@ -25,35 +25,41 @@ from PySide6.QtWidgets import (
 )
 
 from core.mdx_model_manager import MDXModelConfigManager, ResolvedModelRecord
+from core.vr_model_manager import VRModelConfigManager
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme, get_theme_manager
 
 FILTER_OPTIONS: list[tuple[str, str]] = [
-    ("all", "Tất cả"),
-    ("installed", "Đã cài đặt"),
-    ("not_installed", "Chưa cài đặt"),
-    ("vocals", "Tách giọng"),
-    ("instrumental", "Tách nhạc"),
-    ("cinematic_dialogue", "Tách lời thoại phim"),
+    ("all", "Tất cả model"),
+    ("recommended", "Model đề xuất"),
+    ("installed", "Model đã cài đặt"),
+    ("not_installed", "Model chưa tải"),
+    ("arch_vr", "VR Architecture"),
+    ("arch_mdx", "MDX-Net"),
+    ("arch_mdx23c", "MDX23C"),
+    ("arch_roformer", "RoFormer"),
+    ("arch_demucs", "Demucs"),
+    ("arch_bandit", "Bandit"),
     ("denoise", "Lọc nhiễu"),
     ("dereverb", "Khử vang"),
-    ("karaoke", "Karaoke"),
+    ("cinematic_dialogue", "Tách giọng phim"),
     ("incompatible", "Model không tương thích"),
 ]
 
 
 class AIModelCenterDialog(QDialog):
-    """AI MODEL CENTER — Quản lý tập trung mdx_model_data.json, Hash UVR5, YAML & cấu hình thủ công."""
+    """DEMO98 AI MODEL CENTER — Hợp nhất mdx_model_data.json + vr_model_data.json, Hash UVR5 & YAML/ModelParam."""
 
     def __init__(self, models_root: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.manager = MDXModelConfigManager(models_root=models_root)
+        self.vr_manager = VRModelConfigManager(models_root=models_root)
         self.selected_model_name: str = ""
         self._all_records: list[ResolvedModelRecord] = []
         self._visible_records: list[ResolvedModelRecord] = []
 
-        self.setWindowTitle("AI MODEL CENTER — Demo98 AI Audio Separator (MDX · RoFormer · Demucs · Bandit)")
-        self.resize(1120, 620)
+        self.setWindowTitle("DEMO98 AI MODEL CENTER — VR · MDX · RoFormer · Demucs · Bandit")
+        self.resize(1160, 640)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
@@ -87,6 +93,10 @@ class AIModelCenterDialog(QDialog):
         btn_import_json.setIcon(make_svg_icon("folder_open", "#FFFFFF", 15))
         btn_import_json.clicked.connect(self._import_mdx_json)
 
+        btn_import_vr = QPushButton(" Nạp vr_model_data.json...")
+        btn_import_vr.setIcon(make_svg_icon("folder_open", "#E4E4E7", 15))
+        btn_import_vr.clicked.connect(self._import_vr_json)
+
         btn_import_model = QPushButton(" Nhập model từ máy tính...")
         btn_import_model.setIcon(make_svg_icon("plus", "#E4E4E7", 15))
         btn_import_model.clicked.connect(self._import_model_file)
@@ -103,7 +113,7 @@ class AIModelCenterDialog(QDialog):
         btn_open.setIcon(make_svg_icon("folder_open", "#E4E4E7", 15))
         btn_open.clicked.connect(self._open_models_dir)
 
-        for b in (btn_import_json, btn_import_model, btn_scan, btn_manual, btn_open):
+        for b in (btn_import_json, btn_import_vr, btn_import_model, btn_scan, btn_manual, btn_open):
             b.setFixedHeight(34)
             bar.addWidget(b)
         bar.addStretch(1)
@@ -160,12 +170,13 @@ class AIModelCenterDialog(QDialog):
 
     def refresh_records(self) -> None:
         stats = self.manager.get_metadata_stats()
-        self._all_records = self.manager.build_model_center_records()
+        vr_stats = self.vr_manager.get_stats()
+        self._all_records = self.manager.build_model_center_records() + self.vr_manager.build_vr_records()
         ready_cnt = sum(1 for r in self._all_records if r.compat_status == "ready")
         self.lbl_stats.setText(
-            f"AI MODEL CENTER · {stats['total_records']} bản ghi metadata "
-            f"({stats['direct_mdx_count']} MDX trực tiếp · {stats['yaml_ref_count']} YAML / {stats['unique_yaml_count']} file riêng) "
-            f"· Sẵn sàng chạy thật: {ready_cnt}"
+            f"DEMO98 AI MODEL CENTER · MDX: {stats['total_records']} ({stats['direct_mdx_count']} trực tiếp · {stats['yaml_ref_count']} YAML) "
+            f"| VR: {vr_stats['total_vr_records']} ({vr_stats['unique_vr_params']} modelparams) "
+            f"| Sẵn sàng: {ready_cnt}"
         )
         self._apply_filter()
 
@@ -174,13 +185,28 @@ class AIModelCenterDialog(QDialog):
         q = self.edt_search.text().strip().lower()
         out: list[ResolvedModelRecord] = []
         for r in self._all_records:
-            if fcode == "installed" and r.install_status != "installed":
+            arch_l = r.architecture.lower()
+            if fcode == "recommended" and r.compat_status != "ready":
+                continue
+            elif fcode == "installed" and r.install_status != "installed":
                 continue
             elif fcode == "not_installed" and r.install_status != "not_installed":
                 continue
+            elif fcode == "arch_vr" and "vr" not in arch_l:
+                continue
+            elif fcode == "arch_mdx" and arch_l != "mdx-net":
+                continue
+            elif fcode == "arch_mdx23c" and "mdx23c" not in arch_l:
+                continue
+            elif fcode == "arch_roformer" and "roformer" not in arch_l:
+                continue
+            elif fcode == "arch_demucs" and "demucs" not in arch_l:
+                continue
+            elif fcode == "arch_bandit" and "bandit" not in arch_l:
+                continue
             elif fcode == "incompatible" and r.compat_status not in ("incompatible", "missing_yaml", "unconfigured"):
                 continue
-            elif fcode in ("vocals", "instrumental", "cinematic_dialogue", "denoise", "dereverb", "karaoke"):
+            elif fcode in ("denoise", "dereverb", "cinematic_dialogue"):
                 if r.role_category != fcode:
                     continue
             if q and q not in f"{r.name} {r.architecture} {r.primary_stem} {r.config_yaml} {r.model_id}".lower():
@@ -225,6 +251,23 @@ class AIModelCenterDialog(QDialog):
             )
         except Exception as exc:
             QMessageBox.warning(self, "Lỗi đọc mdx_model_data.json", str(exc))
+
+    def _import_vr_json(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Chọn file vr_model_data.json", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            st = self.vr_manager.import_vr_model_data_json(Path(path))
+            self.refresh_records()
+            QMessageBox.information(
+                self,
+                "Đã nạp vr_model_data.json",
+                f"Đã đọc {st['total_vr_records']} cấu hình VR Architecture:\n"
+                f"• {st['unique_vr_params']} bộ vr_model_param\n"
+                f"• {st['unique_primary_stems']} loại primary_stem",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi đọc vr_model_data.json", str(exc))
 
     def _import_model_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

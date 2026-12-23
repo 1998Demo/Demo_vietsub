@@ -41,13 +41,80 @@ UVR_VIP_GROUPS: set[str] = {
 }
 
 UVR_MODES: list[tuple[str, str]] = [
-    ("auto", "Tự động đề xuất"),
-    ("ultra_fast", "Siêu nhanh (MDX-Net)"),
-    ("balanced", "Cân bằng (MDX-Net / Demucs)"),
-    ("high_quality", "Chất lượng cao (MDX23C / Demucs)"),
-    ("pro", "Chuyên nghiệp (BS-RoFormer / Demucs)"),
-    ("custom", "Tùy chỉnh nâng cao"),
+    ("auto", "1. Tự động AI (Phân tích mẫu âm thanh)"),
+    ("ultra_fast", "2. Siêu nhanh (MDX-Net · Máy yếu)"),
+    ("balanced", "3. Cân bằng (Tách giọng & lọc nhiễu)"),
+    ("high_quality", "4. Chất lượng cao (MDX23C / RoFormer / Demucs)"),
+    ("tv_drama", "5. Chuyên phim truyền hình (Ưu tiên thoại & SFX)"),
+    ("short_video", "6. Chuyên video ngắn (TikTok / Shorts / Reels)"),
+    ("heavy_noise", "7. Âm thanh nhiễu nặng (DeNoise + DeReverb)"),
+    ("custom", "8. Tùy chỉnh chuyên sâu"),
 ]
+
+DEVICE_MODES: list[tuple[str, str]] = [
+    ("auto_device", "Tự động (Auto Device)"),
+    ("cpu_only", "Chỉ dùng CPU (CPU Only)"),
+    ("gpu_accel", "Tăng tốc GPU (CUDA / DirectML)"),
+    ("low_memory", "Tiết kiệm RAM/VRAM (Low Memory)"),
+    ("high_perf", "Hiệu năng tối đa (High Performance)"),
+]
+
+
+@dataclass
+class AudioSampleAnalysis:
+    """Kết quả phân tích đoạn âm thanh mẫu cho chế độ Tự động AI."""
+
+    rms_db: float
+    noise_floor_db: float
+    silence_ratio: float
+    speech_presence: bool
+    is_noisy: bool
+    recommended_mode: str
+    recommend_denoise: bool
+    summary: str
+
+
+def analyze_audio_sample(audio: np.ndarray, sr: int = 44100) -> AudioSampleAnalysis:
+    """Phân tích đoạn âm thanh mẫu (mức nhiễu, tỷ lệ im lặng, sự hiện diện lời thoại) bằng numpy thật."""
+    mono = np.mean(audio, axis=0) if audio.ndim == 2 else audio
+    n = len(mono)
+    if n < 1024:
+        return AudioSampleAnalysis(-120.0, -120.0, 1.0, False, False, "ultra_fast", False, "Đoạn âm thanh quá ngắn.")
+
+    # Chia khung 50ms để đo phân bố năng lượng
+    win = max(256, int(sr * 0.05))
+    n_frames = n // win
+    frames = mono[: n_frames * win].reshape(n_frames, win)
+    rms_frames = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    db_frames = 20.0 * np.log10(rms_frames)
+
+    rms_all = float(np.sqrt(np.mean(mono * mono) + 1e-12))
+    rms_db = 20.0 * math.log10(rms_all)
+    noise_floor_db = float(np.percentile(db_frames, 15))
+    silence_ratio = float(np.mean(db_frames < -48.0))
+    speech_presence = bool(rms_db > -45.0 and silence_ratio < 0.92)
+    is_noisy = bool(noise_floor_db > -38.0 and speech_presence)
+
+    if not speech_presence:
+        rec_mode = "ultra_fast"
+        summary = f"Ít hoặc không có lời thoại (RMS={rms_db:.1f} dB, im lặng {silence_ratio*100:.0f}%)."
+    elif is_noisy:
+        rec_mode = "heavy_noise"
+        summary = f"Phát hiện nhiễu nền đáng kể (Noise floor={noise_floor_db:.1f} dB) → đề xuất bật lọc nhiễu AI."
+    else:
+        rec_mode = "balanced"
+        summary = f"Âm thanh sạch ổn định (RMS={rms_db:.1f} dB, Noise floor={noise_floor_db:.1f} dB) → chế độ Cân bằng."
+
+    return AudioSampleAnalysis(
+        rms_db=round(rms_db, 1),
+        noise_floor_db=round(noise_floor_db, 1),
+        silence_ratio=round(silence_ratio, 3),
+        speech_presence=speech_presence,
+        is_noisy=is_noisy,
+        recommended_mode=rec_mode,
+        recommend_denoise=is_noisy,
+        summary=summary,
+    )
 
 
 @dataclass
@@ -97,13 +164,16 @@ class SeparationOptions:
     keep_bgm: bool = True
     prioritize_sfx: bool = True
     denoise_ai: bool = True
+    denoise_strength: int = 50  # 0..100% (áp dụng trực tiếp vào afftdn nr/nf)
     dereverb_ai: bool = False
+    dereverb_strength: int = 0  # 0..100%
     normalize_lufs: bool = True
     target_lufs: float = -16.0
     anti_clipping: bool = True
     auto_device: bool = True
+    device_mode: str = "auto_device"  # auto_device | cpu_only | gpu_accel | low_memory | high_perf
     export_stems: bool = False
-    preview_duration_sec: float = 0.0  # 0 = toàn bộ video; 10..30 = chỉ xử lý đoạn nghe thử
+    preview_duration_sec: float = 0.0  # 0 = toàn bộ video; 5/10/15/30 = nghe thử đoạn mẫu
 
 
 @dataclass
@@ -542,14 +612,24 @@ def postprocess_clean_vocals(
     out_clean_wav: Path,
     denoise: bool = True,
     dereverb: bool = False,
+    denoise_strength: int = 50,
+    dereverb_strength: int = 0,
     ffmpeg_path: str = "ffmpeg",
 ) -> Path:
-    """Làm sạch giọng tách trước khi đưa vào Whisper/Diarization (giữ nguyên thời lượng gốc)."""
+    """Làm sạch giọng tách theo đúng cường độ thực tế (0..100%), giữ nguyên thời lượng gốc."""
     filters: list[str] = []
-    if denoise:
-        filters.append("highpass=f=75,afftdn=nf=-26")
-    if dereverb:
-        filters.append("acompressor=threshold=-22dB:ratio=2.5:attack=10:release=120")
+    dn_s = max(0, min(100, int(denoise_strength)))
+    dr_s = max(0, min(100, int(dereverb_strength)))
+
+    if denoise and dn_s > 0:
+        # Quy đổi 1..100% sang mức giảm nhiễu thực tế 4..24 dB & ngưỡng -36..-20 dB
+        nr_db = 4.0 + (dn_s / 100.0) * 20.0
+        nf_db = -36.0 + (dn_s / 100.0) * 16.0
+        filters.append(f"highpass=f=75,afftdn=nr={nr_db:.1f}:nf={nf_db:.1f}")
+    if dereverb and dr_s > 0:
+        ratio = 1.6 + (dr_s / 100.0) * 3.0
+        thresh = -18.0 - (dr_s / 100.0) * 10.0
+        filters.append(f"acompressor=threshold={thresh:.1f}dB:ratio={ratio:.2f}:attack=8:release=110")
     if not filters:
         if vocals_wav != out_clean_wav:
             out_clean_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -636,15 +716,35 @@ class Demo98AudioSeparator:
         )
         dur_sec = audio.shape[1] / float(sr)
 
-        chosen = self.select_best_ready_model(opts.mode, opts.custom_model_name)
+        # Tự động AI: phân tích đoạn mẫu thực tế để quyết định có cần bật lọc nhiễu hay không
+        eff_mode = opts.mode
+        eff_denoise = opts.denoise_ai
+        eff_denoise_strength = opts.denoise_strength
+        eff_dereverb = opts.dereverb_ai
+        eff_dereverb_strength = opts.dereverb_strength
+
+        if eff_mode == "auto":
+            analysis = analyze_audio_sample(audio[:, : min(audio.shape[1], sr * 15)], sr=sr)
+            eff_mode = analysis.recommended_mode
+            if analysis.recommend_denoise:
+                eff_denoise = True
+                eff_denoise_strength = max(eff_denoise_strength, 65)
+        elif eff_mode == "heavy_noise":
+            eff_denoise = True
+            eff_denoise_strength = max(eff_denoise_strength, 75)
+            eff_dereverb = True
+            eff_dereverb_strength = max(eff_dereverb_strength, 45)
+
+        chosen = self.select_best_ready_model(eff_mode, opts.custom_model_name)
         if chosen is None:
             raise RuntimeError(
                 "Chưa có model tách âm thanh AI nào sẵn sàng trong thư mục `models/audio_sep`. "
-                "Vui lòng mở 'Quản lý model AI' để kiểm tra hoặc tải UVR-MDX-NET / HTDemucs."
+                "Vui lòng mở 'AI Model Center' để kiểm tra hoặc tải UVR-MDX-NET / HTDemucs."
             )
 
         entry, model_path = chosen
-        providers, dev_label = get_onnx_providers(opts.auto_device)
+        use_gpu = opts.auto_device and opts.device_mode not in ("cpu_only", "low_memory")
+        providers, dev_label = get_onnx_providers(use_gpu)
 
         def _sub_prog(c: int, t: int, m: str) -> None:
             if on_progress:
@@ -703,8 +803,10 @@ class Demo98AudioSeparator:
         postprocess_clean_vocals(
             vocals_wav,
             clean_wav,
-            denoise=opts.denoise_ai,
-            dereverb=opts.dereverb_ai,
+            denoise=eff_denoise,
+            dereverb=eff_dereverb,
+            denoise_strength=eff_denoise_strength,
+            dereverb_strength=eff_dereverb_strength,
             ffmpeg_path=self.ffmpeg_path,
         )
 
