@@ -395,6 +395,8 @@ class HVSubMainWindow(QMainWindow):
         self.btn_pause.setEnabled(True)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(True)
+        if hasattr(self, "_bg_root"):
+            self._bg_root.set_heavy_work_paused(True)
 
     def _on_task_progress(self, cur: int, total: int, msg: str) -> None:
         pct = int(round((cur / total) * 100)) if total > 0 else 0
@@ -407,12 +409,16 @@ class HVSubMainWindow(QMainWindow):
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)
+        if hasattr(self, "_bg_root"):
+            self._bg_root.set_heavy_work_paused(False)
 
     def _on_task_failed(self, err: str) -> None:
         self.lbl_task_status.setText("Tác vụ gặp lỗi.")
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)
+        if hasattr(self, "_bg_root"):
+            self._bg_root.set_heavy_work_paused(False)
         QMessageBox.critical(self, "Lỗi tác vụ nền", err.splitlines()[0])
 
     def _on_task_cancelled(self, name: str) -> None:
@@ -420,6 +426,8 @@ class HVSubMainWindow(QMainWindow):
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)
+        if hasattr(self, "_bg_root"):
+            self._bg_root.set_heavy_work_paused(False)
 
     def _on_pause_changed(self, paused: bool) -> None:
         if self.task_manager.is_busy:

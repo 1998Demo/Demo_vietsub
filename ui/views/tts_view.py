@@ -526,8 +526,8 @@ class TTSView(QWidget):
         self._lbl_drop_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_drop_ico.setFixedSize(76, 76)
         self._lbl_drop_ico.setStyleSheet(
-            "QLabel { background-color: rgba(255, 121, 0, 0.08); "
-            "border: 1px solid rgba(255, 121, 0, 0.28); border-radius: 16px; }"
+            "QLabel { background-color: rgba(255, 0, 51, 0.08); "
+            "border: 1px solid rgba(255, 0, 51, 0.30); border-radius: 16px; }"
         )
         self._refresh_drop_icon()
         get_theme_manager().theme_changed.connect(lambda _t: self._refresh_drop_icon())
@@ -544,16 +544,17 @@ class TTSView(QWidget):
         zl.addWidget(title)
 
         flat_btn_qss = (
-            "QPushButton { background-color: #18181B; border: 1px solid #2A2A32; border-radius: 11px; "
-            "color: #F4F4F5; font-size: 13px; font-weight: 600; padding: 0 16px; }"
-            "QPushButton:hover { background-color: #23232A; border-color: #3F3F46; color: #FFFFFF; }"
-            "QPushButton:pressed { background-color: #1F1F25; }"
+            "QPushButton { background-color: rgba(24, 24, 24, 0.88); border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 11px; "
+            "color: #FFFFFF; font-size: 13px; font-weight: 600; padding: 0 16px; }"
+            "QPushButton:hover { background-color: rgba(255, 0, 51, 0.12); border-color: #FF0033; color: #FFFFFF; }"
+            "QPushButton:pressed { background-color: rgba(204, 0, 41, 0.22); }"
         )
         primary_btn_qss = (
-            "QPushButton { background-color: #FF7900; border: 1px solid #FF9500; border-radius: 11px; "
+            "QPushButton { background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #FF0033, stop:1 #D90035); "
+            "border: 1px solid #FF2851; border-radius: 11px; "
             "color: #FFFFFF; font-size: 13px; font-weight: 600; padding: 0 18px; }"
-            "QPushButton:hover { background-color: #FF8C1A; border-color: #FFAA33; }"
-            "QPushButton:pressed { background-color: #E86500; }"
+            "QPushButton:hover { background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #FF2851, stop:1 #FF0033); border-color: #FF4D6D; }"
+            "QPushButton:pressed { background-color: #CC0029; }"
         )
 
         btn_row = QHBoxLayout()
@@ -615,7 +616,7 @@ class TTSView(QWidget):
 
     def _refresh_drop_icon(self) -> None:
         if hasattr(self, "_lbl_drop_ico"):
-            self._lbl_drop_ico.setPixmap(make_svg_icon("film_play", "#FF7900", 54).pixmap(54, 54))
+            self._lbl_drop_ico.setPixmap(make_svg_icon("film_play", get_theme_manager().tokens().accent, 54).pixmap(54, 54))
 
     def _build_dialogue_table_page(self) -> QWidget:
         page = QWidget()

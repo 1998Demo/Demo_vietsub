@@ -122,6 +122,10 @@ class SettingsView(QWidget):
         self.chk_bg_motion.setChecked(ap.bg_motion_enabled)
         self.chk_bg_motion.toggled.connect(self._emit_live_appearance)
 
+        self.chk_reduced_motion = QCheckBox("Chế độ giảm chuyển động (Reduced Motion)")
+        self.chk_reduced_motion.setChecked(ap.reduced_motion)
+        self.chk_reduced_motion.toggled.connect(self._emit_live_appearance)
+
         btn_reset_fx = QPushButton("Khôi phục mặc định hiệu ứng")
         btn_reset_fx.clicked.connect(self._reset_appearance_defaults)
 
@@ -132,6 +136,7 @@ class SettingsView(QWidget):
         form_fx.addRow("Độ trong suốt Panel:", row_opacity)
         form_fx.addRow("", self.chk_glass)
         form_fx.addRow("", self.chk_bg_motion)
+        form_fx.addRow("", self.chk_reduced_motion)
         form_fx.addRow("", btn_reset_fx)
         layout.addWidget(grp_fx)
 
@@ -227,6 +232,7 @@ class SettingsView(QWidget):
             panel_opacity=int(self.sl_panel_opacity.value()),
             glass_enabled=self.chk_glass.isChecked(),
             bg_motion_enabled=self.chk_bg_motion.isChecked(),
+            reduced_motion=self.chk_reduced_motion.isChecked(),
         )
 
     def _on_theme_combo_changed(self) -> None:
@@ -283,6 +289,7 @@ class SettingsView(QWidget):
             self.sl_panel_opacity.setValue(ap.panel_opacity)
             self.chk_glass.setChecked(ap.glass_enabled)
             self.chk_bg_motion.setChecked(ap.bg_motion_enabled)
+            self.chk_reduced_motion.setChecked(ap.reduced_motion)
         finally:
             self._syncing_ui = False
         self._emit_live_appearance()

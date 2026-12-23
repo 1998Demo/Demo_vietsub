@@ -17,11 +17,11 @@ from ui.theme import (
 
 
 def test_theme_tokens_and_auto_accent_derivation():
-    # Black Red exact palette
-    assert BLACK_RED_TOKENS.resolved_bg_stops() == ("#190B10", "#100B0E", "#09090B")
-    assert BLACK_RED_TOKENS.accent == "#FF1744"
-    assert BLACK_RED_TOKENS.resolved_btn_grad() == ("#FF1744", "#D50032")
-    assert BLACK_RED_TOKENS.resolved_border_highlight() == "rgba(255, 23, 68, 0.25)"
+    # Black Red exact Black-White-Red palette
+    assert BLACK_RED_TOKENS.resolved_bg_stops() == ("#1A050A", "#101014", "#050505")
+    assert BLACK_RED_TOKENS.accent == "#FF0033"
+    assert BLACK_RED_TOKENS.resolved_btn_grad() == ("#FF0033", "#D90035")
+    assert BLACK_RED_TOKENS.resolved_border_highlight() == "rgba(255, 0, 51, 0.28)"
 
     # Black Orange exact palette
     assert BLACK_ORANGE_TOKENS.resolved_bg_stops() == ("#1C1008", "#120E0A", "#09090B")
@@ -68,7 +68,8 @@ def test_appearance_config_persistence(tmp_path: Path):
     ap_def = ThemeAppearanceConfig.from_config(cfg)
     assert ap_def.style_mode == "gradient_dark"
     assert ap_def.gradient_enabled is True
-    assert ap_def.bg_motion_enabled is False
+    assert ap_def.bg_motion_enabled is True
+    assert ap_def.reduced_motion is False
 
     custom_ap = ThemeAppearanceConfig(
         style_mode="glass_dark",
@@ -103,11 +104,17 @@ def test_dynamic_gradient_widget_caching_and_mainwindow_switching():
     pm2 = bg._render_cached_pixmap(800, 500)
     assert pm1 is pm2  # exact cached QPixmap reused
 
-    # Motion timer activates only when explicitly enabled
+    # Motion timer activates when visible & enabled, auto-pauses when hidden/reduced_motion/heavy work
+    bg.show()
     bg.apply_theme_state(BLACK_ORANGE_TOKENS, ThemeAppearanceConfig(style_mode="glass_dark", bg_motion_enabled=True))
     assert bg._motion_timer.isActive() is True
-    bg.apply_theme_state(BLACK_ORANGE_TOKENS, ap_grad)
+    bg.set_heavy_work_paused(True)
     assert bg._motion_timer.isActive() is False
+    bg.set_heavy_work_paused(False)
+    assert bg._motion_timer.isActive() is True
+    bg.apply_theme_state(BLACK_ORANGE_TOKENS, ThemeAppearanceConfig(style_mode="glass_dark", bg_motion_enabled=True, reduced_motion=True))
+    assert bg._motion_timer.isActive() is False
+    bg.close()
 
     # Full MainWindow + SettingsView live switching
     win = HVSubMainWindow()
