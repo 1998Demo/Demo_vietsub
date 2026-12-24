@@ -62,6 +62,30 @@ class PiperTTSProvider(TTSProvider):
             return []
         return sorted(self._models_dir.rglob("*.onnx"))
 
+    def ensure_default_voices(self) -> list[Path]:
+        """Tự động tải bộ giọng Việt Local V1 (Ngọc Huyền V1 + 32 giọng Piper ONNX) nếu thư mục models/piper/ đang trống."""
+        avail = self._scan_onnx_files()
+        if avail:
+            return avail
+        import zipfile
+        import httpx
+
+        url = "https://huggingface.co/quocvinh1710/hikaristudio/resolve/main/piper-voices-vi.zip"
+        self._models_dir.mkdir(parents=True, exist_ok=True)
+        tmp_zip = self._models_dir / "_piper-voices-vi.zip"
+        try:
+            with httpx.Client(follow_redirects=True, timeout=300.0) as cli:
+                with cli.stream("GET", url) as r:
+                    r.raise_for_status()
+                    with tmp_zip.open("wb") as fh:
+                        for chunk in r.iter_bytes(262144):
+                            fh.write(chunk)
+            with zipfile.ZipFile(tmp_zip, "r") as zf:
+                zf.extractall(self._models_dir)
+        finally:
+            tmp_zip.unlink(missing_ok=True)
+        return self._scan_onnx_files()
+
     def check_connection(self) -> ConnectionCheckResult:
         t0 = time.perf_counter()
         try:
@@ -160,13 +184,16 @@ class PiperTTSProvider(TTSProvider):
             model_path = Path(raw_vid)
 
         if not model_path.is_file():
-            avail = self._scan_onnx_files()
+            avail = self._scan_onnx_files() or self.ensure_default_voices()
             if not avail:
                 raise FileNotFoundError(
                     f"Chưa có model Piper .onnx trong '{self._models_dir}'. "
                     "Vui lòng tải model giọng Piper (.onnx + .onnx.json) đặt vào thư mục này."
                 )
-            model_path = avail[0]
+            model_path = next(
+                (p for p in avail if "ngochuyen1-ngoc_huyen" in p.name.lower()),
+                avail[0],
+            )
 
         def _load(device: str) -> Any:
             use_cuda = device == "gpu"
