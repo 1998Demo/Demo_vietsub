@@ -88,6 +88,7 @@ from ui.views.review_view import ReviewView
 from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
+from ui.views.video_cut_views import ShortClipSEOView, VideoCutView
 from ui.views.video_download_view import VideoDownloadView
 from ui.views.video_merge_view import VideoMergeView
 
@@ -396,6 +397,11 @@ class HVSubMainWindow(QMainWindow):
             download_dir=self.config.root_dir / "exports" / "downloads",
         )
         self.video_download_view.send_video_to_dubbing.connect(self._send_downloaded_video_to_dubbing)
+        self.video_cut_view = VideoCutView(audio_engine=self.audio_engine)
+        self.short_clip_seo_view = ShortClipSEOView(
+            audio_engine=self.audio_engine,
+            get_project_segments_fn=lambda: list(self.current_segments),
+        )
 
         self.stack.addWidget(self.projects_view)
         self.stack.addWidget(self.translate_view)
@@ -407,6 +413,8 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.video_merge_view)
         self.stack.addWidget(self.home_view)
         self.stack.addWidget(self.video_download_view)
+        self.stack.addWidget(self.video_cut_view)
+        self.stack.addWidget(self.short_clip_seo_view)
         self._sidebar.update_license_card(self.license_mgr.get_current_status())
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
@@ -608,6 +616,10 @@ class HVSubMainWindow(QMainWindow):
         elif item_id == "cut_thumb":
             self.switch_page(3)
             self.review_view._trigger_thumbnail()
+        elif item_id == "cut_video":
+            self.switch_page(10)
+        elif item_id == "cut_short_seo":
+            self.switch_page(11)
         elif item_id == "cut_merge_batch":
             self.switch_page(7)
         elif item_id == "translate_srt":
