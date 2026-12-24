@@ -39,7 +39,10 @@ from core.dubbing import (
     VocalSeparatorAndMixer,
 )
 from core.gpu_manager import GPUManager
+from core.license_manager import LicenseManager
 from core.model_hub import ModelAsset, ModelHubManager
+from core.notification_center import get_notification_center
+from core.workspace_layout import WORKSPACE_PRESETS, WorkspaceLayoutManager
 from core.resource_manager import load_app_version
 from core.models import (
     CharacterVoiceConfig,
@@ -61,6 +64,8 @@ from core.tts_cache import TTSCache
 from core.tts_pipeline import TTSPipeline
 from core.video_stt import VideoSRTExtractor
 from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from ui.dialogs.account_license_dialog import AccountLicenseDialog
+from ui.dialogs.export_video_dialog import ExportVideoDialog
 from ui.dialogs.glossary_dialog import GlossaryPronounDialog
 from ui.dialogs.system_tools_dialogs import AccountInfoDialog, DiskCleanupDialog, SupportDialog
 from ui.dialogs.video_srt_dialog import VideoExtractSRTDialog
@@ -76,12 +81,14 @@ from ui.theme import (
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.sidebar_nav import HVSubSidebar
 from ui.views.connections_view import ConnectionsView
+from ui.views.home_view import HomeView
 from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
 from ui.views.review_view import ReviewView
 from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
+from ui.views.video_download_view import VideoDownloadView
 from ui.views.video_merge_view import VideoMergeView
 
 
@@ -215,19 +222,42 @@ class HVSubMainWindow(QMainWindow):
         self.btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
         btn_hdr_gemini_web = self.btn_hdr_gemini_web
 
-        btn_hdr_ai = Animated3DButton(f" {brand.short_name} AI", "connections", ("#FFFFFF", "#FFD1D9"), base_icon_size=18)
-        btn_hdr_ai.setProperty("primary", True)
-        btn_hdr_ai.clicked.connect(lambda: self.switch_page(4))
+        # Bộ chọn 4 Workspace Presets (Cơ bản / Biên tập / Dịch thuật / Lồng tiếng) + License + Thông báo + Xuất Video
+        self.workspace_mgr = WorkspaceLayoutManager(self.config)
+        self.license_mgr = LicenseManager(self.config.root_dir / "data" / "licensing.db")
+        self.notify_center = get_notification_center()
+
+        self.btn_workspace_preset = Animated3DButton(" Bố cục", "layers", ("#F5F5F5", "#A1A1AA"), base_icon_size=16)
+        self.btn_workspace_preset.setProperty("class", "HeaderPill")
+        self._ws_menu = QMenu(self)
+        for pid, (pname, pdesc, _tpl) in WORKSPACE_PRESETS.items():
+            act_ws = QAction(f"{pname} — {pdesc[:36]}...", self)
+            act_ws.triggered.connect(lambda _=False, _pid=pid: self._apply_workspace_preset(_pid))
+            self._ws_menu.addAction(act_ws)
+        self._ws_menu.addSeparator()
+        act_reset_ws = QAction("Khôi phục bố cục mặc định", self)
+        act_reset_ws.triggered.connect(lambda: self._apply_workspace_preset("reset"))
+        self._ws_menu.addAction(act_reset_ws)
+        self.btn_workspace_preset.setMenu(self._ws_menu)
+
+        self.btn_hdr_notifications = Animated3DButton(" Thông báo", "sparkles", ("#F5F5F5", "#A1A1AA"), base_icon_size=16)
+        self.btn_hdr_notifications.setProperty("class", "HeaderPill")
+        self.btn_hdr_notifications.clicked.connect(self._open_notifications_popup)
+
+        btn_hdr_export = Animated3DButton(" Xuất video", "download", ("#FFFFFF", "#E0F2FE"), base_icon_size=18)
+        btn_hdr_export.setProperty("primary", True)
+        btn_hdr_export.setToolTip("Mở cửa sổ Xuất Video chuẩn FFmpeg (6 Preset + Hậu kiểm FFprobe)")
+        btn_hdr_export.clicked.connect(self._open_pro_export_dialog)
 
         for hb in (
             self.btn_toggle_theme,
+            self.btn_workspace_preset,
             btn_hdr_tools,
-            btn_hdr_history,
-            btn_hdr_exports,
             btn_hdr_models,
             btn_hdr_settings,
+            self.btn_hdr_notifications,
             btn_hdr_gemini_web,
-            btn_hdr_ai,
+            btn_hdr_export,
         ):
             th_layout.addWidget(hb)
         outer.addWidget(top_header)
@@ -343,6 +373,18 @@ class HVSubMainWindow(QMainWindow):
             config=self.config,
             on_continue_editing=self._open_merged_video_in_editor,
         )
+        self.home_view = HomeView(
+            on_new_project=lambda: self.switch_page(2),
+            on_add_video=self.open_video_extract_srt_dialog,
+            on_open_downloader=lambda: self.switch_page(9),
+            on_open_project=lambda pid: self.open_project(pid) if pid >= 0 else self.switch_page(0),
+            on_open_ai_manager=lambda: self.switch_page(5),
+            on_open_settings=lambda: self.switch_page(6),
+        )
+        self.video_download_view = VideoDownloadView(
+            download_dir=self.config.root_dir / "exports" / "downloads",
+        )
+        self.video_download_view.send_video_to_dubbing.connect(self._send_downloaded_video_to_dubbing)
 
         self.stack.addWidget(self.projects_view)
         self.stack.addWidget(self.translate_view)
@@ -352,6 +394,9 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.models_view)
         self.stack.addWidget(self.settings_view)
         self.stack.addWidget(self.video_merge_view)
+        self.stack.addWidget(self.home_view)
+        self.stack.addWidget(self.video_download_view)
+        self._sidebar.update_license_card(self.license_mgr.get_current_status())
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
         self._main_splitter.setStretchFactor(1, 1)
@@ -515,7 +560,14 @@ class HVSubMainWindow(QMainWindow):
 
     def _handle_sidebar_action(self, item_id: str) -> None:
         """Điều hướng tập trung từ Menu Registry của HVSubSidebar sang đúng module thực tế."""
-        if item_id in ("ai_dubbing", "vt_tts", "vt_voices", "vt_clone", "vt_sep", "vt_export"):
+        if item_id == "home":
+            if hasattr(self, "home_view"):
+                self.home_view.set_projects(self.db.list_projects())
+                self.home_view.refresh_system_status()
+            self.switch_page(8)
+        elif item_id == "download_video":
+            self.switch_page(9)
+        elif item_id in ("ai_dubbing", "vt_tts", "vt_voices", "vt_clone", "vt_sep", "vt_export"):
             self.switch_page(2)
             tab_map = {"vt_voices": 0, "vt_clone": 2, "vt_sep": 3}
             if item_id in tab_map and hasattr(self.tts_view, "right_tabs"):
@@ -563,13 +615,45 @@ class HVSubMainWindow(QMainWindow):
         elif item_id == "support_contact":
             SupportDialog(self.config, parent=self).exec()
         elif item_id == "account":
-            AccountInfoDialog(
-                self.config,
-                registry=self.registry,
-                session_manager=self.session_manager,
-                on_open_connections=lambda: self.switch_page(4),
-                parent=self,
-            ).exec()
+            dlg = AccountLicenseDialog(self.license_mgr, parent=self)
+            dlg.status_changed.connect(lambda: self._sidebar.update_license_card(self.license_mgr.get_current_status()))
+            dlg.exec()
+            self._sidebar.update_license_card(self.license_mgr.get_current_status())
+
+    def _apply_workspace_preset(self, preset_id: str) -> None:
+        st = self.workspace_mgr.reset_default() if preset_id == "reset" else self.workspace_mgr.apply_preset(preset_id)
+        if st.sidebar_collapsed != self._sidebar.is_collapsed():
+            self._sidebar.toggle_collapsed()
+        page_map = {"basic": 8, "editor": 3, "translate": 1, "dubbing": 2}
+        if preset_id in page_map:
+            self.switch_page(page_map[preset_id])
+        self.notify_center.push(
+            level="info",
+            code="D98-LAYOUT",
+            title="Đã chuyển bố cục làm việc",
+            message=f"Đang sử dụng bố cục: {WORKSPACE_PRESETS.get(st.preset_id, ('Mặc định',))[0]}.",
+        )
+
+    def _open_pro_export_dialog(self) -> None:
+        dlg = ExportVideoDialog(default_out_dir=self.config.root_dir / "exports", parent=self)
+        dlg.exec()
+
+    def _open_notifications_popup(self) -> None:
+        items = self.notify_center.list_all()
+        self.notify_center.mark_all_read()
+        if not items:
+            QMessageBox.information(self, "Trung tâm thông báo", "Chưa có thông báo mới. Hệ thống đang hoạt động ổn định.")
+            return
+        lines = [f"[{x.timestamp}] ({x.code}) {x.title}: {x.message}" for x in items[:12]]
+        QMessageBox.information(self, "Trung tâm thông báo — Demo98 VietSub", "\n\n".join(lines))
+
+    def _send_downloaded_video_to_dubbing(self, video_path: str) -> None:
+        self.switch_page(2)
+        if hasattr(self.tts_view, "load_video_path") and Path(video_path).is_file():
+            try:
+                self.tts_view.load_video_path(Path(video_path))
+            except Exception:
+                pass
 
     def _open_merged_video_in_editor(self, path: Path) -> None:
         self.switch_page(3)
@@ -592,6 +676,8 @@ class HVSubMainWindow(QMainWindow):
             5: ("resource_manager", "Quản lý tài nguyên"),
             6: ("general_settings", "Cài đặt chung"),
             7: ("cut_merge_batch", "Ghép video"),
+            8: ("home", "Trang chủ"),
+            9: ("download_video", "Tải Video"),
         }
         brand = get_branding()
         sb_id, label = page_to_sidebar.get(index, ("review_ai", brand.app_name))

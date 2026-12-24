@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from core.subprocess_utils import no_window_kwargs
+
+
+@dataclass
+class ExportPreset:
+    id: str
+    name: str
+    description: str
+    container: str = "mp4"
+    video_codec: str = "h264"  # h264 | hevc | copy
+    crf: int = 18
+    audio_codec: str = "aac"
+    audio_bitrate: str = "192k"
+    sample_rate: int = 48000
+    resolution: str = "source"  # source | 3840x2160 | 2560x1440 | 1920x1080 | 1280x720 | 1080x1920
+    fps: str = "source"         # source | 24 | 30 | 60
+    encoder_preset: str = "medium"
+
+
+EXPORT_PRESETS: dict[str, ExportPreset] = {
+    "source": ExportPreset("source", "Giữ nguyên nguồn (Khuyên dùng)", "Bảo toàn độ phân giải & FPS gốc, H.264 CRF 18, AAC 192k 48kHz.", crf=18),
+    "high": ExportPreset("high", "Chất lượng cao (Master)", "Bitrate cao, sắc nét tối đa cho lưu trữ & phát sóng.", crf=16, audio_bitrate="256k"),
+    "compact": ExportPreset("compact", "Dung lượng thấp", "Tối ưu dung lượng chia sẻ nhanh, vẫn rõ nét chữ phụ đề.", crf=23, audio_bitrate="128k"),
+    "youtube": ExportPreset("youtube", "YouTube 1080p", "Chuẩn MP4 H.264 1920×1080, AAC 192kbps 48kHz.", resolution="1920x1080", crf=18),
+    "vertical": ExportPreset("vertical", "Video dọc (9:16 TikTok / Shorts)", "Định dạng dọc 1080×1920 tối ưu phụ đề vùng an toàn.", resolution="1080x1920", crf=19),
+    "custom": ExportPreset("custom", "Tùy chỉnh nâng cao", "Toàn quyền chọn codec, CRF, preset, FPS, pixel format & GPU.", crf=18),
+}
+
+
+@dataclass
+class ExportOptions:
+    input_video: Path
+    output_path: Path
+    preset_id: str = "source"
+    dub_audio_path: Path | None = None
+    subtitle_path: Path | None = None
+    hardsub: bool = True
+    use_gpu: bool = True
+    video_codec: str = "h264"
+    crf: int = 18
+    audio_bitrate: str = "192k"
+    sample_rate: int = 48000
+    resolution: str = "source"
+    fps: str = "source"
+    encoder_preset: str = "medium"
+    pixel_format: str = "yuv420p"
+
+
+@dataclass
+class ExportVerificationReport:
+    ok: bool
+    output_path: str
+    exists: bool = False
+    size_bytes: int = 0
+    has_video: bool = False
+    has_audio: bool = False
+    width: int = 0
+    height: int = 0
+    duration_sec: float = 0.0
+    source_duration_sec: float = 0.0
+    duration_delta_sec: float = 0.0
+    encoder_used: str = ""
+    warnings: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+class VideoExportService:
+    """Dịch vụ xuất video chuẩn FFmpeg (NVENC/QSV/AMF/CPU fallback) + hậu kiểm FFprobe bắt buộc."""
+
+    def __init__(self, ffmpeg_path: str = "ffmpeg", ffprobe_path: str = "ffprobe") -> None:
+        self.ffmpeg = shutil.which(ffmpeg_path) or ffmpeg_path
+        self.ffprobe = shutil.which(ffprobe_path) or ffprobe_path
+
+    def probe_media(self, path: Path) -> dict:
+        if not path.is_file():
+            return {}
+        proc = subprocess.run(
+            [
+                self.ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate",
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            **no_window_kwargs(),
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return {}
+        try:
+            return json.loads(proc.stdout)
+        except Exception:
+            return {}
+
+    def detect_best_video_encoder(self, codec: str = "h264", allow_gpu: bool = True) -> str:
+        if not allow_gpu:
+            return "libx265" if codec == "hevc" else "libx264"
+        candidates = (
+            ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]
+            if codec == "hevc"
+            else ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
+        )
+        for enc in candidates[:-1]:
+            probe = subprocess.run(
+                [
+                    self.ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=256x256:d=0.1",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    enc,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                **no_window_kwargs(),
+            )
+            if probe.returncode == 0:
+                return enc
+        return candidates[-1]
+
+    def build_ffmpeg_command(self, opts: ExportOptions, encoder: str) -> list[str]:
+        cmd = [self.ffmpeg, "-y", "-i", str(opts.input_video)]
+        has_ext_audio = opts.dub_audio_path is not None and opts.dub_audio_path.is_file()
+        if has_ext_audio:
+            cmd.extend(["-i", str(opts.dub_audio_path)])
+
+        vf_filters: list[str] = []
+        if opts.resolution and opts.resolution != "source" and "x" in opts.resolution:
+            w, h = opts.resolution.lower().split("x", 1)
+            vf_filters.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
+
+        if opts.hardsub and opts.subtitle_path is not None and opts.subtitle_path.is_file():
+            sub_esc = str(opts.subtitle_path.resolve()).replace("\\", "/").replace(":", "\\:")
+            if opts.subtitle_path.suffix.lower() == ".ass":
+                vf_filters.append(f"ass='{sub_esc}'")
+            else:
+                vf_filters.append(f"subtitles='{sub_esc}'")
+
+        if vf_filters:
+            cmd.extend(["-vf", ",".join(vf_filters)])
+
+        if opts.fps and opts.fps != "source":
+            cmd.extend(["-r", str(opts.fps), "-vsync", "cfr"])
+
+        cmd.extend(["-map", "0:v:0"])
+        if has_ext_audio:
+            cmd.extend(["-map", "1:a:0"])
+        else:
+            cmd.extend(["-map", "0:a:0?"])
+
+        # Video encoder params
+        cmd.extend(["-c:v", encoder, "-pix_fmt", opts.pixel_format])
+        if "nvenc" in encoder:
+            cmd.extend(["-preset", "p4", "-cq", str(opts.crf), "-rc", "vbr"])
+        elif encoder in ("libx264", "libx265"):
+            cmd.extend(["-preset", opts.encoder_preset, "-crf", str(opts.crf)])
+
+        # Audio params (chuẩn AAC 192kbps 48kHz — KHÔNG dùng -shortest gây mất nội dung!)
+        cmd.extend(["-c:a", "aac", "-b:a", opts.audio_bitrate, "-ar", str(opts.sample_rate), "-ac", "2"])
+        cmd.extend(["-movflags", "+faststart", str(opts.output_path)])
+        return cmd
+
+    def verify_output(
+        self,
+        output_path: Path,
+        source_path: Path,
+        expect_audio: bool = True,
+        encoder_used: str = "",
+    ) -> ExportVerificationReport:
+        rep = ExportVerificationReport(ok=False, output_path=str(output_path), encoder_used=encoder_used)
+        if not output_path.is_file():
+            rep.error = "Tệp video đầu ra không tồn tại sau khi xuất."
+            return rep
+        rep.exists = True
+        rep.size_bytes = output_path.stat().st_size
+        if rep.size_bytes < 1024:
+            rep.error = "Tệp video đầu ra quá nhỏ hoặc bị hỏng."
+            return rep
+
+        out_info = self.probe_media(output_path)
+        src_info = self.probe_media(source_path)
+        streams = out_info.get("streams") or []
+        for s in streams:
+            ctype = s.get("codec_type")
+            if ctype == "video":
+                rep.has_video = True
+                rep.width = int(s.get("width") or 0)
+                rep.height = int(s.get("height") or 0)
+            elif ctype == "audio":
+                rep.has_audio = True
+
+        rep.duration_sec = float((out_info.get("format") or {}).get("duration") or 0.0)
+        rep.source_duration_sec = float((src_info.get("format") or {}).get("duration") or 0.0)
+        rep.duration_delta_sec = abs(rep.duration_sec - rep.source_duration_sec)
+
+        if not rep.has_video:
+            rep.error = "Video đầu ra không có luồng hình ảnh hợp lệ."
+            return rep
+        if expect_audio and not rep.has_audio:
+            rep.error = "Video đầu ra bị thiếu luồng âm thanh."
+            return rep
+        if rep.source_duration_sec > 0.5 and rep.duration_delta_sec > max(1.5, rep.source_duration_sec * 0.08):
+            rep.warnings.append(
+                f"Chênh lệch thời lượng {rep.duration_delta_sec:.2f}s so với video gốc ({rep.source_duration_sec:.2f}s)."
+            )
+
+        rep.ok = True
+        return rep
+
+    def export_video(
+        self,
+        opts: ExportOptions,
+        on_progress: Callable[[int, str], None] | None = None,
+    ) -> ExportVerificationReport:
+        if on_progress:
+            on_progress(5, "Đang phân tích video nguồn & chọn bộ mã hóa tối ưu...")
+        opts.output_path.parent.mkdir(parents=True, exist_ok=True)
+        src_info = self.probe_media(opts.input_video)
+        src_has_audio = any(s.get("codec_type") == "audio" for s in (src_info.get("streams") or []))
+        expect_audio = src_has_audio or (opts.dub_audio_path is not None and opts.dub_audio_path.is_file())
+
+        encoder = self.detect_best_video_encoder(opts.video_codec, allow_gpu=opts.use_gpu)
+        if on_progress:
+            on_progress(15, f"Đang xuất video bằng {encoder}...")
+
+        cmd = self.build_ffmpeg_command(opts, encoder)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+        if proc.returncode != 0 and encoder != "libx264":
+            # Tự động fallback sang CPU libx264 khi GPU encoder gặp sự cố
+            encoder = "libx264"
+            if on_progress:
+                on_progress(30, "GPU encoder gặp lỗi — tự động chuyển sang CPU libx264...")
+            cmd = self.build_ffmpeg_command(opts, encoder)
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+
+        if proc.returncode != 0:
+            return ExportVerificationReport(
+                ok=False,
+                output_path=str(opts.output_path),
+                encoder_used=encoder,
+                error=f"FFmpeg xuất video thất bại: {(proc.stderr or '')[-300:]}",
+            )
+
+        if on_progress:
+            on_progress(90, "Đang kiểm tra đầu ra bằng FFprobe (hình ảnh, âm thanh, thời lượng)...")
+        rep = self.verify_output(opts.output_path, opts.input_video, expect_audio=expect_audio, encoder_used=encoder)
+        if on_progress:
+            on_progress(100, "Xuất video & kiểm định hoàn tất!" if rep.ok else rep.error)
+        return rep

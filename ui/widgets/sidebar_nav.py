@@ -62,6 +62,8 @@ SIDEBAR_MENU_GROUPS: list[tuple[str, str]] = [
 ]
 
 SIDEBAR_MENU_REGISTRY: list[MenuItemSpec] = [
+    # --- 0. TRANG CHỦ ---
+    MenuItemSpec("home", "creative", "Trang chủ", "sparkles", True),
     # --- 1. NHÓM SÁNG TẠO VIDEO ---
     MenuItemSpec("ai_dubbing", "creative", "Lồng tiếng AI", "mic", True),
     MenuItemSpec("review_ai", "creative", "Review Phim AI", "clapperboard", True),
@@ -104,7 +106,7 @@ SIDEBAR_MENU_REGISTRY: list[MenuItemSpec] = [
     MenuItemSpec("translate_srt", "audio_sub", "Dịch SRT đa ngôn ngữ", "languages", True),
     MenuItemSpec("extract_sub", "audio_sub", "Tách phụ đề", "captions", True),
     # --- 3. NHÓM TẢI & TỰ ĐỘNG ---
-    MenuItemSpec("download_video", "download_auto", "Tải Video", "download", False, "Đang phát triển"),
+    MenuItemSpec("download_video", "download_auto", "Tải Video", "download", True),
     MenuItemSpec("download_novel", "download_auto", "Tải Tiểu thuyết", "book_open", False, "Đang phát triển"),
     MenuItemSpec("download_comic", "download_auto", "Tải Truyện tranh", "images", False, "Đang phát triển"),
     MenuItemSpec("auto_post", "download_auto", "Tự động đăng", "upload", False, "Đang phát triển"),
@@ -418,6 +420,25 @@ class HVSubSidebar(QFrame):
 
         self.apply_theme_refresh()
         self._apply_collapsed_layout()
+
+    def update_license_card(self, snap: Any) -> None:
+        """Cập nhật thông tin Tài khoản & Gói bản quyền thương mại ngay trên Account Card cuối Sidebar."""
+        if snap is None:
+            return
+        if getattr(snap, "signed_in", False):
+            name = str(getattr(snap, "full_name", "Khách hàng"))
+            initials = "".join(w[0].upper() for w in name.split()[:2]) or "D98"
+            self.lbl_avatar.setText(initials[:2])
+            self.lbl_acc_name.setText(f"<b>{name}</b>")
+            plan = str(getattr(snap, "plan_name", "Chưa kích hoạt"))
+            cd = str(getattr(snap, "countdown_text", ""))
+            self.lbl_acc_sub.setText(f"● {plan} · {cd}")
+            col = "#EF4444" if getattr(snap, "is_expired", True) else "#22C55E"
+            self.lbl_acc_sub.setStyleSheet(f"font-size: 10.5px; color: {col}; background: transparent;")
+        else:
+            self.lbl_acc_name.setText("<b>Khách · Đăng nhập</b>")
+            self.lbl_acc_sub.setText("● Nhấn để quản lý bản quyền")
+            self.lbl_acc_sub.setStyleSheet("font-size: 10.5px; color: #A6B0C3; background: transparent;")
 
     def is_collapsed(self) -> bool:
         return self._collapsed
