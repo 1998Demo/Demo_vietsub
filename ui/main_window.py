@@ -1542,12 +1542,11 @@ class HVSubMainWindow(QMainWindow):
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
 
-    def start_auto_dub_pipeline(self, video_path: Path | None = None, *, render_video: bool = True) -> None:
-        """Quy trình tự động 5 công đoạn: 01. Tách Sub -> 02. Dịch -> 03. Lồng tiếng -> 04. Lưu dự án -> 05. Render.
-        Tự động kiểm tra dữ liệu hiện có và chỉ chạy các công đoạn còn thiếu (KHÔNG bắt buộc nhập SRT trước!)."""
+    def start_auto_dub_pipeline(self, video_path: Path | None = None, *, render_video: bool = False) -> None:
+        """Quy trình AI 3 bước (Tách phụ đề -> Dịch -> Lồng tiếng) trả thẳng kết quả về Preview chính.
+        KHÔNG bắt buộc tạo/lưu dự án, KHÔNG yêu cầu SRT trước, và KHÔNG tự chạy Render sau TTS."""
         from core.auto_pipeline import AutoPipelineJob, AutoPipelineOrchestrator
         from core.project_isolation import ProjectWorkspace, new_job_id
-        from ui.widgets.pipeline_progress_dialog import PipelineProgressDialog
 
         vid = Path(video_path) if (video_path and Path(video_path).is_file()) else None
         if vid is None and getattr(self.tts_view, "_video_path", None):
@@ -1564,13 +1563,7 @@ class HVSubMainWindow(QMainWindow):
             )
             return
 
-        if vid is not None and (self.current_project is None or self.current_project.id is None):
-            self.on_dub_video_loaded(vid)
-        if self.current_project is None or self.current_project.id is None:
-            QMessageBox.information(self, "Chưa có dự án", "Vui lòng chọn video hoặc tạo dự án trước.")
-            return
-
-        pid = int(self.current_project.id)
+        pid = int(self.current_project.id) if (self.current_project is not None and self.current_project.id is not None) else 0
         job_token = self._active_project_token or new_job_id()
         self._active_project_token = job_token
         ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, vid, job_id=job_token)
@@ -1622,20 +1615,13 @@ class HVSubMainWindow(QMainWindow):
             except Exception:
                 pass
 
-        dlg = PipelineProgressDialog(
-            video_title=vid.name if vid is not None else self.current_project.name,
-            parent=self,
-            job_type="video_dubbing",
-            model=str(self.config.get("default_translate_model", "") or ""),
-            provider=str(self.config.get("default_translate_provider", "") or ""),
-            device="GPU / Local",
-            thumbnail_path=thumb_cached,
-            duration_text=dur_txt,
-        )
-        dlg.cancel_requested.connect(self.task_manager.cancel)
-        dlg.pause_toggled.connect(lambda paused: self.task_manager.pause() if paused else self.task_manager.resume())
-        self._active_pipeline_dialog = dlg
-        dlg.show()
+        # Hiển thị tiến độ trực tiếp trên thẻ Xử lý AI nổi bên phải Preview (không mở dialog che vùng làm việc)
+        self._active_pipeline_dialog = None
+        dlg = None
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "show_right_ai_panel"):
+            self.tts_view.show_right_ai_panel()
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.start_pipeline(total_cues=len(self.current_segments))
 
         vid_id = self.tts_view.current_video_id()
         default_voice = self._default_dub_voice()
@@ -1653,12 +1639,16 @@ class HVSubMainWindow(QMainWindow):
             except Exception:
                 pass
 
+        def _on_stage_update(idx: int, st: str, pct: int, msg: str) -> None:
+            if dlg is not None:
+                dlg.stage_signal.emit(idx, st, pct, msg)
+
         def _job(control, progress):
             report = orchestrator.run_auto_pipeline(
                 job,
                 control=control,
                 on_progress=progress,
-                on_stage_update=lambda idx, st, pct, msg: dlg.stage_signal.emit(idx, st, pct, msg),
+                on_stage_update=_on_stage_update,
                 on_stage_data=lambda code, segs: self._pipeline_stage_data_signal.emit(job_token, code, segs),
                 on_line_saved=_on_line_saved,
             )
@@ -1682,27 +1672,39 @@ class HVSubMainWindow(QMainWindow):
                 self.tts_view.dub_syncer.set_baked_video_mode(False)
                 self.tts_view.set_merged_output(done_job.dubbed_audio_path)
             self.tts_view.set_data(self.current_segments, self.current_voice_map)
-            out_desc = done_job.output_video_path or done_job.dubbed_audio_path
-            summary = f"Hoàn tất {len(done_job.segments)} câu thoại. Thành phẩm: {out_desc}"
-            dlg.finished_signal.emit(summary)
+            if hasattr(self.tts_view, "ai_card"):
+                if done_job.render_video and done_job.output_video_path:
+                    self.tts_view.ai_card.finish_pipeline(ok=True, detail=f"Hoàn tất Render: {done_job.output_video_path.name}")
+                else:
+                    self.tts_view.ai_card.mark_ready_for_editing(total_cues=len(done_job.segments))
+            if dlg is not None:
+                out_desc = done_job.output_video_path or done_job.dubbed_audio_path
+                dlg.finished_signal.emit(f"Sẵn sàng chỉnh sửa ({len(done_job.segments)} câu). {out_desc or ''}")
 
         def _failed(err: str):
             first_line = (err or "Lỗi không xác định").splitlines()[0]
-            dlg.failed_signal.emit(first_line)
+            if hasattr(self.tts_view, "ai_card"):
+                self.tts_view.ai_card.finish_pipeline(ok=False, detail=first_line)
+            if dlg is not None:
+                dlg.failed_signal.emit(first_line)
 
         def _cancelled(_name: str):
-            dlg.failed_signal.emit("Tác vụ đã được người dùng hủy.")
+            if hasattr(self.tts_view, "ai_card"):
+                self.tts_view.ai_card.finish_pipeline(ok=False, detail="Tác vụ đã được người dùng hủy.")
+            if dlg is not None:
+                dlg.failed_signal.emit("Tác vụ đã được người dùng hủy.")
 
         try:
             self.task_manager.submit(
-                "Quy trình AI tự động (5 công đoạn)",
+                "Quy trình AI (Tách phụ đề → Dịch → Lồng tiếng)",
                 _job,
                 on_finished=_done,
                 on_failed=_failed,
                 on_cancelled=_cancelled,
             )
         except RuntimeError as exc:
-            dlg.close()
+            if dlg is not None:
+                dlg.close()
             QMessageBox.warning(self, "Đang bận", str(exc))
 
     def _run_smart_dubbing(self, params: DubAudioParams, target_indices: list[int] | None = None, only_failed: bool = False) -> None:

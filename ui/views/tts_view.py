@@ -63,6 +63,7 @@ from ui.theme import get_theme_manager
 from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
+from ui.widgets.cue_inspector_card import CueInspectorCard
 from ui.widgets.dub_tool_panels import (
     OverlayStudioPanel,
     SubtitleStudioPanel,
@@ -224,11 +225,27 @@ class TTSView(QWidget):
         self.left_tool_drawer = self._build_left_tool_drawer()
         self.left_tool_drawer.setVisible(False)
 
-        # Thẻ Xử lý AI nổi bên phải vùng Preview (4 bước: Tách phụ đề -> Dịch -> Lồng tiếng -> Render)
+        # Thẻ Xử lý AI (index 0) và Bảng Lời thoại (index 1) dùng chung 1 vị trí bên phải — chuyển đổi KHÔNG tải lại video
+        self._cue_versions: dict[int, int] = {}
+        self._dirty_cue_rows: set[int] = set()
         self.ai_card = AIProcessingCard()
         self.ai_card.run_requested.connect(self._trigger_auto_pipeline)
         self.ai_card.pause_toggled.connect(self.ai_pause_toggled.emit)
         self.ai_card.stop_requested.connect(self.ai_stop_requested.emit)
+
+        self.cue_inspector = CueInspectorCard()
+        self.cue_inspector.switch_to_ai_requested.connect(self.show_right_ai_panel)
+        self.cue_inspector.prev_cue_requested.connect(lambda: self._step_cue_inspector(-1))
+        self.cue_inspector.next_cue_requested.connect(lambda: self._step_cue_inspector(1))
+        self.cue_inspector.text_edited.connect(self._on_inspector_text_edited)
+        self.cue_inspector.preview_cue_requested.connect(self.on_preview_row)
+        self.cue_inspector.regenerate_cue_requested.connect(self._on_inspector_regen_cue)
+
+        self.right_context_stack = QStackedWidget()
+        self.right_context_stack.setFixedWidth(320)
+        self.right_context_stack.addWidget(self.ai_card)        # 0: Xử lý AI
+        self.right_context_stack.addWidget(self.cue_inspector)  # 1: Lời thoại
+        self.right_context_stack.setCurrentIndex(0)
 
         self.tool_rail.tool_selected.connect(self._on_rail_tool_selected)
 
@@ -238,9 +255,9 @@ class TTSView(QWidget):
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([276, 920, 340])
+        self.main_splitter.setSizes([310, 880, 340])
         studio_row.addWidget(self.main_splitter, 1)
-        studio_row.addWidget(self.ai_card, 0, Qt.AlignmentFlag.AlignTop)
+        studio_row.addWidget(self.right_context_stack, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(studio_row, 1)
 
         # Phím ESC đóng bảng điều chỉnh khi không đang nhập liệu
@@ -356,6 +373,58 @@ class TTSView(QWidget):
         self._drawer_stack.setCurrentIndex(self._drawer_indices[key])
         self.left_tool_drawer.setVisible(True)
         self.tool_rail.set_active_tool(key)
+
+    def show_right_ai_panel(self) -> None:
+        self.right_context_stack.setCurrentIndex(0)
+
+    def show_right_cue_panel(self, row_idx: int) -> None:
+        if row_idx < 0 or row_idx >= len(self._segments):
+            return
+        seg = self._segments[row_idx]
+        ver = self._cue_versions.get(row_idx, 1)
+        vcfg = self._voice_map.get(seg.speaker_id)
+        vlabel = vcfg.voice_id if vcfg is not None else (seg.speaker_id or "Mặc định")
+        self.cue_inspector.load_cue(
+            row_idx=row_idx,
+            total_rows=len(self._segments),
+            cue_id=str(getattr(seg, "id", row_idx)),
+            start_ms=seg.start_ms,
+            end_ms=seg.end_ms,
+            text=seg.translated_text or seg.source_text or "",
+            voice_label=vlabel,
+            dirty=row_idx in self._dirty_cue_rows,
+            content_version=ver,
+        )
+        self.right_context_stack.setCurrentIndex(1)
+
+    def _step_cue_inspector(self, delta: int) -> None:
+        nxt = self.cue_inspector._row_idx + int(delta)
+        if 0 <= nxt < len(self._segments):
+            self.show_right_cue_panel(nxt)
+            self.video_player.seek_ms(self._segments[nxt].start_ms)
+
+    def _on_inspector_text_edited(self, row_idx: int, new_text: str, version: int, sync_subtitle: bool) -> None:
+        if not (0 <= row_idx < len(self._segments)):
+            return
+        self._cue_versions[row_idx] = version
+        self._dirty_cue_rows.add(row_idx)
+        seg = self._segments[row_idx]
+        seg.translated_text = new_text
+        if sync_subtitle:
+            self.segment_text_edited.emit(row_idx, new_text)
+
+    def is_cue_version_current(self, row_idx: int, version: int) -> bool:
+        return self._cue_versions.get(row_idx, 1) == int(version)
+
+    def _on_inspector_regen_cue(self, row_idx: int, text: str, version: int, speed: float, volume_pct: int) -> None:
+        if not (0 <= row_idx < len(self._segments)):
+            return
+        self._cue_versions[row_idx] = version
+        self._segments[row_idx].translated_text = text
+        params = self.current_audio_params()
+        params.speed = float(speed)
+        self._dirty_cue_rows.discard(row_idx)
+        self.dub_selected_requested.emit([row_idx], params)
 
     def _on_dm_text_effect_applied(self, payload: dict) -> None:
         """Đồng bộ tức thì Text Layer vừa chỉnh sang VideoPreviewCanvas và Track T1 (Text) trên Timeline."""
@@ -1648,6 +1717,7 @@ class TTSView(QWidget):
             self.table.blockSignals(True)
             self.table.selectRow(row)
             self.table.blockSignals(False)
+            self.show_right_cue_panel(row)
         if kind == "sub":
             self.video_player.seek_ms(cue.sub_start_ms)
 

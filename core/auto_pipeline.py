@@ -35,21 +35,20 @@ from core.video_merger import MergeClipItem, probe_video_clip
 
 _logger = logging.getLogger("demo98.auto_pipeline")
 
-# 5 công đoạn hiển thị trực quan trên Bảng điều khiển quy trình
+# 4 công đoạn chuẩn DM Tool: Tách phụ đề -> Dịch -> Lồng tiếng -> Render (giữa Lồng tiếng và Render là chỉnh sửa trên Preview)
 PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
-    ("extract_sub", "01. Tách Sub"),
-    ("translate", "02. Dịch"),
-    ("dubbing", "03. Lồng tiếng"),
-    ("save_project", "04. Lưu dự án"),
-    ("render", "05. Render"),
+    ("extract_sub", "Tách phụ đề"),
+    ("translate", "Dịch"),
+    ("dubbing", "Lồng tiếng"),
+    ("render", "Render"),
 )
 
 
 @dataclass
 class AutoPipelineJob:
-    """Trạng thái thống nhất duy nhất của một tác vụ Auto Pipeline (1 Video · 1 Project · 1 Job)."""
+    """Trạng thái thống nhất duy nhất của một phiên xử lý AI theo từng video (không bắt buộc tạo/lưu dự án)."""
 
-    project_id: int
+    project_id: int = 0
     job_id: str = field(default_factory=new_job_id)
     video_path: Path | None = None
     workspace: ProjectWorkspace | None = None
@@ -62,7 +61,7 @@ class AutoPipelineJob:
     source_language: str = "auto"
     translate_provider_id: str = ""
     translate_model_id: str = ""
-    render_video: bool = True
+    render_video: bool = False
     hardsub_enabled: bool = True
     clone_consent_confirmed: bool = False
     voice_offset_ms: int = 0
@@ -701,22 +700,22 @@ class AutoPipelineOrchestrator:
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Path:
         assert job.workspace is not None
-        self._emit_stage(job, 3, "running", 80, "Đang lưu phụ đề tiếng Việt & checkpoint dự án...", on_stage_update, on_progress)
-        stem = job.video_path.stem if job.video_path else f"project_{job.project_id}"
+        stem = job.video_path.stem if job.video_path else f"session_{job.job_id[:8]}"
         out_srt = job.workspace.subtitle_dir / f"{stem}_vi.srt"
         doc = SubtitleDocument(format="srt", source_path=str(out_srt), segments=job.segments)
         export_subtitle(doc, out_srt, use_translated=True)
         job.output_srt_path = out_srt
-        if self.db is not None:
+        if self.db is not None and int(job.project_id or 0) > 0:
             for s in job.segments:
-                self.db.update_segment(s)
+                if getattr(s, "id", None) is not None:
+                    self.db.update_segment(s)
         self._write_checkpoint(job)
         self._emit_stage(
             job,
-            3,
+            2,
             "done",
-            85,
-            f"Đã lưu dự án & phụ đề Việt ({out_srt.name}).",
+            100 if not job.render_video else 85,
+            f"Sẵn sàng chỉnh sửa ({len(job.segments)} câu · {out_srt.name}).",
             on_stage_update,
             on_progress,
         )
@@ -730,21 +729,16 @@ class AutoPipelineOrchestrator:
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Path | None:
         if not job.render_video or not job.has_valid_video():
-            self._emit_stage(
-                job,
-                4,
-                "skipped",
-                98,
-                "Chế độ hiện tại không yêu cầu render MP4 — đã xuất file âm thanh lồng tiếng.",
-                on_stage_update,
-                on_progress,
-            )
+            # Tách sự kiện TTS hoàn tất khỏi lệnh Render: giữ bước Render ở trạng thái chờ người dùng xác nhận Xuất video
+            job.stage_states["render"] = "pending"
+            if on_progress is not None:
+                on_progress(100, 100, "Sẵn sàng chỉnh sửa trên Preview — bấm Xuất video khi đã duyệt xong.")
             return None
 
         assert job.workspace is not None and job.video_path is not None and job.mixed_audio_path is not None
         self._emit_stage(
             job,
-            4,
+            3,
             "running",
             90,
             "Đang render video MP4 có giọng lồng & phụ đề tiếng Việt...",
@@ -825,7 +819,7 @@ class AutoPipelineOrchestrator:
             report["output_duration_sec"] = round(out_info.duration_sec, 2)
             self._emit_stage(
                 job,
-                4,
+                3,
                 "done",
                 100,
                 f"Render hoàn tất ({out_info.duration_sec:.1f}s · {job.output_video_path.name}).",
@@ -834,7 +828,7 @@ class AutoPipelineOrchestrator:
             )
         else:
             if on_progress is not None:
-                on_progress(100, 100, "Hoàn tất toàn bộ quy trình tự động!")
+                on_progress(100, 100, "Sẵn sàng chỉnh sửa trên Preview!")
         return report
 
     def run_auto_pipeline(

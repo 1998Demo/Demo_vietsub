@@ -22,11 +22,12 @@ from ui.icons import make_svg_icon
 
 
 class StudioToolRail(QFrame):
-    """Thanh công cụ dọc 64px bên trái (Bộ lọc · Text · Che sub · Lớp phủ · Tùy chọn)
-    bám sát thiết kế DM Tool Crimson-Dark, hỗ trợ bấm để xổ / thu gọn drawer mượt mà.
+    """Thanh công cụ dọc 82px bên trái CHỈ gồm đúng 4 mục theo đặc tả DM Tool:
+    1. Bộ lọc  2. Text  3. Che sub  4. Lớp phủ.
+    Nhấn để mở drawer bên cạnh, nhấn lại hoặc bấm « để thu gọn (không làm mất vị trí phát hay dữ liệu).
     """
 
-    tool_selected = Signal(str)  # "filter" | "text" | "sub_mask" | "overlay" | "options" | ""
+    tool_selected = Signal(str)  # "filter" | "text" | "sub_mask" | "overlay" | ""
 
     PRIMARY_TOOLS: tuple[tuple[str, str, str], ...] = (
         ("filter", "Bộ lọc", "sparkles"),
@@ -38,20 +39,20 @@ class StudioToolRail(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DM_StudioToolRail")
-        self.setFixedWidth(66)
+        self.setFixedWidth(82)
         self._active_key: str = ""
         self._buttons: dict[str, QPushButton] = {}
 
         self.setStyleSheet(
             "QFrame#DM_StudioToolRail {"
-            "  background-color: #0A0A0D;"
-            "  border-right: 1px solid #1E1E24;"
+            "  background-color: #090A0E;"
+            "  border-right: 1px solid #292B34;"
             "}"
         )
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 10, 6, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(8, 12, 8, 12)
+        lay.setSpacing(10)
 
         for key, label, icon_name in self.PRIMARY_TOOLS:
             btn = self._make_rail_button(key, label, icon_name)
@@ -59,19 +60,12 @@ class StudioToolRail(QFrame):
             self._buttons[key] = btn
 
         lay.addStretch(1)
-
-        # Nút mở lại bảng Tùy chọn xử lý & Hàng đợi (giữ 100% tính năng cũ)
-        btn_opts = self._make_rail_button("options", "Tùy chọn", "sliders_horizontal")
-        btn_opts.setToolTip("Mở bảng Tùy chọn xử lý, Nâng cao, Phụ đề & Hàng đợi video")
-        lay.addWidget(btn_opts)
-        self._buttons["options"] = btn_opts
-
         self._refresh_styles()
 
     def _make_rail_button(self, key: str, label: str, icon_name: str) -> QPushButton:
         btn = QPushButton()
         btn.setCheckable(True)
-        btn.setFixedSize(54, 58)
+        btn.setFixedSize(66, 62)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         inner = QVBoxLayout(btn)

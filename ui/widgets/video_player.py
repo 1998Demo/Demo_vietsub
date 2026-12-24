@@ -87,7 +87,7 @@ class VideoTimelinePlayer(QWidget):
 
     MIN_VIDEO_RATIO = 0.30
     MAX_VIDEO_RATIO = 0.90
-    DEFAULT_VIDEO_RATIO = 0.80
+    DEFAULT_VIDEO_RATIO = 0.70
     MIN_TIMELINE_H = 100
 
     def __init__(self, parent: QWidget | None = None) -> None:

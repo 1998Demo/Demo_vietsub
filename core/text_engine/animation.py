@@ -1,9 +1,32 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from dataclasses import dataclass
 
 from core.text_engine.models import AnimationSpec, TextKeyframe, TextLayer
+
+
+def split_unicode_graphemes(text: str) -> list[str]:
+    """Tách chuỗi theo cụm ký tự Unicode (NFC) để hiệu ứng Đánh máy không bao giờ tách rời dấu tiếng Việt."""
+    normalized = unicodedata.normalize("NFC", text or "")
+    clusters: list[str] = []
+    for ch in normalized:
+        if clusters and (unicodedata.combining(ch) or ch == "\u200d"):
+            clusters[-1] += ch
+        else:
+            clusters.append(ch)
+    return clusters
+
+
+def slice_unicode_typewriter(text: str, progress_ratio: float) -> str:
+    """Cắt chuỗi theo tỷ lệ tiến độ 0..1 trên từng cụm ký tự Unicode hoàn chỉnh."""
+    clusters = split_unicode_graphemes(text)
+    if not clusters:
+        return ""
+    r = max(0.0, min(1.0, float(progress_ratio)))
+    count = int(round(r * len(clusters)))
+    return "".join(clusters[:count])
 
 IN_ANIMATIONS: list[tuple[str, str]] = [
     ("none", "Không hiệu ứng"),

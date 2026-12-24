@@ -80,6 +80,62 @@ class VideoExportService:
         self.ffmpeg = shutil.which(ffmpeg_path) or ffmpeg_path
         self.ffprobe = shutil.which(ffprobe_path) or ffprobe_path
 
+    @staticmethod
+    def resolve_output_pixels(resolution_label: str, aspect_ratio: str = "16:9") -> tuple[int, int]:
+        """Tính kích thước pixel chính xác theo hướng video (VD: 1080p + 9:16 -> 1080x1920, 1080p + 16:9 -> 1920x1080)."""
+        short_side_map = {
+            "480p": 480,
+            "720p": 720,
+            "1080p": 1080,
+            "1440p": 1440,
+            "2k": 1440,
+            "2160p": 2160,
+            "4k": 2160,
+        }
+        ratio_map = {
+            "16:9": (16, 9),
+            "9:16": (9, 16),
+            "1:1": (1, 1),
+            "4:5": (4, 5),
+            "4:3": (4, 3),
+        }
+        low_res = (resolution_label or "1080p").strip().lower()
+        if "x" in low_res:
+            parts = low_res.split("x", 1)
+            if parts[0].isdigit() and parts[1].isdigit():
+                return int(parts[0]), int(parts[1])
+        short_side = short_side_map.get(low_res, 1080)
+        rw, rh = ratio_map.get((aspect_ratio or "16:9").strip(), (16, 9))
+        if rw >= rh:
+            h = short_side
+            w = int(round(h * rw / rh))
+        else:
+            w = short_side
+            h = int(round(w * rh / rw))
+        # FFmpeg H.264/HEVC yêu cầu kích thước chẵn
+        return (w - (w % 2), h - (h % 2))
+
+    @staticmethod
+    def preflight_validate(opts: ExportOptions, dirty_cue_indices: list[int] | None = None) -> tuple[bool, list[str], list[str]]:
+        """Kiểm tra tiền xuất video: tệp nguồn, không ghi đè video gốc, audio/phụ đề thiếu và câu chưa tạo lại."""
+        errors: list[str] = []
+        warnings: list[str] = []
+        if not opts.input_video or not Path(opts.input_video).is_file():
+            errors.append(f"Không tìm thấy video nguồn: {opts.input_video}")
+        if not opts.output_path:
+            errors.append("Chưa chỉ định đường dẫn tệp video đầu ra.")
+        elif opts.input_video and Path(opts.output_path).resolve() == Path(opts.input_video).resolve():
+            errors.append("Không được ghi đè trực tiếp lên tệp video nguồn. Hãy chọn tên hoặc thư mục đầu ra khác.")
+        if opts.dub_audio_path is not None and not Path(opts.dub_audio_path).is_file():
+            errors.append(f"Thiếu tệp âm thanh lồng tiếng: {opts.dub_audio_path}")
+        if opts.subtitle_path is not None and not Path(opts.subtitle_path).is_file():
+            warnings.append(f"Không tìm thấy tệp phụ đề phụ trợ: {opts.subtitle_path}")
+        if dirty_cue_indices:
+            warnings.append(
+                f"Có {len(dirty_cue_indices)} câu thoại đã sửa nhưng chưa tạo lại audio (dòng: {', '.join(str(i + 1) for i in dirty_cue_indices[:5])})."
+            )
+        return (len(errors) == 0), errors, warnings
+
     def probe_media(self, path: Path) -> dict:
         if not path.is_file():
             return {}

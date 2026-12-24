@@ -485,3 +485,17 @@ class AIProcessingCard(QFrame):
             self.lbl_eta.setText("Đã dừng")
             self.lbl_detail.setText(detail or "Quy trình AI đã dừng.")
         self._apply_button_style()
+
+    def mark_ready_for_editing(self, total_cues: int = 0) -> None:
+        """Hoàn tất 3 bước AI (Tách phụ đề -> Dịch -> Lồng tiếng), giữ bước Render ở trạng thái chờ duyệt Xuất video."""
+        self._running = False
+        self._paused = False
+        for k in ("stt", "translate", "tts"):
+            self.set_step_state(k, "done", 1.0)
+        self.set_step_state("render", "pending", 0.0)
+        self.ring.set_progress(100.0, False)
+        if total_cues > 0:
+            self.lbl_count.setText(f"{total_cues} / {total_cues} câu")
+        self.lbl_eta.setText("Sẵn sàng chỉnh sửa")
+        self.lbl_detail.setText("Đã bàn giao lời thoại & giọng AI về Preview. Chỉnh sửa xong bấm 'Xuất video' để Render.")
+        self._apply_button_style()
