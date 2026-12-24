@@ -312,6 +312,7 @@ class HVSubMainWindow(QMainWindow):
             on_open_glossary=self.open_glossary_dialog,
             on_segment_edited=self.on_translation_edited,
             on_export_subtitle=self.export_current_subtitle,
+            on_extract_video_srt=self.open_video_extract_srt_dialog,
         )
         self.translate_view.send_to_dubbing_requested.connect(lambda: self.switch_page(2))
         self.tts_view = TTSView(

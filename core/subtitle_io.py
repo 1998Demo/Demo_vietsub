@@ -208,25 +208,128 @@ def serialize_txt_script(doc: SubtitleDocument, use_translated: bool = True) -> 
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def detect_text_encoding(raw: bytes) -> str:
+    """Tự động nhận diện encoding tin cậy (UTF-8 BOM, UTF-16 LE/BE, UTF-8, fallback)."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    if raw.startswith(b"\xff\xfe"):
+        return "utf-16-le"
+    if raw.startswith(b"\xfe\xff"):
+        return "utf-16-be"
+    # Kiểm tra null bytes (UTF-16 không BOM)
+    sample = raw[:400]
+    if b"\x00" in sample:
+        even_zeros = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)
+        odd_zeros = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        if odd_zeros > even_zeros * 2:
+            return "utf-16-le"
+        if even_zeros > odd_zeros * 2:
+            return "utf-16-be"
+    for enc in ("utf-8", "cp1258", "cp1252", "latin-1"):
+        try:
+            raw.decode(enc)
+            return enc
+        except UnicodeDecodeError:
+            continue
+    return "utf-8"
+
+
+def parse_vtt(content: str, source_path: str = "") -> SubtitleDocument:
+    """Đọc tệp WebVTT (.vtt) sang SubtitleDocument chuẩn."""
+    cleaned = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n\s*\n", cleaned.strip())
+    segments: list[Segment] = []
+    idx = 1
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.split("\n") if ln.strip()]
+        if not lines or lines[0].upper().startswith("WEBVTT") or lines[0].upper().startswith("NOTE"):
+            continue
+        t_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), -1)
+        if t_idx < 0:
+            continue
+        t_line = lines[t_idx]
+        parts = [p.strip().split(" ")[0] for p in t_line.split("-->")]
+        if len(parts) != 2:
+            continue
+
+        def _vtt_ms(tok: str) -> int:
+            tok = tok.replace(",", ".")
+            segs_t = tok.split(":")
+            if len(segs_t) == 2:
+                h, m, s_f = 0, int(segs_t[0]), segs_t[1]
+            elif len(segs_t) == 3:
+                h, m, s_f = int(segs_t[0]), int(segs_t[1]), segs_t[2]
+            else:
+                return 0
+            s_parts = s_f.split(".")
+            sec = int(s_parts[0])
+            ms_p = int((s_parts[1] + "000")[:3]) if len(s_parts) > 1 else 0
+            return ((h * 60 + m) * 60 + sec) * 1000 + ms_p
+
+        s_ms, e_ms = _vtt_ms(parts[0]), _vtt_ms(parts[1])
+        text = "\n".join(lines[t_idx + 1 :]).strip()
+        if text:
+            segments.append(Segment(index=idx, start_ms=s_ms, end_ms=max(s_ms + 100, e_ms), source_text=text))
+            idx += 1
+    return SubtitleDocument(format="vtt", source_path=source_path, segments=segments)
+
+
+def serialize_vtt(doc: SubtitleDocument, use_translated: bool = True) -> str:
+    lines = ["WEBVTT", ""]
+    for seg in doc.segments:
+        s_t = ms_to_srt_time(seg.start_ms).replace(",", ".")
+        e_t = ms_to_srt_time(seg.end_ms).replace(",", ".")
+        txt = (seg.translated_text if use_translated and seg.translated_text else seg.source_text).strip()
+        lines.append(f"{s_t} --> {e_t}")
+        lines.append(txt)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def serialize_bilingual_srt(doc: SubtitleDocument) -> str:
+    """Xuất SRT song ngữ (Dòng trên: bản dịch, Dòng dưới: lời gốc), giữ nguyên 100% timestamp."""
+    out: list[str] = []
+    for seg in doc.segments:
+        tr = (seg.translated_text or "").strip()
+        src = (seg.source_text or "").strip()
+        body = f"{tr}\n{src}" if (tr and src and tr != src) else (tr or src)
+        out.append(f"{seg.index}\n{ms_to_srt_time(seg.start_ms)} --> {ms_to_srt_time(seg.end_ms)}\n{body}\n")
+    return "\n".join(out)
+
+
 def load_subtitle(path: Path) -> SubtitleDocument:
     p = Path(path)
-    content = p.read_text(encoding="utf-8-sig")
+    raw = p.read_bytes()
+    enc = detect_text_encoding(raw)
+    content = raw.decode(enc, errors="replace").lstrip("\ufeff")
     ext = p.suffix.lower()
     if ext == ".srt":
         return parse_srt(content, str(p))
+    if ext == ".vtt":
+        return parse_vtt(content, str(p))
     if ext == ".ass":
         return parse_ass(content, str(p))
     if ext == ".txt":
         return parse_txt_script(content, str(p))
-    raise ValueError(f"Định dạng chưa hỗ trợ: {ext} (chỉ hỗ trợ .srt, .ass, .txt)")
+    raise ValueError(f"Định dạng chưa hỗ trợ: {ext} (hỗ trợ .srt, .vtt, .ass, .txt)")
 
 
-def export_subtitle(doc: SubtitleDocument, out_path: Path, use_translated: bool = True) -> Path:
+def export_subtitle(
+    doc: SubtitleDocument,
+    out_path: Path,
+    use_translated: bool = True,
+    *,
+    bilingual: bool = False,
+) -> Path:
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     ext = p.suffix.lower().lstrip(".") or doc.format
-    if ext == "srt":
+    if bilingual and ext == "srt":
+        data = serialize_bilingual_srt(doc)
+    elif ext == "srt":
         data = serialize_srt(doc, use_translated=use_translated)
+    elif ext == "vtt":
+        data = serialize_vtt(doc, use_translated=use_translated)
     elif ext == "ass":
         data = serialize_ass(doc, use_translated=use_translated)
     elif ext == "txt":
