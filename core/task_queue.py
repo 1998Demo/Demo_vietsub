@@ -211,3 +211,8 @@ class BackgroundTaskManager(QObject):
         if self._current_control:
             self._current_control.cancel()
             self.pause_state_changed.emit(False)
+
+    # Alias tương thích cho các hộp thoại tiến trình (Universal Processing Center)
+    pause_current = pause
+    resume_current = resume
+    cancel_current = cancel
