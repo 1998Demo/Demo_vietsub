@@ -129,9 +129,9 @@ def test_real_filmstrip_thumbnails_and_cyan_waveform_render(tmp_path: Path) -> N
     media2 = extract_timeline_media(mp4, cache_root=cache_dir, audio_engine=engine)
     assert len(media2.thumbnails) == len(media.thumbnails)
 
-    # Render Combined Track lên QPixmap và xác nhận có pixel sóng âm màu xanh ngọc #22D3EE & viền đỏ #FF1744
+    # Render Combined Track lên QPixmap và xác nhận có sóng âm màu xanh ngọc (#58B8D0 / #22D3EE) & Playhead trắng (#FFFFFF)
     w = TracksTimelineWidget()
-    w.resize(900, 180)
+    w.resize(900, 240)
     w.load_video_clip(mp4.name, media.duration_ms, video_path=mp4)
     w.canvas.media_by_path[str(mp4.resolve())] = media
     w.show()
@@ -140,13 +140,13 @@ def test_real_filmstrip_thumbnails_and_cyan_waveform_render(tmp_path: Path) -> N
     pix = w.canvas.grab()
     img = pix.toImage()
     cyan_hits = 0
-    red_hits = 0
+    white_ph_hits = 0
     for y in range(img.height()):
         for x in range(0, min(img.width(), 400), 2):
             c = img.pixelColor(x, y)
-            if c.green() > 180 and c.blue() > 200 and c.red() < 80:
+            if c.green() > 160 and c.blue() > 190 and c.red() < 120:
                 cyan_hits += 1
-            if c.red() > 220 and c.green() < 60 and c.blue() < 90:
-                red_hits += 1
-    assert cyan_hits > 30, f"Thiếu sóng âm thanh màu xanh ngọc #22D3EE (cyan_hits={cyan_hits})"
-    assert red_hits > 20, f"Thiếu viền đỏ #FF1744 hoặc playhead đỏ (red_hits={red_hits})"
+            if c.red() > 235 and c.green() > 235 and c.blue() > 235:
+                white_ph_hits += 1
+    assert cyan_hits > 30, f"Thiếu sóng âm thanh / viền chọn màu xanh ngọc Cyan (cyan_hits={cyan_hits})"
+    assert white_ph_hits > 10, f"Thiếu Playhead màu trắng #FFFFFF (white_ph_hits={white_ph_hits})"
