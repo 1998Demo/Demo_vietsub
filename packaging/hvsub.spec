@@ -44,6 +44,14 @@ hidden_imports = [
     "providers.tts.zalo_ai",
     "providers.tts.minimax",
     "providers.tts.azure_speech",
+    "providers.tts.local_server_base",
+    "providers.tts.local_v2",
+    "providers.tts.vieneu_v3",
+    "providers.tts.omnivoice",
+    "providers.tts.kokoro",
+    "providers.tts.vits_vi",
+    "providers.tts.zerotts",
+    "providers.tts.foreign_tts",
 ]
 
 a = Analysis(
