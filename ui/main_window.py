@@ -80,6 +80,11 @@ from ui.theme import (
 )
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.sidebar_nav import HVSubSidebar
+from ui.views.audio_studio_views import (
+    SpeechToTextStudioView,
+    TextToSpeechStudioView,
+    VoiceCloneStudioView,
+)
 from ui.views.connections_view import ConnectionsView
 from ui.views.home_view import HomeView
 from ui.views.models_view import ModelsView
@@ -402,6 +407,24 @@ class HVSubMainWindow(QMainWindow):
             audio_engine=self.audio_engine,
             get_project_segments_fn=lambda: list(self.current_segments),
         )
+        self.voice_clone_view = VoiceCloneStudioView(
+            audio_engine=self.audio_engine,
+            on_save_clone_voice=self.on_save_clone_voice,
+            play_audio_fn=self.play_audio_file,
+        )
+        self.voice_clone_view.use_for_dubbing_requested.connect(lambda: self.switch_page(2))
+        self.stt_studio_view = SpeechToTextStudioView(
+            video_extractor=self.video_extractor,
+            play_audio_fn=self.play_audio_file,
+        )
+        self.stt_studio_view.send_to_translate_requested.connect(self._handoff_stt_to_translate)
+        self.stt_studio_view.send_to_tts_requested.connect(self._handoff_text_to_tts_studio)
+        self.stt_studio_view.send_to_dubbing_requested.connect(self._handoff_stt_to_dubbing)
+        self.tts_studio_view = TextToSpeechStudioView(
+            registry=self.registry,
+            audio_engine=self.audio_engine,
+            play_audio_fn=self.play_audio_file,
+        )
 
         self.stack.addWidget(self.projects_view)
         self.stack.addWidget(self.translate_view)
@@ -415,6 +438,9 @@ class HVSubMainWindow(QMainWindow):
         self.stack.addWidget(self.video_download_view)
         self.stack.addWidget(self.video_cut_view)
         self.stack.addWidget(self.short_clip_seo_view)
+        self.stack.addWidget(self.voice_clone_view)
+        self.stack.addWidget(self.stt_studio_view)
+        self.stack.addWidget(self.tts_studio_view)
         self._sidebar.update_license_card(self.license_mgr.get_current_status())
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
@@ -586,9 +612,15 @@ class HVSubMainWindow(QMainWindow):
             self.switch_page(8)
         elif item_id == "download_video":
             self.switch_page(9)
-        elif item_id in ("ai_dubbing", "vt_tts", "vt_voices", "vt_clone", "vt_sep", "vt_export"):
+        elif item_id == "vt_clone":
+            self.switch_page(12)
+        elif item_id == "vt_stt":
+            self.switch_page(13)
+        elif item_id == "vt_tts":
+            self.switch_page(14)
+        elif item_id in ("ai_dubbing", "vt_voices", "vt_sep", "vt_export"):
             self.switch_page(2)
-            tab_map = {"vt_voices": 0, "vt_clone": 2, "vt_sep": 3}
+            tab_map = {"vt_voices": 0, "vt_sep": 3}
             if item_id in tab_map and hasattr(self.tts_view, "right_tabs"):
                 self.tts_view.right_tabs.setCurrentIndex(tab_map[item_id])
             elif item_id == "vt_export":
@@ -624,7 +656,7 @@ class HVSubMainWindow(QMainWindow):
             self.switch_page(7)
         elif item_id == "translate_srt":
             self.switch_page(1)
-        elif item_id in ("extract_sub", "vt_stt"):
+        elif item_id == "extract_sub":
             self.switch_page(0)
             self.open_video_extract_srt_dialog()
         elif item_id == "resource_manager":
@@ -874,6 +906,23 @@ class HVSubMainWindow(QMainWindow):
         )
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def _handoff_stt_to_translate(self, segs: list) -> None:
+        if segs:
+            self.current_segments = list(segs)
+            self.translate_view.set_segments(self.current_segments)
+        self.switch_page(1)
+
+    def _handoff_text_to_tts_studio(self, text: str) -> None:
+        if text:
+            self.tts_studio_view.set_text_content(text)
+        self.switch_page(14)
+
+    def _handoff_stt_to_dubbing(self, segs: list) -> None:
+        if segs:
+            self.current_segments = list(segs)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.switch_page(2)
 
     def open_web_studio(self) -> None:
         """Khởi động máy chủ cục bộ Demo98 Web Studio (dùng chung backend Python hiện tại) và mở trên trình duyệt."""
@@ -1226,6 +1275,23 @@ class HVSubMainWindow(QMainWindow):
         )
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def _handoff_stt_to_translate(self, segs: list) -> None:
+        if segs:
+            self.current_segments = list(segs)
+            self.translate_view.set_segments(self.current_segments)
+        self.switch_page(1)
+
+    def _handoff_text_to_tts_studio(self, text: str) -> None:
+        if text:
+            self.tts_studio_view.set_text_content(text)
+        self.switch_page(14)
+
+    def _handoff_stt_to_dubbing(self, segs: list) -> None:
+        if segs:
+            self.current_segments = list(segs)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.switch_page(2)
 
     def open_web_studio(self) -> None:
         """Khởi động máy chủ cục bộ Demo98 Web Studio (dùng chung backend Python hiện tại) và mở trên trình duyệt."""
