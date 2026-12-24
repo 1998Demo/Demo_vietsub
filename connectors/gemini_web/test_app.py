@@ -124,7 +124,7 @@ class GeminiBridgeTestWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Demo98 VietSub — Test nhanh Dịch Google AI Studio (Gemini Web Bridge)")
+        self.setWindowTitle("Demo98 VietSub — Dịch trực tiếp trên Gemini Web (gemini.google.com)")
         self.resize(1060, 680)
         self.setStyleSheet(DARK_QSS)
 
@@ -154,13 +154,13 @@ class GeminiBridgeTestWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.setSpacing(10)
 
-        self.btn_login = QPushButton("Mở cửa sổ đăng nhập Google AI Studio")
+        self.btn_login = QPushButton("Mở cửa sổ đăng nhập Gemini (gemini.google.com)")
         self.btn_login.clicked.connect(self._on_login_clicked)
         bar.addWidget(self.btn_login)
 
         self.led = QLabel("●")
         self.led.setStyleSheet("color: #71717a; font-size: 16px;")
-        self.lbl_status = QLabel("Đang kiểm tra kết nối (127.0.0.1:2052)...")
+        self.lbl_status = QLabel("Đang kiểm tra kết nối Gemini Web...")
         self.lbl_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
         bar.addWidget(self.led)
         bar.addWidget(self.lbl_status)
@@ -225,7 +225,7 @@ class GeminiBridgeTestWindow(QMainWindow):
 
         self.txt_out = QPlainTextEdit()
         self.txt_out.setReadOnly(True)
-        self.txt_out.setPlaceholderText("Bản dịch từ Google AI Studio sẽ hiển thị tại đây...")
+        self.txt_out.setPlaceholderText("Bản dịch từ Gemini (gemini.google.com) sẽ hiển thị tại đây...")
         rl.addWidget(self.txt_out, 1)
 
         splitter.addWidget(left_box)

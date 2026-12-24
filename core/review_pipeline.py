@@ -230,6 +230,9 @@ class ReviewPhimPipeline:
         if pid in ("mock_translate", "google_translate"):
             return ""
 
+        if hasattr(provider, "call_raw"):
+            return str(provider.call_raw(prompt, model=model) or "")
+
         seg = Segment(index=1, start_ms=0, end_ms=1000, source_text=prompt)
         ctx = TranslateContext(model=model, source_lang="auto", target_lang="vi")
         out = provider.translate([seg], ctx, [])

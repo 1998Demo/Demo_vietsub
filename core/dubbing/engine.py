@@ -670,9 +670,26 @@ class VocalSeparatorAndMixer:
         has_video_audio = video_has_audio
         has_sep_bgm = bool(mix.mode == "ai_separate" and mix.separated_bgm_path and Path(mix.separated_bgm_path).is_file())
         has_extra_bgm = bool(mix.bgm_file and Path(mix.bgm_file).is_file() and bgm_vol > 0.001)
+        use_sidechain = bool(
+            has_sep_bgm or (has_video_audio and mix.mode == "duck_orig" and mix.ducking_pct > 0)
+        )
+
+        vid_dur_s = 0.0
+        if video_path and video_path.is_file():
+            vid_dur_ms = self.audio_engine.get_duration_ms(video_path)
+            if vid_dur_ms > 0:
+                vid_dur_s = vid_dur_ms / 1000.0
+        pad_chain = f",apad=whole_dur={vid_dur_s:.3f}" if vid_dur_s > 0 else ""
 
         cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(dub_wav)]
-        fc: list[str] = [f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f},asplit=2[ai_mix][ai_sc]"]
+        if use_sidechain:
+            fc: list[str] = [
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f}{pad_chain},asplit=2[ai_mix][ai_sc]"
+            ]
+        else:
+            fc = [
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={ai_vol:.2f}{pad_chain}[ai_mix]"
+            ]
         mix_inputs = ["[ai_mix]"]
         inp_idx = 1
 
@@ -684,7 +701,7 @@ class VocalSeparatorAndMixer:
             inp_idx += 1
         elif has_video_audio and video_path is not None:
             cmd.extend(["-i", str(video_path)])
-            if mix.mode == "duck_orig":
+            if use_sidechain:
                 fc.append(f"[{inp_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={orig_vol:.2f}[orig_raw]")
                 fc.append(f"[orig_raw][ai_sc]sidechaincompress=threshold=0.02:ratio={duck_ratio:.1f}:attack=30:release=250[orig_duck]")
                 mix_inputs.append("[orig_duck]")
@@ -700,7 +717,7 @@ class VocalSeparatorAndMixer:
             inp_idx += 1
 
         if len(mix_inputs) > 1:
-            fc.append(f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0[mixed]")
+            fc.append(f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:normalize=0[mixed]")
         else:
             fc.append("[ai_mix]acopy[mixed]")
 

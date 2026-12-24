@@ -114,7 +114,7 @@ class GeminiWebTranslateProvider(TranslateProvider):
                     )
                 return ConnectionCheckResult(
                     status=ConnectionStatus.DISCONNECTED,
-                    message="Chưa đăng nhập · Bấm 'Gemini Web' để đăng nhập Google AI Studio.",
+                    message="Chưa đăng nhập · Bấm 'Gemini Web' để đăng nhập Gemini (gemini.google.com).",
                 )
         except Exception:
             return ConnectionCheckResult(
@@ -160,29 +160,21 @@ class GeminiWebTranslateProvider(TranslateProvider):
         return [
             ModelInfo(
                 id="gemini-web-active",
-                name="Model đang chọn trên Google AI Studio (Web)",
-                description="Dùng đúng model hiện hành trên AI Studio của bạn (không hardcode model cũ, không tự chuyển sang model trả phí).",
+                name="Gemini Web (gemini.google.com)",
+                description="Dùng trực tiếp trang Gemini Web (gemini.google.com) với tài khoản Google đã đăng nhập.",
             )
         ]
 
-    def translate(
-        self,
-        segments: list[Segment],
-        context: TranslateContext,
-        glossary: list[GlossaryEntry],
-    ) -> list[str]:
-        if not segments:
-            return []
-
+    def call_raw(self, prompt: str, model: str = "") -> str:
+        """Gửi trực tiếp prompt thô (không bọc prompt dịch phụ đề) tới Gemini Web Bridge — dùng cho Review Phim AI."""
         from connectors.gemini_web.server import start_background_server
 
         if not start_background_server(wait_ready_sec=4.0):
-            raise TranslateTemporaryError("Mất kết nối Web Bridge (127.0.0.1:2052).", http_status=502)
+            raise TranslateTemporaryError("Mất kết nối Web Bridge.", http_status=502)
 
         t_sec = self._timeout_sec()
-        prompt = self._build_batch_prompt(segments, context, glossary)
         payload: dict[str, Any] = {
-            "model": context.model or "gemini-web-active",
+            "model": model or "gemini-web-active",
             "messages": [{"role": "user", "content": prompt}],
             "timeout_sec": t_sec,
         }
@@ -210,7 +202,19 @@ class GeminiWebTranslateProvider(TranslateProvider):
             raise TranslateTemporaryError(f"Gemini Web Bridge lỗi HTTP {resp.status_code}: {detail}", http_status=resp.status_code)
 
         data = resp.json()
-        raw_content = str(data["choices"][0]["message"]["content"] or "").strip()
+        return str(data["choices"][0]["message"]["content"] or "").strip()
+
+    def translate(
+        self,
+        segments: list[Segment],
+        context: TranslateContext,
+        glossary: list[GlossaryEntry],
+    ) -> list[str]:
+        if not segments:
+            return []
+
+        prompt = self._build_batch_prompt(segments, context, glossary)
+        raw_content = self.call_raw(prompt, model=context.model or "gemini-web-active")
         return self._parse_batch_response(raw_content, len(segments))
 
     @staticmethod
@@ -222,8 +226,13 @@ class GeminiWebTranslateProvider(TranslateProvider):
         target_lang = getattr(context, "target_lang", "vi") or "vi"
         lang_label = "Tiếng Việt" if target_lang.lower().startswith("vi") else target_lang
         lines: list[str] = [
-            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch chính xác và tự nhiên {len(segments)} dòng thoại sau sang {lang_label}.",
-            f"QUY TẮC BẮT BUỘC: Trả về ĐÚNG {len(segments)} dòng theo định dạng `1| <bản dịch>`, `2| <bản dịch>`, ..., `{len(segments)}| <bản dịch>`. KHÔNG gộp dòng, KHÔNG thêm lời mở đầu, KHÔNG giải thích, KHÔNG bọc markdown.",
+            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch {len(segments)} dòng thoại sau sang {lang_label}.",
+            "YÊU CẦU CHẤT LƯỢNG BẮT BUỘC:\n"
+            "1. Đọc toàn bộ ngữ cảnh các dòng thoại để PHÂN TÍCH NHÂN VẬT và XÁC ĐỊNH VAI VẾ, mối quan hệ (bạn thân, vợ chồng, ông cháu, cấp trên/cấp dưới, người lớn/trẻ nhỏ...) trước khi dịch.\n"
+            "2. Chọn cách XƯNG HÔ tiếng Việt thật đúng vai vế và nhất quán xuyên suốt (vd: cậu–tớ / mày–tao / anh–em / ông–cháu / cô–cháu / tôi–cô...), tuyệt đối không đổi xưng hô lung tung giữa các câu của cùng cặp nhân vật.\n"
+            "3. Dịch SÁT NGHĨA, giữ đúng sắc thái cảm xúc, khẩu ngữ phim tự nhiên, ngắn gọn vừa nhịp lồng tiếng.\n"
+            "4. Nếu nhận diện thấy lỗi nhận dạng âm thanh (ASR sai chữ đồng âm tiếng Trung như tên riêng, họ tộc, từ lóng), hãy tự hiệu đính theo đúng ngữ cảnh câu chuyện trước khi dịch.",
+            f"QUY TẮC ĐỊNH DẠNG BẮT BUỘC: Chỉ trả về ĐÚNG {len(segments)} dòng theo định dạng `1| <bản dịch>`, `2| <bản dịch>`, ..., `{len(segments)}| <bản dịch>`. KHÔNG in phần phân tích, KHÔNG gộp dòng, KHÔNG thêm lời mở đầu/kết thúc, KHÔNG bọc markdown.",
         ]
         if glossary:
             g_str = "; ".join(f"{g.source_term} -> {g.target_term}" for g in glossary[:40])

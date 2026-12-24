@@ -538,7 +538,45 @@ class AutoPipelineOrchestrator:
             on_stage_update,
             on_progress,
         )
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        # Mặc định duy nhất 1 giọng Ngọc Huyền V1 (Local V1 / Piper ONNX) cho toàn bộ lời thoại
+        ngoc_huyen_cfg: CharacterVoiceConfig | None = None
+        for pid_cand in ("local_v1", "piper"):
+            try:
+                prov = self.provider_registry.get_tts_provider(pid_cand)
+                vs = prov.list_voices()
+                if vs:
+                    chosen = next(
+                        (v for v in vs if "ngochuyen1-ngoc_huyen" in v.id.lower()),
+                        next((v for v in vs if "ngoc_huyen" in v.id.lower() or "ngoc-huyen" in v.id.lower()), vs[0]),
+                    )
+                    ngoc_huyen_cfg = CharacterVoiceConfig(
+                        speaker_id="NV1",
+                        display_name=chosen.name,
+                        provider_id=pid_cand,
+                        voice_id=chosen.id,
+                    )
+                    break
+            except Exception:
+                continue
+
+        if ngoc_huyen_cfg is None:
+            ngoc_huyen_cfg = CharacterVoiceConfig(
+                speaker_id="NV1",
+                display_name="Edge-TTS HoaiMy",
+                provider_id="edge_tts",
+                voice_id="vi-VN-HoaiMyNeural",
+            )
+
+        default_voice = ngoc_huyen_cfg
+        speakers = sorted({(s.speaker_id or "NV1") for s in job.segments})
+        for spk in speakers:
+            job.voice_map[spk] = CharacterVoiceConfig(
+                speaker_id=spk,
+                display_name=default_voice.display_name,
+                provider_id=default_voice.provider_id,
+                voice_id=default_voice.voice_id,
+            )
+
         engine = SmartDubbingEngine(
             cache=self.cache,
             audio_engine=self.audio_engine,

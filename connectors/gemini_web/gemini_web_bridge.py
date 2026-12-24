@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from connectors.gemini_web.browser_session import AI_STUDIO_NEW_CHAT_URL, GoogleBrowserSession
+from connectors.gemini_web.browser_session import GEMINI_WEB_URL, GoogleBrowserSession
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ class GeminiWebBridge:
     ) -> None:
         self.session = session
         self.timeout_sec = float(timeout_sec)
-        self.stable_sec = float(stable_sec)
+        self.stable_sec = float(min(stable_sec, 1.0))
         self._lock = asyncio.Lock()
         self._last_model_file = self.session.profile_dir.parent / "gemini_web_last_model.json"
         self._verified_ready: bool = False
@@ -184,44 +184,45 @@ class GeminiWebBridge:
             pass
 
     async def detect_active_model_name(self, page: Any) -> str:
-        """Đọc tên model thực tế đang chọn trên giao diện Google AI Studio (không hardcode)."""
+        """Đọc tên model thực tế đang chọn trên giao diện Gemini Web (gemini.google.com)."""
         js = """
         () => {
             const sels = [
-                'ms-model-selector button',
-                '[data-test-id="model-selector"]',
+                'bard-mode-switcher button',
+                '[data-test-id="bard-mode-menu-button"]',
+                'button[aria-label*="mode" i]',
                 'button[aria-label*="model" i]',
-                '.model-selector-card',
-                '.model-name'
+                '.logo-pill-label-container',
+                '.mode-switcher-label'
             ];
             for (const s of sels) {
                 const el = document.querySelector(s);
                 if (el) {
                     const t = (el.innerText || el.textContent || '').trim().split('\\n')[0].trim();
-                    if (t && t.length >= 3 && t.length <= 80) return t;
+                    if (t && t.length >= 2 && t.length <= 80) return t;
                 }
             }
-            return '';
+            return 'Gemini Web';
         }
         """
         try:
             return str(await page.evaluate(js) or "").strip()
         except Exception:
-            return ""
+            return "Gemini Web"
 
     async def list_live_models(self) -> list[dict[str, str]]:
-        """Lấy model thực tế đang chọn trên AI Studio + model hoạt động gần nhất (không hardcode model cũ)."""
+        """Lấy model thực tế đang chọn trên Gemini Web + model hoạt động gần nhất."""
         models: list[dict[str, str]] = []
         active_name = ""
         if self.session.is_running and not self.session.is_busy:
             active_name = await self.detect_active_model_name(self.session._page)
         last_ok = self.get_last_working_model()
-        label = active_name or last_ok or "Model đang chọn trên Google AI Studio"
+        label = active_name or last_ok or "Gemini (gemini.google.com)"
         models.append(
             {
                 "id": "gemini-web-active",
-                "name": f"{label} (Web AI Studio)",
-                "description": "Sử dụng đúng model hiện đang chọn trên phiên Google AI Studio của bạn (không tự đổi sang model trả phí).",
+                "name": f"{label} (Gemini Web)",
+                "description": "Sử dụng trực tiếp trang Gemini Web (gemini.google.com) với tài khoản Google đã đăng nhập.",
             }
         )
         return models
@@ -278,10 +279,10 @@ class GeminiWebBridge:
                 # Chạy ẩn hoàn toàn dưới nền khi dịch (không bật cửa sổ Chrome đè màn hình)
                 page = await self.session.ensure_browser(headless=True)
 
-                # a) Mở/tái sử dụng trang new_chat (giữ nguyên model mặc định đang chọn trên web)
-                await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
+                # a) Mở trang chat mới trên Gemini (gemini.google.com/app)
+                await page.goto(GEMINI_WEB_URL, wait_until="domcontentloaded", timeout=45_000)
 
-                # Chờ Angular SPA của Google AI Studio tải xong & hiện ô nhập prompt (tối đa 25s)
+                # Chờ giao diện Gemini Web tải xong & hiện ô nhập prompt (tối đa 25s)
                 prompt_box = await self._wait_for_prompt_box(page, wait_sec=25.0)
                 self.session._save_login_flag(True, str(page.url or ""))
 
@@ -346,17 +347,14 @@ class GeminiWebBridge:
         await asyncio.sleep(1.2)
 
     async def _wait_for_prompt_box(self, page: Any, wait_sec: float = 25.0) -> Any:
-        """Chờ Angular SPA của Google AI Studio render xong và trả về locator ô nhập prompt hiển thị."""
+        """Chờ giao diện Gemini Web (gemini.google.com) render xong và trả về locator ô nhập prompt hiển thị."""
         selectors = [
-            'ms-prompt-input-wrapper textarea',
-            'ms-autosize-textarea textarea',
-            'textarea[aria-label*="prompt" i]',
-            'textarea[placeholder*="Type" i]',
-            'textarea[placeholder*="Start typing" i]',
-            'textarea[placeholder*="Enter" i]',
-            'textarea.textarea',
-            'textarea',
+            'rich-textarea div.ql-editor[contenteditable="true"]',
+            'div.ql-editor[contenteditable="true"]',
+            'rich-textarea [contenteditable="true"]',
             'div[contenteditable="true"][role="textbox"]',
+            'textarea[aria-label*="prompt" i]',
+            'textarea',
             '[contenteditable="true"]',
             '[role="textbox"]',
         ]
@@ -366,8 +364,8 @@ class GeminiWebBridge:
             if "accounts.google.com" in url or "/signin" in url or "servicelogin" in url:
                 self.session._save_login_flag(False, url)
                 raise GoogleSessionExpiredError(
-                    "Phiên đăng nhập Google AI Studio đã hết hạn hoặc chưa đăng nhập. "
-                    "Vui lòng bấm 'Mở cửa sổ đăng nhập Google AI Studio' để đăng nhập lại."
+                    "Phiên đăng nhập Gemini (gemini.google.com) đã hết hạn hoặc chưa đăng nhập. "
+                    "Vui lòng bấm 'Gemini Web' để đăng nhập lại."
                 )
 
             for sel in selectors:
@@ -377,7 +375,6 @@ class GeminiWebBridge:
                     for i in range(cnt):
                         cand = loc.nth(i)
                         if await cand.is_visible():
-                            # Bỏ qua ô tìm kiếm nhỏ ở sidebar hoặc ô bị khóa
                             box = await cand.bounding_box()
                             if box and box.get("width", 0) >= 120 and box.get("height", 0) >= 18:
                                 return cand
@@ -387,41 +384,88 @@ class GeminiWebBridge:
             await asyncio.sleep(0.35)
 
         raise GeminiBridgeError(
-            "Không tìm thấy ô nhập prompt trên Google AI Studio sau 25 giây "
-            f"(URL hiện tại: {page.url}). Hãy kiểm tra cửa sổ Chrome xem bạn đã đăng nhập xong hoặc có hộp thoại xác nhận nào cần bấm chưa."
+            "Không tìm thấy ô nhập prompt trên Gemini (gemini.google.com) sau 25 giây "
+            f"(URL hiện tại: {page.url}). Hãy mở cửa sổ 'Gemini Web' kiểm tra xem bạn đã đăng nhập xong chưa."
         )
+
+    async def _dismiss_overlays(self, page: Any) -> None:
+        """Đóng các popup/overlay Material (cdk-overlay-backdrop) nếu đang che khung nhập trên Gemini Web."""
+        try:
+            has_backdrop = await page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").count()
+            if has_backdrop > 0:
+                await page.keyboard.press("Escape")
+                await asyncio.sleep(0.25)
+                if await page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").count() > 0:
+                    await page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").first.click(force=True)
+                    await asyncio.sleep(0.25)
+        except Exception:
+            pass
 
     async def _fill_prompt(self, page: Any, prompt: str, target: Any = None) -> None:
         if target is None:
             target = await self._wait_for_prompt_box(page, wait_sec=15.0)
-        await target.click()
+        await self._dismiss_overlays(page)
         try:
-            await target.fill(prompt)
+            await target.click(timeout=4000)
         except Exception:
-            await page.keyboard.press("Control+A")
-            await page.keyboard.insert_text(prompt)
+            await self._dismiss_overlays(page)
+            await target.click(force=True, timeout=4000)
+        await asyncio.sleep(0.1)
+        # Điền toàn bộ văn bản nhiều dòng bằng execCommand('insertText') để không gửi sớm khi có ký tự xuống dòng
+        filled = False
+        try:
+            await target.evaluate(
+                """(el, text) => {
+                    el.focus();
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    document.execCommand('insertText', false, text);
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+                }""",
+                prompt,
+            )
+            cur = str(await target.inner_text() or "").strip()
+            filled = len(cur) > 0
+        except Exception:
+            filled = False
+        if not filled:
+            try:
+                await target.fill(prompt)
+            except Exception:
+                await page.keyboard.insert_text(prompt)
         await asyncio.sleep(0.25)
 
     async def _trigger_run(self, page: Any) -> None:
-        run_btn = page.locator(
-            'button[aria-label="Run"], button[type="submit"]:has-text("Run"), ms-run-button button'
-        ).first
-        if await run_btn.count() > 0 and await run_btn.is_visible():
-            try:
-                is_disabled = await run_btn.is_disabled()
-                if not is_disabled:
-                    await run_btn.click()
-                    return
-            except Exception:
-                pass
-        # Dự phòng: gửi bằng phím tắt chuẩn của Google AI Studio (Ctrl+Enter)
-        await page.keyboard.press("Control+Enter")
+        await self._dismiss_overlays(page)
+        send_selectors = [
+            'button[aria-label="Gửi tin nhắn"]',
+            'button[aria-label="Send message"]',
+            'button[aria-label*="Send" i]',
+            'button[aria-label*="Gửi" i]',
+            'button.send-button',
+            'button[data-test-id="send-button"]',
+            '.send-button-container button',
+        ]
+        for sel in send_selectors:
+            btn = page.locator(sel).first
+            if await btn.count() > 0 and await btn.is_visible():
+                try:
+                    if not await btn.is_disabled():
+                        await btn.click(timeout=4000)
+                        return
+                except Exception:
+                    pass
+        await page.keyboard.press("Enter")
 
     async def _count_model_turns(self, page: Any) -> int:
         for sel in (
-            'ms-chat-turn[data-turn-role="Model"]',
-            '.model-prompt-container',
-            'ms-text-chunk',
+            'model-response message-content',
+            'model-response',
+            'message-content',
+            '.model-response-text',
         ):
             cnt = await page.locator(sel).count()
             if cnt > 0:
@@ -431,24 +475,13 @@ class GeminiWebBridge:
     async def _is_generating(self, page: Any) -> bool:
         js = """
         () => {
-            const stopSels = [
-                'button[aria-label*="Stop" i]',
-                'button[aria-label*="Cancel" i]',
-                'ms-run-button button',
-                '.stop-button',
-                'mat-progress-spinner',
-                'mat-progress-bar'
-            ];
-            for (const sel of stopSels) {
-                for (const el of document.querySelectorAll(sel)) {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width <= 0 || rect.height <= 0) continue;
-                    const txt = (el.innerText || el.textContent || '').toLowerCase();
-                    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-                    if (sel.includes('progress') || txt.includes('stop') || aria.includes('stop') || aria.includes('cancel')) {
-                        return true;
-                    }
-                }
+            const stopBtns = document.querySelectorAll(
+                'button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button.stop-button'
+            );
+            for (const el of stopBtns) {
+                if (el.disabled) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) return true;
             }
             return false;
         }
@@ -459,13 +492,14 @@ class GeminiWebBridge:
             return False
 
     async def _extract_latest_model_text(self, page: Any) -> str:
-        """Trích xuất TOÀN BỘ nội dung khối trả lời cuối cùng của Model, giữ nguyên 100% dấu xuống dòng."""
+        """Trích xuất TOÀN BỘ nội dung khối trả lời cuối cùng của Gemini Web, giữ nguyên 100% dấu xuống dòng."""
         js = """
         () => {
             const NOISE_SEL = [
-                'button', 'mat-icon', '.turn-footer', '.actions-container',
-                'ms-thought-chunk', '.thought-container', 'mat-expansion-panel',
-                '.code-block-header', '.author-label', '.role-label'
+                'button', 'mat-icon', '.response-footer', '.actions-container',
+                'model-thoughts', '.thought-container', 'mat-expansion-panel',
+                '.code-block-header', '.author-label', '.role-label',
+                '.feedback-container', '.tts-button', 'message-actions'
             ].join(',');
             const BLOCK_TAGS = new Set([
                 'P', 'DIV', 'LI', 'BR', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
@@ -480,6 +514,9 @@ class GeminiWebBridge:
                 if (node.nodeType !== Node.ELEMENT_NODE) return '';
                 if (node.matches && node.matches(NOISE_SEL)) return '';
                 const tag = node.tagName;
+                if (tag === 'PRE' || tag === 'CODE') {
+                    return (node.textContent || '') + (tag === 'PRE' ? '\\n' : '');
+                }
                 if (tag === 'BR') return '\\n';
                 let out = '';
                 for (const ch of node.childNodes) {
@@ -492,9 +529,11 @@ class GeminiWebBridge:
             }
 
             const turnSelectors = [
-                'ms-chat-turn[data-turn-role="Model"]',
-                '.chat-turn-container.model',
-                '.model-prompt-container'
+                'model-response message-content .markdown',
+                'model-response message-content',
+                'model-response .model-response-text',
+                'model-response',
+                'message-content'
             ];
             for (const sel of turnSelectors) {
                 const turns = Array.from(document.querySelectorAll(sel));
@@ -541,9 +580,9 @@ class GeminiWebBridge:
                 last_text = cur_text
                 last_change_at = time.monotonic()
 
-            # Khi nút Stop đã biến mất, đã có phản hồi thật và nội dung ngừng đổi >= 2.0s -> hoàn tất
+            # Khi nút Stop đã biến mất, đã có phản hồi thật và nội dung ngừng đổi >= 1.0s -> hoàn tất
             if saw_response and not generating and not is_placeholder:
-                if (time.monotonic() - last_change_at) >= max(self.stable_sec, 2.0):
+                if (time.monotonic() - last_change_at) >= max(self.stable_sec, 1.0):
                     return last_text
 
             await asyncio.sleep(0.3)

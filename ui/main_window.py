@@ -46,6 +46,7 @@ from core.workspace_layout import WORKSPACE_PRESETS, WorkspaceLayoutManager
 from core.resource_manager import load_app_version
 from core.models import (
     CharacterVoiceConfig,
+    ConnectionStatus,
     Project,
     ProviderSpec,
     Segment,
@@ -135,6 +136,11 @@ class HVSubMainWindow(QMainWindow):
             models_root=self.model_hub.models_root,
         )
         self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
+        self.translate_pipeline = TranslatePipeline(
+            batch_size=int(self.config.get("translate_batch_size", 40)),
+            context_window=int(self.config.get("translate_context_window", 3)),
+            max_retries=int(self.config.get("translate_max_retries", 2)),
+        )
         self.task_manager = BackgroundTaskManager(self)
 
         # Trạng thái dự án đang mở
@@ -227,7 +233,7 @@ class HVSubMainWindow(QMainWindow):
 
         self.btn_hdr_gemini_web = Animated3DButton(" Gemini Web", "gemini", ("#FF0033", "#FF4455"), base_icon_size=18)
         self.btn_hdr_gemini_web.setProperty("class", "HeaderPill")
-        self.btn_hdr_gemini_web.setToolTip("Mở nhanh cửa sổ Đăng nhập Google AI Studio & Dịch văn bản / ảnh (:2052)")
+        self.btn_hdr_gemini_web.setToolTip("Mở nhanh cửa sổ Đăng nhập & Dịch trực tiếp trên Gemini (gemini.google.com)")
         self.btn_hdr_gemini_web.clicked.connect(self.open_gemini_web_bridge_window)
         btn_hdr_gemini_web = self.btn_hdr_gemini_web
 
@@ -1211,6 +1217,32 @@ class HVSubMainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Không thể nghe thử", str(exc))
 
+    def _default_dub_voice(self) -> CharacterVoiceConfig:
+        """Chọn duy nhất giọng Ngọc Huyền V1 (Local V1 / Piper ONNX) làm giọng mặc định."""
+        for pid_cand in ("local_v1", "piper"):
+            try:
+                prov = self.registry.get_tts_provider(pid_cand)
+                vs = prov.list_voices()
+                if vs:
+                    chosen = next(
+                        (v for v in vs if "ngochuyen1-ngoc_huyen" in v.id.lower()),
+                        next((v for v in vs if "ngoc_huyen" in v.id.lower() or "ngoc-huyen" in v.id.lower()), vs[0]),
+                    )
+                    return CharacterVoiceConfig(
+                        speaker_id="NV1",
+                        display_name=chosen.name,
+                        provider_id=pid_cand,
+                        voice_id=chosen.id,
+                    )
+            except Exception:
+                continue
+        return CharacterVoiceConfig(
+            speaker_id="NV1",
+            display_name="Edge-TTS HoaiMy",
+            provider_id="edge_tts",
+            voice_id="vi-VN-HoaiMyNeural",
+        )
+
     def start_tts_batch(self) -> None:
         if not self.current_project or not self.current_segments:
             vid = getattr(self.tts_view, "_video_path", None)
@@ -1227,7 +1259,7 @@ class HVSubMainWindow(QMainWindow):
         export_root = self.config.resolve_path("export_dir") / self.current_project.name
         lines_dir = export_root / "lines"
         merged_path = export_root / f"{self.current_project.name}_dubbed.wav"
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        default_voice = self._default_dub_voice()
 
         pipeline = TTSPipeline(
             cache=self.cache,
@@ -1474,13 +1506,13 @@ class HVSubMainWindow(QMainWindow):
             thumbnail_path=thumb_cached,
             duration_text=dur_txt,
         )
-        dlg.cancel_requested.connect(self.task_manager.cancel_current)
-        dlg.pause_toggled.connect(lambda paused: self.task_manager.pause_current() if paused else self.task_manager.resume_current())
+        dlg.cancel_requested.connect(self.task_manager.cancel)
+        dlg.pause_toggled.connect(lambda paused: self.task_manager.pause() if paused else self.task_manager.resume())
         self._active_pipeline_dialog = dlg
         dlg.show()
 
         vid_id = self.tts_view.current_video_id()
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        default_voice = self._default_dub_voice()
 
         def _on_line_saved(seg: Segment) -> None:
             try:
@@ -1511,10 +1543,17 @@ class HVSubMainWindow(QMainWindow):
             if self._active_project_token != job_token:
                 return  # Người dùng đã chuyển sang video khác -> không ghi đè!
             self.current_segments = list(done_job.segments)
+            self.current_voice_map = dict(done_job.voice_map)
             self.translate_view.set_segments(self.current_segments)
-            self.tts_view.set_data(self.current_segments, self.current_voice_map)
-            if done_job.dubbed_audio_path is not None:
+            if done_job.output_video_path is not None and Path(done_job.output_video_path).is_file():
+                out_v = Path(done_job.output_video_path)
+                self.tts_view.video_player.load_video(out_v)
+                self.tts_view.video_player.audio_output.setMuted(False)
+                self.tts_view.video_player.audio_output.setVolume(0.85)
+                self.tts_view.set_merged_output(out_v)
+            elif done_job.dubbed_audio_path is not None:
                 self.tts_view.set_merged_output(done_job.dubbed_audio_path)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
             out_desc = done_job.output_video_path or done_job.dubbed_audio_path
             summary = f"Hoàn tất {len(done_job.segments)} câu thoại. Thành phẩm: {out_desc}"
             dlg.finished_signal.emit(summary)
@@ -1576,7 +1615,7 @@ class HVSubMainWindow(QMainWindow):
         )
         lines_dir = ws.audio_dir
         merged_path = ws.audio_dir / f"{ws.video_id}_dubbed.wav"
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        default_voice = self._default_dub_voice()
         compute_mode = str(self.config.get("compute_mode", "gpu"))
 
         engine = SmartDubbingEngine(
@@ -1901,33 +1940,141 @@ class HVSubMainWindow(QMainWindow):
         movie_title: str,
         user_notes: str,
     ) -> None:
-        if not self.current_segments:
-            QMessageBox.information(self, "Chưa có phụ đề", "Vui lòng mở dự án hoặc tách SRT từ video trước.")
+        active_vid: Path | None = None
+        if hasattr(self.review_view, "_active_queue_video"):
+            cand = self.review_view._active_queue_video()
+            if cand and Path(cand).is_file():
+                active_vid = Path(cand)
+
+        need_extract = not bool(self.current_segments)
+        if active_vid is not None and self.current_project is not None:
+            if not self.current_project.name.startswith(active_vid.stem):
+                need_extract = True
+
+        if need_extract and active_vid is None:
+            QMessageBox.information(
+                self,
+                "Chưa có video hoặc phụ đề",
+                "Vui lòng thêm video vào Hàng đợi hoặc nhập tệp SRT trước khi bắt đầu xử lý.",
+            )
             return
+
+        # Ưu tiên dùng Gemini Web (gemini.google.com) nếu chọn gemini mà chưa có API Key
+        use_pid = provider_id or "gemini_web"
+        use_mid = model_id
         try:
-            provider = self.registry.get_translate_provider(provider_id)
-        except Exception as exc:
-            QMessageBox.warning(self, "Lỗi nhà cung cấp AI", str(exc))
-            return
+            provider = self.registry.get_translate_provider(use_pid)
+            if use_pid == "gemini":
+                chk = provider.check_connection()
+                if chk.status != ConnectionStatus.CONNECTED:
+                    provider = self.registry.get_translate_provider("gemini_web")
+                    use_pid = "gemini_web"
+                    use_mid = "gemini-web-active"
+        except Exception:
+            try:
+                provider = self.registry.get_translate_provider("gemini_web")
+                use_pid = "gemini_web"
+                use_mid = "gemini-web-active"
+            except Exception as exc:
+                QMessageBox.warning(self, "Lỗi nhà cung cấp AI", str(exc))
+                return
+
+        state: dict[str, object] = {
+            "project": self.current_project,
+            "segments": list(self.current_segments),
+        }
+
+        def _scale(progress, lo: int, hi: int, prefix: str):
+            span = max(1, hi - lo)
+
+            def _cb(cur: int, tot: int, msg: str) -> None:
+                ratio = (cur / tot) if tot and tot > 0 else 0.0
+                pct = lo + int(min(1.0, max(0.0, ratio)) * span)
+                progress(pct, 100, f"{prefix}: {msg}" if msg else prefix)
+
+            return _cb
 
         def _job(control, progress):
-            return self.review_pipeline.generate_review_script(
+            control.check_point()
+            project: Project | None = state["project"]  # type: ignore[assignment]
+            segments: list[Segment] = state["segments"]  # type: ignore[assignment]
+
+            # Bước 1/2: Tự động bóc băng & lấy SRT từ video nếu chưa có phụ đề
+            if need_extract and active_vid is not None:
+                progress(3, 100, f"Bước 1/2 · Đang bóc băng & tách SRT từ {active_vid.name}...")
+                out_srt = self.config.resolve_path("export_dir") / "extracted_srt" / f"{active_vid.stem}.srt"
+                embedded = self.video_extractor.probe_subtitle_streams(active_vid)
+                if embedded:
+                    srt_path = self.video_extractor.extract_embedded_srt(
+                        active_vid,
+                        embedded[0].stream_index,
+                        out_srt,
+                        on_progress=_scale(progress, 3, 45, "Bước 1/2 · Tách phụ đề nhúng SRT"),
+                    )
+                else:
+                    models = self.video_extractor.list_available_whisper_models()
+                    model_ref = models[0][1] if models else "small"
+                    srt_path = self.video_extractor.transcribe_to_srt(
+                        media_path=active_vid,
+                        output_srt=out_srt,
+                        model_ref=model_ref,
+                        language="auto",
+                        control=control,
+                        on_progress=_scale(progress, 3, 45, "Bước 1/2 · Bóc băng lấy SRT (Whisper)"),
+                    )
+
+                doc = load_subtitle(srt_path)
+                if not doc.segments:
+                    raise RuntimeError("Không nhận dạng được lời thoại nào trong video.")
+
+                project = self.db.create_project(
+                    Project(
+                        name=active_vid.stem,
+                        source_path=str(srt_path),
+                        source_format=doc.format,
+                        ass_header=doc.ass_header,
+                    )
+                )
+                assert project.id is not None
+                self.db.replace_segments(project.id, doc.segments)
+                segments = self.db.list_segments(project.id)
+                state["project"] = project
+                state["segments"] = segments
+
+            if not segments:
+                raise RuntimeError("Không có dữ liệu phụ đề để tạo kịch bản Review.")
+
+            # Bước 2/2: Gửi SRT lên Gemini để viết kịch bản Review Phim AI
+            control.check_point()
+            progress(48, 100, f"Bước 2/2 · Đang gửi {len(segments)} dòng SRT lên {use_pid} để tạo kịch bản Review...")
+            script = self.review_pipeline.generate_review_script(
                 provider=provider,
-                segments=self.current_segments,
+                segments=segments,
                 style=style,
                 target_minutes=target_minutes,
-                model=model_id,
-                movie_title=movie_title or (self.current_project.name if self.current_project else ""),
+                model=use_mid,
+                movie_title=movie_title or (project.name if project else (active_vid.stem if active_vid else "")),
                 user_notes=user_notes,
                 control=control,
-                on_progress=progress,
+                on_progress=_scale(progress, 48, 100, "Bước 2/2 · Tạo kịch bản Review AI"),
             )
+            return project, segments, script
 
-        def _done(script: ReviewScript):
+        def _done(result):
+            project, segments, script = result
+            if project is not None:
+                self.current_project = project
+                self.current_segments = segments
+                self.current_voice_map = self.db.list_character_voices(project.id) if project.id else {}
+                self.lbl_active_project.setText(f"Dự án: <b>{project.name}</b> ({len(segments)} dòng)")
+                self._refresh_projects()
+                self.translate_view.set_segments(segments)
+                self.tts_view.set_data(segments, self.current_voice_map)
             self.review_view.set_script(script)
 
+        title = f"Review Phim AI: {active_vid.name}" if active_vid else "Tạo kịch bản Review Phim AI"
         try:
-            self.task_manager.submit("Tạo kịch bản Review Phim AI", _job, on_finished=_done)
+            self.task_manager.submit(title, _job, on_finished=_done)
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 
@@ -2149,15 +2296,17 @@ class HVSubMainWindow(QMainWindow):
         start_background_server(wait_ready_sec=4.0)
 
     def _activate_gemini_web_as_default(self) -> None:
-        """Tự động chuyển Tab Dịch & Review Phim AI sang Google AI Studio (Gemini Web :2052) khi đã đăng nhập."""
+        """Tự động chuyển Tab Dịch & Review Phim AI sang Gemini Web (gemini.google.com) khi đã đăng nhập."""
         idx = self.translate_view.provider_combo.findData("gemini_web")
         if idx >= 0:
             self.translate_view.provider_combo.setCurrentIndex(idx)
             self.translate_view.reload_models()
+        self.config.set("default_translate_provider", "gemini_web", save=False)
+        self.config.set("default_translate_model", "gemini-web-active", save=False)
         self.review_view._cfg_provider_id = "gemini_web"
-        self.review_view._cfg_model_id = "gemini-web-default"
+        self.review_view._cfg_model_id = "gemini-web-active"
         self.review_view._update_cfg_summary()
-        self.lbl_task_status.setText("Đã kết nối Google AI Studio · Tab Dịch & Review Phim AI tự động gửi lên Gemini Web (:2052).")
+        self.lbl_task_status.setText("Đã kết nối Gemini (gemini.google.com) · Tab Dịch & Review Phim AI tự động gửi lên Gemini Web.")
 
     def open_gemini_web_bridge_window(self) -> None:
         self._ensure_gemini_web_server_started()
@@ -2178,12 +2327,14 @@ class HVSubMainWindow(QMainWindow):
             import httpx
 
             self._ensure_gemini_web_server_started()
-            self.lbl_task_status.setText("Đang mở cửa sổ đăng nhập Google AI Studio (./data/google_profile)...")
+            self.lbl_task_status.setText("Đang mở cửa sổ đăng nhập Gemini (gemini.google.com)...")
 
             def _trigger_login() -> None:
                 try:
+                    from connectors.gemini_web.server import get_active_base_url
+
                     with httpx.Client(timeout=45.0) as cli:
-                        r = cli.post("http://127.0.0.1:2052/api/login", json={})
+                        r = cli.post(f"{get_active_base_url()}/api/login", json={})
                         if r.status_code == 200 and r.json().get("status", {}).get("logged_in"):
                             self._activate_gemini_web_as_default()
                 except Exception:

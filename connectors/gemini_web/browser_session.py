@@ -9,7 +9,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-AI_STUDIO_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
+GEMINI_WEB_URL = "https://gemini.google.com/app"
+AI_STUDIO_NEW_CHAT_URL = GEMINI_WEB_URL
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "google_profile"
 
 
@@ -147,29 +148,29 @@ class GoogleBrowserSession:
         self._busy = False
 
     async def open_login_window(self) -> dict[str, Any]:
-        """Mở cửa sổ Chrome (headless=False) trỏ tới Google AI Studio để người dùng tự đăng nhập & xử lý 2FA."""
+        """Mở cửa sổ Chrome (headless=False) trỏ tới Gemini (gemini.google.com) để người dùng tự đăng nhập & xử lý 2FA."""
         page = await self.ensure_browser(headless=False)
         try:
             await page.bring_to_front()
         except Exception:
             pass
         try:
-            await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
+            await page.goto(GEMINI_WEB_URL, wait_until="domcontentloaded", timeout=45_000)
         except Exception as exc:
             self._last_error = str(exc)
         logged = await self.check_logged_in(navigate_if_needed=False)
         return self.get_status() | {"logged_in": logged}
 
     async def check_logged_in(self, navigate_if_needed: bool = False) -> bool:
-        """Kiểm tra phiên Google AI Studio còn sống hay đã bị đăng xuất."""
+        """Kiểm tra phiên Gemini Web (gemini.google.com) còn sống hay đã bị đăng xuất."""
         if not self.is_running:
             return self._logged_in
 
         page = self._page
         try:
             url = str(page.url or "")
-            if navigate_if_needed and "aistudio.google.com" not in url:
-                await page.goto(AI_STUDIO_NEW_CHAT_URL, wait_until="domcontentloaded", timeout=35_000)
+            if navigate_if_needed and "gemini.google.com" not in url:
+                await page.goto(GEMINI_WEB_URL, wait_until="domcontentloaded", timeout=35_000)
                 await asyncio.sleep(1.0)
                 url = str(page.url or "")
 
@@ -178,18 +179,22 @@ class GoogleBrowserSession:
                 self._save_login_flag(False, url)
                 return False
 
-            if "aistudio.google.com" in low_url:
-                # Kiểm tra sự tồn tại của khung nhập prompt hoặc nút Sign in
+            if "gemini.google.com" in low_url:
                 has_prompt = await page.locator(
-                    'textarea, [contenteditable="true"][role="textbox"], ms-prompt-input-wrapper textarea'
+                    'rich-textarea .ql-editor[contenteditable="true"], '
+                    'div.ql-editor[contenteditable="true"], '
+                    'div[contenteditable="true"][role="textbox"], '
+                    'textarea'
                 ).count()
                 has_signin_btn = await page.locator(
-                    'a:has-text("Sign in"), button:has-text("Sign in"), a[href*="accounts.google.com"]'
+                    'a:has-text("Sign in"), button:has-text("Sign in"), '
+                    'a:has-text("Đăng nhập"), button:has-text("Đăng nhập"), '
+                    'a[href*="accounts.google.com/ServiceLogin"]'
                 ).count()
                 if has_prompt > 0 and has_signin_btn == 0:
                     self._save_login_flag(True, url)
                     return True
-                if has_signin_btn > 0 and has_prompt == 0:
+                if has_signin_btn > 0:
                     self._save_login_flag(False, url)
                     return False
 

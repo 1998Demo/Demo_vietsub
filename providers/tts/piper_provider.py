@@ -93,25 +93,72 @@ class PiperTTSProvider(TTSProvider):
         )
 
     def list_voices(self) -> list[VoiceInfo]:
+        import json
+
+        friendly_names = {
+            "ngochuyen1-ngoc_huyen": ("Ngọc Huyền (Nữ · Local V1)", "Nữ"),
+            "ngoc-huyen": ("Ngọc Huyền Chuẩn (Nữ · Local V1)", "Nữ"),
+            "ngochuyen1-manh_dung": ("Mạnh Dũng (Nam · Local V1)", "Nam"),
+            "ngochuyen2-han_tin": ("Hàn Tín (Nam · Local V1)", "Nam"),
+            "vi_VN-vais1000-medium": ("VAIS1000 Medium (Nữ · Local V1)", "Nữ"),
+            "vi_VN-25hours_single-low": ("25Hours Single (Nữ · Local V1)", "Nữ"),
+        }
         voices: list[VoiceInfo] = []
         for onnx_path in self._scan_onnx_files():
             stem = onnx_path.stem
-            lang = stem.split("-")[0].replace("_", "-") if "-" in stem else "local"
-            voices.append(
-                VoiceInfo(
-                    id=str(onnx_path),
-                    name=f"{stem} (Piper ONNX)",
-                    language=lang,
-                    gender="Local",
-                    description=str(onnx_path),
-                    supports_clone=False,
+            cfg_path = Path(f"{onnx_path}.json")
+            num_spk = 1
+            spk_map: dict[str, int] = {}
+            if cfg_path.is_file():
+                try:
+                    meta = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    num_spk = int(meta.get("num_speakers", 1) or 1)
+                    spk_map = dict(meta.get("speaker_id_map") or {})
+                except Exception:
+                    pass
+
+            if num_spk > 1 and spk_map:
+                # Mở rộng tối đa 26 giọng đa nhân vật VIVOS để tổng bộ Local V1 đạt 32 giọng Việt
+                items = sorted(spk_map.items(), key=lambda kv: kv[1])[:26]
+                for spk_name, spk_idx in items:
+                    voices.append(
+                        VoiceInfo(
+                            id=f"{onnx_path}#spk={spk_idx}",
+                            name=f"VIVOS #{spk_idx + 1:02d} ({spk_name})",
+                            language="vi-VN",
+                            gender="Local",
+                            description=f"{onnx_path} (speaker_id={spk_idx})",
+                            supports_clone=False,
+                        )
+                    )
+            else:
+                label, gender = friendly_names.get(stem, (f"{stem} (Piper ONNX)", "Local"))
+                voices.append(
+                    VoiceInfo(
+                        id=str(onnx_path),
+                        name=label,
+                        language="vi-VN",
+                        gender=gender,
+                        description=str(onnx_path),
+                        supports_clone=False,
+                    )
                 )
-            )
         return voices
 
     def synthesize(self, text: str, voice_id: str, options: SynthesisOptions) -> tuple[bytes, str]:
         PiperVoice, SynthesisConfig = _import_piper_voice()
-        model_path = Path(voice_id)
+        raw_vid = str(voice_id or "")
+        speaker_id: int | None = None
+        if "#spk=" in raw_vid:
+            path_part, spk_part = raw_vid.rsplit("#spk=", 1)
+            model_path = Path(path_part)
+            try:
+                speaker_id = int(spk_part)
+            except ValueError:
+                speaker_id = 0
+        else:
+            model_path = Path(raw_vid)
+
         if not model_path.is_file():
             avail = self._scan_onnx_files()
             if not avail:
@@ -136,7 +183,10 @@ class PiperTTSProvider(TTSProvider):
 
         speed = max(0.5, min(2.0, float(options.speed or 1.0)))
         length_scale = 1.0 / speed
-        syn_cfg = SynthesisConfig(length_scale=length_scale) if SynthesisConfig is not None else None
+        if SynthesisConfig is not None:
+            syn_cfg = SynthesisConfig(length_scale=length_scale, speaker_id=speaker_id)
+        else:
+            syn_cfg = None
 
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
