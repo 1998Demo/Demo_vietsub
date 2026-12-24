@@ -127,10 +127,11 @@ class TimelineDubAudioSyncer(QObject):
 
     def set_cues(self, cues: list[AutoTrackCue]) -> None:
         self._cues = list(cues)
-        # Nạp sẵn waveform đã tính từ AutoTrackCue để không bao giờ đọc ổ đĩa trên UI Thread khi đang phát
+        # Nạp sẵn waveform đã tính (nếu có) để không bao giờ đọc ổ đĩa trên UI Thread khi đang phát
         for c in self._cues:
-            if c.audio_path and c.waveform_peaks and c.audio_path not in self._peaks_cache:
-                self._peaks_cache[c.audio_path] = list(c.waveform_peaks)
+            peaks = getattr(c, "waveform_peaks", None) or getattr(c, "waveform", None)
+            if c.audio_path and peaks and c.audio_path not in self._peaks_cache:
+                self._peaks_cache[c.audio_path] = list(peaks)
         # Nếu cue đang phát đã bị xóa -> dừng ngay lập tức!
         if (
             self._active_cue_id
