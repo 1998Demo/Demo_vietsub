@@ -135,6 +135,11 @@ class HVSubMainWindow(QMainWindow):
             gpu_manager=self.gpu_manager,
             models_root=self.model_hub.models_root,
         )
+        self.translate_pipeline = TranslatePipeline(
+            batch_size=int(self.config.get("translate_batch_size", 15)),
+            context_window=int(self.config.get("translate_context_window", 3)),
+            max_retries=int(self.config.get("translate_max_retries", 3)),
+        )
         self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
         self.translate_pipeline = TranslatePipeline(
             batch_size=int(self.config.get("translate_batch_size", 40)),
@@ -1930,7 +1935,18 @@ class HVSubMainWindow(QMainWindow):
                     pass
         QMessageBox.information(self, "Tệp âm thanh", f"Đã tạo âm thanh tại:\n{path}")
 
-    # --- Review Phim AI ---
+    # --- Review Phim AI (Độc lập hoàn toàn — không phụ thuộc dự án hay file SRT có sẵn) ---
+    def _get_review_orchestrator(self):
+        if not hasattr(self, "_review_orchestrator"):
+            from core.review_job_engine import StandaloneReviewOrchestrator
+
+            self._review_orchestrator = StandaloneReviewOrchestrator(
+                review_pipeline=self.review_pipeline,
+                video_extractor=self.video_extractor,
+                audio_engine=self.audio_engine,
+            )
+        return self._review_orchestrator
+
     def start_review_generation(
         self,
         provider_id: str,
@@ -1940,23 +1956,36 @@ class HVSubMainWindow(QMainWindow):
         movie_title: str,
         user_notes: str,
     ) -> None:
-        active_vid: Path | None = None
-        if hasattr(self.review_view, "_active_queue_video"):
-            cand = self.review_view._active_queue_video()
-            if cand and Path(cand).is_file():
-                active_vid = Path(cand)
+        # 1. Xác định video đang được chọn trong hàng đợi Review Phim AI (hoặc video duy nhất trong hàng đợi)
+        active_video: Path | None = None
+        if hasattr(self.review_view, "video_queue_panel"):
+            cand = self.review_view.video_queue_panel.active_video_path()
+            if cand is None:
+                q_items = self.review_view.video_queue_panel.items()
+                if len(q_items) == 1:
+                    cand = q_items[0].path_obj
+            if cand is not None and Path(cand).is_file():
+                active_video = Path(cand)
 
-        need_extract = not bool(self.current_segments)
-        if active_vid is not None and self.current_project is not None:
-            if not self.current_project.name.startswith(active_vid.stem):
-                need_extract = True
+        if active_video is None and hasattr(self, "tts_view") and hasattr(self.tts_view, "current_video_path"):
+            cand2 = self.tts_view.current_video_path()
+            if cand2 is not None and Path(cand2).is_file():
+                active_video = Path(cand2)
 
-        if need_extract and active_vid is None:
-            QMessageBox.information(
-                self,
-                "Chưa có video hoặc phụ đề",
-                "Vui lòng thêm video vào Hàng đợi hoặc nhập tệp SRT trước khi bắt đầu xử lý.",
-            )
+        # 2. Chỉ dùng phụ đề dự án hiện tại nếu dự án đó thực sự khớp video đang chọn (chống trộn video A -> B!)
+        matched_project_segments: list[Segment] = []
+        if self.current_segments:
+            if active_video is None:
+                matched_project_segments = list(self.current_segments)
+            elif self.current_project and self.current_project.source_path:
+                try:
+                    if Path(self.current_project.source_path).resolve() == active_video.resolve():
+                        matched_project_segments = list(self.current_segments)
+                except OSError:
+                    pass
+
+        if active_video is None and not matched_project_segments:
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video cần xử lý.")
             return
 
         # Ưu tiên dùng Gemini Web (gemini.google.com) nếu chọn gemini mà chưa có API Key
@@ -1979,100 +2008,64 @@ class HVSubMainWindow(QMainWindow):
                 QMessageBox.warning(self, "Lỗi nhà cung cấp AI", str(exc))
                 return
 
-        state: dict[str, object] = {
-            "project": self.current_project,
-            "segments": list(self.current_segments),
-        }
+        orch = self._get_review_orchestrator()
+        expected_video_str = str(active_video.resolve()) if active_video is not None else ""
 
-        def _scale(progress, lo: int, hi: int, prefix: str):
-            span = max(1, hi - lo)
+        if active_video is not None:
+            job = orch.create_review_job(active_video)
+            if matched_project_segments:
+                job.source_subtitles = list(matched_project_segments)
+                job.has_subtitles = True
+            self._active_review_job_id = job.job_id
+            whisper_model = str(self.config.get("asr_model", "small") or "small")
+            if whisper_model.upper() == "AUTO":
+                whisper_model = "small"
 
-            def _cb(cur: int, tot: int, msg: str) -> None:
-                ratio = (cur / tot) if tot and tot > 0 else 0.0
-                pct = lo + int(min(1.0, max(0.0, ratio)) * span)
-                progress(pct, 100, f"{prefix}: {msg}" if msg else prefix)
-
-            return _cb
-
-        def _job(control, progress):
-            control.check_point()
-            project: Project | None = state["project"]  # type: ignore[assignment]
-            segments: list[Segment] = state["segments"]  # type: ignore[assignment]
-
-            # Bước 1/2: Tự động bóc băng & lấy SRT từ video nếu chưa có phụ đề
-            if need_extract and active_vid is not None:
-                progress(3, 100, f"Bước 1/2 · Đang bóc băng & tách SRT từ {active_vid.name}...")
-                out_srt = self.config.resolve_path("export_dir") / "extracted_srt" / f"{active_vid.stem}.srt"
-                embedded = self.video_extractor.probe_subtitle_streams(active_vid)
-                if embedded:
-                    srt_path = self.video_extractor.extract_embedded_srt(
-                        active_vid,
-                        embedded[0].stream_index,
-                        out_srt,
-                        on_progress=_scale(progress, 3, 45, "Bước 1/2 · Tách phụ đề nhúng SRT"),
-                    )
-                else:
-                    models = self.video_extractor.list_available_whisper_models()
-                    model_ref = models[0][1] if models else "small"
-                    srt_path = self.video_extractor.transcribe_to_srt(
-                        media_path=active_vid,
-                        output_srt=out_srt,
-                        model_ref=model_ref,
-                        language="auto",
-                        control=control,
-                        on_progress=_scale(progress, 3, 45, "Bước 1/2 · Bóc băng lấy SRT (Whisper)"),
-                    )
-
-                doc = load_subtitle(srt_path)
-                if not doc.segments:
-                    raise RuntimeError("Không nhận dạng được lời thoại nào trong video.")
-
-                project = self.db.create_project(
-                    Project(
-                        name=active_vid.stem,
-                        source_path=str(srt_path),
-                        source_format=doc.format,
-                        ass_header=doc.ass_header,
-                    )
+            def _job(control, progress):
+                return orch.run_review_job(
+                    job,
+                    provider=provider,
+                    style=style,
+                    target_minutes=target_minutes,
+                    model=use_mid,
+                    movie_title=movie_title or active_video.stem,
+                    user_notes=user_notes,
+                    whisper_model=whisper_model,
+                    control=control,
+                    on_status=lambda _j, pct, msg: progress(pct, 100, msg),
                 )
-                assert project.id is not None
-                self.db.replace_segments(project.id, doc.segments)
-                segments = self.db.list_segments(project.id)
-                state["project"] = project
-                state["segments"] = segments
 
-            if not segments:
-                raise RuntimeError("Không có dữ liệu phụ đề để tạo kịch bản Review.")
+            def _done(done_job):
+                # Chống callback cũ ghi nhầm kịch bản video A sang video B đang chọn!
+                if getattr(self, "_active_review_job_id", "") != done_job.job_id:
+                    return
+                cur_vid = self.review_view.video_queue_panel.active_video_path() if hasattr(self.review_view, "video_queue_panel") else None
+                if cur_vid is not None and expected_video_str:
+                    try:
+                        if str(Path(cur_vid).resolve()) != expected_video_str:
+                            return
+                    except OSError:
+                        pass
+                if done_job.review_script is not None:
+                    self.review_view.set_script(done_job.review_script)
+        else:
+            def _job(control, progress):
+                return self.review_pipeline.generate_review_script_from_sources(
+                    provider=provider,
+                    source_subtitles=matched_project_segments,
+                    style=style,
+                    target_minutes=target_minutes,
+                    model=use_mid,
+                    movie_title=movie_title or (self.current_project.name if self.current_project else ""),
+                    user_notes=user_notes,
+                    control=control,
+                    on_progress=progress,
+                )
 
-            # Bước 2/2: Gửi SRT lên Gemini để viết kịch bản Review Phim AI
-            control.check_point()
-            progress(48, 100, f"Bước 2/2 · Đang gửi {len(segments)} dòng SRT lên {use_pid} để tạo kịch bản Review...")
-            script = self.review_pipeline.generate_review_script(
-                provider=provider,
-                segments=segments,
-                style=style,
-                target_minutes=target_minutes,
-                model=use_mid,
-                movie_title=movie_title or (project.name if project else (active_vid.stem if active_vid else "")),
-                user_notes=user_notes,
-                control=control,
-                on_progress=_scale(progress, 48, 100, "Bước 2/2 · Tạo kịch bản Review AI"),
-            )
-            return project, segments, script
+            def _done(script: ReviewScript):
+                self.review_view.set_script(script)
 
-        def _done(result):
-            project, segments, script = result
-            if project is not None:
-                self.current_project = project
-                self.current_segments = segments
-                self.current_voice_map = self.db.list_character_voices(project.id) if project.id else {}
-                self.lbl_active_project.setText(f"Dự án: <b>{project.name}</b> ({len(segments)} dòng)")
-                self._refresh_projects()
-                self.translate_view.set_segments(segments)
-                self.tts_view.set_data(segments, self.current_voice_map)
-            self.review_view.set_script(script)
-
-        title = f"Review Phim AI: {active_vid.name}" if active_vid else "Tạo kịch bản Review Phim AI"
+        title = f"Review Phim AI: {active_video.name}" if active_video else "Tạo kịch bản Review Phim AI"
         try:
             self.task_manager.submit(title, _job, on_finished=_done)
         except RuntimeError as exc:
