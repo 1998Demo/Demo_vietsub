@@ -270,6 +270,97 @@ class ReviewPhimPipeline:
         )
         return ReviewScript(title=title, hook=hook, style=style, scenes=scenes)
 
+    @staticmethod
+    def _validate_and_normalize_scenes(scenes: list[ReviewScene], max_duration_ms: int) -> list[ReviewScene]:
+        """Kiểm định kịch bản AI: không segment rỗng, 0 <= start < end <= duration, không chồng lấn ngoài chủ đích."""
+        cleaned: list[ReviewScene] = []
+        cap_ms = max(1000, int(max_duration_ms)) if max_duration_ms > 0 else 0
+        prev_end = 0
+        for sc in scenes:
+            nar = (sc.narration or "").strip()
+            if not nar:
+                continue
+            s_ms = max(prev_end, max(0, int(sc.start_ms)))
+            e_ms = max(s_ms + 500, int(sc.end_ms))
+            if cap_ms > 0:
+                if s_ms >= cap_ms:
+                    s_ms = max(0, cap_ms - 1000)
+                e_ms = min(cap_ms, max(s_ms + 400, e_ms))
+            cleaned.append(
+                ReviewScene(
+                    index=len(cleaned) + 1,
+                    start_ms=s_ms,
+                    end_ms=e_ms,
+                    beat_title=(sc.beat_title or f"Phân cảnh {len(cleaned) + 1}").strip(),
+                    narration=nar,
+                )
+            )
+            prev_end = e_ms
+        return cleaned
+
+    def generate_review_script_from_sources(
+        self,
+        provider: TranslateProvider,
+        *,
+        source_subtitles: list[Segment] | None = None,
+        source_transcript: list[Segment] | None = None,
+        visual_segments: list[Any] | None = None,
+        duration_sec: float = 0.0,
+        style: str = "youtube_hook",
+        target_minutes: int = 3,
+        model: str = "",
+        movie_title: str = "",
+        user_notes: str = "",
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> ReviewScript:
+        """
+        Tạo kịch bản Review Phim AI ĐỘC LẬP từ bất kỳ nguồn nội dung thực tế nào:
+        - Phụ đề chỉ định (source_subtitles) nếu có
+        - Lời thoại nhận diện từ âm thanh (source_transcript) nếu có
+        - Phân cảnh & hình ảnh video (visual_segments) nếu không có phụ đề/lời thoại
+        KHÔNG yêu cầu file SRT hay dự án có sẵn.
+        """
+        if control:
+            control.check_point()
+
+        # Tổng hợp danh sách segment nội bộ từ nguồn có sẵn (ưu tiên SRT chỉ định -> Transcript -> Visual Scenes)
+        combined: list[Segment] = []
+        if source_subtitles:
+            combined = list(source_subtitles)
+        elif source_transcript:
+            combined = list(source_transcript)
+        elif visual_segments:
+            for idx, vs in enumerate(visual_segments, start=1):
+                combined.append(
+                    Segment(
+                        index=idx,
+                        start_ms=max(0, int(getattr(vs, "start_ms", 0))),
+                        end_ms=max(500, int(getattr(vs, "end_ms", 5000))),
+                        source_text=str(getattr(vs, "scene_description", "") or f"Phân cảnh {idx}"),
+                    )
+                )
+
+        if not combined:
+            raise ValueError(
+                "Không có nguồn dữ liệu thực tế nào từ video (không có phụ đề, không có lời thoại và không trích được phân cảnh hình ảnh)."
+            )
+
+        max_dur_ms = int(round(duration_sec * 1000)) if duration_sec > 0 else max(s.end_ms for s in combined)
+        script = self.generate_review_script(
+            provider=provider,
+            segments=combined,
+            style=style,
+            target_minutes=target_minutes,
+            model=model,
+            movie_title=movie_title,
+            user_notes=user_notes,
+            control=control,
+            on_progress=on_progress,
+        )
+        script.scenes = self._validate_and_normalize_scenes(script.scenes, max_dur_ms)
+        return script
+
     def generate_review_script(
         self,
         provider: TranslateProvider,
@@ -283,7 +374,7 @@ class ReviewPhimPipeline:
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> ReviewScript:
         if not segments:
-            raise ValueError("Chưa có phụ đề để tạo Review Phim AI. Vui lòng mở dự án hoặc tách SRT từ video trước.")
+            raise ValueError("Không có dữ liệu nội dung video (phụ đề, lời thoại hoặc phân cảnh) để tạo kịch bản Review AI.")
         if control:
             control.check_point()
 
