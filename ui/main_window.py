@@ -1450,11 +1450,32 @@ class HVSubMainWindow(QMainWindow):
             speed_max=float(self.config.get("tts_speed_max", 1.15)),
         )
 
+        thumb_cached = ""
+        dur_txt = ""
+        if vid is not None and vid.is_file() and hasattr(self, "home_view"):
+            try:
+                _t, _m = self.home_view.thumb_service.get_or_create_video_thumbnail(vid)
+                if _t is not None and _t.is_file():
+                    thumb_cached = str(_t)
+                if _m.duration_sec > 0:
+                    from core.home_dashboard_service import format_duration_hms
+
+                    dur_txt = format_duration_hms(_m.duration_sec)
+            except Exception:
+                pass
+
         dlg = PipelineProgressDialog(
             video_title=vid.name if vid is not None else self.current_project.name,
             parent=self,
+            job_type="video_dubbing",
+            model=str(self.config.get("default_translate_model", "") or ""),
+            provider=str(self.config.get("default_translate_provider", "") or ""),
+            device="GPU / Local",
+            thumbnail_path=thumb_cached,
+            duration_text=dur_txt,
         )
         dlg.cancel_requested.connect(self.task_manager.cancel_current)
+        dlg.pause_toggled.connect(lambda paused: self.task_manager.pause_current() if paused else self.task_manager.resume_current())
         self._active_pipeline_dialog = dlg
         dlg.show()
 
