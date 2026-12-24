@@ -36,6 +36,11 @@ from core.ai_provider_center import (
     PROVIDER_BILLING_META,
     AIProviderCenter,
 )
+from core.gemini_auto_setup import (
+    AI_TASK_ROLES,
+    GeminiAutoSetupManager,
+    audit_no_key_local_sources,
+)
 from core.models import ProviderSpec
 from core.provider_setup import ProviderSetupManager
 from connectors.browser.session_manager import SessionManager
@@ -185,6 +190,7 @@ class ConnectionsView(QWidget):
     models_synced = Signal()
     _check_done_sig = Signal(object)
     _single_done_sig = Signal(str, object)
+    _gemini_setup_done_sig = Signal(object)
 
     def __init__(
         self,
@@ -199,6 +205,7 @@ class ConnectionsView(QWidget):
         self.on_connect_browser = on_connect_browser
         self.setup_manager = ProviderSetupManager(registry, session_manager)
         self.ai_center = AIProviderCenter(registry)
+        self.gemini_setup = GeminiAutoSetupManager(registry)
 
         self._active_filter = "all"
         self._health_cache: dict[str, dict[str, Any]] = {}
@@ -207,6 +214,7 @@ class ConnectionsView(QWidget):
 
         self._check_done_sig.connect(self._on_bulk_check_done, Qt.ConnectionType.QueuedConnection)
         self._single_done_sig.connect(self._on_single_check_done, Qt.ConnectionType.QueuedConnection)
+        self._gemini_setup_done_sig.connect(self._on_gemini_setup_done, Qt.ConnectionType.QueuedConnection)
 
         self.setObjectName("AICenterRoot")
         self.setStyleSheet(_CENTER_QSS)
@@ -240,7 +248,21 @@ class ConnectionsView(QWidget):
         self.btn_check_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check_all.clicked.connect(self.run_check_all_connections)
 
+        self.btn_open_aistudio = QPushButton(" Mở Google AI Studio")
+        self.btn_open_aistudio.setObjectName("AIBtnSec")
+        self.btn_open_aistudio.setToolTip("Mở trang quản lý Gemini API Key chính thức trên trình duyệt (https://aistudio.google.com/apikey)")
+        self.btn_open_aistudio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_aistudio.clicked.connect(lambda: webbrowser.open("https://aistudio.google.com/apikey"))
+
+        self.btn_sync_gemini_roles = QPushButton(" Phân vai 8 Model Gemini")
+        self.btn_sync_gemini_roles.setObjectName("AIBtnSec")
+        self.btn_sync_gemini_roles.setToolTip("Tự động lấy model Gemini thực tế trên tài khoản và phân vai tối ưu cho 8 chức năng")
+        self.btn_sync_gemini_roles.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sync_gemini_roles.clicked.connect(self.run_gemini_8_role_setup)
+
         hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.btn_open_aistudio)
+        hdr.addWidget(self.btn_sync_gemini_roles)
         hdr.addWidget(self.btn_auto_connect)
         hdr.addWidget(self.btn_check_all)
         root.addLayout(hdr)
@@ -290,6 +312,7 @@ class ConnectionsView(QWidget):
         # ---- 3. TABS CHÍNH ----
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_providers_tab(), "Nhà cung cấp AI (Dịch && TTS)")
+        self.tabs.addTab(self._build_roles_and_local_tab(), "8 Vai trò Gemini && 7 Nguồn Local")
         self.tabs.addTab(self._build_asr_fallback_tab(), "Nhận diện ASR && Chuỗi dự phòng")
         self.tabs.addTab(self._build_usage_cloud_tab(), "Hạn mức, Chi phí && Demo98 AI Cloud")
         root.addWidget(self.tabs, 1)
@@ -344,6 +367,73 @@ class ConnectionsView(QWidget):
         scroll.setWidget(self._cards_host)
         lay.addWidget(scroll, 1)
         return tab
+
+    def _build_roles_and_local_tab(self) -> QWidget:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        lay.addWidget(QLabel("<b style='font-size:14px;'>Phân vai tự động 8 chức năng Gemini (từ API chính thức — không hardcode model cũ)</b>"))
+        self.tbl_roles = QTableWidget(len(AI_TASK_ROLES), 4)
+        self.tbl_roles.setHorizontalHeaderLabels(["Chức năng AI", "Model đang gán", "Trạng thái", "Ghi chú"])
+        apply_dark_table_theme(self.tbl_roles)
+        self.tbl_roles.verticalHeader().setVisible(False)
+        self.tbl_roles.horizontalHeader().setStretchLastSection(True)
+        for r, (r_id, r_lbl) in enumerate(AI_TASK_ROLES):
+            saved_m = str(self.registry.config.get(f"ai_center.role_models.{r_id}", "") or "")
+            self.tbl_roles.setItem(r, 0, QTableWidgetItem(r_lbl))
+            self.tbl_roles.setItem(r, 1, QTableWidgetItem(saved_m or "Chưa gán (nhấn Phân vai 8 Model Gemini)"))
+            self.tbl_roles.setItem(r, 2, QTableWidgetItem("READY" if saved_m else "NOT CONFIGURED"))
+            self.tbl_roles.setItem(r, 3, QTableWidgetItem("Tự khôi phục khi mở lại phần mềm"))
+        lay.addWidget(self.tbl_roles, 1)
+
+        lay.addWidget(QLabel("<b style='font-size:14px;'>7 Nguồn AI Local không cần API Key (ưu tiên tiết kiệm chi phí & bảo mật)</b>"))
+        local_rows = audit_no_key_local_sources(self.ai_center.root_dir)
+        self.tbl_local = QTableWidget(len(local_rows), 4)
+        self.tbl_local.setHorizontalHeaderLabels(["Công cụ Local", "Nhóm", "Trạng thái thực tế", "Chi tiết trên máy"])
+        apply_dark_table_theme(self.tbl_local)
+        self.tbl_local.verticalHeader().setVisible(False)
+        self.tbl_local.horizontalHeader().setStretchLastSection(True)
+        for r, item in enumerate(local_rows):
+            self.tbl_local.setItem(r, 0, QTableWidgetItem(item["name"]))
+            self.tbl_local.setItem(r, 1, QTableWidgetItem(item["category"]))
+            self.tbl_local.setItem(r, 2, QTableWidgetItem(item["status"]))
+            self.tbl_local.setItem(r, 3, QTableWidgetItem(item["detail"]))
+        lay.addWidget(self.tbl_local, 1)
+        return tab
+
+    def run_gemini_8_role_setup(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.prog.setVisible(True)
+        self.lbl_summary.setText("Đang kiểm tra Gemini API Key & tự động phân vai 8 model khả dụng...")
+
+        def _worker() -> None:
+            rep = self.gemini_setup.discover_and_assign_8_roles(save_to_config=True)
+            try:
+                self._gemini_setup_done_sig.emit(rep)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="d98-gemini-8roles", daemon=True).start()
+
+    def _on_gemini_setup_done(self, rep: Any) -> None:
+        self._busy = False
+        self.prog.setVisible(False)
+        self.lbl_summary.setText(rep.message if rep.ok else f"{rep.message} {rep.error_guidance}")
+        if rep.ok and hasattr(self, "tbl_roles"):
+            for r, (r_id, _r_lbl) in enumerate(AI_TASK_ROLES):
+                asg = rep.role_assignments.get(r_id)
+                if asg:
+                    self.tbl_roles.setItem(r, 1, QTableWidgetItem(asg.model_id or "Fallback Local/Edge"))
+                    self.tbl_roles.setItem(r, 2, QTableWidgetItem(asg.status))
+                    self.tbl_roles.setItem(r, 3, QTableWidgetItem(asg.note))
+            show_toast(self, f"Đã tự động phân vai 8 chức năng từ {rep.discovered_models_count} model Gemini.", "success")
+            self.models_synced.emit()
+        elif not rep.ok:
+            show_toast(self, rep.error_guidance or rep.message, "warning")
 
     def _build_asr_fallback_tab(self) -> QWidget:
         tab = QWidget()

@@ -146,7 +146,7 @@ def test_scenario_16_connections_view_ui_offscreen(tmp_path: Path) -> None:
     view = ConnectionsView(registry=reg, session_manager=sm, on_connect_browser=lambda _s: None)
     assert view.cmb_mode.count() == 5
     assert view.cmb_preset.count() == 6
-    assert view.tabs.count() == 3
+    assert view.tabs.count() == 4
     assert view._cards_grid.count() >= 15
     view._set_filter("offline")
     assert view._cards_grid.count() >= 3
