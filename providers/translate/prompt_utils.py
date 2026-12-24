@@ -55,15 +55,42 @@ def build_translation_user_prompt(segments: list[Segment], context: TranslateCon
 
 
 def parse_translations_json(raw_text: str) -> list[str]:
-    """Tách mảng translations từ phản hồi JSON của LLM (chịu được markdown code fence nếu có)."""
-    cleaned = raw_text.strip()
+    """Tách mảng translations từ phản hồi JSON hoặc văn bản đánh số của LLM (chịu được markdown & object)."""
+    cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
     if fence_match:
         cleaned = fence_match.group(1).strip()
 
-    data = json.loads(cleaned)
+    def _extract_item(it: object) -> str:
+        if isinstance(it, dict):
+            val = it.get("text") or it.get("translation") or it.get("translated") or it.get("vi") or ""
+            return str(val).strip()
+        return str(it).strip()
+
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        m_obj = re.search(r"\{[\s\S]*\}", cleaned)
+        m_arr = re.search(r"\[[\s\S]*\]", cleaned)
+        cand = m_obj.group(0) if (m_obj and (not m_arr or m_obj.start() < m_arr.start())) else (m_arr.group(0) if m_arr else "")
+        data = json.loads(cand) if cand else None
+
     if isinstance(data, dict) and isinstance(data.get("translations"), list):
-        return [str(item) for item in data["translations"]]
+        return [_extract_item(item) for item in data["translations"]]
     if isinstance(data, list):
-        return [str(item) for item in data]
+        return [_extract_item(item) for item in data]
+    if isinstance(data, dict) and all(str(k).isdigit() for k in data.keys()):
+        return [_extract_item(data[k]) for k in sorted(data.keys(), key=lambda x: int(x))]
+
+    # Dự phòng: nếu LLM trả danh sách đánh số `1| ...` hoặc `1. ...`
+    numbered: list[tuple[int, str]] = []
+    for ln in cleaned.splitlines():
+        m = re.match(r"^\s*\[?(\d+)\]?\s*[\|｜\.\):]\s*(.+)$", ln.strip())
+        if m:
+            numbered.append((int(m.group(1)), m.group(2).strip()))
+    if numbered:
+        numbered.sort(key=lambda x: x[0])
+        return [t for _, t in numbered]
+
     raise ValueError("Phản hồi JSON không chứa mảng 'translations' hợp lệ.")

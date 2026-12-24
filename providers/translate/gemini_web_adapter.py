@@ -257,43 +257,62 @@ class GeminiWebTranslateProvider(TranslateProvider):
     @staticmethod
     def _parse_batch_response(raw: str, expected: int) -> list[str]:
         txt = (raw or "").strip()
+        # Gỡ thẻ thinking/reasoning nếu có
+        txt = re.sub(r"<think>[\s\S]*?</think>", "", txt, flags=re.IGNORECASE).strip()
 
-        # 1. Ưu tiên định dạng đánh số chuẩn `1| ...` .. `N| ...` (kể cả khi bị dính trên 1 dòng)
+        # 1. Ưu tiên định dạng đánh số chuẩn `1| ...` / `**1|** ...` / `[1] ...` .. `N| ...`
         by_num: dict[int, str] = {}
         chunks = txt.splitlines()
         if len(chunks) < expected and ("|" in txt or "｜" in txt):
-            chunks = re.split(r"(?=(?:^|\s)\d+\s*[\|｜])", txt)
+            chunks = re.split(r"(?=(?:^|\s)\*{0,2}\[?\d+\]?\*{0,2}\s*[\|｜])", txt)
         for ln in chunks:
-            m = re.match(r"^\s*(\d+)\s*[\|｜]\s*(.*)$", ln)
+            clean_ln = re.sub(r"^\s*[-*•]\s+", "", ln).strip()
+            clean_ln = re.sub(r"^\*{1,2}(\d+\s*[\|｜\.\):]?)\*{1,2}", r"\1", clean_ln)
+            m = re.match(r"^\s*\[?(\d+)\]?\s*[\|｜]\s*(.*)$", clean_ln)
             if m:
                 idx = int(m.group(1))
                 if 1 <= idx <= expected:
-                    by_num[idx] = m.group(2).strip()
+                    by_num[idx] = m.group(2).strip().strip("`")
         if len(by_num) == expected:
             return [by_num[i] for i in range(1, expected + 1)]
 
-        # 2. Hỗ trợ mảng JSON hoặc object JSON {"1": "..."} nếu Gemini trả JSON
+        # 2. Hỗ trợ JSON: {"translations": [...]}, mảng [...], mảng object [{"id": 1, "text": ...}], hoặc {"1": "..."}
         fence = re.search(r"```(?:json)?\s*([\[\{][\s\S]*?[\]\}])\s*```", txt, flags=re.IGNORECASE)
         json_cand = fence.group(1).strip() if fence else txt
         if not fence:
+            m_obj = re.search(r"\{[\s\S]*\}", txt)
             m_arr = re.search(r"\[[\s\S]*\]", txt)
-            if m_arr:
+            if m_obj and (not m_arr or m_obj.start() < m_arr.start()):
+                json_cand = m_obj.group(0).strip()
+            elif m_arr:
                 json_cand = m_arr.group(0).strip()
         try:
             parsed = json.loads(json_cand)
+            if isinstance(parsed, dict) and isinstance(parsed.get("translations"), list):
+                parsed = parsed["translations"]
             if isinstance(parsed, list) and len(parsed) == expected:
-                return [str(x).strip() for x in parsed]
-            if isinstance(parsed, dict) and len(parsed) == expected:
+                out_list: list[str] = []
+                for item in parsed:
+                    if isinstance(item, dict):
+                        val = item.get("text") or item.get("translation") or item.get("translated") or item.get("vi") or ""
+                        out_list.append(str(val).strip())
+                    else:
+                        out_list.append(str(item).strip())
+                if len(out_list) == expected:
+                    return out_list
+            if isinstance(parsed, dict) and len(parsed) >= expected:
                 ordered = [str(parsed.get(str(i), "")).strip() for i in range(1, expected + 1)]
                 if all(ordered):
                     return ordered
         except Exception:
             pass
 
-        # 3. Dự phòng: tách theo dòng đánh số `1. ...` / `1) ...` hoặc dòng sạch
+        # 3. Dự phòng: tách theo dòng đánh số `[1] ...`, `(1) ...`, `1. ...`, `1) ...`, `1: ...`
         by_dot: dict[int, str] = {}
         for ln in txt.splitlines():
-            m = re.match(r"^\s*(\d+)\s*[\.\)\-:]\s*(.+)$", ln)
+            clean_ln = re.sub(r"^\s*[-*•]\s+", "", ln).strip()
+            clean_ln = re.sub(r"^\*{1,2}(\d+\s*[\|｜\.\):]?)\*{1,2}", r"\1", clean_ln)
+            m = re.match(r"^\s*[\[\(]?(\d+)[\]\)]?\s*[\.\)\-:\|｜]?\s+(.+)$", clean_ln)
             if m:
                 idx = int(m.group(1))
                 if 1 <= idx <= expected:
@@ -301,12 +320,26 @@ class GeminiWebTranslateProvider(TranslateProvider):
         if len(by_dot) == expected:
             return [by_dot[i] for i in range(1, expected + 1)]
 
-        # Lọc bỏ các dòng nhãn thừa như "json", "```"
-        clean_lines = [
-            re.sub(r"^\s*\d+\s*[\|｜\.\)\-:]\s*", "", ln).strip()
-            for ln in txt.splitlines()
-            if ln.strip() and ln.strip().lower() not in {"json", "```", "```json", "text", "```text"}
-        ]
+        # 4. Lọc bỏ các dòng nhãn thừa / lời dẫn mở đầu phổ biến của AI
+        _chatter_prefix = (
+            "dưới đây là",
+            "bản dịch",
+            "here is the translation",
+            "here are the translations",
+            "translation:",
+            "kết quả dịch",
+        )
+        clean_lines = []
+        for ln in txt.splitlines():
+            s = ln.strip()
+            low = s.lower()
+            if not s or low in {"json", "```", "```json", "text", "```text"} or s.startswith("```"):
+                continue
+            if any(low.startswith(p) for p in _chatter_prefix) and s.endswith(":"):
+                continue
+            s = re.sub(r"^\s*[\[\(]?\d+[\]\)]?\s*[\|｜\.\)\-:]\s*", "", s).strip()
+            if s:
+                clean_lines.append(s)
         if len(clean_lines) == expected:
             return clean_lines
         if expected == 1 and clean_lines:

@@ -25,6 +25,160 @@ class TranslatePipeline:
         self.context_window = max(0, int(context_window))
         self.max_retries = max(0, int(max_retries))
 
+    def _call_provider_with_retry(
+        self,
+        provider: TranslateProvider,
+        batch_segments: list[Segment],
+        context: TranslateContext,
+        glossary_list: list[GlossaryEntry],
+        *,
+        done: int,
+        total: int,
+        control: TaskControl | None,
+        on_progress: Callable[[int, int, str], None] | None,
+    ) -> list[str]:
+        """Gọi provider có phân loại lỗi HTTP (không retry 401/403, chờ Retry-After với 429)."""
+        last_len = -1
+        # Nếu lô > 1 dòng và lệch số dòng thì chỉ thử lại nguyên lô tối đa 1 lần trước khi chia đôi thông minh
+        mismatch_retries = min(1, self.max_retries) if len(batch_segments) > 1 else self.max_retries
+        attempt = 0
+        while True:
+            if control:
+                control.check_point()
+            if on_progress:
+                retry_note = f" (thử lại lần {attempt})" if attempt > 0 else ""
+                on_progress(
+                    done,
+                    total,
+                    f"Đang dịch lô dòng {batch_segments[0].index}–{batch_segments[-1].index}{retry_note}...",
+                )
+            try:
+                candidate = provider.translate(batch_segments, context, glossary_list)
+            except Exception as exc:
+                http_status = int(getattr(exc, "http_status", 0) or 0)
+                retryable = getattr(exc, "retryable", None)
+                if http_status in (401, 403) or retryable is False:
+                    raise
+                if http_status == 429 and attempt < self.max_retries:
+                    wait_s = min(60.0, max(3.0, float(getattr(exc, "retry_after_sec", 15.0) or 15.0)))
+                    if on_progress:
+                        on_progress(done, total, f"Đạt giới hạn (429), tạm chờ {int(wait_s)}s trước khi thử lại...")
+                    end_t = time.monotonic() + wait_s
+                    while time.monotonic() < end_t:
+                        if control:
+                            control.check_point()
+                        time.sleep(0.4)
+                    attempt += 1
+                    continue
+                if retryable is True and attempt < self.max_retries:
+                    time.sleep(1.5)
+                    attempt += 1
+                    continue
+                raise
+
+            last_len = len(candidate)
+            if last_len == len(batch_segments):
+                non_empty = sum(1 for t in candidate if (t or "").strip())
+                if non_empty > 0:
+                    return candidate
+                if attempt < self.max_retries:
+                    time.sleep(1.0)
+                    attempt += 1
+                    continue
+                raise RuntimeError(
+                    f"Kết quả dịch ở lô {batch_segments[0].index}–{batch_segments[-1].index} bị trống hoàn toàn."
+                )
+
+            # Lô chỉ còn 1 dòng mà model trả về nhiều dòng -> gộp sạch thành 1 dòng duy nhất cho đúng câu đó
+            if len(batch_segments) == 1 and last_len > 1:
+                merged = " ".join((t or "").strip() for t in candidate if (t or "").strip()).strip()
+                if merged:
+                    return [merged]
+
+            if attempt < mismatch_retries:
+                attempt += 1
+                time.sleep(0.6)
+                continue
+
+            raise BatchLineCountMismatchError(
+                f"Lệch số dòng ở lô {batch_segments[0].index}–{batch_segments[-1].index}: "
+                f"cần {len(batch_segments)} dòng nhưng nhận {last_len} dòng."
+            )
+
+    def _translate_exact_batch(
+        self,
+        provider: TranslateProvider,
+        batch_segments: list[Segment],
+        context: TranslateContext,
+        glossary_list: list[GlossaryEntry],
+        *,
+        done: int,
+        total: int,
+        control: TaskControl | None,
+        on_progress: Callable[[int, int, str], None] | None,
+    ) -> list[str]:
+        """Dịch đảm bảo khớp 1-1 số dòng: nếu lô lớn bị lệch dòng, tự động chia đôi (Adaptive Binary Split)."""
+        try:
+            return self._call_provider_with_retry(
+                provider,
+                batch_segments,
+                context,
+                glossary_list,
+                done=done,
+                total=total,
+                control=control,
+                on_progress=on_progress,
+            )
+        except BatchLineCountMismatchError:
+            if len(batch_segments) <= 1:
+                raise
+            mid = len(batch_segments) // 2
+            left_segs = batch_segments[:mid]
+            right_segs = batch_segments[mid:]
+            if on_progress:
+                on_progress(
+                    done,
+                    total,
+                    f"Phát hiện lệch dòng ở lô {batch_segments[0].index}–{batch_segments[-1].index} → tự động chia nhỏ ({len(left_segs)} + {len(right_segs)} câu) để khớp 100%...",
+                )
+            left_ctx = TranslateContext(
+                before_segments=context.before_segments,
+                after_segments=right_segs[: self.context_window],
+                pronouns=context.pronouns,
+                source_lang=context.source_lang,
+                target_lang=context.target_lang,
+                model=context.model,
+            )
+            left_res = self._translate_exact_batch(
+                provider,
+                left_segs,
+                left_ctx,
+                glossary_list,
+                done=done,
+                total=total,
+                control=control,
+                on_progress=on_progress,
+            )
+            right_ctx = TranslateContext(
+                before_segments=left_segs[-self.context_window :] if self.context_window > 0 else [],
+                after_segments=context.after_segments,
+                pronouns=context.pronouns,
+                source_lang=context.source_lang,
+                target_lang=context.target_lang,
+                model=context.model,
+            )
+            right_res = self._translate_exact_batch(
+                provider,
+                right_segs,
+                right_ctx,
+                glossary_list,
+                done=done + len(left_segs),
+                total=total,
+                control=control,
+                on_progress=on_progress,
+            )
+            return left_res + right_res
+
     def translate_segments(
         self,
         provider: TranslateProvider,
@@ -79,60 +233,16 @@ class TranslatePipeline:
                 model=model,
             )
 
-            translated_batch: list[str] | None = None
-            last_len = -1
-            for attempt in range(self.max_retries + 1):
-                if control:
-                    control.check_point()
-                if on_progress:
-                    retry_note = f" (thử lại lần {attempt})" if attempt > 0 else ""
-                    on_progress(
-                        done,
-                        total,
-                        f"Đang dịch lô dòng {batch_segments[0].index}–{batch_segments[-1].index}{retry_note}...",
-                    )
-                try:
-                    candidate = provider.translate(batch_segments, context, glossary_list)
-                except Exception as exc:
-                    # Phân loại lỗi: KHÔNG retry 401 (hết phiên) hoặc 403 (Permission Denied)!
-                    http_status = int(getattr(exc, "http_status", 0) or 0)
-                    retryable = getattr(exc, "retryable", None)
-                    if http_status in (401, 403) or retryable is False:
-                        raise
-                    if http_status == 429 and attempt < self.max_retries:
-                        wait_s = min(60.0, max(3.0, float(getattr(exc, "retry_after_sec", 15.0) or 15.0)))
-                        if on_progress:
-                            on_progress(done, total, f"Đạt giới hạn (429), tạm chờ {int(wait_s)}s trước khi thử lại...")
-                        end_t = time.monotonic() + wait_s
-                        while time.monotonic() < end_t:
-                            if control:
-                                control.check_point()
-                            time.sleep(0.4)
-                        continue
-                    if retryable is True and attempt < self.max_retries:
-                        time.sleep(1.5)
-                        continue
-                    raise
-
-                last_len = len(candidate)
-                if last_len == len(batch_segments):
-                    # Không chấp nhận bản dịch trống toàn bộ
-                    non_empty = sum(1 for t in candidate if (t or "").strip())
-                    if non_empty == 0:
-                        if attempt < self.max_retries:
-                            time.sleep(1.0)
-                            continue
-                        raise RuntimeError(
-                            f"Kết quả dịch ở lô {batch_segments[0].index}–{batch_segments[-1].index} bị trống hoàn toàn."
-                        )
-                    translated_batch = candidate
-                    break
-
-            if translated_batch is None:
-                raise BatchLineCountMismatchError(
-                    f"Lệch số dòng ở lô {batch_segments[0].index}–{batch_segments[-1].index}: "
-                    f"cần {len(batch_segments)} dòng nhưng nhận {last_len} dòng sau {self.max_retries + 1} lần thử."
-                )
+            translated_batch = self._translate_exact_batch(
+                provider,
+                batch_segments,
+                context,
+                glossary_list,
+                done=done,
+                total=total,
+                control=control,
+                on_progress=on_progress,
+            )
 
             from core.offline_translate_manager import strip_reasoning_tags
 
