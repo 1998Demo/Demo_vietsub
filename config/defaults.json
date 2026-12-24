@@ -13,7 +13,9 @@
   "translate_model": "gemini-web-active",
   "default_translate_provider": "gemini_web",
   "default_translate_model": "gemini-web-active",
-  "tts_model": "AUTO",
+  "tts_model": "local_v1",
+  "default_tts_provider": "local_v1",
+  "default_tts_voice": "ngochuyen1-ngoc_huyen",
   "auto_speaker_diarization": true,
   "sync_timing": true,
   "keep_bgm": true,
@@ -45,5 +47,6 @@
   "ffmpeg_path": "ffmpeg",
   "cache_dir": "data/cache",
   "db_path": "data/hvsub.db",
-  "export_dir": "data/exports"
+  "export_dir": "data/exports",
+  "final_video_dir": "D:\\Demo98_Vietsub\\File Videos"
 }

@@ -204,9 +204,12 @@ def launch_application(argv: list[str] | None = None) -> int:
 
     def _on_cancel() -> None:
         worker.cancelled = True
-        if worker_thread.isRunning():
-            worker_thread.quit()
-            worker_thread.wait(800)
+        try:
+            if worker_thread is not None and worker_thread.isRunning():
+                worker_thread.quit()
+                worker_thread.wait(800)
+        except RuntimeError:
+            pass
         if guard is not None:
             guard.release()
         app.quit()

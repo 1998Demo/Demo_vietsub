@@ -167,6 +167,13 @@ class PiperTTSProvider(TTSProvider):
                         supports_clone=False,
                     )
                 )
+        # Đưa giọng Ngọc Huyền V1 lên đầu danh sách mặc định
+        voices.sort(
+            key=lambda v: (
+                0 if "ngochuyen1-ngoc_huyen" in v.id.lower() else (1 if "ngoc-huyen" in v.id.lower() else 2),
+                v.name.lower(),
+            )
+        )
         return voices
 
     def synthesize(self, text: str, voice_id: str, options: SynthesisOptions) -> tuple[bytes, str]:

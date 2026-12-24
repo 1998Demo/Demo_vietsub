@@ -767,8 +767,22 @@ class AutoPipelineOrchestrator:
             video_path=job.video_path,
             segments=job.segments,
         )
-        job.output_video_path = out_mp4
-        return out_mp4
+        final_out = out_mp4
+        try:
+            import shutil
+
+            cfg = getattr(self.provider_registry, "config", None)
+            raw_final_dir = str(cfg.get("final_video_dir", "") or "").strip() if cfg is not None else ""
+            if raw_final_dir:
+                final_dir = Path(raw_final_dir)
+                final_dir.mkdir(parents=True, exist_ok=True)
+                dest_mp4 = final_dir / out_mp4.name
+                shutil.copy2(out_mp4, dest_mp4)
+                final_out = dest_mp4
+        except Exception:
+            pass
+        job.output_video_path = final_out
+        return final_out
 
     def validate_output(
         self,

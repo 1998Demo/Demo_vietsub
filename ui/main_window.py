@@ -870,7 +870,8 @@ class HVSubMainWindow(QMainWindow):
     def _open_exports_root(self) -> None:
         import os
 
-        exp = self.config.resolve_path("export_dir")
+        raw_final = str(self.config.get("final_video_dir", "") or "").strip()
+        exp = Path(raw_final) if raw_final else self.config.resolve_path("export_dir")
         exp.mkdir(parents=True, exist_ok=True)
         if hasattr(os, "startfile"):
             os.startfile(str(exp))  # type: ignore[attr-defined]
