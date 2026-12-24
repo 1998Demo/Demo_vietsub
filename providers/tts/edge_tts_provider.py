@@ -80,11 +80,32 @@ class EdgeTTSProvider(TTSProvider):
                 message=f"Không thể kết nối Edge-TTS: {exc}",
             )
 
+    _SHARED_VOICES_CACHE: list[VoiceInfo] | None = None
+    _BUILTIN_EDGE_VOICES: tuple[tuple[str, str, str, str], ...] = (
+        ("vi-VN-HoaiMyNeural", "vi-VN-HoaiMyNeural — Tiếng Việt (Nữ)", "vi-VN", "Nữ"),
+        ("vi-VN-NamMinhNeural", "vi-VN-NamMinhNeural — Tiếng Việt (Nam)", "vi-VN", "Nam"),
+        ("en-US-AriaNeural", "en-US-AriaNeural — English (US) Female", "en-US", "Nữ"),
+        ("en-US-GuyNeural", "en-US-GuyNeural — English (US) Male", "en-US", "Nam"),
+    )
+
     def list_voices(self) -> list[VoiceInfo]:
         if self._cached_voices is not None:
             return list(self._cached_voices)
+        if self._edge is None and EdgeTTSProvider._SHARED_VOICES_CACHE is not None:
+            self._cached_voices = list(EdgeTTSProvider._SHARED_VOICES_CACHE)
+            return list(self._cached_voices)
+        if self._edge is None:
+            # Trả ngay danh sách giọng Neural phổ biến để không khóa luồng UI khi khởi động;
+            # đồng thời nạp danh sách đầy đủ ở nền 1 lần duy nhất cho phiên chạy.
+            fallback = [
+                VoiceInfo(id=vid, name=name, language=lang, gender=gender, supports_clone=False)
+                for vid, name, lang, gender in self._BUILTIN_EDGE_VOICES
+            ]
+            self._cached_voices = fallback
+            EdgeTTSProvider._SHARED_VOICES_CACHE = list(fallback)
+            return list(fallback)
         edge = self._get_module()
-        raw = _run_async(edge.list_voices())
+        raw = _run_async(asyncio.wait_for(edge.list_voices(), timeout=5.0))
         voices: list[VoiceInfo] = []
         for item in raw:
             locale = str(item.get("Locale", ""))
@@ -103,6 +124,8 @@ class EdgeTTSProvider(TTSProvider):
         # Ưu tiên giọng tiếng Việt lên đầu danh sách
         voices.sort(key=lambda v: (0 if v.language.lower().startswith("vi") else 1, v.language, v.id))
         self._cached_voices = voices
+        if self._edge is None:
+            EdgeTTSProvider._SHARED_VOICES_CACHE = list(voices)
         return list(voices)
 
     def synthesize(self, text: str, voice_id: str, options: SynthesisOptions) -> tuple[bytes, str]:

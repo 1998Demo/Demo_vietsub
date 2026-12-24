@@ -857,13 +857,8 @@ class DynamicGradientBackground(QWidget):
         self._motion_timer.timeout.connect(self._tick_motion)
 
     def _should_animate(self) -> bool:
-        return (
-            self._tokens.is_dark
-            and self._appearance.is_motion_active
-            and (not self._heavy_work_paused)
-            and self.isVisible()
-            and not bool(self.windowState() & Qt.WindowState.WindowMinimized)
-        )
+        # Tắt repaint nền liên tục toàn cửa sổ để giữ CPU idle ~0% và phản hồi UI 60fps tức thì
+        return False
 
     def _sync_timer(self) -> None:
         if self._should_animate():

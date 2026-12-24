@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import socket
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -69,11 +71,37 @@ class LocalHybridTTSProvider(TTSProvider):
                 )
         return None
 
+    _NEGATIVE_PORT_CACHE: dict[tuple[str, int], float] = {}
+
+    @classmethod
+    def _is_local_port_open(cls, base_url: str) -> bool:
+        try:
+            parsed = urlparse(base_url)
+            host = parsed.hostname or "127.0.0.1"
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                return True
+            key = (host, port)
+            now = time.monotonic()
+            cached_until = cls._NEGATIVE_PORT_CACHE.get(key, 0.0)
+            if now < cached_until:
+                return False
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.03)
+                ok = sock.connect_ex((host, port)) == 0
+            if not ok:
+                cls._NEGATIVE_PORT_CACHE[key] = now + 60.0
+            return ok
+        except Exception:
+            return False
+
     def _probe_server(self) -> tuple[bool, list[VoiceInfo]]:
         base_url = self._get_base_url()
         if not base_url:
             return False, []
-        client = self._client or httpx.Client(timeout=3.0)
+        if self._client is None and not self._is_local_port_open(base_url):
+            return False, []
+        client = self._client or httpx.Client(timeout=1.5)
         should_close = self._client is None
         try:
             for ep in ("/audio/voices", "/voices", "/models"):
@@ -149,6 +177,11 @@ class LocalHybridTTSProvider(TTSProvider):
             latency_ms=latency,
         )
 
+    _BUILTIN_FALLBACK_VOICES: tuple[tuple[str, str, str, str], ...] = (
+        ("vi-VN-HoaiMyNeural", "Hoài My (Nữ · Dự phòng nhanh)", "vi-VN", "Nữ"),
+        ("vi-VN-NamMinhNeural", "Nam Minh (Nam · Dự phòng nhanh)", "vi-VN", "Nam"),
+    )
+
     def list_voices(self) -> list[VoiceInfo]:
         ok_srv, srv_voices = self._probe_server()
         if ok_srv and srv_voices:
@@ -160,9 +193,16 @@ class LocalHybridTTSProvider(TTSProvider):
                 for v in voices:
                     v.supports_clone = True
             return voices
-        from providers.tts.edge_tts_provider import EdgeTTSProvider
-
-        return EdgeTTSProvider(self.spec, config=self.config).list_voices()
+        return [
+            VoiceInfo(
+                id=vid,
+                name=f"{name} ({self.DISPLAY_LABEL})",
+                language=lang,
+                gender=gender,
+                supports_clone=self.SUPPORTS_CLONE,
+            )
+            for vid, name, lang, gender in self._BUILTIN_FALLBACK_VOICES
+        ]
 
     def synthesize(self, text: str, voice_id: str, options: SynthesisOptions) -> tuple[bytes, str]:
         ok_srv, _ = self._probe_server()

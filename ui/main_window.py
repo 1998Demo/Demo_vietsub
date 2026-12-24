@@ -150,11 +150,19 @@ class HVSubMainWindow(QMainWindow):
         self.current_voice_map: dict[str, CharacterVoiceConfig] = {}
         self.clone_consent_confirmed: bool = False
 
+        # Áp dụng bảng màu & stylesheet sớm trước khi dựng cây widget để tránh re-polish toàn bộ UI 2 lần
+        get_theme_manager().set_appearance(ThemeAppearanceConfig.from_config(self.config))
+        _init_theme = str(self.config.get("theme", "dark"))
+        _init_tok = get_theme_manager().set_theme(_init_theme)
+        _app_inst = QApplication.instance()
+        if _app_inst is not None:
+            _app_inst.setPalette(build_app_palette(_init_tok))
+            _app_inst.setStyleSheet(get_stylesheet(_init_tok.id, get_theme_manager().appearance()))
+
         self._build_ui()
         self._browser_closed_signal.connect(self.connections_view.refresh_cards, Qt.ConnectionType.QueuedConnection)
         self._bind_task_signals()
-        get_theme_manager().set_appearance(ThemeAppearanceConfig.from_config(self.config))
-        self.apply_theme(str(self.config.get("theme", "dark")))
+        self._sync_theme_controls_only(_init_theme)
         self._refresh_projects()
         # Nếu đã đăng nhập Google AI Studio từ trước -> tự động chọn Gemini Web cho Tab Dịch & Review Phim AI
         try:
@@ -959,6 +967,25 @@ class HVSubMainWindow(QMainWindow):
             self._bg_root.apply_theme_state(tok, appearance)
         if hasattr(self, "video_merge_view"):
             self.video_merge_view.apply_appearance_settings()
+
+    def _sync_theme_controls_only(self, theme: str) -> None:
+        tm = get_theme_manager()
+        tok = tm.tokens()
+        ap = tm.appearance()
+        if hasattr(self, "_bg_root"):
+            self._bg_root.apply_theme_state(tok, ap)
+        for tid, act in self._theme_actions.items():
+            act.setChecked(tid == tok.id)
+        if hasattr(self, "settings_view"):
+            self.settings_view._syncing_ui = True
+            idx = self.settings_view.theme_combo.findData(tok.id)
+            if idx >= 0:
+                self.settings_view.theme_combo.setCurrentIndex(idx)
+            self.settings_view._syncing_ui = False
+        self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
+        self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
+        if hasattr(self, "_sidebar"):
+            self._sidebar.apply_theme_refresh()
 
     def apply_theme(self, theme: str) -> None:
         tm = get_theme_manager()
