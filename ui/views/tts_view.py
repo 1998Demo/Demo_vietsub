@@ -1363,7 +1363,10 @@ class TTSView(QWidget):
             dub_track_muted=dub_tr_muted,
         )
         # Áp âm lượng gốc trực tiếp lên QAudioOutput của VideoTimelinePlayer (không phát trùng!)
-        self.video_player.audio_output.setVolume(self.dub_syncer.effective_orig_volume())
+        if getattr(self.dub_syncer, "_baked_video_mode", False):
+            self.video_player.audio_output.setVolume(max(0.0, min(1.0, self.sl_bar_dub.value() / 100.0)))
+        else:
+            self.video_player.audio_output.setVolume(self.dub_syncer.effective_orig_volume())
 
     def _on_video_pos_sync_dub(self, pos_ms: int) -> None:
         """Mỗi khi Video Player tiến tới mốc pos_ms -> đồng bộ ngay giọng lồng AI và VU Meter."""
@@ -1688,8 +1691,19 @@ class TTSView(QWidget):
     def set_merged_output(self, path: Path | None) -> None:
         self._merged_output = path
         if path is not None and path.is_file():
+            ext = path.suffix.lower()
+            if ext in {".mp4", ".mkv", ".mov", ".webm", ".avi"}:
+                self.dub_syncer.set_baked_video_mode(True)
+                self.dub_syncer.set_merged_dub_audio(None)
+                self.video_player.audio_output.setMuted(False)
+                self.video_player.audio_output.setVolume(max(0.0, min(1.0, self.sl_bar_dub.value() / 100.0)))
+            elif ext in {".wav", ".mp3", ".m4a", ".aac", ".ogg"}:
+                self.dub_syncer.set_baked_video_mode(False)
+                self.dub_syncer.set_merged_dub_audio(path)
             self.lbl_footer_status.setText(f"● Đã ghép giọng lồng: {path.name}")
         else:
+            self.dub_syncer.set_baked_video_mode(False)
+            self.dub_syncer.set_merged_dub_audio(None)
             self.lbl_footer_status.setText("● Sẵn sàng")
 
     def set_separated_tracks(self, vocals_path: str, bgm_path: str) -> None:
@@ -1765,6 +1779,8 @@ class TTSView(QWidget):
 
     def _load_video_into_preview(self, path: Path) -> None:
         self.reset_for_new_video(path)
+        self.dub_syncer.set_baked_video_mode(False)
+        self.dub_syncer.set_merged_dub_audio(None)
         self._video_path = path
         self._current_video_id = make_video_id(path)
         self.video_player.load_video(path)

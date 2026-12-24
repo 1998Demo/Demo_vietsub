@@ -82,6 +82,9 @@ class TimelineDubAudioSyncer(QObject):
         self._active_source: str = ""
         self._is_playing: bool = False
         self._last_pos_ms: int = 0
+        self._baked_video_mode: bool = False
+        self._merged_dub_path: str = ""
+        self._pending_seek_ms: int | None = None
 
         # Trạng thái mixer
         self._listen_mode: str = "combined"  # combined | orig_only | dub_only
@@ -98,6 +101,7 @@ class TimelineDubAudioSyncer(QObject):
         self.dub_audio_out = QAudioOutput(self)
         self.dub_player = QMediaPlayer(self)
         self.dub_player.setAudioOutput(self.dub_audio_out)
+        self.dub_player.mediaStatusChanged.connect(self._on_dub_status)
 
         # Bộ phát riêng cho nhạc nền (BGM)
         self.bgm_audio_out = QAudioOutput(self)
@@ -107,10 +111,32 @@ class TimelineDubAudioSyncer(QObject):
         self._bgm_path: str = ""
         self._bgm_loop: bool = True
 
+    def set_baked_video_mode(self, enabled: bool) -> None:
+        """Bật khi Video Player đang phát video thành phẩm đã trộn sẵn giọng lồng (chống phát chồng 2 giọng!)."""
+        self._baked_video_mode = bool(enabled)
+        if self._baked_video_mode:
+            self.stop_dub_audio()
+
+    def set_merged_dub_audio(self, path: str | Path | None) -> None:
+        """Gán file WAV lồng tiếng đã ghép liền mạch cả Timeline để nghe thử không khựng ở ranh giới từng câu."""
+        p = str(Path(path).resolve()) if (path and Path(path).is_file()) else ""
+        if p != self._merged_dub_path:
+            self._merged_dub_path = p
+            if not p and self._active_source and self._active_cue_id == "__merged__":
+                self.stop_dub_audio()
+
     def set_cues(self, cues: list[AutoTrackCue]) -> None:
         self._cues = list(cues)
+        # Nạp sẵn waveform đã tính từ AutoTrackCue để không bao giờ đọc ổ đĩa trên UI Thread khi đang phát
+        for c in self._cues:
+            if c.audio_path and c.waveform_peaks and c.audio_path not in self._peaks_cache:
+                self._peaks_cache[c.audio_path] = list(c.waveform_peaks)
         # Nếu cue đang phát đã bị xóa -> dừng ngay lập tức!
-        if self._active_cue_id and not any(c.cue_id == self._active_cue_id and c.has_valid_audio() for c in self._cues):
+        if (
+            self._active_cue_id
+            and self._active_cue_id != "__merged__"
+            and not any(c.cue_id == self._active_cue_id and c.has_valid_audio() for c in self._cues)
+        ):
             self.stop_dub_audio()
 
     def set_bgm_path(self, path: str | Path | None, loop: bool = True) -> None:
@@ -181,8 +207,10 @@ class TimelineDubAudioSyncer(QObject):
         self.bgm_audio_out.setVolume(self.effective_bgm_volume())
 
     def stop_dub_audio(self) -> None:
+        self._pending_seek_ms = None
         if self.dub_player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
             self.dub_player.stop()
+        self._active_source = ""
         if self._active_cue_id:
             self._active_cue_id = ""
             self.active_cue_changed.emit("")
@@ -216,13 +244,21 @@ class TimelineDubAudioSyncer(QObject):
         if not audio_path or dur_ms <= 0:
             return 0.0
         peaks = self._peaks_cache.get(audio_path)
-        if peaks is None:
-            peaks = extract_audio_waveform_peaks(audio_path, num_bars=80)
-            self._peaks_cache[audio_path] = peaks
         if not peaks:
-            return 0.0
+            # Không giải mã ổ đĩa đồng bộ trên UI Thread khi đang phát để tránh khựng hình/tiếng
+            return 0.42
         frac = max(0.0, min(0.999, rel_ms / max(1.0, float(dur_ms))))
         return peaks[int(frac * len(peaks))]
+
+    def _on_dub_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            if self._pending_seek_ms is not None:
+                target = max(0, int(self._pending_seek_ms))
+                self._pending_seek_ms = None
+                if target > 0:
+                    self.dub_player.setPosition(target)
+            if self._is_playing and self.dub_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                self.dub_player.play()
 
     def sync_to_position(self, pos_ms: int, orig_peak: float = 0.0, force_seek: bool = False) -> None:
         """Đồng bộ chính xác giọng lồng AI và VU Meter theo vị trí phát video hiện tại."""
@@ -234,8 +270,51 @@ class TimelineDubAudioSyncer(QObject):
             self.vu_levels_updated.emit(0.0, 0.0, 0.0)
             return
 
+        # Nếu Video Player đang phát file thành phẩm đã trộn sẵn giọng lồng -> KHÔNG phát chồng thêm dub_player!
+        if self._baked_video_mode:
+            self.stop_dub_audio()
+            dub_lv = 0.0
+            if cue is not None:
+                offset_ms = max(0, pos_ms - cue.effective_audio_start_ms)
+                dur = max(100, cue.effective_audio_end_ms - cue.effective_audio_start_ms)
+                dub_lv = min(1.0, self._sample_peak(cue.audio_path, offset_ms, dur) * 0.9)
+            orig_lv = min(1.0, orig_peak * 0.85)
+            self.vu_levels_updated.emit(orig_lv, dub_lv, 0.0)
+            return
+
         dub_lv = 0.0
-        if cue is not None and self.effective_dub_volume(cue.volume) > 0.0:
+        # Chế độ phát liền mạch 1 file WAV đã ghép cả Timeline (không setSource lặp lại -> 0 khựng giữa các câu)
+        if (
+            self._merged_dub_path
+            and not self._solo_speaker
+            and self.effective_dub_volume(1.0) > 0.0
+            and Path(self._merged_dub_path).is_file()
+        ):
+            vol = self.effective_dub_volume(1.0)
+            self.dub_audio_out.setVolume(vol)
+            if self._active_source != self._merged_dub_path:
+                self._active_source = self._merged_dub_path
+                self._active_cue_id = cue.cue_id if cue is not None else "__merged__"
+                self._pending_seek_ms = max(0, pos_ms)
+                self.dub_player.setPlaybackRate(1.0)
+                self.dub_player.setSource(QUrl.fromLocalFile(self._merged_dub_path))
+                self.dub_player.setPosition(max(0, pos_ms))
+                self.dub_player.play()
+            else:
+                drift = abs(self.dub_player.position() - pos_ms)
+                if force_seek or jumped or drift > 220:
+                    self.dub_player.setPosition(max(0, pos_ms))
+                if self.dub_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                    self.dub_player.play()
+                new_cid = cue.cue_id if cue is not None else "__merged__"
+                if new_cid != self._active_cue_id:
+                    self._active_cue_id = new_cid
+                    self.active_cue_changed.emit(cue.cue_id if cue is not None else "")
+            if cue is not None:
+                offset_ms = max(0, pos_ms - cue.effective_audio_start_ms)
+                dur = max(100, cue.effective_audio_end_ms - cue.effective_audio_start_ms)
+                dub_lv = min(1.0, self._sample_peak(cue.audio_path, offset_ms, dur) * max(0.4, vol * 1.4))
+        elif cue is not None and self.effective_dub_volume(cue.volume) > 0.0:
             offset_ms = max(0, pos_ms - cue.effective_audio_start_ms)
             vol = self.effective_dub_volume(cue.volume)
             self.dub_audio_out.setVolume(vol)
@@ -243,9 +322,11 @@ class TimelineDubAudioSyncer(QObject):
             if cue.cue_id != self._active_cue_id or cue.audio_path != self._active_source:
                 self._active_cue_id = cue.cue_id
                 self._active_source = cue.audio_path
+                self._pending_seek_ms = offset_ms if offset_ms > 40 else None
                 self.dub_player.setSource(QUrl.fromLocalFile(str(Path(cue.audio_path).resolve())))
                 self.dub_player.setPlaybackRate(max(0.5, min(2.0, cue.speed)))
-                self.dub_player.setPosition(offset_ms)
+                if offset_ms > 40:
+                    self.dub_player.setPosition(offset_ms)
                 self.dub_player.play()
                 self.active_cue_changed.emit(cue.cue_id)
             elif force_seek or jumped:
@@ -256,7 +337,9 @@ class TimelineDubAudioSyncer(QObject):
             dur = max(100, cue.effective_audio_end_ms - cue.effective_audio_start_ms)
             dub_lv = min(1.0, self._sample_peak(cue.audio_path, offset_ms, dur) * max(0.4, vol * 1.4))
         else:
-            self.stop_dub_audio()
+            # Không cắt đột ngột đuôi câu đang phát tự nhiên trong khoảng trống nhỏ
+            if self._active_cue_id:
+                self.stop_dub_audio()
 
         orig_lv = min(1.0, orig_peak * self.effective_orig_volume() * 1.5)
         bgm_lv = 0.0

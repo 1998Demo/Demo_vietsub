@@ -404,6 +404,41 @@ class SmartDubbingEngine:
         shutil.copy2(src_path, dst_path)
         return dst_path
 
+    def _trim_silence(self, src_path: Path, dst_path: Path) -> Path:
+        """Cắt bỏ khoảng lặng thừa đầu/cuối câu của TTS (giảm khựng nhịp và hạn chế tràn khung phụ đề)."""
+        ffmpeg = self.audio_engine._resolve_ffmpeg()
+        if not ffmpeg or not src_path.is_file():
+            return src_path
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        # Cắt khoảng lặng <-42dB ở cả đầu và cuối, giữ lại 20ms lấy hơi tự nhiên
+        af = (
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB,"
+            "areverse,"
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB,"
+            "areverse"
+        )
+        cmd = [
+            str(ffmpeg),
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(src_path),
+            "-af",
+            af,
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            str(dst_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, check=False, **no_window_kwargs())
+        if res.returncode == 0 and dst_path.is_file() and dst_path.stat().st_size > 128:
+            if self.audio_engine.get_duration_ms(dst_path) >= 80:
+                return dst_path
+        return src_path
+
     def synthesize_line(
         self,
         provider_resolver: Callable[[str], Any],
@@ -441,42 +476,53 @@ class SmartDubbingEngine:
             raw_bytes, ext = provider.synthesize(text, voice_cfg.voice_id, opts)
             cached = self.cache.put(key, raw_bytes, ext=ext)
 
-        raw_dur_ms = self.audio_engine.get_duration_ms(cached)
+        # Cắt khoảng lặng thừa đầu/cuối trước khi đo thời lượng thực -> giảm khựng nhịp & giảm cảnh báo tràn khung
+        trimmed_tmp = Path(output_dir) / f"_trim_{segment.index:04d}_{segment.speaker_id}.wav"
+        work_src = self._trim_silence(cached, trimmed_tmp)
+
+        raw_dur_ms = self.audio_engine.get_duration_ms(work_src)
         target_ms = segment.target_duration_ms
         # Tính khoảng trống an toàn đến câu kế tiếp (tránh chồng lấn)
         available_ms = target_ms
         if next_start_ms is not None and next_start_ms > segment.end_ms:
             gap_ms = next_start_ms - segment.end_ms
             if params.sync_mode == "auto_fit":
-                available_ms = target_ms + int(gap_ms * 0.6)
+                available_ms = target_ms + int(gap_ms * 0.80)
             elif params.sync_mode == "natural_voice":
-                available_ms = target_ms + int(gap_ms * 0.85)
+                available_ms = target_ms + int(gap_ms * 0.90)
 
+        # Cho phép tự động co tốc độ mượt tối đa 1.35x ở chế độ auto_fit để không tràn/chồng lên câu kế tiếp
+        effective_max_speed = max(self.speed_max, 1.35) if params.sync_mode == "auto_fit" else self.speed_max
         applied_speed = 1.0
         warning = ""
         if params.sync_mode == "keep_timing" and target_ms > 0 and raw_dur_ms > target_ms:
             needed = raw_dur_ms / target_ms
-            applied_speed = min(self.speed_max, max(self.speed_min, needed))
-            if needed > self.speed_max:
-                warning = f"Quá dài ({raw_dur_ms}ms > {target_ms}ms), đã tăng tối đa {self.speed_max:.2f}x"
+            applied_speed = min(effective_max_speed, max(self.speed_min, needed))
+            if needed > effective_max_speed:
+                warning = f"Quá dài ({raw_dur_ms}ms > {target_ms}ms), đã tăng tối đa {effective_max_speed:.2f}x"
         elif params.sync_mode == "auto_fit" and available_ms > 0 and raw_dur_ms > available_ms:
             needed = raw_dur_ms / available_ms
-            applied_speed = min(self.speed_max, max(1.0, needed))
-            if needed > self.speed_max:
-                warning = f"Vượt khoảng trống ({raw_dur_ms}ms > {available_ms}ms), đã nén {self.speed_max:.2f}x"
+            applied_speed = min(effective_max_speed, max(1.0, needed))
+            if needed > effective_max_speed:
+                warning = f"Vượt khoảng trống ({raw_dur_ms}ms > {available_ms}ms), đã nén {effective_max_speed:.2f}x"
         elif params.sync_mode == "natural_voice" and available_ms > 0 and raw_dur_ms > available_ms:
             warning = f"Cảnh báo: câu dài hơn khung ({raw_dur_ms}ms > {available_ms}ms)"
 
         out_wav = Path(output_dir) / f"dub_{segment.index:04d}_{segment.speaker_id}.wav"
         self._apply_audio_fx(
-            src_path=cached,
+            src_path=work_src,
             dst_path=out_wav,
             speed=applied_speed,
             volume_pct=params.volume_pct,
             pitch_semitones=params.pitch_semitones,
-            fade_in_ms=params.fade_in_ms,
-            fade_out_ms=params.fade_out_ms,
+            fade_in_ms=max(15, int(params.fade_in_ms)),
+            fade_out_ms=max(25, int(params.fade_out_ms)),
         )
+        if work_src == trimmed_tmp and trimmed_tmp.is_file():
+            try:
+                trimmed_tmp.unlink()
+            except Exception:
+                pass
         segment.tts_audio_path = str(out_wav)
         segment.tts_duration_ms = self.audio_engine.get_duration_ms(out_wav)
         segment.tts_speed_applied = round(applied_speed * params.speed, 2)

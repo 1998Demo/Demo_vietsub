@@ -1553,11 +1553,13 @@ class HVSubMainWindow(QMainWindow):
             self.translate_view.set_segments(self.current_segments)
             if done_job.output_video_path is not None and Path(done_job.output_video_path).is_file():
                 out_v = Path(done_job.output_video_path)
+                self.tts_view.dub_syncer.set_baked_video_mode(True)
                 self.tts_view.video_player.load_video(out_v)
                 self.tts_view.video_player.audio_output.setMuted(False)
-                self.tts_view.video_player.audio_output.setVolume(0.85)
+                self.tts_view.video_player.audio_output.setVolume(0.90)
                 self.tts_view.set_merged_output(out_v)
             elif done_job.dubbed_audio_path is not None:
+                self.tts_view.dub_syncer.set_baked_video_mode(False)
                 self.tts_view.set_merged_output(done_job.dubbed_audio_path)
             self.tts_view.set_data(self.current_segments, self.current_voice_map)
             out_desc = done_job.output_video_path or done_job.dubbed_audio_path
