@@ -42,6 +42,8 @@ from core.timeline_controller import (
     TimelineController,
 )
 from core.timeline_media import TimelineMediaData, TimelineMediaLoader
+from core.timeline_sync import bounds as sync_bounds
+from core.timeline_sync import voice_range as sync_voice_range
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.resizable_panels import ProSplitter
@@ -161,6 +163,7 @@ class _TracksCanvas(QWidget):
         self.controller = controller or TimelineController()
         self.tracks: list[TimelineTrack] = []
         self.duration_ms: int = 30_000
+        self.video_duration_ms: int = 0
         self.playhead_ms: int = 0
         self.track_h: int = 68  # Chiều cao Track Video+Audio hợp nhất mặc định 68px (60–80px)
         self.snap_enabled: bool = True
@@ -347,6 +350,13 @@ class _TracksCanvas(QWidget):
             if vis_left - 4 <= gx <= vis_right + 4:
                 p.setPen(QPen(QColor("#22D3EE"), 1.2, Qt.PenStyle.DashLine))
                 p.drawLine(QPointF(gx, float(self.RULER_H)), QPointF(gx, float(h)))
+
+        # 2.55 Vạch ranh giới cuối Video thực (KHÔNG giấu clip vượt biên)
+        if self.video_duration_ms > 0:
+            bx = float(self._ms_to_x(self.video_duration_ms))
+            if vis_left - 4 <= bx <= vis_right + 4:
+                p.setPen(QPen(QColor("#EF4444"), 1.5, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(bx, float(self.RULER_H)), QPointF(bx, float(h)))
 
         # 2.6 Khung quét chuột chọn nhiều Clip (Marquee Box Selection - Tím chủ đạo)
         if self._marquee_active and self._marquee_press_pos is not None and self._marquee_cur_pos is not None:
@@ -1326,6 +1336,18 @@ class TracksTimelineWidget(QWidget):
         )
         tb.addWidget(self.lbl_sel_count)
 
+        self.btn_sync_warnings = QPushButton("✓ 0 cảnh báo")
+        self.btn_sync_warnings.setFixedHeight(22)
+        self.btn_sync_warnings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sync_warnings.setToolTip("Kiểm tra đồng bộ phụ đề & giọng lồng so với thời lượng video gốc")
+        self.btn_sync_warnings.setStyleSheet(
+            "QPushButton { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); "
+            "border-radius: 5px; padding: 0 7px; font-size: 10px; font-weight: 700; color: #22C55E; }"
+        )
+        self.btn_sync_warnings.clicked.connect(self._jump_to_first_sync_warning)
+        self._sync_warning_targets_ms: list[int] = []
+        tb.addWidget(self.btn_sync_warnings)
+
         tb.addStretch()
 
         # Giữ height_slider ẩn để tương thích 100% API/test cũ (set_track_height / adjust_track_height)
@@ -1680,8 +1702,56 @@ class TracksTimelineWidget(QWidget):
     # ------------------------------------------------------------------
     def _update_timecode_label(self) -> None:
         cur = self.controller.format_timecode(self.canvas.playhead_ms)
-        tot = self.controller.format_timecode(self.canvas.duration_ms)
+        tot = self.controller.format_timecode(self.canvas.video_duration_ms or self.canvas.duration_ms)
         self.btn_timecode.setText(f"{cur} / {tot}")
+
+    def recompute_sync_warnings(self) -> list[str]:
+        """Tính lại cảnh báo đồng bộ thực tế từng track so với video_duration_ms (KHÔNG giấu clip vượt biên)."""
+        d_ms = self.canvas.video_duration_ms
+        msgs: list[str] = []
+        targets: list[int] = []
+        max_end = max(self.canvas.duration_ms, d_ms)
+        if d_ms > 0:
+            for tr in self.tracks:
+                if tr.kind == "V":
+                    continue
+                for c in tr.clips:
+                    max_end = max(max_end, c.end_ms)
+                    if tr.kind in ("S", "T"):
+                        b = sync_bounds(c.start_ms, c.end_ms, d_ms)
+                        if b:
+                            msgs.append(f"[{tr.track_id}] {c.label}: {b} (+{(c.end_ms - d_ms)/1000:.2f}s)")
+                            targets.append(c.start_ms)
+                    elif tr.kind == "A":
+                        vr = sync_voice_range(c.start_ms, c.duration_ms, d_ms)
+                        if vr.after > 0:
+                            msgs.append(f"[{tr.track_id}] {c.label}: Giọng lồng vượt cuối video (+{vr.after/1000:.2f}s)")
+                            targets.append(c.start_ms)
+        self._sync_warning_targets_ms = targets
+        if max_end > self.canvas.duration_ms:
+            self.canvas.duration_ms = max_end
+        if msgs:
+            self.btn_sync_warnings.setText(f"⚠ {len(msgs)} cảnh báo")
+            self.btn_sync_warnings.setToolTip("\n".join(msgs[:12]))
+            self.btn_sync_warnings.setStyleSheet(
+                "QPushButton { background: rgba(239, 68, 68, 0.20); border: 1px solid #EF4444; "
+                "border-radius: 5px; padding: 0 7px; font-size: 10px; font-weight: 700; color: #FCA5A5; }"
+                "QPushButton:hover { background: rgba(239, 68, 68, 0.35); }"
+            )
+        else:
+            self.btn_sync_warnings.setText("✓ 0 cảnh báo")
+            self.btn_sync_warnings.setToolTip("Tất cả phụ đề & giọng lồng nằm gọn trong thời lượng video.")
+            self.btn_sync_warnings.setStyleSheet(
+                "QPushButton { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); "
+                "border-radius: 5px; padding: 0 7px; font-size: 10px; font-weight: 700; color: #22C55E; }"
+            )
+        return msgs
+
+    def _jump_to_first_sync_warning(self) -> None:
+        if self._sync_warning_targets_ms:
+            ms = self._sync_warning_targets_ms[0]
+            self.set_playhead_ms(ms)
+            self.playhead_seeked.emit(ms)
 
     def _on_canvas_playhead_moved(self, pos_ms: int) -> None:
         self.controller.current_time_sec = max(0.0, pos_ms / 1000.0)
@@ -1901,6 +1971,7 @@ class TracksTimelineWidget(QWidget):
     def load_video_clip(self, name: str, duration_ms: int, video_path: Path | None = None) -> None:
         """Nạp clip Video+Audio hợp nhất lên Track V1 và kích hoạt trích xuất Filmstrip + Waveform nền."""
         dur = max(1000, int(duration_ms))
+        self.canvas.video_duration_ms = dur
         self.set_duration_ms(dur)
         v1 = self._find_track("V1")
         if v1 is None:

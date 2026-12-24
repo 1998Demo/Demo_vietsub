@@ -6,6 +6,7 @@ import type {
   ModelAssetInfo,
   PipelineSnapshot,
   ProjectSummary,
+  SyncAuditReport,
   UnifiedSegment,
 } from "../types/studio";
 
@@ -28,7 +29,10 @@ interface StudioState {
   // Unified 9-layer Timeline State (Single Source of Truth -> đồng bộ 100% khi thu phóng)
   basePixelsPerSecond: number;
   zoomFactor: number; // 0.25 .. 5.0
+  videoDurationMs: number;
   durationMs: number;
+  voiceOffsetMs: number;
+  syncAudit: SyncAuditReport | null;
   playheadMs: number;
   scrollOffsetX: number;
   isPlaying: boolean;
@@ -57,6 +61,9 @@ interface StudioState {
   togglePlay: () => void;
   setPreviewSpeed: (spd: number) => void;
   setVolumes: (patch: Partial<{ origVolume: number; dubVolume: number; bgmVolume: number }>) => void;
+  setVoiceOffsetMs: (ms: number) => void;
+  commitVoiceOffsetToRender: () => Promise<void>;
+  shiftProjectCues: (deltaMs: number) => Promise<void>;
   setToast: (msg: string) => void;
 
   // Backend API & WebSocket sync
@@ -107,7 +114,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   basePixelsPerSecond: 40,
   zoomFactor: 1.0,
+  videoDurationMs: 0,
   durationMs: 30000,
+  voiceOffsetMs: 0,
+  syncAudit: null,
   playheadMs: 0,
   scrollOffsetX: 0,
   isPlaying: false,
@@ -158,6 +168,49 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
   setPreviewSpeed: (spd) => set({ previewSpeed: Math.max(0.25, Math.min(4.0, Number(spd.toFixed(2)))) }),
   setVolumes: (patch) => set((s) => ({ ...s, ...patch })),
+  setVoiceOffsetMs: (ms) => set({ voiceOffsetMs: Math.round(ms) }),
+  commitVoiceOffsetToRender: async () => {
+    const { activeProjectId, voiceOffsetMs } = get();
+    if (activeProjectId === null) {
+      set({ toastMessage: "Chưa chọn dự án để lưu độ lệch giọng." });
+      return;
+    }
+    const res = await fetch(`/api/projects/${activeProjectId}/sync/voice-offset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice_offset_ms: voiceOffsetMs }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      set({ toastMessage: data.detail || "Không thể áp dụng độ lệch giọng." });
+      return;
+    }
+    set({
+      syncAudit: data.sync_audit || null,
+      durationMs: Math.max(10000, data.duration_ms || get().durationMs),
+      toastMessage: `Đã xác nhận Dời giọng ${voiceOffsetMs >= 0 ? "+" : ""}${voiceOffsetMs}ms cho cả Preview & Render.`,
+    });
+  },
+  shiftProjectCues: async (deltaMs) => {
+    const { activeProjectId } = get();
+    if (activeProjectId === null) return;
+    const res = await fetch(`/api/projects/${activeProjectId}/sync/shift`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delta_ms: Math.round(deltaMs) }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      set({ toastMessage: data.detail || "Không thể dịch mốc phụ đề." });
+      return;
+    }
+    set({
+      segments: data.segments || [],
+      syncAudit: data.sync_audit || null,
+      durationMs: Math.max(10000, data.duration_ms || get().durationMs),
+      toastMessage: `Đã dịch toàn bộ mốc ${deltaMs >= 0 ? "+" : ""}${deltaMs}ms và lưu vào dự án.`,
+    });
+  },
   setToast: (toastMessage) => set({ toastMessage }),
 
   bootstrap: async () => {
@@ -245,14 +298,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeProjectId: projectId,
       videoPathInput: data.project?.source_path || "",
       segments: data.segments || [],
+      videoDurationMs: data.video_duration_ms || 0,
       durationMs: Math.max(10000, data.duration_ms || 30000),
+      voiceOffsetMs: data.voice_offset_ms || 0,
+      syncAudit: data.sync_audit || null,
       playheadMs: 0,
       scrollOffsetX: 0,
     });
   },
 
   startAutoPipeline: async (renderVideo = true) => {
-    const { videoPathInput, activeProjectId } = get();
+    const { videoPathInput, activeProjectId, voiceOffsetMs } = get();
     set({ toastMessage: "" });
     const res = await fetch("/api/pipeline/start", {
       method: "POST",
@@ -262,6 +318,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         project_id: activeProjectId,
         render_video: renderVideo,
         hardsub_enabled: true,
+        voice_offset_ms: voiceOffsetMs,
       }),
     });
     const body = await res.json();

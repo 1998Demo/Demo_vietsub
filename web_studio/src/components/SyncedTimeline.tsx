@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import {
+  AlertTriangle,
   AudioWaveform,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Film,
-  Maximize2,
   Mic,
   Music,
   Pause,
@@ -15,6 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { audioPosition, bounds, geometry, targetMs } from "../core/syncCore";
 import { useStudioStore } from "../store/studioStore";
 
 const RULER_STEPS_SEC = [0.5, 1, 2, 5, 10, 15, 30, 60, 300, 600];
@@ -38,7 +40,10 @@ export const SyncedTimeline: React.FC = () => {
   const {
     basePixelsPerSecond,
     zoomFactor,
+    videoDurationMs,
     durationMs,
+    voiceOffsetMs,
+    syncAudit,
     playheadMs,
     scrollOffsetX,
     isPlaying,
@@ -54,6 +59,8 @@ export const SyncedTimeline: React.FC = () => {
     togglePlay,
     setPreviewSpeed,
     setVolumes,
+    setVoiceOffsetMs,
+    commitVoiceOffsetToRender,
   } = useStudioStore();
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -122,11 +129,16 @@ export const SyncedTimeline: React.FC = () => {
     if (!viewportRef.current) return;
     const rect = viewportRef.current.getBoundingClientRect();
     const canvasX = e.clientX - rect.left + viewportRef.current.scrollLeft;
-    setPlayheadMs((canvasX / pps) * 1000);
+    // Dùng đúng hàm targetMs từ syncCore.ts (sai số <= 1px ở mọi mức Zoom)
+    setPlayheadMs(targetMs(canvasX, pps, durationMs));
   };
 
   const playheadX = (playheadMs / 1000) * pps;
-  const videoWidthPx = durationSec * pps;
+  const realVideoSec = videoDurationMs > 0 ? videoDurationMs / 1000 : durationSec;
+  const videoWidthPx = realVideoSec * pps;
+  const videoEndBoundaryX = videoDurationMs > 0 ? (videoDurationMs / 1000) * pps : null;
+  const previewDubClock = audioPosition(playheadMs, voiceOffsetMs, durationMs);
+  const warnings = syncAudit?.warnings || [];
 
   const trackHeaders = [
     { id: "sub_vi", label: "Phụ đề dịch", icon: Subtitles, color: "text-[#FF3355]", height: "h-9" },
@@ -269,19 +281,23 @@ export const SyncedTimeline: React.FC = () => {
               ))}
             </div>
 
-            {/* 2. Phụ đề dịch (Tiếng Việt) */}
+            {/* 2. Phụ đề dịch (Tiếng Việt) — dùng geometry() + bounds() từ syncCore.ts */}
             <div className="h-9 relative border-b border-[#1E1E28] bg-[#101016]">
               {segments.map((seg) => {
-                const left = (seg.start_ms / 1000) * pps;
-                const width = Math.max(18, ((seg.end_ms - seg.start_ms) / 1000) * pps);
+                const g = geometry({ start: seg.start_ms, end: seg.end_ms }, pps);
+                const err = bounds({ start: seg.start_ms, end: seg.end_ms }, videoDurationMs);
                 return (
                   <div
                     key={`vi-${seg.segment_id}`}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    title={seg.translated_text || seg.original_text}
-                    className="absolute top-1 bottom-1 rounded bg-[#FF0033]/25 border border-[#FF0033]/70 px-1.5 text-[11px] text-white flex items-center truncate"
+                    style={{ left: `${g.left}px`, width: `${Math.max(18, g.width)}px` }}
+                    title={`${seg.translated_text || seg.original_text}${err ? ` · ⚠ ${err}` : ""}`}
+                    className={`absolute top-1 bottom-1 rounded px-1.5 text-[11px] text-white flex items-center truncate border ${
+                      err
+                        ? "bg-red-600/35 border-red-400"
+                        : "bg-[#FF0033]/25 border-[#FF0033]/70"
+                    }`}
                   >
-                    {seg.translated_text || "(Chưa dịch)"}
+                    {err ? `⚠ ${seg.translated_text || seg.original_text}` : seg.translated_text || "(Chưa dịch)"}
                   </div>
                 );
               })}
@@ -290,12 +306,11 @@ export const SyncedTimeline: React.FC = () => {
             {/* 3. Phụ đề gốc */}
             <div className="h-8 relative border-b border-[#1E1E28] bg-[#0E0E14]">
               {segments.map((seg) => {
-                const left = (seg.start_ms / 1000) * pps;
-                const width = Math.max(18, ((seg.end_ms - seg.start_ms) / 1000) * pps);
+                const g = geometry({ start: seg.start_ms, end: seg.end_ms }, pps);
                 return (
                   <div
                     key={`orig-${seg.segment_id}`}
-                    style={{ left: `${left}px`, width: `${width}px` }}
+                    style={{ left: `${g.left}px`, width: `${Math.max(18, g.width)}px` }}
                     title={seg.original_text}
                     className="absolute top-1 bottom-1 rounded bg-amber-500/20 border border-amber-400/50 px-1.5 text-[10px] text-amber-100 flex items-center truncate"
                   >
@@ -341,22 +356,27 @@ export const SyncedTimeline: React.FC = () => {
               </div>
             </div>
 
-            {/* 6. Giọng lồng tiếng AI */}
+            {/* 6. Giọng lồng tiếng AI (áp dụng trực tiếp voiceOffsetMs cho Preview & Render) */}
             <div className="h-10 relative border-b border-[#1E1E28] bg-[#0E1318]">
               {segments.map((seg) => {
-                const left = (seg.start_ms / 1000) * pps;
-                const width = Math.max(20, ((seg.end_ms - seg.start_ms) / 1000) * pps);
+                const startWithOffset = Math.max(0, seg.start_ms + voiceOffsetMs);
+                const dur = seg.tts_duration_ms && seg.tts_duration_ms > 0 ? seg.tts_duration_ms : seg.end_ms - seg.start_ms;
+                const g = geometry({ start: startWithOffset, end: startWithOffset + dur }, pps);
+                const over = videoDurationMs > 0 && startWithOffset + dur > videoDurationMs;
                 const dubbed = seg.status === "dubbed";
                 return (
                   <div
                     key={`dub-${seg.segment_id}`}
-                    style={{ left: `${left}px`, width: `${width}px` }}
+                    style={{ left: `${g.left}px`, width: `${Math.max(20, g.width)}px` }}
                     className={`absolute top-1 bottom-1 rounded px-1.5 text-[10px] flex items-center truncate border ${
-                      dubbed
+                      over
+                        ? "bg-red-500/30 border-red-400 text-red-100"
+                        : dubbed
                         ? "bg-cyan-500/25 border-cyan-400 text-cyan-100"
                         : "bg-zinc-800/70 border-zinc-600 text-zinc-400"
                     }`}
                   >
+                    {over ? "⚠ " : ""}
                     {seg.speaker_id} · #{seg.segment_id}
                   </div>
                 );
@@ -373,6 +393,15 @@ export const SyncedTimeline: React.FC = () => {
               </div>
             </div>
 
+            {/* Vạch ranh giới cuối Video thực (KHÔNG giấu clip vượt biên) */}
+            {videoEndBoundaryX !== null && (
+              <div
+                style={{ transform: `translateX(${videoEndBoundaryX}px)` }}
+                title={`Biên cuối video gốc: ${fmtTime(videoDurationMs)}`}
+                className="pointer-events-none absolute top-0 bottom-0 left-0 w-0 border-l-2 border-dashed border-red-500/80 z-10"
+              />
+            )}
+
             {/* 8. Con trỏ phát video (Playhead trắng sắc nét, bất biến khi Zoom) */}
             <div
               style={{ transform: `translateX(${playheadX}px)` }}
@@ -384,9 +413,9 @@ export const SyncedTimeline: React.FC = () => {
         </div>
       </div>
 
-      {/* KHU VỰC H: Thanh trộn âm lượng */}
-      <div className="flex flex-wrap items-center justify-between gap-4 px-3 h-10 bg-[#111116] border-t border-[#252530] text-xs">
-        <div className="flex items-center gap-5">
+      {/* KHU VỰC H: Thanh trộn âm lượng + Dời giọng (Preview & Render) + Cảnh báo đồng bộ thực */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 bg-[#111116] border-t border-[#252530] text-xs">
+        <div className="flex flex-wrap items-center gap-4">
           <label className="flex items-center gap-2 text-zinc-300">
             <span>Giọng gốc</span>
             <input
@@ -411,24 +440,65 @@ export const SyncedTimeline: React.FC = () => {
             />
             <span className="font-mono text-white w-9">{dubVolume}%</span>
           </label>
-          <label className="flex items-center gap-2 text-zinc-300">
-            <span>Nhạc nền</span>
+
+          <div className="h-4 w-px bg-[#2A2A34]" />
+
+          {/* Dời giọng theo ms: nối với cả Preview (audioPosition) & Render */}
+          <div className="flex items-center gap-1.5 text-zinc-300">
+            <span>Dời giọng (ms):</span>
             <input
-              type="range"
-              min={0}
-              max={100}
-              value={bgmVolume}
-              onChange={(e) => setVolumes({ bgmVolume: Number(e.target.value) })}
-              className="d98-slider w-16"
+              type="number"
+              step={100}
+              value={voiceOffsetMs}
+              onChange={(e) => setVoiceOffsetMs(Number(e.target.value) || 0)}
+              className="w-20 rounded bg-[#0A0A0E] border border-[#2A2A34] px-2 py-0.5 font-mono text-white text-xs outline-none focus:border-[#FF0033]"
             />
-            <span className="font-mono text-white w-8">{bgmVolume}%</span>
-          </label>
+            <button
+              onClick={() => commitVoiceOffsetToRender()}
+              title="Xác nhận độ lệch giọng cho cả Preview và bộ Render"
+              className="px-2 py-0.5 rounded bg-[#1E1E2A] hover:bg-[#FF0033] text-white text-[11px] font-semibold transition"
+            >
+              Áp dụng Render
+            </button>
+            <span className="font-mono text-[10px] text-zinc-500">
+              {previewDubClock !== null ? `Dub@${(previewDubClock / 1000).toFixed(2)}s` : "Dub: im lặng"}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 text-zinc-400">
-          <Maximize2 className="w-3.5 h-3.5" />
-          <span>Ctrl + Cuộn chuột để Zoom theo con trỏ · Tất cả 9 lớp đồng bộ</span>
+
+        <div className="flex items-center gap-2">
+          {warnings.length > 0 ? (
+            <button
+              onClick={() => setPlayheadMs(warnings[0].start_ms)}
+              title={warnings.map((w) => w.message).join("\n")}
+              className="px-2.5 py-1 rounded-md bg-red-500/20 border border-red-500/60 text-red-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-red-500/30 transition"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{warnings.length} cảnh báo đồng bộ</span>
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[11px] font-semibold flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>0 cảnh báo</span>
+            </span>
+          )}
         </div>
       </div>
+
+      {/* Danh sách cảnh báo vượt biên (nếu có) — bấm để nhảy trực tiếp tới câu lỗi */}
+      {warnings.length > 0 && (
+        <div className="px-3 py-1.5 bg-[#160B10] border-t border-red-500/30 flex flex-wrap gap-2">
+          {warnings.slice(0, 6).map((w) => (
+            <button
+              key={w.warning_id}
+              onClick={() => setPlayheadMs(w.start_ms)}
+              className="text-[11px] px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/30 border border-red-500/40 text-red-200 transition"
+            >
+              [{w.track_id}] {w.message}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

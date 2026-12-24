@@ -33,8 +33,10 @@ from core.resource_manager import load_app_version
 from core.secret_store import SecretStore
 from core.subprocess_utils import no_window_kwargs
 from core.task_queue import TaskCancelledError, TaskControl
+from core.timeline_sync import audit_timeline_sync, retime_segment, shift_segments
 from core.translate_pipeline import TranslatePipeline
 from core.tts_cache import TTSCache
+from core.video_merger import probe_video_clip
 from core.video_stt import VideoSRTExtractor
 from providers.registry import ProviderRegistry
 
@@ -116,6 +118,21 @@ class StartPipelineRequest(BaseModel):
     translate_model_id: str = ""
     render_video: bool = True
     hardsub_enabled: bool = True
+    voice_offset_ms: int = 0
+
+
+class RetimeCueRequest(BaseModel):
+    segment_id: int
+    start_srt: str
+    end_srt: str
+
+
+class ShiftCuesRequest(BaseModel):
+    delta_ms: int
+
+
+class VoiceOffsetRequest(BaseModel):
+    voice_offset_ms: int
 
 
 class StudioBackendContext:
@@ -156,6 +173,7 @@ class StudioBackendContext:
         self.ai_connect = AIAutoConnectEngine(self.config, self.secrets, models_root=self.model_hub.models_root)
         self.model_validator = ModelValidator()
         self._last_ai_report: Any | None = None
+        self._project_voice_offsets: dict[int, int] = {}
 
         # Trạng thái job đang chạy & kết nối WebSocket
         self._job_lock = threading.Lock()
@@ -287,6 +305,7 @@ class StudioBackendContext:
                 translate_model_id=tr_mid,
                 render_video=bool(req.render_video and vid is not None),
                 hardsub_enabled=req.hardsub_enabled,
+                voice_offset_ms=req.voice_offset_ms or self._project_voice_offsets.get(project.id, 0),
             )
             control = TaskControl()
             self._active_control = control
@@ -424,15 +443,30 @@ def create_web_studio_app(ctx: StudioBackendContext, dist_dir: Path | None = Non
             })
         return {"projects": rows}
 
-    @app.get("/api/projects/{project_id}/state")
-    def api_project_state(project_id: int) -> dict[str, Any]:
+    def _build_project_state_payload(project_id: int) -> dict[str, Any]:
         proj = next((p for p in ctx.db.list_projects() if p.id == project_id), None)
         if proj is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
         segs = ctx.db.list_segments(project_id)
         vmap = ctx.db.list_character_voices(project_id)
         raw_src = (proj.source_path or "").split("::fp=")[0]
-        duration_ms = max([30_000] + [s.end_ms + 2000 for s in segs])
+
+        video_duration_ms = 0
+        if raw_src and Path(raw_src).is_file():
+            try:
+                vinfo = probe_video_clip(Path(raw_src), ffmpeg_path=str(ctx.audio_engine._resolve_ffmpeg() or "ffmpeg"))
+                if vinfo.probe_ok and vinfo.duration_sec > 0:
+                    video_duration_ms = int(round(vinfo.duration_sec * 1000.0))
+            except Exception:
+                pass
+
+        voice_offset_ms = ctx._project_voice_offsets.get(project_id, 0)
+        sync_audit = audit_timeline_sync(
+            segs,
+            video_duration_ms,
+            voice_offset_ms=voice_offset_ms,
+        )
+        duration_ms = max(10_000, sync_audit.display_extent_ms)
         unified_segs = []
         for s in segs:
             vcfg = vmap.get(s.speaker_id)
@@ -447,13 +481,52 @@ def create_web_studio_app(ctx: StudioBackendContext, dist_dir: Path | None = Non
                 "speaker_id": s.speaker_id or "NV1",
                 "voice_id": vcfg.voice_id if vcfg else "",
                 "audio_path": s.tts_audio_path or "",
+                "tts_duration_ms": s.tts_duration_ms,
                 "status": "dubbed" if has_audio else ("translated" if has_tr else "transcribed"),
             })
         return {
             "project": {"id": proj.id, "name": proj.name, "source_path": raw_src},
+            "video_duration_ms": video_duration_ms,
             "duration_ms": duration_ms,
+            "voice_offset_ms": voice_offset_ms,
+            "sync_audit": sync_audit.to_dict(),
             "segments": unified_segs,
         }
+
+    @app.get("/api/projects/{project_id}/state")
+    def api_project_state(project_id: int) -> dict[str, Any]:
+        return _build_project_state_payload(project_id)
+
+    @app.post("/api/projects/{project_id}/sync/retime")
+    def api_sync_retime(project_id: int, req: RetimeCueRequest) -> dict[str, Any]:
+        state = _build_project_state_payload(project_id)
+        segs = ctx.db.list_segments(project_id)
+        target = next((s for s in segs if s.index == req.segment_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy câu #{req.segment_id}.")
+        try:
+            updated = retime_segment(target, req.start_srt, req.end_srt, state["video_duration_ms"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        ctx.db.update_segment(updated)
+        return _build_project_state_payload(project_id)
+
+    @app.post("/api/projects/{project_id}/sync/shift")
+    def api_sync_shift(project_id: int, req: ShiftCuesRequest) -> dict[str, Any]:
+        state = _build_project_state_payload(project_id)
+        segs = ctx.db.list_segments(project_id)
+        try:
+            shifted = shift_segments(segs, req.delta_ms, state["video_duration_ms"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for s in shifted:
+            ctx.db.update_segment(s)
+        return _build_project_state_payload(project_id)
+
+    @app.post("/api/projects/{project_id}/sync/voice-offset")
+    def api_sync_voice_offset(project_id: int, req: VoiceOffsetRequest) -> dict[str, Any]:
+        ctx._project_voice_offsets[project_id] = int(req.voice_offset_ms)
+        return _build_project_state_payload(project_id)
 
     @app.get("/api/pipeline/status")
     def api_pipeline_status() -> dict[str, Any]:

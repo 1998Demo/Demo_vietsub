@@ -28,7 +28,30 @@ export interface UnifiedSegment {
   speaker_id: string;
   voice_id: string;
   audio_path: string;
+  tts_duration_ms?: number;
   status: "transcribed" | "translated" | "dubbed";
+}
+
+export interface SyncWarningItem {
+  warning_id: string;
+  track_id: string;
+  cue_id: number | null;
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  overflow_ms: number;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface SyncAuditReport {
+  video_duration_ms: number;
+  display_extent_ms: number;
+  voice_offset_ms: number;
+  dubbed_audio_duration_ms: number;
+  warning_count: number;
+  has_overflow: boolean;
+  warnings: SyncWarningItem[];
 }
 
 export interface PipelineStage {

@@ -26,6 +26,11 @@ from core.speaker_diarizer import diarize_segments_from_audio
 from core.subprocess_utils import no_window_kwargs
 from core.subtitle_io import export_subtitle, load_subtitle
 from core.task_queue import TaskControl
+from core.timeline_sync import (
+    TimelineSyncAudit,
+    apply_voice_offset_to_clips,
+    audit_timeline_sync,
+)
 from core.video_merger import MergeClipItem, probe_video_clip
 
 _logger = logging.getLogger("demo98.auto_pipeline")
@@ -60,9 +65,11 @@ class AutoPipelineJob:
     render_video: bool = True
     hardsub_enabled: bool = True
     clone_consent_confirmed: bool = False
+    voice_offset_ms: int = 0
 
     # Kết quả trung gian & thành phẩm
     video_info: MergeClipItem | None = None
+    sync_audit: TimelineSyncAudit | None = None
     source_fingerprint: str = ""
     extracted_audio_path: Path | None = None
     embedded_srt_path: Path | None = None
@@ -583,6 +590,8 @@ class AutoPipelineOrchestrator:
         ]
         if not clips:
             raise RuntimeError("Không có đoạn âm thanh TTS nào để đồng bộ vào Timeline.")
+        # Áp dụng Dời giọng (voice_offset_ms) theo timestamp tuyệt đối (không cộng dồn thời lượng)
+        clips = apply_voice_offset_to_clips(clips, job.voice_offset_ms)
         dub_wav = job.workspace.audio_dir / f"{job.workspace.video_id}_dubbed.wav"
         self.audio_engine.merge_segments_to_timeline(
             clips,
@@ -734,6 +743,19 @@ class AutoPipelineOrchestrator:
         }
         if job.dubbed_audio_path is None or not job.dubbed_audio_path.is_file() or job.dubbed_audio_path.stat().st_size < 128:
             raise RuntimeError("Kiểm tra đầu ra thất bại: không tìm thấy file âm thanh lồng tiếng hợp lệ.")
+
+        # Kiểm định đồng bộ thực tế (Video D vs Phụ đề vs Giọng lồng) — không giấu lỗi vượt biên
+        video_dur_ms = int(round(job.video_info.duration_sec * 1000.0)) if job.video_info else 0
+        dub_dur_ms = self.audio_engine.get_duration_ms(job.dubbed_audio_path) if job.dubbed_audio_path else 0
+        job.sync_audit = audit_timeline_sync(
+            job.segments,
+            video_dur_ms,
+            dubbed_audio_duration_ms=dub_dur_ms,
+            voice_offset_ms=job.voice_offset_ms,
+            job_id=job.job_id,
+            expected_job_id=job.job_id,
+        )
+        report["sync_audit"] = job.sync_audit.to_dict()
         if job.render_video and job.has_valid_video():
             if job.output_video_path is None or not job.output_video_path.is_file() or job.output_video_path.stat().st_size < 1024:
                 raise RuntimeError("Kiểm tra đầu ra thất bại: video MP4 thành phẩm không tồn tại hoặc bị rỗng.")
