@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import threading
 import webbrowser
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -29,36 +30,26 @@ from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme
 
 
-class _SourceTaskWorker(QObject):
-    progress = Signal(float, int, int, float, str)
-    finished = Signal(bool, object, str)
-
-    def __init__(self, fn) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            res = self._fn(lambda pct, dl, tot, spd, msg: self.progress.emit(pct, dl, tot, spd, msg))
-            self.finished.emit(True, res, "")
-        except TaskCancelledError:
-            self.finished.emit(False, None, "Đã hủy tác vụ.")
-        except Exception as exc:
-            self.finished.emit(False, None, str(exc))
-
-
 class SmartModelSourcePanel(QWidget):
     """Bảng 9 cột chuẩn Demo98 VietSub (Đen – Đỏ – Trắng) kết nối trực tiếp Ollama / Hugging Face / GitHub."""
 
     model_selected_for_use = Signal(str, str)  # (provider, model_id)
     models_updated = Signal()
+    # Signal nội bộ đảm bảo 100% cập nhật giao diện trên GUI Main Thread (QueuedConnection)
+    _bg_progress_sig = Signal(float, int, int, float, str)
+    _bg_done_sig = Signal(int, bool, object, str)
 
     def __init__(self, source_mgr: ModelSourceManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.mgr = source_mgr
-        self._threads: list[tuple[QThread, _SourceTaskWorker]] = []
+        self._bg_callbacks: dict[int, Any] = {}
+        self._bg_seq: int = 0
         self._active_control: TaskControl | None = None
         self._selected_model_id: str = ""
+
+        queued = Qt.ConnectionType.QueuedConnection
+        self._bg_progress_sig.connect(self._on_progress_event, queued)
+        self._bg_done_sig.connect(self._on_bg_done, queued)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -180,22 +171,29 @@ class SmartModelSourcePanel(QWidget):
         self.refresh_table()
 
     def _run_bg(self, fn, on_done) -> None:
-        th = QThread(self)
-        wk = _SourceTaskWorker(fn)
-        wk.moveToThread(th)
-        th.started.connect(wk.run)
-        wk.progress.connect(self._on_progress_event)
+        """Chạy tác vụ mạng/tải model trên daemon thread và luôn trả kết quả về GUI Main Thread qua QueuedConnection."""
+        self._bg_seq += 1
+        tid = self._bg_seq
+        self._bg_callbacks[tid] = on_done
 
-        def _finish(ok: bool, res: object, err: str) -> None:
-            th.quit()
-            self._threads = [(t, w) for (t, w) in self._threads if t is not th]
-            on_done(ok, res, err)
+        def _worker() -> None:
+            try:
+                res = fn(lambda pct, dl, tot, spd, msg: self._bg_progress_sig.emit(float(pct), int(dl), int(tot), float(spd), str(msg)))
+                self._bg_done_sig.emit(tid, True, res, "")
+            except TaskCancelledError:
+                self._bg_done_sig.emit(tid, False, None, "Đã hủy tác vụ.")
+            except Exception as exc:
+                self._bg_done_sig.emit(tid, False, None, str(exc))
 
-        wk.finished.connect(_finish)
-        th.finished.connect(wk.deleteLater)
-        th.finished.connect(th.deleteLater)
-        self._threads.append((th, wk))
-        th.start()
+        threading.Thread(target=_worker, name=f"d98-source-bg-{tid}", daemon=True).start()
+
+    def _on_bg_done(self, tid: int, ok: bool, res: object, err: str) -> None:
+        cb = self._bg_callbacks.pop(tid, None)
+        if cb is not None:
+            try:
+                cb(ok, res, err)
+            except Exception as exc:
+                self.lbl_prog_detail.setText(f"Lỗi cập nhật giao diện: {exc}")
 
     def _on_progress_event(self, pct: float, dl_bytes: int, tot_bytes: int, spd_mbps: float, msg: str) -> None:
         self.progress_bar.setVisible(True)

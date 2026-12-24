@@ -104,6 +104,8 @@ class ModelsView(QWidget):
     """Trung tâm Cập nhật & Tài nguyên — Premium Dark Dashboard + Quản lý Model AI + Slide-over Drawer."""
 
     resources_changed = Signal()
+    _bg_prog_sig = Signal(int, int, str)
+    _bg_done_sig = Signal(bool, object, str)
 
     def __init__(
         self,
@@ -120,6 +122,9 @@ class ModelsView(QWidget):
         self.on_download_asset = on_download_asset
         self.registry = registry
         self.session_manager = session_manager
+        self._active_bg_on_done: Callable[[bool, Any, str], None] | None = None
+        self._bg_prog_sig.connect(self._on_main_bg_progress, Qt.ConnectionType.QueuedConnection)
+        self._bg_done_sig.connect(self._on_main_bg_done, Qt.ConnectionType.QueuedConnection)
         self.is_app_busy_fn = is_app_busy_fn
 
         self.manager = ResourceUpdateManager(
@@ -1854,62 +1859,53 @@ class ModelsView(QWidget):
             self.lbl_op_status.setText(status_text)
         self._update_context_bar_visibility()
 
+    def _on_main_bg_progress(self, cur: int, tot: int, msg: str) -> None:
+        pct = int(round((cur / tot) * 100)) if tot > 0 else 0
+        pct = max(0, min(100, pct))
+        self.op_progress.setValue(pct)
+        self.op_progress_visual.set_value(pct)
+        self.lbl_op_status.setText(f"{msg} ({pct}%)")
+
+    def _on_main_bg_done(self, ok: bool, res: Any, err: str) -> None:
+        cb = self._active_bg_on_done
+        self._active_bg_on_done = None
+        self._worker_thread = None
+        self._worker = None
+        self._control = None
+        self._set_busy(False, "Hoàn tất." if ok else err)
+        try:
+            if cb is not None:
+                cb(ok, res, err)
+        finally:
+            self.refresh_table()
+            self.resources_changed.emit()
+
     def _run_bg(
         self,
         title: str,
         fn: Callable[[TaskControl, Callable[[int, int, str], None]], Any],
         on_done: Callable[[bool, Any, str], None],
     ) -> None:
+        import threading
+
         if self._busy:
             show_toast(self, "Đang có tác vụ tải/cập nhật chạy nền. Vui lòng chờ hoàn tất.", "warning")
             return
-        self._control = TaskControl()
+        control = TaskControl()
+        self._control = control
+        self._active_bg_on_done = on_done
         self._set_busy(True, title)
-        th = QThread()
-        worker = _ResourceWorker(fn, self._control)
-        worker.moveToThread(th)
-        th.started.connect(worker.run)
 
-        def _prog(cur: int, tot: int, msg: str) -> None:
-            pct = int(round((cur / tot) * 100)) if tot > 0 else 0
-            pct = max(0, min(100, pct))
-            self.op_progress.setValue(pct)
-            self.op_progress_visual.set_value(pct)
-            self.lbl_op_status.setText(f"{msg} ({pct}%)")
-
-        result_holder: list[tuple[bool, Any, str]] = []
-
-        def _on_worker_finished(ok: bool, res: Any, err: str) -> None:
-            result_holder.append((ok, res, err))
-            if th.isRunning():
-                th.quit()
-
-        def _on_thread_finished() -> None:
-            pair = (th, worker)
-            if pair in self._live_workers:
-                self._live_workers.remove(pair)
-            if self._worker_thread is th:
-                self._worker_thread = None
-                self._worker = None
-                self._control = None
-            worker.deleteLater()
-            th.deleteLater()
-
-            ok, res, err = result_holder[0] if result_holder else (False, None, "Tác vụ đã dừng.")
-            self._set_busy(False, "Hoàn tất." if ok else err)
+        def _worker() -> None:
             try:
-                on_done(ok, res, err)
-            finally:
-                self.refresh_table()
-                self.resources_changed.emit()
+                res = fn(control, lambda c, t, m: self._bg_prog_sig.emit(int(c), int(t), str(m)))
+                self._bg_done_sig.emit(True, res, "")
+            except TaskCancelledError:
+                self._bg_done_sig.emit(False, None, "Đã hủy tác vụ theo yêu cầu người dùng.")
+            except Exception as exc:
+                self._bg_done_sig.emit(False, None, str(exc))
 
-        worker.progress.connect(_prog)
-        worker.finished.connect(_on_worker_finished)
-        th.finished.connect(_on_thread_finished)
-        self._live_workers.append((th, worker))
-        self._worker_thread = th
-        self._worker = worker
-        th.start()
+        threading.Thread(target=_worker, name="d98-models-view-bg", daemon=True).start()
 
     def _pause_active(self) -> None:
         if self._control is not None:
