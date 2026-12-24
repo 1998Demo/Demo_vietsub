@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from core.ai_auto_connect import AIAutoConnectEngine
 from core.audio_engine import AudioEngine
 from core.auto_pipeline import PIPELINE_STAGES, AutoPipelineJob, AutoPipelineOrchestrator
+from core.auto_source_manager import ModelSourceManager
 from core.branding import get_branding
 from core.config_manager import ConfigManager
 from core.database import Database
@@ -172,6 +173,7 @@ class StudioBackendContext:
         self.cache = cache or TTSCache(self.config.resolve_path("cache_dir"))
         self.ai_connect = AIAutoConnectEngine(self.config, self.secrets, models_root=self.model_hub.models_root)
         self.model_validator = ModelValidator()
+        self.source_mgr = ModelSourceManager(models_root=self.model_hub.models_root)
         self._last_ai_report: Any | None = None
         self._project_voice_offsets: dict[int, int] = {}
 
@@ -590,6 +592,25 @@ def create_web_studio_app(ctx: StudioBackendContext, dist_dir: Path | None = Non
             "missing_files": list(vr.missing_files),
             "corrupted_files": list(vr.corrupted_files),
         }
+
+    @app.get("/api/sources/models")
+    def api_sources_models() -> dict[str, Any]:
+        return {
+            "sources": dict(ctx.source_mgr.source_health),
+            "models": [r.to_dict() for r in ctx.source_mgr.records.values()],
+            "ready_offline_translation": ctx.source_mgr.list_ready_offline_translation_models(),
+        }
+
+    @app.post("/api/sources/check")
+    def api_sources_check() -> dict[str, Any]:
+        return ctx.source_mgr.check_all_sources(check_remote_hf=True, check_github_uvr=True)
+
+    @app.post("/api/sources/models/{model_id:path}/test-translate")
+    def api_sources_test_translate(model_id: str) -> dict[str, Any]:
+        try:
+            return ctx.source_mgr.test_translate(model_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     def _has_secret_key() -> bool:
         try:

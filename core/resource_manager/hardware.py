@@ -14,10 +14,19 @@ from core.subprocess_utils import no_window_kwargs
 
 PERFORMANCE_PROFILES: list[tuple[str, str]] = [
     ("eco", "Tiết kiệm tài nguyên (ưu tiên nhẹ, CPU/RAM thấp)"),
-    ("balanced", "Cân bằng (khuyên dùng cho RTX 3050 4 GB VRAM)"),
+    ("balanced", "Cân bằng (tự động tối ưu theo GPU/VRAM thực tế của máy)"),
     ("performance", "Hiệu năng cao (tận dụng tối đa GPU/VRAM)"),
     ("custom", "Tùy chỉnh (người dùng tự chọn mọi model)"),
 ]
+
+HARDWARE_COMPAT_LABELS: dict[str, tuple[str, str]] = {
+    "recommended": ("Khuyến dùng", "#22C55E"),
+    "compatible": ("Tương thích", "#38BDF8"),
+    "cpu_only": ("Có thể chạy bằng CPU", "#F59E0B"),
+    "gpu_offload": ("Cần GPU Offload", "#A855F7"),
+    "insufficient": ("Thiếu tài nguyên", "#EF4444"),
+    "unchecked": ("Chưa kiểm tra", "#94A3B8"),
+}
 
 
 @dataclass
@@ -170,6 +179,52 @@ def detect_hardware_profile(storage_path: Path | None = None) -> HardwareProfile
     )
 
 
+def classify_hardware_compatibility(
+    hw: HardwareProfile,
+    *,
+    min_ram_gb: float,
+    min_vram_gb: float,
+    est_size_mb: float,
+    runtime_overhead_factor: float = 1.30,
+) -> tuple[str, str]:
+    """
+    Phân loại khả năng tương thích thực tế (tính cả bộ nhớ runtime + KV-cache/context).
+    Trả về (code, detail_vi) với code ∈ {recommended, compatible, cpu_only, gpu_offload, insufficient, unchecked}.
+    KHÔNG hardcode RTX 3050 hay đánh dấu mọi model là 'Khuyến dùng'!
+    """
+    if hw.ram_total_gb <= 0 and hw.vram_total_gb <= 0:
+        return ("unchecked", "Chưa kiểm tra được cấu hình phần cứng.")
+
+    file_gb = max(0.0, est_size_mb / 1024.0)
+    needed_vram = max(min_vram_gb, file_gb * runtime_overhead_factor)
+    needed_ram = max(min_ram_gb, file_gb * (runtime_overhead_factor + 0.25))
+
+    if hw.disk_free_gb > 0 and file_gb * 1.6 > hw.disk_free_gb:
+        return ("insufficient", f"Thiếu ổ cứng: cần ~{file_gb * 1.6:.1f} GB, còn {hw.disk_free_gb:.1f} GB")
+
+    if hw.ram_total_gb > 0 and needed_ram > hw.ram_total_gb * 0.92:
+        return ("insufficient", f"Thiếu RAM: cần ~{needed_ram:.1f} GB (gồm runtime/context) > máy {hw.ram_total_gb:.1f} GB")
+
+    if hw.cuda_available and hw.vram_total_gb > 0:
+        if needed_vram <= hw.vram_total_gb * 0.85:
+            return ("recommended", f"Khuyến dùng ({hw.gpu_name} · {hw.vram_total_gb:.1f} GB VRAM đủ chạy toàn phần)")
+        if needed_vram <= hw.vram_total_gb * 1.05:
+            return ("compatible", f"Tương thích ({hw.gpu_name} · cần ~{needed_vram:.1f} GB / {hw.vram_total_gb:.1f} GB VRAM)")
+        if hw.ram_total_gb >= needed_ram + 2.0:
+            return (
+                "gpu_offload",
+                f"Cần GPU Offload: cần ~{needed_vram:.1f} GB VRAM > {hw.gpu_name} ({hw.vram_total_gb:.1f} GB), sẽ chia tải sang RAM",
+            )
+        return ("insufficient", f"Thiếu VRAM & RAM: cần ~{needed_vram:.1f} GB VRAM (GPU hiện có {hw.vram_total_gb:.1f} GB)")
+
+    # Máy không có GPU NVIDIA CUDA -> đánh giá chạy bằng CPU
+    if hw.ram_available_gb >= needed_ram or hw.ram_total_gb >= needed_ram + 3.0:
+        if file_gb <= 1.2:
+            return ("compatible", f"Tương thích chế độ CPU (nhẹ ~{file_gb:.2f} GB, RAM khả dụng {hw.ram_available_gb:.1f} GB)")
+        return ("cpu_only", f"Có thể chạy bằng CPU (không có GPU CUDA · cần ~{needed_ram:.1f} GB RAM)")
+    return ("insufficient", f"Thiếu tài nguyên để chạy CPU (cần ~{needed_ram:.1f} GB RAM)")
+
+
 def recommend_for_hardware(
     hw: HardwareProfile,
     min_ram_gb: float,
@@ -177,22 +232,15 @@ def recommend_for_hardware(
     est_size_mb: float,
     profile_mode: str = "balanced",
 ) -> tuple[str, str]:
-    """Đánh giá mức độ phù hợp của model với cấu hình máy; luôn cảnh báo nếu vượt RAM/VRAM/ổ đĩa."""
-    warnings: list[str] = []
-    if hw.disk_free_gb > 0 and (est_size_mb / 1024.0) * 1.5 > hw.disk_free_gb:
-        warnings.append(f"Thiếu dung lượng ổ đĩa (còn {hw.disk_free_gb:.1f} GB)")
-    if min_vram_gb > 0 and hw.vram_total_gb > 0 and min_vram_gb > hw.vram_total_gb:
-        warnings.append(f"Cần ~{min_vram_gb:.1f} GB VRAM > GPU {hw.vram_total_gb:.1f} GB (sẽ chạy chậm / offload RAM)")
-    elif min_vram_gb > 0 and hw.vram_total_gb <= 0:
-        warnings.append(f"Cần ~{min_vram_gb:.1f} GB VRAM (máy không có GPU NVIDIA -> chạy CPU)")
-    if min_ram_gb > 0 and hw.ram_total_gb > 0 and min_ram_gb > hw.ram_total_gb:
-        warnings.append(f"Cần {min_ram_gb:.0f} GB RAM > máy {hw.ram_total_gb:.0f} GB")
-
-    if warnings:
-        return ("warning", "⚠ " + "; ".join(warnings))
-
+    """Đánh giá mức độ phù hợp tương thích ngược (dùng chung classify_hardware_compatibility)."""
+    code, detail = classify_hardware_compatibility(
+        hw,
+        min_ram_gb=min_ram_gb,
+        min_vram_gb=min_vram_gb,
+        est_size_mb=est_size_mb,
+    )
+    if code in ("insufficient", "gpu_offload", "cpu_only"):
+        return ("warning", f"⚠ {detail}")
     if profile_mode == "eco" and (min_vram_gb > 2.5 or est_size_mb > 2200):
-        return ("warning", "Chế độ Tiết kiệm: model hơi nặng, ưu tiên bản <= 3B / ONNX nhẹ")
-    if profile_mode == "balanced" and min_vram_gb <= max(4.0, hw.vram_total_gb):
-        return ("recommended", "✔ Khuyên dùng cho máy hiện tại")
-    return ("recommended", "✔ Tương thích tốt")
+        return ("warning", "Chế độ Tiết kiệm: ưu tiên model nhẹ <= 3B")
+    return ("recommended", f"✔ {detail}")

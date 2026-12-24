@@ -42,6 +42,7 @@ from core.auto_model_center import (
     DownloadProgressEvent,
     ModelInstallResult,
 )
+from core.auto_source_manager import ModelSourceManager
 from core.branding import get_branding
 from core.dubbing import VoiceLibraryManager
 from core.model_hub import ModelAsset, ModelHubManager
@@ -63,6 +64,7 @@ from core.task_queue import TaskCancelledError, TaskControl
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme, build_app_palette, get_theme_manager
 from ui.widgets.download_manager_drawer import DownloadManagerDrawer
+from ui.widgets.smart_model_source_panel import SmartModelSourcePanel
 from ui.widgets.premium_ui_kit import (
     PREMIUM_PALETTE,
     DonutProgressChart,
@@ -331,8 +333,12 @@ class ModelsView(QWidget):
         self.tabs.tabBar().setUsesScrollButtons(True)
         self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.tabs.setIconSize(QSize(16, 16))
+        self.source_mgr = ModelSourceManager(models_root=self.hub.models_root)
+        self.smart_source_panel = SmartModelSourcePanel(self.source_mgr, parent=self)
+        self.smart_source_panel.models_updated.connect(self.resources_changed.emit)
         self.tabs.addTab(self._build_overview_tab(), make_svg_icon("gauge", "#A0A6B8", 16), "Tổng quan")
         self.tabs.addTab(self._build_software_tab(), make_svg_icon("package", "#A0A6B8", 16), "Phần mềm")
+        self.tabs.addTab(self.smart_source_panel, make_svg_icon("download", "#FF0033", 16), "Nguồn tải thông minh")
         self.tabs.addTab(self._build_model_ai_tab(), make_svg_icon("sparkles", "#A0A6B8", 16), "Model AI")
         self.tabs.addTab(self._build_resource_table_tab("translate"), make_svg_icon("languages", "#A0A6B8", 16), "Dịch thuật")
         self.tabs.addTab(self._build_resource_table_tab("dubbing"), make_svg_icon("mic", "#A0A6B8", 16), "Lồng tiếng")
