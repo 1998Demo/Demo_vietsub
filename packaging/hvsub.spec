@@ -25,6 +25,10 @@ hidden_imports = [
     "providers.translate.grok",
     "providers.translate.qwen",
     "providers.translate.openrouter",
+    "providers.translate.groq",
+    "providers.translate.deepl",
+    "providers.translate.microsoft_translator",
+    "providers.translate.custom_openai",
     "providers.tts.mock_tts",
     "providers.tts.edge_tts_provider",
     "providers.tts.piper_provider",
@@ -34,6 +38,7 @@ hidden_imports = [
     "providers.tts.fpt_ai",
     "providers.tts.zalo_ai",
     "providers.tts.minimax",
+    "providers.tts.azure_speech",
 ]
 
 a = Analysis(

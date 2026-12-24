@@ -118,6 +118,70 @@
       "description": "Cổng đa model qua OpenRouter API."
     },
     {
+      "id": "groq",
+      "name": "Groq API (Siêu nhanh)",
+      "adapter": "providers.translate.groq:GroqTranslateProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "api_key",
+      "api_key_url": "https://console.groq.com/keys",
+      "uses_local_gpu": false,
+      "description": "Dịch thuật tốc độ cực cao qua Groq API (có hạn mức miễn phí)."
+    },
+    {
+      "id": "deepl",
+      "name": "DeepL API",
+      "adapter": "providers.translate.deepl:DeepLTranslateProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "api_key",
+      "api_key_url": "https://www.deepl.com/pro-api",
+      "uses_local_gpu": false,
+      "description": "Dịch thuật chuẩn ngữ nghĩa qua DeepL REST API v2 (tự nhận Free :fx và Pro)."
+    },
+    {
+      "id": "microsoft_translator",
+      "name": "Microsoft Translator API",
+      "adapter": "providers.translate.microsoft_translator:MicrosoftTranslatorProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "api_key",
+      "api_key_url": "https://portal.azure.com/",
+      "uses_local_gpu": false,
+      "default_options": {
+        "region": "southeastasia"
+      },
+      "description": "Dịch thuật chính thức Microsoft / Azure Translator Text API v3.0."
+    },
+    {
+      "id": "llama_cpp",
+      "name": "llama.cpp Server (Local Offline)",
+      "adapter": "providers.translate.custom_openai:CustomOpenAITranslateProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "local",
+      "api_key_url": "https://github.com/ggml-org/llama.cpp",
+      "uses_local_gpu": true,
+      "default_options": {
+        "base_url": "http://127.0.0.1:8080/v1"
+      },
+      "description": "Chạy model GGUF cục bộ qua llama.cpp server chuẩn OpenAI-Compatible."
+    },
+    {
+      "id": "custom_openai",
+      "name": "Custom OpenAI-Compatible API",
+      "adapter": "providers.translate.custom_openai:CustomOpenAITranslateProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "api_key",
+      "api_key_url": "",
+      "uses_local_gpu": false,
+      "default_options": {
+        "base_url": "http://127.0.0.1:8000/v1"
+      },
+      "description": "Kết nối bất kỳ endpoint chuẩn OpenAI-Compatible nào do khách hàng tự cấu hình."
+    },
+    {
       "id": "mock_translate",
       "name": "Adapter Dịch Giả (Chỉ dùng để test)",
       "adapter": "providers.translate.mock_translate:MockTranslateProvider",
@@ -348,6 +412,21 @@
         "model": "speech-2.8-hd"
       },
       "description": "MiniMax Speech API."
+    },
+    {
+      "id": "azure_speech",
+      "name": "Azure AI Speech TTS",
+      "adapter": "providers.tts.azure_speech:AzureSpeechTTSProvider",
+      "implemented": true,
+      "stage": 5,
+      "auth_type": "api_key",
+      "api_key_url": "https://portal.azure.com/",
+      "uses_local_gpu": false,
+      "supports_voice_clone": false,
+      "default_options": {
+        "region": "southeastasia"
+      },
+      "description": "Giọng đọc Neural tiếng Việt & đa ngôn ngữ chính thức của Microsoft Azure AI Speech."
     }
   ]
 }

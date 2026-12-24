@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import threading
+import webbrowser
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -14,43 +22,169 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from connectors.browser.session_manager import SessionManager
-from core.models import ConnectionStatus, ProviderSpec
-from core.provider_setup import (
-    PAID_PROVIDER_IDS,
-    PROVIDER_BADGES,
-    RECOMMENDED_OLLAMA_MODELS,
-    ProviderSetupManager,
+from core.ai_provider_center import (
+    AI_SOURCE_MODES,
+    ASR_PROVIDER_CATALOG,
+    CUSTOMER_AI_PRESETS,
+    PROVIDER_BILLING_META,
+    AIProviderCenter,
 )
-from providers.registry import ProviderNotImplementedError, ProviderRegistry
+from core.models import ProviderSpec
+from core.provider_setup import ProviderSetupManager
+from connectors.browser.session_manager import SessionManager
+from providers.registry import ProviderRegistry
+from ui.icons import make_svg_icon
+from ui.theme import apply_dark_table_theme
+from ui.widgets.premium_ui_kit import show_toast
+
+_CENTER_QSS = """
+QWidget#AICenterRoot { background-color: #09090D; color: #FFFFFF; font-family: 'Be Vietnam Pro', 'Inter', 'Segoe UI', sans-serif; }
+QFrame#AICenterCard { background-color: #17171F; border: 1px solid #2C2C38; border-radius: 14px; }
+QFrame#AICenterCard:hover { border-color: #FF174D; background-color: #1E1E29; }
+QFrame#AICenterPanel { background-color: #111118; border: 1px solid #2C2C38; border-radius: 12px; }
+QPushButton#AIBtnPrimary {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #FF003C, stop:1 #FF3975);
+    color: #FFFFFF; border: none; border-radius: 9px; padding: 0 16px; font-size: 12.5px; font-weight: 700; min-height: 36px;
+}
+QPushButton#AIBtnPrimary:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #FF315F, stop:1 #FF5C8D); }
+QPushButton#AIBtnSec {
+    background-color: #1B1B26; color: #FFFFFF; border: 1px solid #2C2C38;
+    border-radius: 8px; padding: 4px 12px; font-size: 12px; font-weight: 600; min-height: 32px;
+}
+QPushButton#AIBtnSec:hover { background-color: #252534; border-color: #FF174D; }
+QPushButton#AIFilterBtn {
+    background-color: transparent; color: #A8A8BA; border: 1px solid transparent;
+    border-radius: 8px; padding: 4px 11px; font-size: 12px; font-weight: 600;
+}
+QPushButton#AIFilterBtn:hover { background-color: #17171F; color: #FFFFFF; }
+QPushButton#AIFilterBtn[active="true"] { background-color: rgba(255,0,60,0.16); color: #FFFFFF; border: 1px solid rgba(255,23,77,0.55); }
+QLineEdit, QComboBox, QDoubleSpinBox {
+    background-color: #101017; color: #FFFFFF; border: 1px solid #2C2C38;
+    border-radius: 8px; padding: 4px 10px; font-size: 12px; min-height: 30px;
+}
+QLineEdit:focus, QComboBox:focus { border-color: #FF174D; }
+QTabWidget::pane { background-color: #101017; border: 1px solid #2C2C38; border-radius: 12px; top: -1px; }
+QTabBar::tab { background-color: #17171F; color: #A8A8BA; border: 1px solid #2C2C38; padding: 7px 16px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; font-weight: 600; }
+QTabBar::tab:selected { background-color: #22222D; color: #FFFFFF; border-bottom: 2px solid #FF003C; }
+"""
+
+_STATUS_COLOR_MAP: dict[str, tuple[str, str]] = {
+    "CONNECTED": ("#22C55E", "Đã kết nối"),
+    "READY": ("#22D3EE", "Sẵn sàng"),
+    "NOT CONFIGURED": ("#818199", "Chưa cấu hình"),
+    "NEED LOGIN": ("#FFAA45", "Cần đăng nhập"),
+    "NEED API KEY": ("#FACC15", "Cần API Key"),
+    "QUOTA EXCEEDED": ("#F97316", "Hết hạn mức"),
+    "UNAVAILABLE": ("#818199", "Ngoại tuyến"),
+    "ERROR": ("#FF315F", "Lỗi kết nối"),
+    "NOT TESTED": ("#A8A8BA", "Chưa kiểm tra"),
+}
+
+_BADGE_COLORS: dict[str, str] = {
+    "FREE": "#22C55E",
+    "FREE TIER": "#2DD4BF",
+    "TRIAL": "#3B82F6",
+    "PREMIUM": "#955CFF",
+    "LOCAL": "#22D3EE",
+    "API": "#438BFF",
+    "CONNECTED": "#22C55E",
+    "OFFLINE": "#818199",
+    "SETUP REQUIRED": "#FACC15",
+}
 
 
-class _SetupWorker(QObject):
-    """Worker chạy nền cho Thiết lập tự động, Kiểm tra kết nối, Cài thư viện và Tải/Cập nhật model."""
+class _ProviderConfigDialog(QDialog):
+    """Hộp thoại cấu hình gọn cho từng nhà cung cấp: API Key (Windows Credential Manager), Base URL / Region & Mở trang lấy key."""
 
-    progress = Signal(int, int, str)
-    finished = Signal(bool, object, str)
+    def __init__(self, spec: ProviderSpec, registry: ProviderRegistry, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.spec = spec
+        self.registry = registry
+        self.setWindowTitle(f"Cấu hình — {spec.name}")
+        self.setMinimumWidth(460)
+        self.setStyleSheet(_CENTER_QSS)
 
-    def __init__(self, fn: Callable[..., Any]) -> None:
-        super().__init__()
-        self._fn = fn
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
 
-    def run(self) -> None:
-        try:
-            res = self._fn(lambda cur, tot, msg: self.progress.emit(cur, tot, msg))
-            self.finished.emit(True, res, "")
-        except Exception as exc:
-            self.finished.emit(False, None, str(exc))
+        lay.addWidget(QLabel(f"<b style='font-size:15px;'>{spec.name}</b><br><span style='color:#A8A8BA; font-size:12px;'>{spec.description}</span>"))
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        self.edt_key = QLineEdit()
+        self.edt_key.setEchoMode(QLineEdit.EchoMode.Password)
+        has_key = bool(registry.secrets and registry.secrets.has_secret(spec.id, field="api_key"))
+        self.edt_key.setPlaceholderText("Đã lưu API Key bảo mật (nhập mới để thay đổi)..." if has_key else "Dán API Key của bạn vào đây...")
+        if spec.auth_type == "api_key":
+            form.addRow("API Key (BYOK):", self.edt_key)
+
+        self.edt_base_url = QLineEdit()
+        cur_url = str(registry.config.get(f"providers.{spec.id}.base_url") or spec.default_options.get("base_url") or "")
+        self.edt_base_url.setText(cur_url)
+        if spec.id in ("custom_openai", "llama_cpp", "ollama") or "base_url" in spec.default_options:
+            form.addRow("Endpoint Base URL:", self.edt_base_url)
+
+        self.edt_region = QLineEdit()
+        cur_reg = str(registry.config.get(f"providers.{spec.id}.region") or spec.default_options.get("region") or "")
+        self.edt_region.setText(cur_reg)
+        if spec.id in ("microsoft_translator", "azure_speech"):
+            form.addRow("Azure Region:", self.edt_region)
+
+        lay.addLayout(form)
+
+        btns = QHBoxLayout()
+        if spec.api_key_url:
+            btn_web = QPushButton("Mở trang lấy API Key")
+            btn_web.setObjectName("AIBtnSec")
+            btn_web.clicked.connect(lambda: webbrowser.open(spec.api_key_url))
+            btns.addWidget(btn_web)
+        if spec.auth_type == "api_key" and has_key:
+            btn_del = QPushButton("Xóa Key")
+            btn_del.setObjectName("AIBtnSec")
+            btn_del.clicked.connect(self._delete_key)
+            btns.addWidget(btn_del)
+        btns.addStretch()
+        btn_cancel = QPushButton("Hủy")
+        btn_cancel.setObjectName("AIBtnSec")
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton("Lưu cấu hình")
+        btn_save.setObjectName("AIBtnPrimary")
+        btn_save.clicked.connect(self._save)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_save)
+        lay.addLayout(btns)
+
+    def _delete_key(self) -> None:
+        if self.registry.secrets:
+            self.registry.secrets.delete_secret(self.spec.id, field="api_key")
+        self.accept()
+
+    def _save(self) -> None:
+        key_val = self.edt_key.text().strip()
+        if key_val and self.registry.secrets:
+            self.registry.secrets.set_secret(self.spec.id, key_val, field="api_key")
+        if self.edt_base_url.text().strip():
+            self.registry.config.set(f"providers.{self.spec.id}.base_url", self.edt_base_url.text().strip(), save=True)
+        if self.edt_region.text().strip():
+            self.registry.config.set(f"providers.{self.spec.id}.region", self.edt_region.text().strip(), save=True)
+        self.accept()
 
 
 class ConnectionsView(QWidget):
-    """Màn hình Kết nối Nhà cung cấp: Thiết lập tự động, Ollama Auto-Start, Tải/Cập nhật model & 6 trạng thái."""
+    """Multi-Platform AI Provider Center — Quản lý tập trung Dịch thuật, TTS, ASR, Preset, Ngân sách & Kết nối 1 chạm."""
 
     models_synced = Signal()
+    _check_done_sig = Signal(object)
+    _single_done_sig = Signal(str, object)
 
     def __init__(
         self,
@@ -64,442 +198,515 @@ class ConnectionsView(QWidget):
         self.session_manager = session_manager
         self.on_connect_browser = on_connect_browser
         self.setup_manager = ProviderSetupManager(registry, session_manager)
+        self.ai_center = AIProviderCenter(registry)
 
-        self._active_badge_overrides: dict[str, str] = {}
-        self._worker_thread: QThread | None = None
-        self._worker: _SetupWorker | None = None
-        self._busy: bool = False
+        self._active_filter = "all"
+        self._health_cache: dict[str, dict[str, Any]] = {}
+        self._favorites: set[str] = set(registry.config.get("ai_center.favorites", []) or [])
+        self._busy = False
 
+        self._check_done_sig.connect(self._on_bulk_check_done, Qt.ConnectionType.QueuedConnection)
+        self._single_done_sig.connect(self._on_single_check_done, Qt.ConnectionType.QueuedConnection)
+
+        self.setObjectName("AICenterRoot")
+        self.setStyleSheet(_CENTER_QSS)
+        self._build_ui()
+        self.refresh_table()
+
+    def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 10, 14, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(18, 14, 18, 14)
+        root.setSpacing(12)
 
-        header = QHBoxLayout()
-        header.addWidget(QLabel("<h2 style='margin:0;'>Kết nối Nhà cung cấp</h2>"))
-        header.addStretch()
-        self.lbl_summary = QLabel("Sẵn sàng kiểm tra & thiết lập kết nối.")
-        self.lbl_summary.setStyleSheet("color: #A1A1AA; font-size: 12px;")
-        header.addWidget(self.lbl_summary)
-        root.addLayout(header)
+        # ---- 1. HEADER & 2 NÚT 1 CHẠM ----
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_col.addWidget(QLabel("<b style='font-size:20px; color:#FFFFFF;'>AI Provider Center — Trung tâm Kết nối Đa nền tảng</b>"))
+        self.lbl_summary = QLabel("Hỗ trợ BYOK (API cá nhân), Miễn phí trực tuyến, Local Offline & Hybrid. Không tự động chuyển sang trả phí.")
+        self.lbl_summary.setStyleSheet("color: #A8A8BA; font-size: 12px;")
+        title_col.addWidget(self.lbl_summary)
 
-        note = QLabel(
-            "API Key lưu an toàn bằng <b>Windows Credential Manager (keyring)</b>, không ghi ra file hay log. "
-            "Hệ thống không tự động sử dụng dịch vụ trả phí, tự khởi động Ollama (cổng 11434) khi cần và đồng bộ model sang Dịch thuật."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #A1A1AA; font-size: 12px;")
-        root.addWidget(note)
+        self.btn_auto_connect = QPushButton(" KẾT NỐI AI TỰ ĐỘNG")
+        self.btn_auto_connect.setObjectName("AIBtnPrimary")
+        self.btn_auto_connect.setIcon(make_svg_icon("sparkles", "#FFFFFF", 16))
+        self.btn_auto_connect.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_auto_connect.clicked.connect(self.run_auto_setup)
 
-        # ===== THANH 7 NÚT CHỨC NĂNG CHÍNH =====
-        bar_frame = QFrame()
-        bar_frame.setProperty("class", "Card")
-        bar_lay = QHBoxLayout(bar_frame)
-        bar_lay.setContentsMargins(8, 6, 8, 6)
-        bar_lay.setSpacing(6)
-
-        self.btn_auto_setup = QPushButton("Thiết lập tự động")
-        self.btn_auto_setup.setProperty("primary", True)
-        self.btn_auto_setup.setToolTip("Quét thư viện thiếu, tự khởi động Ollama nếu đã cài và kiểm tra toàn bộ nhà cung cấp")
-        self.btn_auto_setup.clicked.connect(self.run_auto_setup)
-
-        self.btn_check_all = QPushButton("Kiểm tra tất cả kết nối")
-        self.btn_check_all.setToolTip("Kiểm tra trạng thái thực tế của toàn bộ nhà cung cấp Dịch & TTS")
+        self.btn_check_all = QPushButton(" Kiểm tra tất cả kết nối")
+        self.btn_check_all.setObjectName("AIBtnSec")
+        self.btn_check_all.setIcon(make_svg_icon("refresh", "#22D3EE", 15))
+        self.btn_check_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check_all.clicked.connect(self.run_check_all_connections)
 
-        self.btn_install_missing = QPushButton("Cài đặt thành phần còn thiếu")
-        self.btn_install_missing.setToolTip("Kiểm tra và cài đặt các thư viện Python còn thiếu cho môi trường hiện tại")
-        self.btn_install_missing.clicked.connect(self.run_install_missing)
+        hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.btn_auto_connect)
+        hdr.addWidget(self.btn_check_all)
+        root.addLayout(hdr)
 
-        self.btn_pull_model = QPushButton("Tải model")
-        self.btn_pull_model.setToolTip("Tải model Ollama local (Q4_K_M 3B–7B tối ưu 4 GB VRAM, bỏ qua nếu đã có)")
-        self.btn_pull_model.clicked.connect(lambda: self.open_ollama_model_dialog(force_update=False))
+        # ---- 2. THANH CHỌN 5 CHẾ ĐỘ NGUỒN AI & 6 PRESET KHÁCH HÀNG ----
+        mode_panel = QFrame()
+        mode_panel.setObjectName("AICenterPanel")
+        ml = QVBoxLayout(mode_panel)
+        ml.setContentsMargins(14, 10, 14, 10)
+        ml.setSpacing(8)
 
-        self.btn_update_model = QPushButton("Cập nhật model")
-        self.btn_update_model.setToolTip("Cập nhật phiên bản mới nhất cho model Ollama đã cài trên máy")
-        self.btn_update_model.clicked.connect(lambda: self.open_ollama_model_dialog(force_update=True))
+        row_sel = QHBoxLayout()
+        row_sel.setSpacing(12)
+        row_sel.addWidget(QLabel("<b style='color:#FFFFFF;'>Nhóm nguồn AI:</b>"))
+        self.cmb_mode = QComboBox()
+        for m_id, m_lbl, _m_desc in AI_SOURCE_MODES:
+            self.cmb_mode.addItem(m_lbl, m_id)
+        cur_mode = str(self.registry.config.get("ai_center.source_mode", "auto"))
+        if (idx := self.cmb_mode.findData(cur_mode)) >= 0:
+            self.cmb_mode.setCurrentIndex(idx)
+        self.cmb_mode.currentIndexChanged.connect(self._on_mode_or_preset_changed)
 
-        self.btn_reconnect = QPushButton("Kết nối lại")
-        self.btn_reconnect.setToolTip("Khởi động lại dịch vụ Ollama (11434) và kiểm tra kết nối lại các nguồn")
-        self.btn_reconnect.clicked.connect(self.run_check_all_connections)
+        row_sel.addWidget(self.cmb_mode, 1)
+        row_sel.addWidget(QLabel("<b style='color:#FFFFFF;'>Preset cấu hình:</b>"))
+        self.cmb_preset = QComboBox()
+        for pid, pr in CUSTOMER_AI_PRESETS.items():
+            self.cmb_preset.addItem(pr.name, pid)
+        cur_preset = str(self.registry.config.get("ai_center.preset_id", "balanced"))
+        if (idx2 := self.cmb_preset.findData(cur_preset)) >= 0:
+            self.cmb_preset.setCurrentIndex(idx2)
+        self.cmb_preset.currentIndexChanged.connect(self._on_mode_or_preset_changed)
+        row_sel.addWidget(self.cmb_preset, 1)
+        ml.addLayout(row_sel)
 
-        self.btn_disconnect_all = QPushButton("Ngắt kết nối")
-        self.btn_disconnect_all.setProperty("danger", True)
-        self.btn_disconnect_all.setToolTip("Ngắt kết nối và xóa phiên đăng nhập của nhà cung cấp được chọn")
-        self.btn_disconnect_all.clicked.connect(self.open_disconnect_dialog)
+        self.lbl_preset_detail = QLabel("")
+        self.lbl_preset_detail.setWordWrap(True)
+        self.lbl_preset_detail.setStyleSheet("color: #A8A8BA; font-size: 11.5px;")
+        ml.addWidget(self.lbl_preset_detail)
+        root.addWidget(mode_panel)
 
-        self._toolbar_buttons = [
-            self.btn_auto_setup,
-            self.btn_check_all,
-            self.btn_install_missing,
-            self.btn_pull_model,
-            self.btn_update_model,
-            self.btn_reconnect,
-            self.btn_disconnect_all,
-        ]
-        for b in self._toolbar_buttons:
-            bar_lay.addWidget(b)
-        bar_lay.addStretch()
-        root.addWidget(bar_frame)
+        self.prog = QProgressBar()
+        self.prog.setRange(0, 0)
+        self.prog.setFixedHeight(4)
+        self.prog.setVisible(False)
+        root.addWidget(self.prog)
 
-        # ===== THANH TIẾN TRÌNH & DUNG LƯỢNG TẢI NỀN (KHÔNG ĐƠ UI) =====
-        prog_row = QHBoxLayout()
-        self.lbl_op_status = QLabel("Trạng thái: Sẵn sàng.")
-        self.lbl_op_status.setStyleSheet("font-size: 12px;")
-        self.op_progress = QProgressBar()
-        self.op_progress.setRange(0, 100)
-        self.op_progress.setValue(0)
-        self.op_progress.setFixedWidth(260)
-        self.op_progress.setVisible(False)
-        prog_row.addWidget(self.lbl_op_status, 1)
-        prog_row.addWidget(self.op_progress)
-        root.addLayout(prog_row)
+        # ---- 3. TABS CHÍNH ----
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_providers_tab(), "Nhà cung cấp AI (Dịch && TTS)")
+        self.tabs.addTab(self._build_asr_fallback_tab(), "Nhận diện ASR && Chuỗi dự phòng")
+        self.tabs.addTab(self._build_usage_cloud_tab(), "Hạn mức, Chi phí && Demo98 AI Cloud")
+        root.addWidget(self.tabs, 1)
 
-        # ===== DANH SÁCH THẺ NHÀ CUNG CẤP =====
+        self._update_preset_info_label()
+
+    def _build_providers_tab(self) -> QWidget:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        # Thanh tìm kiếm + 8 bộ lọc nhanh
+        f_row = QHBoxLayout()
+        f_row.setSpacing(6)
+        self.edt_search = QLineEdit()
+        self.edt_search.setPlaceholderText("Tìm nền tảng hoặc model (Gemini, Groq, DeepL, Ollama, Azure...)")
+        self.edt_search.setFixedWidth(280)
+        self.edt_search.textChanged.connect(self._render_provider_cards)
+        f_row.addWidget(self.edt_search)
+
+        self._filter_btns: dict[str, QPushButton] = {}
+        for k, lbl in (
+            ("all", "Tất cả"),
+            ("free", "Miễn phí"),
+            ("paid", "Trả phí"),
+            ("offline", "Offline"),
+            ("connected", "Đã kết nối"),
+            ("favorite", "Yêu thích"),
+            ("fastest", "Nhanh nhất"),
+            ("recommended", "Đề xuất"),
+        ):
+            b = QPushButton(lbl)
+            b.setObjectName("AIFilterBtn")
+            b.setProperty("active", k == "all")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, fk=k: self._set_filter(fk))
+            self._filter_btns[k] = b
+            f_row.addWidget(b)
+        f_row.addStretch()
+        lay.addLayout(f_row)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
-        self.container = QWidget()
-        self.cards_layout = QVBoxLayout(self.container)
-        self.cards_layout.setSpacing(8)
-        scroll.setWidget(self.container)
-        root.addWidget(scroll, 1)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self._cards_host = QWidget()
+        self._cards_grid = QGridLayout(self._cards_host)
+        self._cards_grid.setContentsMargins(0, 0, 4, 0)
+        self._cards_grid.setSpacing(12)
+        scroll.setWidget(self._cards_host)
+        lay.addWidget(scroll, 1)
+        return tab
 
-        self.refresh_cards()
+    def _build_asr_fallback_tab(self) -> QWidget:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(12)
+
+        lay.addWidget(QLabel("<b style='font-size:14px;'>Danh mục Nhận diện Giọng nói (ASR Local & Online)</b>"))
+        tbl = QTableWidget(len(ASR_PROVIDER_CATALOG), 6)
+        tbl.setHorizontalHeaderLabels(["Model / Dịch vụ ASR", "Loại", "VRAM", "Phân biệt người nói", "Ngôn ngữ hỗ trợ", "Chi phí"])
+        apply_dark_table_theme(tbl)
+        tbl.verticalHeader().setVisible(False)
+        tbl.horizontalHeader().setStretchLastSection(True)
+        for r, item in enumerate(ASR_PROVIDER_CATALOG):
+            tbl.setItem(r, 0, QTableWidgetItem(item["name"]))
+            tbl.setItem(r, 1, QTableWidgetItem("LOCAL" if item["kind"] == "local" else "ONLINE API"))
+            tbl.setItem(r, 2, QTableWidgetItem(f"{item['vram_gb']:.1f} GB" if item["vram_gb"] > 0 else "Cloud"))
+            tbl.setItem(r, 3, QTableWidgetItem("Có" if item["diarization"] else "Không"))
+            tbl.setItem(r, 4, QTableWidgetItem(item["languages"]))
+            tbl.setItem(r, 5, QTableWidgetItem(item["cost"]))
+        lay.addWidget(tbl, 1)
+
+        fb_box = QFrame()
+        fb_box.setObjectName("AICenterPanel")
+        fl = QVBoxLayout(fb_box)
+        fl.setContentsMargins(14, 10, 14, 10)
+        fl.addWidget(QLabel("<b style='font-size:14px;'>Chuỗi dự phòng tự động theo Preset đang chọn</b>"))
+        self.lbl_fallback_chains = QLabel("")
+        self.lbl_fallback_chains.setWordWrap(True)
+        self.lbl_fallback_chains.setStyleSheet("color: #D4D4E4; font-size: 12px;")
+        fl.addWidget(self.lbl_fallback_chains)
+        fl.addWidget(QLabel("<span style='color:#FFAA45; font-size:11.5px;'>• Bảo vệ đồng nhất giọng nói: Khi chuyển nguồn TTS dự phòng, phần mềm KHÔNG tự đổi giọng giữa video; nếu không có giọng tương đương sẽ tạm dừng hỏi bạn.</span>"))
+        lay.addWidget(fb_box)
+        return tab
+
+    def _build_usage_cloud_tab(self) -> QWidget:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(12)
+
+        # Kiểm soát ngân sách
+        bud_panel = QFrame()
+        bud_panel.setObjectName("AICenterPanel")
+        bl = QHBoxLayout(bud_panel)
+        bl.setContentsMargins(14, 10, 14, 10)
+        bl.setSpacing(12)
+        bl.addWidget(QLabel("<b>Giới hạn ngân sách (USD):</b>"))
+        self.spn_video_cap = QDoubleSpinBox()
+        self.spn_video_cap.setRange(0.0, 500.0)
+        self.spn_video_cap.setPrefix("Video: $")
+        self.spn_video_cap.setValue(self.ai_center.usage_ledger.limits.per_video_usd)
+        self.spn_day_cap = QDoubleSpinBox()
+        self.spn_day_cap.setRange(0.0, 1000.0)
+        self.spn_day_cap.setPrefix("Ngày: $")
+        self.spn_day_cap.setValue(self.ai_center.usage_ledger.limits.per_day_usd)
+        self.spn_month_cap = QDoubleSpinBox()
+        self.spn_month_cap.setRange(0.0, 5000.0)
+        self.spn_month_cap.setPrefix("Tháng: $")
+        self.spn_month_cap.setValue(self.ai_center.usage_ledger.limits.per_month_usd)
+        btn_save_bud = QPushButton("Lưu ngân sách")
+        btn_save_bud.setObjectName("AIBtnPrimary")
+        btn_save_bud.clicked.connect(self._save_budget)
+        for w in (self.spn_video_cap, self.spn_day_cap, self.spn_month_cap, btn_save_bud):
+            bl.addWidget(w)
+        bl.addStretch()
+        lay.addWidget(bud_panel)
+
+        # Bảng Usage Dashboard
+        self.tbl_usage = QTableWidget(0, 7)
+        self.tbl_usage.setHorizontalHeaderLabels(["Nhà cung cấp", "Gói", "Hạn mức còn lại", "Token Vào / Ra", "Ký tự TTS", "Số yêu cầu", "Chi phí đã ghi nhận"])
+        apply_dark_table_theme(self.tbl_usage)
+        self.tbl_usage.verticalHeader().setVisible(False)
+        self.tbl_usage.horizontalHeader().setStretchLastSection(True)
+        lay.addWidget(self.tbl_usage, 1)
+
+        # Phương thức 2: Demo98 AI Cloud (trung thực trạng thái chưa triển khai)
+        cloud_box = QFrame()
+        cloud_box.setObjectName("AICenterPanel")
+        cl = QVBoxLayout(cloud_box)
+        cl.setContentsMargins(14, 10, 14, 10)
+        c_status = self.ai_center.get_demo98_cloud_status()
+        cl.addWidget(QLabel(f"<b style='font-size:14px;'>Phương thức 2: Demo98 AI Cloud</b> · <span style='color:#FACC15;'>[{c_status['status']}]</span>"))
+        lbl_cm = QLabel(c_status["message"])
+        lbl_cm.setWordWrap(True)
+        lbl_cm.setStyleSheet("color: #A8A8BA; font-size: 12px;")
+        cl.addWidget(lbl_cm)
+        lay.addWidget(cloud_box)
+        self._refresh_usage_table()
+        return tab
 
     # ------------------------------------------------------------------
-    # Trợ giúp chạy tác vụ nền QThread (không treo giao diện)
+    # CẬP NHẬT GIAO DIỆN & TƯƠNG TÁC
     # ------------------------------------------------------------------
-    def _set_busy(self, busy: bool, status_text: str = "") -> None:
-        self._busy = busy
-        for b in self._toolbar_buttons:
-            b.setEnabled(not busy)
-        self.op_progress.setVisible(busy)
-        if busy:
-            self.op_progress.setValue(0)
-        if status_text:
-            self.lbl_op_status.setText(status_text)
+    def _on_mode_or_preset_changed(self) -> None:
+        self.registry.config.set("ai_center.source_mode", str(self.cmb_mode.currentData() or "auto"), save=True)
+        self.registry.config.set("ai_center.preset_id", str(self.cmb_preset.currentData() or "balanced"), save=True)
+        self._update_preset_info_label()
 
-    def _run_background(
-        self,
-        title: str,
-        fn: Callable[[Callable[[int, int, str], None]], Any],
-        on_done: Callable[[bool, Any, str], None],
-        badge_override_ids: dict[str, str] | None = None,
-    ) -> None:
-        if self._busy:
-            QMessageBox.information(self, "Đang xử lý", "Đang có một tác vụ thiết lập/tải xuống chạy nền. Vui lòng đợi hoàn tất.")
-            return
-
-        if badge_override_ids:
-            self._active_badge_overrides.update(badge_override_ids)
-            self.refresh_cards()
-
-        self._set_busy(True, title)
-        th = QThread(self)
-        worker = _SetupWorker(fn)
-        worker.moveToThread(th)
-        th.started.connect(worker.run)
-
-        def _on_prog(cur: int, tot: int, msg: str) -> None:
-            pct = int(round((cur / tot) * 100)) if tot > 0 else 0
-            self.op_progress.setValue(max(0, min(100, pct)))
-            self.lbl_op_status.setText(msg)
-
-        def _on_fin(ok: bool, res: Any, err: str) -> None:
-            if badge_override_ids:
-                for k in badge_override_ids:
-                    self._active_badge_overrides.pop(k, None)
-            self._set_busy(False, "Hoàn tất." if ok else f"Lỗi: {err}")
-            th.quit()
-            worker.deleteLater()
-            th.deleteLater()
-            self._worker_thread = None
-            self._worker = None
-            on_done(ok, res, err)
-            self.refresh_cards()
-            self.models_synced.emit()
-
-        worker.progress.connect(_on_prog)
-        worker.finished.connect(_on_fin)
-        self._worker_thread = th
-        self._worker = worker
-        th.start()
-
-    # ------------------------------------------------------------------
-    # Các nút chức năng chính trên thanh công cụ
-    # ------------------------------------------------------------------
-    def run_auto_setup(self) -> None:
-        overrides = {
-            s.id: "setting_up"
-            for s in (list(self.registry.list_specs(kind="translate")) + list(self.registry.list_specs(kind="tts")))
-            if s.implemented
-        }
-
-        def _work(progress_cb):
-            return self.setup_manager.auto_setup(install_missing=True, on_progress=progress_cb)
-
-        def _done(ok: bool, report: Any, err: str) -> None:
-            if not ok:
-                QMessageBox.warning(self, "Lỗi thiết lập tự động", err)
-                return
-            ready = sum(1 for d in report.diagnostics.values() if d.badge_key == "ready")
-            total = len(report.diagnostics)
-            ollama_txt = (
-                f"Đã bật ({len(report.ollama_models)} model)"
-                if report.ollama_running
-                else ("Đã cài nhưng chưa phản hồi" if report.ollama_installed else "Chưa cài đặt")
-            )
-            self.lbl_summary.setText(f"🟢 {ready}/{total} sẵn sàng · Ollama: {ollama_txt}")
-            self.lbl_op_status.setText(f"Thiết lập tự động hoàn tất: {ready}/{total} nhà cung cấp sẵn sàng.")
-
-        self._run_background("🟡 Đang thiết lập tự động...", _work, _done, badge_override_ids=overrides)
-
-    def run_check_all_connections(self) -> None:
-        overrides = {
-            s.id: "setting_up"
-            for s in (list(self.registry.list_specs(kind="translate")) + list(self.registry.list_specs(kind="tts")))
-            if s.implemented
-        }
-
-        def _work(progress_cb):
-            return self.setup_manager.check_all_connections(auto_start_ollama=True, on_progress=progress_cb)
-
-        def _done(ok: bool, report: Any, err: str) -> None:
-            if not ok:
-                QMessageBox.warning(self, "Lỗi kiểm tra kết nối", err)
-                return
-            ready = sum(1 for d in report.diagnostics.values() if d.badge_key == "ready")
-            total = len(report.diagnostics)
-            self.lbl_summary.setText(f"🟢 {ready}/{total} sẵn sàng · Model Ollama: {len(report.ollama_models)}")
-            self.lbl_op_status.setText(f"Đã kiểm tra xong {total} nhà cung cấp ({ready} sẵn sàng dịch).")
-
-        self._run_background("🟡 Đang kiểm tra tất cả kết nối...", _work, _done, badge_override_ids=overrides)
-
-    def run_install_missing(self) -> None:
-        missing = self.setup_manager.find_missing_packages()
-        if not missing:
-            QMessageBox.information(self, "Đầy đủ thành phần", "Tất cả thư viện Python cốt lõi đã được cài đặt đầy đủ.")
-            return
-        ans = QMessageBox.question(
-            self,
-            "Cài đặt thành phần còn thiếu",
-            f"Phát hiện {len(missing)} thư viện còn thiếu:\n• " + "\n• ".join(missing) + "\n\nBạn có muốn cài đặt tự động ngay không?",
+    def _update_preset_info_label(self) -> None:
+        pid = str(self.cmb_preset.currentData() or "balanced")
+        pr = CUSTOMER_AI_PRESETS.get(pid, CUSTOMER_AI_PRESETS["balanced"])
+        self.lbl_preset_detail.setText(
+            f"<b>Chất lượng:</b> {pr.expected_quality} · <b>Tài nguyên:</b> {pr.hardware_need}<br>"
+            f"<b>Dữ liệu Cloud:</b> {pr.cloud_data_policy} · <b>Chi phí:</b> {pr.cost_note}"
         )
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-
-        def _work(progress_cb):
-            return self.setup_manager.install_missing_components(missing, on_progress=progress_cb)
-
-        def _done(ok: bool, res: Any, err: str) -> None:
-            if not ok:
-                QMessageBox.warning(self, "Lỗi cài đặt", err)
-                return
-            succ, msg = res
-            if succ:
-                QMessageBox.information(self, "Cài đặt thành công", msg)
-            else:
-                QMessageBox.warning(self, "Cài đặt có lỗi", msg)
-
-        self._run_background("🟡 Đang cài đặt thành phần còn thiếu...", _work, _done)
-
-    def open_ollama_model_dialog(self, force_update: bool = False) -> None:
-        if force_update:
-            installed = [str(m.get("name", "")) for m in self.setup_manager.list_ollama_installed_models() if m.get("name")]
-            if not installed:
-                QMessageBox.information(
-                    self,
-                    "Chưa có model để cập nhật",
-                    "Không tìm thấy model Ollama nào đang cài trên máy (hoặc Ollama chưa chạy). Hãy bấm 'Tải model' trước.",
-                )
-                return
-            items = installed
-            title = "Cập nhật model Ollama"
-            prompt = "Chọn model đã cài muốn cập nhật bản mới nhất:"
-        else:
-            items = [f"{mid} — {desc}" for mid, desc in RECOMMENDED_OLLAMA_MODELS]
-            title = "Tải model Ollama (Local 4 GB VRAM)"
-            prompt = "Chọn hoặc nhập tên model Ollama muốn tải xuống (model đã có sẽ tự động bỏ qua):"
-
-        chosen, ok = QInputDialog.getItem(self, title, prompt, items, 0, True)
-        if not ok or not chosen.strip():
-            return
-        model_name = chosen.split("—")[0].strip()
-
-        def _work(progress_cb):
-            return self.setup_manager.pull_ollama_model(
-                model_name,
-                force_update=force_update,
-                on_progress=progress_cb,
+        if hasattr(self, "lbl_fallback_chains"):
+            self.lbl_fallback_chains.setText(
+                f"• <b>Dịch thuật:</b> {' → '.join(pr.translate_chain)}<br>"
+                f"• <b>Nhận diện ASR:</b> {' → '.join(pr.asr_chain)}<br>"
+                f"• <b>Lồng tiếng TTS:</b> {' → '.join(pr.tts_chain)}<br>"
+                f"• <b>OCR:</b> {' → '.join(pr.ocr_chain)}"
             )
 
-        def _done(ok_run: bool, res: Any, err: str) -> None:
-            if not ok_run:
-                QMessageBox.warning(self, "Lỗi tải model", err)
-                return
-            succ, msg = res
-            if succ:
-                # Tự động kiểm tra lại Ollama để cập nhật trạng thái Sẵn sàng & đồng bộ sang Dịch thuật
-                spec = next((s for s in self.registry.list_specs(kind="translate") if s.id == "ollama"), None)
-                if spec is not None:
-                    self.setup_manager.check_single_provider(spec, auto_start_ollama=False)
-                QMessageBox.information(self, "Hoàn tất model Ollama", msg)
-            else:
-                QMessageBox.warning(self, "Không thể tải model", msg)
+    def _set_filter(self, key: str) -> None:
+        self._active_filter = key
+        for k, b in self._filter_btns.items():
+            b.setProperty("active", k == key)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self._render_provider_cards()
 
-        lbl = f"🔵 Đang {'cập nhật' if force_update else 'tải xuống'} model {model_name}..."
-        self._run_background(lbl, _work, _done, badge_override_ids={"ollama": "downloading"})
+    def refresh_table(self) -> None:
+        self._render_provider_cards()
+        self._refresh_usage_table()
 
-    def open_disconnect_dialog(self) -> None:
-        specs = [
-            s
-            for s in (list(self.registry.list_specs(kind="translate")) + list(self.registry.list_specs(kind="tts")))
-            if s.auth_type in ("api_key", "browser_session")
-        ]
-        if not specs:
-            return
-        names = [f"{s.name} ({s.id})" for s in specs]
-        chosen, ok = QInputDialog.getItem(
-            self,
-            "Ngắt kết nối nhà cung cấp",
-            "Chọn nhà cung cấp muốn ngắt kết nối và xóa API key / phiên trình duyệt:",
-            names,
-            0,
-            False,
-        )
-        if not ok or not chosen:
-            return
-        idx = names.index(chosen)
-        self._disconnect_provider(specs[idx])
-
-    # ------------------------------------------------------------------
-    # Hiển thị danh sách thẻ nhà cung cấp với 6 trạng thái chuẩn
-    # ------------------------------------------------------------------
-    def refresh_cards(self) -> None:
-        while self.cards_layout.count():
-            item = self.cards_layout.takeAt(0)
+    def _render_provider_cards(self) -> None:
+        while self._cards_grid.count():
+            item = self._cards_grid.takeAt(0)
             w = item.widget()
-            if w:
+            if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
-        self.cards_layout.addWidget(QLabel("<h3>Nguồn Dịch thuật</h3>"))
-        for spec in self.registry.list_specs(kind="translate"):
-            self.cards_layout.addWidget(self._build_card(spec))
+        q = self.edt_search.text().strip().lower() if hasattr(self, "edt_search") else ""
+        specs: list[ProviderSpec] = []
+        for kind in ("translate", "tts"):
+            for sp in self.registry.list_specs(kind):
+                if sp.id.startswith("mock_"):
+                    continue
+                specs.append(sp)
 
-        self.cards_layout.addWidget(QLabel("<h3>Nguồn Lồng tiếng TTS</h3>"))
-        for spec in self.registry.list_specs(kind="tts"):
-            self.cards_layout.addWidget(self._build_card(spec))
+        filtered: list[ProviderSpec] = []
+        for sp in specs:
+            meta = PROVIDER_BILLING_META.get(sp.id, {"badge": "API", "is_paid": sp.auth_type == "api_key", "is_local": sp.auth_type == "local", "speed_rank": 70, "recommended": False})
+            hc = self._health_cache.get(sp.id) or self.ai_center.check_single_provider_status(sp, online_ok=True, active_probe=False)
+            if q and q not in sp.name.lower() and q not in sp.id.lower() and q not in sp.description.lower():
+                continue
+            if self._active_filter == "free" and meta["is_paid"]:
+                continue
+            if self._active_filter == "paid" and not meta["is_paid"]:
+                continue
+            if self._active_filter == "offline" and not meta["is_local"]:
+                continue
+            if self._active_filter == "connected" and hc["status"] not in ("CONNECTED", "READY"):
+                continue
+            if self._active_filter == "favorite" and sp.id not in self._favorites:
+                continue
+            if self._active_filter == "recommended" and not meta.get("recommended", False):
+                continue
+            filtered.append(sp)
 
-        self.cards_layout.addStretch()
+        if self._active_filter == "fastest":
+            filtered.sort(key=lambda s: PROVIDER_BILLING_META.get(s.id, {}).get("speed_rank", 70), reverse=True)
 
-    def _badge_for_spec(self, spec: ProviderSpec, status: ConnectionStatus, msg: str) -> tuple[str, str]:
-        override = self._active_badge_overrides.get(spec.id)
-        if override and override in PROVIDER_BADGES:
-            return PROVIDER_BADGES[override]
-        key = self.setup_manager.classify_provider_badge(spec, status, msg)
-        return PROVIDER_BADGES.get(key, PROVIDER_BADGES["error"])
+        default_tr = str(self.registry.config.get("default_translate_provider", "gemini"))
+        default_tts = str(self.registry.config.get("default_tts_provider", "edge_tts"))
 
-    def _build_card(self, spec: ProviderSpec) -> QFrame:
+        cols = 3
+        for c in range(cols):
+            self._cards_grid.setColumnStretch(c, 1)
+        for idx, sp in enumerate(filtered):
+            card = self._create_provider_card(sp, is_default=(sp.id in (default_tr, default_tts)))
+            self._cards_grid.addWidget(card, idx // cols, idx % cols)
+
+    def _create_provider_card(self, sp: ProviderSpec, *, is_default: bool) -> QFrame:
+        meta = PROVIDER_BILLING_META.get(sp.id, {"badge": "API", "is_paid": False, "is_local": sp.auth_type == "local"})
+        hc = self._health_cache.get(sp.id) or self.ai_center.check_single_provider_status(sp, online_ok=True, active_probe=False)
+        st_color, st_vi = _STATUS_COLOR_MAP.get(hc["status"], ("#A8A8BA", hc["status"]))
+        badge_txt = hc.get("badge") or meta["badge"]
+        badge_col = _BADGE_COLORS.get(badge_txt, "#438BFF")
+
         card = QFrame()
-        card.setProperty("class", "Card")
-        card.setObjectName("ProviderCard")
+        card.setObjectName("AICenterCard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
 
-        row = QHBoxLayout(card)
-        row.setContentsMargins(10, 8, 10, 8)
-        info_col = QVBoxLayout()
-        info_col.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        ico = QLabel()
+        ico.setFixedSize(34, 34)
+        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ico.setStyleSheet(f"background-color: rgba(255,255,255,0.06); border: 1px solid {badge_col}; border-radius: 9px;")
+        ico.setPixmap(make_svg_icon("languages" if sp.kind == "translate" else "mic", badge_col, 17).pixmap(QSize(17, 17)))
 
-        status, msg = self.session_manager.get_status(spec)
-        badge_text, badge_color = self._badge_for_spec(spec, status, msg)
-        paid_tag = (
-            " &nbsp;<span style='color:#f59e0b; font-size:11px;'>[Trả phí · Thủ công]</span>"
-            if spec.id in PAID_PROVIDER_IDS
-            else ""
-        )
+        name_col = QVBoxLayout()
+        name_col.setSpacing(1)
+        lbl_n = QLabel(sp.name)
+        lbl_n.setWordWrap(True)
+        lbl_n.setStyleSheet("color: #FFFFFF; font-size: 13px; font-weight: 700; background: transparent;")
+        kind_lbl = "Dịch thuật" if sp.kind == "translate" else "Lồng tiếng TTS"
+        m_cnt = hc.get("models_count", 0)
+        m_txt = f" · {m_cnt} model" if m_cnt > 0 else ""
+        lbl_k = QLabel(f"{kind_lbl}{m_txt}")
+        lbl_k.setStyleSheet("color: #A8A8BA; font-size: 11px; background: transparent;")
+        name_col.addWidget(lbl_n)
+        name_col.addWidget(lbl_k)
 
-        title = QLabel(
-            f"<b>{spec.name}</b>{paid_tag} &nbsp; "
-            f"<span style='color:{badge_color}; font-weight:600;'>{badge_text}</span>"
-        )
-        desc = QLabel(spec.description + (f" — <i>{msg}</i>" if msg else ""))
-        desc.setWordWrap(True)
-        desc.setStyleSheet("color: #A1A1AA; font-size: 12px;")
-        info_col.addWidget(title)
-        info_col.addWidget(desc)
-        row.addLayout(info_col, 1)
+        lbl_badge = QLabel(badge_txt)
+        lbl_badge.setStyleSheet(f"background-color: rgba(255,255,255,0.08); color: {badge_col}; border: 1px solid {badge_col}; border-radius: 6px; padding: 2px 6px; font-size: 9.5px; font-weight: 800;")
 
-        actions = QHBoxLayout()
-        actions.setSpacing(5)
-        if spec.auth_type == "api_key":
-            if spec.api_key_url:
-                btn_open_chrome = QPushButton("Lấy API Key")
-                btn_open_chrome.clicked.connect(lambda _=False, s=spec: self.on_connect_browser(s))
-                actions.addWidget(btn_open_chrome)
-            btn_key = QPushButton("Nhập API key")
-            btn_key.clicked.connect(lambda _=False, s=spec: self._enter_api_key(s))
-            actions.addWidget(btn_key)
-        elif spec.auth_type == "browser_session":
-            btn_conn = QPushButton("Kết nối (Chrome)")
-            btn_conn.clicked.connect(lambda _=False, s=spec: self.on_connect_browser(s))
-            actions.addWidget(btn_conn)
-        elif spec.id == "ollama":
-            btn_dl = QPushButton("Tải model")
-            btn_dl.clicked.connect(lambda: self.open_ollama_model_dialog(force_update=False))
-            btn_up = QPushButton("Cập nhật")
-            btn_up.clicked.connect(lambda: self.open_ollama_model_dialog(force_update=True))
-            actions.addWidget(btn_dl)
-            actions.addWidget(btn_up)
+        btn_fav = QPushButton("★" if sp.id in self._favorites else "☆")
+        btn_fav.setFixedSize(26, 26)
+        btn_fav.setStyleSheet(f"background: transparent; color: {'#FFAA45' if sp.id in self._favorites else '#818199'}; border: none; font-size: 15px;")
+        btn_fav.clicked.connect(lambda _c=False, pid=sp.id: self._toggle_favorite(pid))
 
-        btn_reconn = QPushButton("Kết nối lại")
-        btn_reconn.setEnabled(spec.implemented)
-        btn_reconn.clicked.connect(lambda _=False, s=spec: self._test_provider(s))
-        actions.addWidget(btn_reconn)
+        top.addWidget(ico)
+        top.addLayout(name_col, 1)
+        top.addWidget(lbl_badge)
+        top.addWidget(btn_fav)
+        lay.addLayout(top)
 
-        if spec.auth_type in ("api_key", "browser_session"):
-            btn_disc = QPushButton("Ngắt kết nối")
-            btn_disc.setProperty("danger", True)
-            btn_disc.clicked.connect(lambda _=False, s=spec: self._disconnect_provider(s))
-            actions.addWidget(btn_disc)
+        lat = f" · {hc['latency_ms']:.0f}ms" if hc.get("latency_ms") else ""
+        lbl_st = QLabel(f"<span style='color:{st_color};'>● {st_vi}</span>{lat} — <span style='color:#A8A8BA;'>{hc['message']}</span>")
+        lbl_st.setWordWrap(True)
+        lbl_st.setStyleSheet("font-size: 11.5px; background: transparent;")
+        lay.addWidget(lbl_st)
 
-        row.addLayout(actions)
+        btns = QHBoxLayout()
+        btns.setSpacing(6)
+        btn_cfg = QPushButton("Cấu hình")
+        btn_cfg.setObjectName("AIBtnSec")
+        btn_cfg.clicked.connect(lambda _c=False, s=sp: self._open_config(s))
+
+        btn_test = QPushButton("Kiểm tra")
+        btn_test.setObjectName("AIBtnSec")
+        btn_test.clicked.connect(lambda _c=False, s=sp: self._test_one(s))
+
+        btn_def = QPushButton("✓ Mặc định" if is_default else "Đặt mặc định")
+        btn_def.setObjectName("AIBtnPrimary" if is_default else "AIBtnSec")
+        btn_def.clicked.connect(lambda _c=False, s=sp: self._set_default_provider(s))
+
+        btns.addWidget(btn_cfg)
+        btns.addWidget(btn_test)
+        btns.addWidget(btn_def, 1)
+        lay.addLayout(btns)
         return card
 
-    def _enter_api_key(self, spec: ProviderSpec) -> None:
-        key, ok = QInputDialog.getText(
-            self,
-            f"Nhập API key — {spec.name}",
-            "Dán API key của bạn (được lưu an toàn bằng Windows Credential Manager, không ghi ra file):",
-            QLineEdit.EchoMode.Password,
-        )
-        if ok:
-            self.session_manager.save_api_key(spec.id, key)
-            if key.strip():
-                self.session_manager.set_status(spec.id, ConnectionStatus.DISCONNECTED, "Đã lưu key vào Credential Manager, bấm Kết nối lại để xác minh.")
-            self.refresh_cards()
+    def _toggle_favorite(self, pid: str) -> None:
+        if pid in self._favorites:
+            self._favorites.remove(pid)
+        else:
+            self._favorites.add(pid)
+        self.registry.config.set("ai_center.favorites", sorted(self._favorites), save=True)
+        self._render_provider_cards()
 
-    def _test_provider(self, spec: ProviderSpec) -> None:
-        def _work(_progress_cb):
-            return self.setup_manager.check_single_provider(spec, auto_start_ollama=True)
+    def _open_config(self, sp: ProviderSpec) -> None:
+        if sp.auth_type == "browser_session":
+            self.on_connect_browser(sp)
+            return
+        dlg = _ProviderConfigDialog(sp, self.registry, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._health_cache.pop(sp.id, None)
+            self._render_provider_cards()
+            self.models_synced.emit()
 
-        def _done(ok: bool, diag: Any, err: str) -> None:
-            if not ok:
-                QMessageBox.warning(self, f"Lỗi kiểm tra — {spec.name}", err)
-                return
-            badge_text, _ = PROVIDER_BADGES.get(diag.badge_key, PROVIDER_BADGES["error"])
-            if diag.badge_key == "ready":
-                QMessageBox.information(self, f"{spec.name} — {badge_text}", diag.message)
-            else:
-                QMessageBox.warning(self, f"{spec.name} — {badge_text}", diag.message)
-
-        self._run_background(
-            f"🟡 Đang kiểm tra kết nối {spec.name}...",
-            _work,
-            _done,
-            badge_override_ids={spec.id: "setting_up"},
-        )
-
-    def _disconnect_provider(self, spec: ProviderSpec) -> None:
-        self.session_manager.disconnect(spec.id, wipe_profile=True)
-        self.refresh_cards()
+    def _set_default_provider(self, sp: ProviderSpec) -> None:
+        key = "default_translate_provider" if sp.kind == "translate" else "default_tts_provider"
+        self.registry.config.set(key, sp.id, save=True)
+        show_toast(self, f"Đã đặt mặc định: {sp.name}", "success")
+        self._render_provider_cards()
         self.models_synced.emit()
+
+    def _test_one(self, sp: ProviderSpec) -> None:
+        self.prog.setVisible(True)
+        self.lbl_summary.setText(f"Đang kiểm tra kết nối {sp.name}...")
+
+        def _worker() -> None:
+            res = self.ai_center.check_single_provider_status(sp, online_ok=self.ai_center.check_internet(), active_probe=True)
+            try:
+                self._single_done_sig.emit(sp.id, res)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name=f"d98-test-{sp.id}", daemon=True).start()
+
+    def _on_single_check_done(self, pid: str, res: dict[str, Any]) -> None:
+        self.prog.setVisible(False)
+        self._health_cache[pid] = res
+        self.lbl_summary.setText(f"{pid}: {res['status']} — {res['message']}")
+        self._render_provider_cards()
+        if res["status"] == "CONNECTED":
+            self.models_synced.emit()
+
+    def run_auto_setup(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.prog.setVisible(True)
+        self.lbl_summary.setText("Đang chạy KẾT NỐI AI TỰ ĐỘNG (kiểm tra Internet, API, Local models)...")
+
+        def _worker() -> None:
+            try:
+                rep = self.ai_center.run_one_click_auto_connect()
+            except Exception as exc:
+                rep = {"error": str(exc)}
+            try:
+                self._check_done_sig.emit(rep)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="d98-auto-connect", daemon=True).start()
+
+    def run_check_all_connections(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.prog.setVisible(True)
+        self.lbl_summary.setText("Đang kiểm tra tất cả kết nối nhà cung cấp...")
+
+        def _worker() -> None:
+            try:
+                rep = self.ai_center.run_full_system_check(active_probe=True)
+            except Exception as exc:
+                rep = {"error": str(exc)}
+            try:
+                self._check_done_sig.emit(rep)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="d98-check-all", daemon=True).start()
+
+    def _on_bulk_check_done(self, rep: dict[str, Any]) -> None:
+        self._busy = False
+        self.prog.setVisible(False)
+        if "error" in rep:
+            self.lbl_summary.setText(f"Lỗi kiểm tra: {rep['error']}")
+            return
+        self._health_cache.update(rep.get("providers") or {})
+        note = rep.get("recommendation_note") or f"Hoàn tất kiểm tra: {rep.get('connected_count', 0)}/{rep.get('total_count', 0)} nguồn sẵn sàng."
+        self.lbl_summary.setText(note)
+        self._render_provider_cards()
+        self.models_synced.emit()
+
+    def _save_budget(self) -> None:
+        self.ai_center.usage_ledger.limits.per_video_usd = self.spn_video_cap.value()
+        self.ai_center.usage_ledger.limits.per_day_usd = self.spn_day_cap.value()
+        self.ai_center.usage_ledger.limits.per_month_usd = self.spn_month_cap.value()
+        self.ai_center.usage_ledger.save()
+        show_toast(self, "Đã lưu giới hạn ngân sách AI.", "success")
+
+    def _refresh_usage_table(self) -> None:
+        if not hasattr(self, "tbl_usage"):
+            return
+        recs = list(self.ai_center.usage_ledger.records.values())
+        self.tbl_usage.setRowCount(len(recs))
+        for r, rec in enumerate(recs):
+            self.tbl_usage.setItem(r, 0, QTableWidgetItem(rec.provider_id))
+            self.tbl_usage.setItem(r, 1, QTableWidgetItem(rec.plan_label))
+            self.tbl_usage.setItem(r, 2, QTableWidgetItem(rec.remaining_quota))
+            self.tbl_usage.setItem(r, 3, QTableWidgetItem(f"{rec.tokens_in:,} / {rec.tokens_out:,}"))
+            self.tbl_usage.setItem(r, 4, QTableWidgetItem(f"{rec.tts_chars:,}"))
+            self.tbl_usage.setItem(r, 5, QTableWidgetItem(str(rec.requests)))
+            self.tbl_usage.setItem(r, 6, QTableWidgetItem(f"${rec.recorded_cost_usd:.4f}"))
