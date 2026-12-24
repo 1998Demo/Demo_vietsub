@@ -144,15 +144,30 @@ class GeminiTranslateProvider(TranslateProvider):
                 client.close()
 
         models: list[ModelInfo] = []
+        _blocked = ("tts", "imagen", "veo", "embedding", "aqa", "audio", "robotics", "computer-use")
         for item in raw_items:
             methods = item.get("supportedGenerationMethods", [])
             if "generateContent" not in methods:
                 continue
             raw_name = str(item.get("name", ""))
             model_id = raw_name.removeprefix("models/")
+            low_id = model_id.lower()
+            if any(b in low_id for b in _blocked):
+                continue
             display_name = str(item.get("displayName") or model_id)
             desc = str(item.get("description") or "")
             models.append(ModelInfo(id=model_id, name=f"{display_name} ({model_id})", description=desc))
+        # Ưu tiên gemini-2.5-flash / gemini-2.5-pro / gemini-2.0-flash lên đầu
+        def _prio(m: ModelInfo) -> int:
+            s = m.id.lower()
+            if "2.5-flash" in s and "lite" not in s:
+                return 0
+            if "2.5-pro" in s:
+                return 1
+            if "2.0-flash" in s and "lite" not in s:
+                return 2
+            return 3
+        models.sort(key=_prio)
         return models
 
     def translate(

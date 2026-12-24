@@ -1164,11 +1164,20 @@ class TranslateView(QWidget):
     # PROVIDER · MODEL · CONNECTION CHECK (THREAD-SAFE QUEUEDCONNECTION)
     # ==================================================================
     def reload_providers(self) -> None:
+        prev_pid = str(self.provider_combo.currentData() or "")
         self.provider_combo.blockSignals(True)
         self.provider_combo.clear()
         for spec in self.registry.list_specs("translate"):
             tag = "" if spec.implemented else " (Chưa triển khai)"
             self.provider_combo.addItem(f"{spec.name}{tag}", spec.id)
+
+        # Mặc định ưu tiên dùng Gemini Web (Google AI Studio Phiên Web) thay vì gọi Gemini API
+        target_pid = prev_pid if (prev_pid and prev_pid != "gemini") else "gemini_web"
+        idx = self.provider_combo.findData(target_pid)
+        if idx < 0:
+            idx = self.provider_combo.findData("gemini_web")
+        if idx >= 0:
+            self.provider_combo.setCurrentIndex(idx)
         self.provider_combo.blockSignals(False)
         self.reload_models()
 
@@ -1176,16 +1185,28 @@ class TranslateView(QWidget):
         pid = self.provider_combo.currentData()
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        self.model_combo.addItem("Auto — Tự động tối ưu", "auto")
-        if pid:
+        if pid == "gemini_web":
+            # Dùng trực tiếp model mặc định đang có trên web Google AI Studio
+            self.model_combo.addItem("Model mặc định đang có trên web (AI Studio)", "gemini-web-active")
             try:
                 provider = self.registry.get_translate_provider(pid)
                 for m in provider.list_models():
-                    self.model_combo.addItem(m.name, m.id)
-            except ProviderNotImplementedError:
-                self.model_combo.addItem("(Chưa triển khai)", "")
-            except Exception as exc:
-                self.model_combo.addItem(f"(Lỗi tải model: {exc})", "")
+                    if m.id != "gemini-web-active":
+                        self.model_combo.addItem(m.name, m.id)
+            except Exception:
+                pass
+            self.model_combo.setCurrentIndex(0)
+        else:
+            self.model_combo.addItem("Auto — Tự động tối ưu", "auto")
+            if pid:
+                try:
+                    provider = self.registry.get_translate_provider(pid)
+                    for m in provider.list_models():
+                        self.model_combo.addItem(m.name, m.id)
+                except ProviderNotImplementedError:
+                    self.model_combo.addItem("(Chưa triển khai)", "")
+                except Exception as exc:
+                    self.model_combo.addItem(f"(Lỗi tải model: {exc})", "")
         self.model_combo.blockSignals(False)
         self._on_model_changed(self.model_combo.currentText())
 
@@ -1194,8 +1215,10 @@ class TranslateView(QWidget):
         self.lbl_active_model_pill.setText(f"Model: {short}")
 
     def current_provider_and_model(self) -> tuple[str, str]:
-        pid = str(self.provider_combo.currentData() or "")
+        pid = str(self.provider_combo.currentData() or "gemini_web")
         mid = str(self.model_combo.currentData() or "")
+        if pid == "gemini_web":
+            return pid, (mid or "gemini-web-active")
         if mid == "auto" and self.model_combo.count() > 1:
             mid = str(self.model_combo.itemData(1) or "")
         return pid, mid
