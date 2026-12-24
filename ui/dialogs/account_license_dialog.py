@@ -301,6 +301,33 @@ class AccountLicenseDialog(QDialog):
                 font-size: 13px;
             }}
             QLineEdit:focus, QComboBox:focus {{ border-color: {p['accent_red']}; }}
+            QTabWidget::pane {{
+                background-color: {p['bg_card']};
+                border: 1px solid {p['border']};
+                border-radius: 10px;
+                top: -1px;
+            }}
+            QTabBar::tab {{
+                background-color: {p['bg_nav']};
+                color: {p['text_secondary']};
+                border: 1px solid {p['border']};
+                border-bottom: none;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                padding: 8px 16px;
+                margin-right: 4px;
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QTabBar::tab:hover {{
+                background-color: {p['bg_hover']};
+                color: {p['text_primary']};
+            }}
+            QTabBar::tab:selected {{
+                background-color: {p['bg_card']};
+                color: #FFFFFF;
+                border-bottom: 2px solid {p['accent_red']};
+            }}
             """
         )
 
@@ -315,7 +342,7 @@ class AccountLicenseDialog(QDialog):
         lay.addWidget(lbl_h)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_account_tab(), "Tài khoản & Kích hoạt")
+        self.tabs.addTab(self._build_account_tab(), "Tài khoản && Kích hoạt")
         self.tabs.addTab(self._build_login_register_tab(), "Đăng nhập / Đăng ký")
         self.tabs.addTab(self._build_admin_tab(), "Quản trị bản quyền (Admin)")
         lay.addWidget(self.tabs, 1)
