@@ -324,15 +324,71 @@ class VideoSRTExtractor:
 
             lang_arg = None if (not language or language == "auto") else language
 
-            def _run_transcribe(mdl: Any) -> list[Segment]:
-                seg_iter, _info = mdl.transcribe(
-                    str(wav_tmp),
-                    language=lang_arg,
-                    vad_filter=True,
-                    beam_size=5,
-                )
+            def _normalize_text_key(t: str) -> str:
+                return "".join(ch for ch in t.lower().strip() if ch.isalnum())
+
+            def _filter_hallucinations(raw_items: list[tuple[int, int, str, float, float]]) -> list[Segment]:
+                """Lọc ảo giác Whisper (lặp câu liên tiếp trên nền nhạc/khoảng lặng & dòng rác)."""
+                cleaned: list[tuple[int, int, str]] = []
+                i = 0
+                n = len(raw_items)
+                while i < n:
+                    s_ms, e_ms, txt, no_sp, avg_lp = raw_items[i]
+                    # Bỏ đoạn xác suất không có tiếng nói cao + độ tin cậy thấp
+                    if no_sp > 0.75 and avg_lp < -0.9:
+                        i += 1
+                        continue
+                    key = _normalize_text_key(txt)
+                    # Phát hiện chuỗi lặp giống hệt nhau >= 3 lần liên tiếp -> ảo giác vòng lặp Whisper
+                    j = i + 1
+                    while j < n and key and _normalize_text_key(raw_items[j][2]) == key:
+                        j += 1
+                    run_len = j - i
+                    if run_len >= 3:
+                        # Toàn bộ chuỗi lặp 3+ lần liên tiếp là ảo giác trên nền nhạc/im lặng -> bỏ sạch
+                        i = j
+                        continue
+                    # Nếu câu quá ngắn (<12 ký tự) nhưng bị kéo dài bất thường > 8 giây -> thu gọn về cuối đoạn
+                    dur_ms = e_ms - s_ms
+                    if len(key) <= 12 and dur_ms > 8000:
+                        s_ms = max(s_ms, e_ms - 3500)
+                    cleaned.append((s_ms, e_ms, txt))
+                    i += 1
+
                 out_segs: list[Segment] = []
-                idx = 1
+                for idx, (s_ms, e_ms, txt) in enumerate(cleaned, start=1):
+                    out_segs.append(
+                        Segment(
+                            index=idx,
+                            start_ms=s_ms,
+                            end_ms=e_ms,
+                            speaker_id="NV1",
+                            source_text=txt,
+                        )
+                    )
+                return out_segs
+
+            def _run_transcribe(mdl: Any) -> list[Segment]:
+                try:
+                    seg_iter, _info = mdl.transcribe(
+                        str(wav_tmp),
+                        language=lang_arg,
+                        vad_filter=True,
+                        vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
+                        beam_size=5,
+                        condition_on_previous_text=False,
+                        no_speech_threshold=0.6,
+                        compression_ratio_threshold=2.2,
+                        log_prob_threshold=-1.0,
+                    )
+                except TypeError:
+                    seg_iter, _info = mdl.transcribe(
+                        str(wav_tmp),
+                        language=lang_arg,
+                        vad_filter=True,
+                        beam_size=5,
+                    )
+                raw_items: list[tuple[int, int, str, float, float]] = []
                 for item in seg_iter:
                     if control:
                         control.check_point()
@@ -341,20 +397,13 @@ class VideoSRTExtractor:
                         continue
                     start_ms = max(0, int(round(float(getattr(item, "start", 0.0)) * 1000)))
                     end_ms = max(start_ms + 200, int(round(float(getattr(item, "end", 0.0)) * 1000)))
-                    out_segs.append(
-                        Segment(
-                            index=idx,
-                            start_ms=start_ms,
-                            end_ms=end_ms,
-                            speaker_id="NV1",
-                            source_text=text,
-                        )
-                    )
-                    idx += 1
+                    no_sp = float(getattr(item, "no_speech_prob", 0.0) or 0.0)
+                    avg_lp = float(getattr(item, "avg_logprob", 0.0) or 0.0)
+                    raw_items.append((start_ms, end_ms, text, no_sp, avg_lp))
                     if on_progress:
                         pct = 18 + int(round(min(1.0, end_ms / total_ms) * 78))
-                        on_progress(pct, 100, f"Đang nhận dạng... đã tách {len(out_segs)} dòng phụ đề")
-                return out_segs
+                        on_progress(pct, 100, f"Đang nhận dạng... đã tách {len(raw_items)} dòng phụ đề")
+                return _filter_hallucinations(raw_items)
 
             try:
                 segments = _run_transcribe(model)
