@@ -397,6 +397,17 @@ class HVSubMainWindow(QMainWindow):
             on_open_project=lambda pid: self.open_project(pid) if pid >= 0 else self.switch_page(0),
             on_open_ai_manager=lambda: self.switch_page(5),
             on_open_settings=lambda: self.switch_page(6),
+            on_open_edit_merge=lambda: self.switch_page(7),
+            on_open_translate_srt=lambda: self.switch_page(1),
+            on_open_voice_ai=lambda: self.switch_page(14),
+            on_delete_project=self._home_delete_project,
+            on_rename_project=self._home_rename_project,
+            on_duplicate_project=self._home_duplicate_project,
+            on_relink_project=self._home_relink_project,
+            on_drop_video=self._home_drop_video,
+            get_project_segment_count=self.db.count_segments,
+            audio_engine=self.audio_engine,
+            root_dir=self.config.root_dir,
         )
         self.video_download_view = VideoDownloadView(
             download_dir=self.config.root_dir / "exports" / "downloads",
@@ -591,6 +602,47 @@ class HVSubMainWindow(QMainWindow):
             self.btn_resume.setEnabled(paused)
             if paused:
                 self.lbl_task_status.setText("Đang tạm dừng...")
+
+    def _home_delete_project(self, project_id: int) -> None:
+        self.db.delete_project(project_id)
+        self.home_view.set_projects(self.db.list_projects())
+        self.projects_view.set_projects(self.db.list_projects())
+
+    def _home_rename_project(self, project_id: int, new_name: str) -> None:
+        self.db.rename_project(project_id, new_name)
+        self.home_view.set_projects(self.db.list_projects())
+        self.projects_view.set_projects(self.db.list_projects())
+
+    def _home_duplicate_project(self, project_id: int) -> None:
+        src = next((p for p in self.db.list_projects() if p.id == project_id), None)
+        if src is None:
+            return
+        dup = self.db.create_project(
+            Project(
+                name=f"{src.name} (Bản sao)",
+                source_path=src.source_path,
+                source_format=src.source_format,
+                ass_header=src.ass_header,
+            )
+        )
+        if dup.id is not None:
+            segs = self.db.list_segments(project_id)
+            if segs:
+                self.db.replace_segments(dup.id, segs)
+        self.home_view.set_projects(self.db.list_projects())
+        self.projects_view.set_projects(self.db.list_projects())
+
+    def _home_relink_project(self, project_id: int, new_path: str) -> None:
+        self.db.update_project_source_path(project_id, new_path)
+        self.home_view.set_projects(self.db.list_projects())
+
+    def _home_drop_video(self, video_path: str) -> None:
+        self.switch_page(2)
+        if hasattr(self.tts_view, "load_video_file"):
+            try:
+                self.tts_view.load_video_file(Path(video_path))
+            except Exception:
+                pass
 
     def _on_sidebar_resized(self, pos: int, _idx: int) -> None:
         if not self._sidebar.is_collapsed() and 200 <= pos <= 300:

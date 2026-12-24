@@ -159,6 +159,25 @@ class Database:
         with self._connect() as conn:
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
 
+    def rename_project(self, project_id: int, new_name: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?",
+                (new_name, _utc_now(), project_id),
+            )
+
+    def update_project_source_path(self, project_id: int, new_source_path: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE projects SET source_path = ?, updated_at = ? WHERE id = ?",
+                (new_source_path, _utc_now(), project_id),
+            )
+
+    def count_segments(self, project_id: int) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(1) AS cnt FROM segments WHERE project_id = ?", (project_id,)).fetchone()
+            return int(row["cnt"]) if row is not None else 0
+
     # --- Segments ---
     def replace_segments(self, project_id: int, segments: list[Segment]) -> list[Segment]:
         now = _utc_now()
