@@ -134,6 +134,11 @@ class HVSubMainWindow(QMainWindow):
             gpu_manager=self.gpu_manager,
             models_root=self.model_hub.models_root,
         )
+        self.translate_pipeline = TranslatePipeline(
+            batch_size=int(self.config.get("translate_batch_size", 15)),
+            context_window=int(self.config.get("translate_context_window", 3)),
+            max_retries=int(self.config.get("translate_max_retries", 3)),
+        )
         self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
         self.task_manager = BackgroundTaskManager(self)
 
