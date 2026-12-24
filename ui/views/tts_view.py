@@ -1990,6 +1990,10 @@ class TTSView(QWidget):
         if self.chk_skip_tts.isChecked() and self._predub_audio_path and self._predub_audio_path.is_file():
             self._open_export_dialog()
             return
+        # Nếu đã nạp video nguồn -> luôn chạy qua Auto Pipeline 5 công đoạn (tự bỏ qua bước đã hoàn thành)
+        if self._video_path and self._video_path.is_file():
+            self.auto_pipeline_requested.emit(self._video_path)
+            return
         self.dub_all_requested.emit(self.current_audio_params())
 
     def _set_casting_mode(self, mode: str) -> None:

@@ -1,0 +1,818 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from core.audio_engine import AudioEngine
+from core.dubbing import (
+    DubAudioParams,
+    DubExporter,
+    DubExportOptions,
+    DubMixConfig,
+    SmartDubbingEngine,
+    VocalSeparatorAndMixer,
+)
+from core.hardsub_ass import HardSubStyle
+from core.models import CharacterVoiceConfig, Segment, SubtitleDocument
+from core.project_isolation import ProjectWorkspace, compute_source_fingerprint, new_job_id
+from core.speaker_diarizer import diarize_segments_from_audio
+from core.subprocess_utils import no_window_kwargs
+from core.subtitle_io import export_subtitle, load_subtitle
+from core.task_queue import TaskControl
+from core.video_merger import MergeClipItem, probe_video_clip
+
+_logger = logging.getLogger("demo98.auto_pipeline")
+
+# 5 công đoạn hiển thị trực quan trên Bảng điều khiển quy trình
+PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
+    ("extract_sub", "01. Tách Sub"),
+    ("translate", "02. Dịch"),
+    ("dubbing", "03. Lồng tiếng"),
+    ("save_project", "04. Lưu dự án"),
+    ("render", "05. Render"),
+)
+
+
+@dataclass
+class AutoPipelineJob:
+    """Trạng thái thống nhất duy nhất của một tác vụ Auto Pipeline (1 Video · 1 Project · 1 Job)."""
+
+    project_id: int
+    job_id: str = field(default_factory=new_job_id)
+    video_path: Path | None = None
+    workspace: ProjectWorkspace | None = None
+    segments: list[Segment] = field(default_factory=list)
+    voice_map: dict[str, CharacterVoiceConfig] = field(default_factory=dict)
+    audio_params: DubAudioParams = field(default_factory=DubAudioParams)
+    mix_config: DubMixConfig = field(default_factory=DubMixConfig)
+    compute_mode: str = "gpu"
+    asr_model_ref: str = "base"
+    source_language: str = "auto"
+    translate_provider_id: str = ""
+    translate_model_id: str = ""
+    render_video: bool = True
+    hardsub_enabled: bool = True
+    clone_consent_confirmed: bool = False
+
+    # Kết quả trung gian & thành phẩm
+    video_info: MergeClipItem | None = None
+    source_fingerprint: str = ""
+    extracted_audio_path: Path | None = None
+    embedded_srt_path: Path | None = None
+    diarization: Any | None = None
+    dub_stats: Any | None = None
+    dubbed_audio_path: Path | None = None
+    mixed_audio_path: Path | None = None
+    output_srt_path: Path | None = None
+    checkpoint_path: Path | None = None
+    output_video_path: Path | None = None
+
+    # Theo dõi trạng thái & nhật ký 5 công đoạn
+    stage_states: dict[str, str] = field(
+        default_factory=lambda: {code: "pending" for code, _ in PIPELINE_STAGES}
+    )
+    stage_logs: list[str] = field(default_factory=list)
+    skipped_stages: list[str] = field(default_factory=list)
+
+    def has_valid_video(self) -> bool:
+        return bool(self.video_path and Path(self.video_path).is_file())
+
+    def has_valid_transcript(self) -> bool:
+        if not self.segments:
+            return False
+        valid = [
+            s for s in self.segments
+            if ((s.source_text or "").strip() or (s.translated_text or "").strip())
+            and s.end_ms > s.start_ms
+        ]
+        return len(valid) > 0
+
+    def untranslated_indices(self) -> list[int]:
+        return [i for i, s in enumerate(self.segments) if not (s.translated_text or "").strip()]
+
+    def has_valid_translation(self) -> bool:
+        return self.has_valid_transcript() and len(self.untranslated_indices()) == 0
+
+    def missing_tts_indices(self) -> list[int]:
+        out: list[int] = []
+        for i, s in enumerate(self.segments):
+            p = Path(s.tts_audio_path) if s.tts_audio_path else None
+            if p is None or not p.is_file() or p.stat().st_size < 128:
+                out.append(i)
+        return out
+
+    def has_valid_dubbing(self) -> bool:
+        return self.has_valid_translation() and len(self.missing_tts_indices()) == 0
+
+    def to_unified_segment_dicts(self) -> list[dict[str, Any]]:
+        """Xuất danh sách segment theo chuẩn dữ liệu thống nhất dùng chung cho mọi module."""
+        rows: list[dict[str, Any]] = []
+        for s in self.segments:
+            vcfg = self.voice_map.get(s.speaker_id)
+            has_audio = bool(s.tts_audio_path and Path(s.tts_audio_path).is_file())
+            has_tr = bool((s.translated_text or "").strip())
+            status = "dubbed" if has_audio else ("translated" if has_tr else "transcribed")
+            rows.append({
+                "segment_id": s.index,
+                "start_ms": s.start_ms,
+                "end_ms": s.end_ms,
+                "original_text": s.source_text,
+                "translated_text": s.translated_text,
+                "speaker_id": s.speaker_id or "NV1",
+                "voice_id": vcfg.voice_id if vcfg else "",
+                "audio_path": s.tts_audio_path or "",
+                "status": status,
+            })
+        return rows
+
+
+StageUpdateCallback = Callable[[int, str, int, str], None]  # (stage_idx, status, percent, message)
+StageDataCallback = Callable[[str, list[Segment]], None]  # (stage_code, segments)
+
+
+class AutoPipelineOrchestrator:
+    """
+    Bộ điều phối xử lý tự động duy nhất cho Demo98 VietSub.
+    Tự động kiểm tra dữ liệu hiện có và chỉ chạy các công đoạn còn thiếu:
+      01. Tách Sub -> 02. Dịch -> 03. Lồng tiếng -> 04. Lưu dự án -> 05. Render
+    """
+
+    def __init__(
+        self,
+        *,
+        audio_engine: AudioEngine,
+        video_extractor: Any,
+        translate_pipeline: Any,
+        provider_registry: Any,
+        cache: Any,
+        db: Any | None = None,
+        glossary_fn: Callable[[int], list[Any]] | None = None,
+        pronouns_fn: Callable[[int], list[Any]] | None = None,
+        speed_min: float = 0.95,
+        speed_max: float = 1.15,
+    ) -> None:
+        self.audio_engine = audio_engine
+        self.video_extractor = video_extractor
+        self.translate_pipeline = translate_pipeline
+        self.provider_registry = provider_registry
+        self.cache = cache
+        self.db = db
+        self.glossary_fn = glossary_fn
+        self.pronouns_fn = pronouns_fn
+        self.speed_min = speed_min
+        self.speed_max = speed_max
+
+    def _ffmpeg(self) -> str:
+        return str(self.audio_engine._resolve_ffmpeg() or "ffmpeg")
+
+    def _log(self, job: AutoPipelineJob, msg: str) -> None:
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        job.stage_logs.append(line)
+        _logger.info("[%s] %s", job.job_id, msg)
+
+    def _emit_stage(
+        self,
+        job: AutoPipelineJob,
+        stage_idx: int,
+        status: str,
+        percent: int,
+        detail: str,
+        on_stage_update: StageUpdateCallback | None,
+        on_progress: Callable[[int, int, str], None] | None,
+    ) -> None:
+        code, title = PIPELINE_STAGES[stage_idx]
+        job.stage_states[code] = status
+        if status == "skipped" and code not in job.skipped_stages:
+            job.skipped_stages.append(code)
+        self._log(job, f"{title} [{status}]: {detail}")
+        if on_stage_update is not None:
+            on_stage_update(stage_idx, status, percent, detail)
+        if on_progress is not None:
+            on_progress(percent, 100, f"{title} — {detail}")
+
+    def _probe_embedded_subtitle_stream(self, video_path: Path) -> int | None:
+        """Kiểm tra video có luồng phụ đề nhúng dạng chữ (srt/ass/webvtt/mov_text) hay không."""
+        ff = Path(self._ffmpeg())
+        ffprobe = ff.with_name("ffprobe.exe" if ff.suffix.lower() == ".exe" else "ffprobe")
+        probe_bin = str(ffprobe) if ffprobe.is_file() else "ffprobe"
+        try:
+            proc = subprocess.run(
+                [
+                    probe_bin,
+                    "-v", "error",
+                    "-select_streams", "s",
+                    "-show_entries", "stream=index,codec_name",
+                    "-of", "json",
+                    str(video_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                **no_window_kwargs(),
+            )
+            if proc.returncode != 0:
+                return None
+            data = json.loads(proc.stdout or "{}")
+            text_codecs = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
+            for st in data.get("streams") or []:
+                if str(st.get("codec_name", "")).lower() in text_codecs:
+                    return int(st.get("index", 0))
+        except Exception:
+            return None
+        return None
+
+    def _extract_embedded_subtitles(self, video_path: Path, out_srt: Path, stream_index: int) -> bool:
+        out_srt.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = subprocess.run(
+                [
+                    self._ffmpeg(),
+                    "-y",
+                    "-i", str(video_path),
+                    "-map", f"0:{stream_index}",
+                    str(out_srt),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                **no_window_kwargs(),
+            )
+            return proc.returncode == 0 and out_srt.is_file() and out_srt.stat().st_size > 16
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
+    # 10 bước chuẩn hóa đảm bảo dữ liệu hợp lệ từng công đoạn
+    # ------------------------------------------------------------------
+    def ensure_source_video(self, job: AutoPipelineJob) -> MergeClipItem | None:
+        if not job.has_valid_video():
+            if job.has_valid_transcript():
+                # Cho phép lồng tiếng chỉ từ SRT nếu không có video (không render MP4)
+                job.render_video = False
+                return None
+            raise ValueError(
+                "Chưa chọn video nguồn và chưa có phụ đề. "
+                "Vui lòng chọn tệp video (MP4/MKV/MOV) hoặc nhập tệp SRT trước khi bắt đầu."
+            )
+        assert job.video_path is not None
+        job.source_fingerprint = compute_source_fingerprint(job.video_path)
+        vinfo = probe_video_clip(job.video_path, ffmpeg_path=self._ffmpeg())
+        if not vinfo.probe_ok or vinfo.duration_sec <= 0.05:
+            raise RuntimeError(f"Video không hợp lệ hoặc bị hỏng: {vinfo.probe_error or job.video_path.name}")
+        job.video_info = vinfo
+        return vinfo
+
+    def ensure_audio_extracted(self, job: AutoPipelineJob) -> Path | None:
+        if not job.has_valid_video():
+            return None
+        assert job.video_path is not None and job.workspace is not None
+        vinfo = job.video_info
+        if vinfo is not None and not vinfo.has_audio:
+            if not job.has_valid_transcript():
+                raise RuntimeError(
+                    "Video không có luồng âm thanh (audio track) để tách lời thoại. "
+                    "Vui lòng chọn video có âm thanh hoặc nhập tệp phụ đề SRT thủ công."
+                )
+            return None
+
+        wav_out = job.workspace.audio_dir / f"{job.workspace.video_id}_source_16k.wav"
+        if wav_out.is_file() and wav_out.stat().st_size > 1024:
+            job.extracted_audio_path = wav_out
+            return wav_out
+
+        proc = subprocess.run(
+            [
+                self._ffmpeg(),
+                "-y",
+                "-i", str(job.video_path),
+                "-vn",
+                "-ac", "1",
+                "-ar", "16000",
+                "-c:a", "pcm_s16le",
+                str(wav_out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            **no_window_kwargs(),
+        )
+        if proc.returncode != 0 or not wav_out.is_file() or wav_out.stat().st_size <= 1024:
+            if not job.has_valid_transcript():
+                raise RuntimeError(
+                    "Không thể trích xuất âm thanh từ video (luồng audio bị lỗi hoặc rỗng)."
+                )
+            return None
+        job.extracted_audio_path = wav_out
+        return wav_out
+
+    def ensure_transcript(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_data: StageDataCallback | None = None,
+    ) -> list[Segment]:
+        if job.has_valid_transcript():
+            self._emit_stage(
+                job,
+                0,
+                "skipped",
+                20,
+                f"Đã có sẵn {len(job.segments)} câu phụ đề hợp lệ — bỏ qua bước Tách Sub.",
+                on_stage_update,
+                on_progress,
+            )
+            return job.segments
+
+        assert job.video_path is not None and job.workspace is not None
+        self._emit_stage(job, 0, "running", 6, "Đang phân tích video & kiểm tra phụ đề nhúng...", on_stage_update, on_progress)
+
+        out_srt = job.workspace.subtitle_dir / f"{job.video_path.stem}_orig.srt"
+        embedded_idx = self._probe_embedded_subtitle_stream(job.video_path)
+        extracted_embedded = False
+        if embedded_idx is not None:
+            self._log(job, f"Phát hiện luồng phụ đề nhúng #{embedded_idx}, đang trích xuất...")
+            if self._extract_embedded_subtitles(job.video_path, out_srt, embedded_idx):
+                doc_emb = load_subtitle(out_srt)
+                if doc_emb.segments:
+                    job.segments = doc_emb.segments
+                    job.embedded_srt_path = out_srt
+                    extracted_embedded = True
+                    self._log(job, f"Đã trích xuất {len(job.segments)} câu từ phụ đề nhúng.")
+
+        if not extracted_embedded:
+            self.ensure_audio_extracted(job)
+            self._emit_stage(
+                job,
+                0,
+                "running",
+                12,
+                f"Đang nhận diện lời thoại ASR ({job.asr_model_ref})...",
+                on_stage_update,
+                on_progress,
+            )
+            self.video_extractor.transcribe_to_srt(
+                media_path=job.extracted_audio_path or job.video_path,
+                output_srt=out_srt,
+                model_ref=job.asr_model_ref,
+                language=job.source_language,
+                control=control,
+                on_progress=on_progress,
+            )
+            doc = load_subtitle(out_srt)
+            job.segments = doc.segments
+
+        if not job.has_valid_transcript():
+            raise RuntimeError(
+                "Không phát hiện lời thoại nào trong âm thanh video "
+                "(video không có tiếng nói hoặc chỉ chứa nhạc nền/im lặng). "
+                "Hệ thống không tạo phụ đề giả — vui lòng kiểm tra lại video hoặc nhập tệp SRT."
+            )
+
+        # Lưu vào DB & nhận diện nhân vật theo âm thanh gốc
+        if self.db is not None and job.project_id > 0:
+            self.db.replace_segments(job.project_id, job.segments)
+            job.segments = self.db.list_segments(job.project_id)
+
+        if job.has_valid_video() and job.video_path is not None:
+            try:
+                job.diarization = diarize_segments_from_audio(
+                    job.video_path,
+                    job.segments,
+                    ffmpeg_path=self._ffmpeg(),
+                )
+                if self.db is not None:
+                    for s in job.segments:
+                        self.db.update_segment(s)
+            except Exception as exc:
+                self._log(job, f"Bỏ qua phân vai âm thanh tự động ({exc}); giữ nguyên nhân vật mặc định.")
+
+        if on_stage_data is not None:
+            on_stage_data("extract_sub", list(job.segments))
+
+        self._emit_stage(
+            job,
+            0,
+            "done",
+            22,
+            f"Đã tạo {len(job.segments)} câu phụ đề gốc.",
+            on_stage_update,
+            on_progress,
+        )
+        return job.segments
+
+    def ensure_translation(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_data: StageDataCallback | None = None,
+    ) -> list[Segment]:
+        if not job.has_valid_transcript():
+            raise RuntimeError("Chưa có phụ đề gốc hợp lệ để dịch.")
+
+        need_tr = job.untranslated_indices()
+        if not need_tr:
+            self._emit_stage(
+                job,
+                1,
+                "skipped",
+                45,
+                f"Đã có sẵn bản dịch tiếng Việt hợp lệ ({len(job.segments)} câu) — bỏ qua bước Dịch.",
+                on_stage_update,
+                on_progress,
+            )
+            return job.segments
+
+        self._emit_stage(
+            job,
+            1,
+            "running",
+            28,
+            f"Đang dịch {len(need_tr)}/{len(job.segments)} câu sang tiếng Việt...",
+            on_stage_update,
+            on_progress,
+        )
+        tr_prov = self.provider_registry.get_translate_provider(job.translate_provider_id)
+        glossary = self.glossary_fn(job.project_id) if self.glossary_fn else []
+        pronouns = self.pronouns_fn(job.project_id) if self.pronouns_fn else []
+
+        def _on_batch_saved(batch: list[Segment]) -> None:
+            if self.db is not None:
+                for x in batch:
+                    self.db.update_segment(x)
+            self._write_checkpoint(job)
+            if on_stage_data is not None:
+                on_stage_data("translate", list(job.segments))
+
+        self.translate_pipeline.translate_segments(
+            provider=tr_prov,
+            segments=job.segments,
+            glossary=glossary,
+            pronouns=pronouns,
+            model=job.translate_model_id,
+            indices=need_tr,
+            control=control,
+            on_progress=on_progress,
+            on_batch_saved=_on_batch_saved,
+        )
+
+        if not job.has_valid_translation():
+            still_missing = len(job.untranslated_indices())
+            raise RuntimeError(
+                f"Công đoạn dịch thuật chưa hoàn tất ({still_missing} câu vẫn chưa có bản dịch tiếng Việt)."
+            )
+
+        self._write_checkpoint(job)
+        if on_stage_data is not None:
+            on_stage_data("translate", list(job.segments))
+
+        self._emit_stage(
+            job,
+            1,
+            "done",
+            48,
+            f"Đã dịch hoàn tất {len(job.segments)} câu sang tiếng Việt.",
+            on_stage_update,
+            on_progress,
+        )
+        return job.segments
+
+    def ensure_tts_audio(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_line_saved: Callable[[Segment], None] | None = None,
+        on_stage_data: StageDataCallback | None = None,
+    ) -> list[Segment]:
+        if not job.has_valid_translation():
+            raise RuntimeError("Chưa có bản dịch hợp lệ để tạo giọng lồng tiếng.")
+
+        missing = job.missing_tts_indices()
+        if not missing:
+            self._emit_stage(
+                job,
+                2,
+                "running",
+                66,
+                f"Đã có sẵn {len(job.segments)} file giọng lồng — chuyển sang đồng bộ & phối âm...",
+                on_stage_update,
+                on_progress,
+            )
+            return job.segments
+
+        assert job.workspace is not None
+        self._emit_stage(
+            job,
+            2,
+            "running",
+            54,
+            f"Đang tạo giọng lồng tiếng AI cho {len(missing)}/{len(job.segments)} câu...",
+            on_stage_update,
+            on_progress,
+        )
+        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+        engine = SmartDubbingEngine(
+            cache=self.cache,
+            audio_engine=self.audio_engine,
+            speed_min=self.speed_min,
+            speed_max=self.speed_max,
+        )
+
+        def _line_cb(seg: Segment) -> None:
+            if self.db is not None:
+                try:
+                    self.db.update_segment(seg)
+                except Exception:
+                    pass
+            if on_line_saved is not None:
+                on_line_saved(seg)
+
+        job.dub_stats = engine.synthesize_batch_resilient(
+            provider_resolver=self.provider_registry.get_tts_provider,
+            segments=job.segments,
+            voice_map=job.voice_map,
+            default_voice=default_voice,
+            params=job.audio_params,
+            output_dir=job.workspace.audio_dir,
+            indices=missing,
+            compute_mode=job.compute_mode,
+            clone_consent_confirmed=job.clone_consent_confirmed,
+            control=control,
+            on_progress=on_progress,
+            on_line_saved=_line_cb,
+        )
+
+        valid_clips = [
+            s for s in job.segments
+            if s.tts_audio_path and Path(s.tts_audio_path).is_file() and Path(s.tts_audio_path).stat().st_size >= 128
+        ]
+        if not valid_clips:
+            raise RuntimeError("Không tạo được file âm thanh lồng tiếng TTS hợp lệ nào.")
+
+        if on_stage_data is not None:
+            on_stage_data("dubbing", list(job.segments))
+        return job.segments
+
+    def ensure_audio_sync(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> Path:
+        assert job.workspace is not None
+        clips = [
+            (s.start_ms, Path(s.tts_audio_path), s.index)
+            for s in job.segments
+            if s.tts_audio_path and Path(s.tts_audio_path).is_file()
+        ]
+        if not clips:
+            raise RuntimeError("Không có đoạn âm thanh TTS nào để đồng bộ vào Timeline.")
+        dub_wav = job.workspace.audio_dir / f"{job.workspace.video_id}_dubbed.wav"
+        self.audio_engine.merge_segments_to_timeline(
+            clips,
+            dub_wav,
+            control=control,
+            on_progress=on_progress,
+        )
+        if not dub_wav.is_file() or dub_wav.stat().st_size < 128:
+            raise RuntimeError("File âm thanh lồng tiếng ghép Timeline bị rỗng hoặc không được tạo.")
+        job.dubbed_audio_path = dub_wav
+        return dub_wav
+
+    def ensure_audio_mixed(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> Path:
+        assert job.workspace is not None and job.dubbed_audio_path is not None
+        mixed_wav = job.workspace.audio_dir / f"{job.workspace.video_id}_mixed.wav"
+        mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
+        final_audio = mixer.mix_final_audio(
+            job.dubbed_audio_path,
+            mixed_wav,
+            mix=job.mix_config,
+            video_path=job.video_path,
+            normalize=True,
+        )
+        job.mixed_audio_path = final_audio
+        self._emit_stage(
+            job,
+            2,
+            "done",
+            76,
+            f"Đã tạo giọng, đồng bộ & phối âm hoàn tất ({len(job.segments)} câu).",
+            on_stage_update,
+            on_progress,
+        )
+        return final_audio
+
+    def _write_checkpoint(self, job: AutoPipelineJob) -> Path | None:
+        if job.workspace is None:
+            return None
+        cp = job.workspace.root_dir / f"project_checkpoint_{job.job_id}.json"
+        payload = {
+            "project_id": job.project_id,
+            "job_id": job.job_id,
+            "video_path": str(job.video_path) if job.video_path else "",
+            "source_fingerprint": job.source_fingerprint,
+            "stage_states": dict(job.stage_states),
+            "segments": job.to_unified_segment_dicts(),
+        }
+        cp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        job.checkpoint_path = cp
+        return cp
+
+    def ensure_subtitles(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> Path:
+        assert job.workspace is not None
+        self._emit_stage(job, 3, "running", 80, "Đang lưu phụ đề tiếng Việt & checkpoint dự án...", on_stage_update, on_progress)
+        stem = job.video_path.stem if job.video_path else f"project_{job.project_id}"
+        out_srt = job.workspace.subtitle_dir / f"{stem}_vi.srt"
+        doc = SubtitleDocument(format="srt", source_path=str(out_srt), segments=job.segments)
+        export_subtitle(doc, out_srt, use_translated=True)
+        job.output_srt_path = out_srt
+        if self.db is not None:
+            for s in job.segments:
+                self.db.update_segment(s)
+        self._write_checkpoint(job)
+        self._emit_stage(
+            job,
+            3,
+            "done",
+            85,
+            f"Đã lưu dự án & phụ đề Việt ({out_srt.name}).",
+            on_stage_update,
+            on_progress,
+        )
+        return out_srt
+
+    def ensure_render(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> Path | None:
+        if not job.render_video or not job.has_valid_video():
+            self._emit_stage(
+                job,
+                4,
+                "skipped",
+                98,
+                "Chế độ hiện tại không yêu cầu render MP4 — đã xuất file âm thanh lồng tiếng.",
+                on_stage_update,
+                on_progress,
+            )
+            return None
+
+        assert job.workspace is not None and job.video_path is not None and job.mixed_audio_path is not None
+        self._emit_stage(
+            job,
+            4,
+            "running",
+            90,
+            "Đang render video MP4 có giọng lồng & phụ đề tiếng Việt...",
+            on_stage_update,
+            on_progress,
+        )
+        out_mp4 = job.workspace.render_dir / f"{job.video_path.stem}_vietsub_dub.mp4"
+        exporter = DubExporter(audio_engine=self.audio_engine)
+        opts = DubExportOptions(
+            export_format="mp4_with_sub" if job.hardsub_enabled else "mp4_dub",
+            hardsub_enabled=job.hardsub_enabled,
+            subtitle_mode="vi",
+            export_srt_sidecar=True,
+            hardsub_style=HardSubStyle(),
+        )
+        exporter.export(
+            job.mixed_audio_path,
+            out_mp4,
+            opts,
+            video_path=job.video_path,
+            segments=job.segments,
+        )
+        job.output_video_path = out_mp4
+        return out_mp4
+
+    def validate_output(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> dict[str, Any]:
+        report: dict[str, Any] = {
+            "ok": True,
+            "segments_count": len(job.segments),
+            "dubbed_audio": str(job.dubbed_audio_path) if job.dubbed_audio_path else "",
+            "output_srt": str(job.output_srt_path) if job.output_srt_path else "",
+            "output_video": str(job.output_video_path) if job.output_video_path else "",
+            "skipped_stages": list(job.skipped_stages),
+        }
+        if job.dubbed_audio_path is None or not job.dubbed_audio_path.is_file() or job.dubbed_audio_path.stat().st_size < 128:
+            raise RuntimeError("Kiểm tra đầu ra thất bại: không tìm thấy file âm thanh lồng tiếng hợp lệ.")
+        if job.render_video and job.has_valid_video():
+            if job.output_video_path is None or not job.output_video_path.is_file() or job.output_video_path.stat().st_size < 1024:
+                raise RuntimeError("Kiểm tra đầu ra thất bại: video MP4 thành phẩm không tồn tại hoặc bị rỗng.")
+            out_info = probe_video_clip(job.output_video_path, ffmpeg_path=self._ffmpeg())
+            if not out_info.probe_ok or not out_info.has_audio:
+                raise RuntimeError(
+                    f"Video thành phẩm không đạt chuẩn kiểm định (probe_ok={out_info.probe_ok}, has_audio={out_info.has_audio})."
+                )
+            report["output_duration_sec"] = round(out_info.duration_sec, 2)
+            self._emit_stage(
+                job,
+                4,
+                "done",
+                100,
+                f"Render hoàn tất ({out_info.duration_sec:.1f}s · {job.output_video_path.name}).",
+                on_stage_update,
+                on_progress,
+            )
+        else:
+            if on_progress is not None:
+                on_progress(100, 100, "Hoàn tất toàn bộ quy trình tự động!")
+        return report
+
+    def run_auto_pipeline(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_stage_data: StageDataCallback | None = None,
+        on_line_saved: Callable[[Segment], None] | None = None,
+    ) -> dict[str, Any]:
+        """Chạy tuần tự có kiểm định chặt chẽ: công đoạn sau chỉ chạy khi dữ liệu công đoạn trước hợp lệ."""
+        self.ensure_source_video(job)
+        self.ensure_transcript(
+            job,
+            control=control,
+            on_stage_update=on_stage_update,
+            on_progress=on_progress,
+            on_stage_data=on_stage_data,
+        )
+        self.ensure_translation(
+            job,
+            control=control,
+            on_stage_update=on_stage_update,
+            on_progress=on_progress,
+            on_stage_data=on_stage_data,
+        )
+        self.ensure_tts_audio(
+            job,
+            control=control,
+            on_stage_update=on_stage_update,
+            on_progress=on_progress,
+            on_line_saved=on_line_saved,
+            on_stage_data=on_stage_data,
+        )
+        self.ensure_audio_sync(job, control=control, on_progress=on_progress)
+        self.ensure_audio_mixed(job, on_stage_update=on_stage_update, on_progress=on_progress)
+        self.ensure_subtitles(job, on_stage_update=on_stage_update, on_progress=on_progress)
+        self.ensure_render(job, on_stage_update=on_stage_update, on_progress=on_progress)
+        return self.validate_output(job, on_stage_update=on_stage_update, on_progress=on_progress)
+
+    async def run_auto_pipeline_async(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_stage_data: StageDataCallback | None = None,
+        on_line_saved: Callable[[Segment], None] | None = None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.run_auto_pipeline,
+            job,
+            control=control,
+            on_progress=on_progress,
+            on_stage_update=on_stage_update,
+            on_stage_data=on_stage_data,
+            on_line_saved=on_line_saved,
+        )

@@ -96,9 +96,12 @@ class HVSubMainWindow(QMainWindow):
     """Cửa sổ chính của HVSub — Dịch thuật & Lồng tiếng TTS."""
 
     _browser_closed_signal = Signal()
+    _pipeline_stage_data_signal = Signal(str, str, list)  # (job_token, stage_code, segments)
 
     def __init__(self, root_dir: Path | None = None) -> None:
         super().__init__()
+        self._pipeline_stage_data_signal.connect(self._on_pipeline_stage_data)
+        self._active_pipeline_dialog: QDialog | None = None
         brand = get_branding()
         self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
         self.setWindowIcon(get_app_icon())
@@ -906,7 +909,15 @@ class HVSubMainWindow(QMainWindow):
 
     def _run_translation(self, provider_id: str, model_id: str, indices: list[int] | None) -> None:
         if not self.current_project or self.current_project.id is None or not self.current_segments:
-            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề/kịch bản trước.")
+            vid = getattr(self.tts_view, "_video_path", None)
+            if vid and Path(vid).is_file():
+                self.start_auto_dub_pipeline(Path(vid))
+                return
+            QMessageBox.information(
+                self,
+                "Chưa có dữ liệu đầu vào",
+                "Chưa chọn video và chưa có phụ đề. Vui lòng chọn tệp video hoặc nhập tệp SRT trước.",
+            )
             return
         try:
             provider = self.registry.get_translate_provider(provider_id)
@@ -1054,7 +1065,15 @@ class HVSubMainWindow(QMainWindow):
 
     def start_tts_batch(self) -> None:
         if not self.current_project or not self.current_segments:
-            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề/kịch bản trước.")
+            vid = getattr(self.tts_view, "_video_path", None)
+            if vid and Path(vid).is_file():
+                self.start_auto_dub_pipeline(Path(vid))
+                return
+            QMessageBox.information(
+                self,
+                "Chưa có dữ liệu đầu vào",
+                "Chưa chọn video và chưa có phụ đề. Vui lòng chọn tệp video hoặc nhập tệp SRT trước.",
+            )
             return
 
         export_root = self.config.resolve_path("export_dir") / self.current_project.name
@@ -1161,142 +1180,174 @@ class HVSubMainWindow(QMainWindow):
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
 
-    def start_auto_dub_pipeline(self, video_path: Path) -> None:
-        """Chế độ xử lý tự động 13 bước: Tách thoại -> Phân vai -> Dịch -> TTS -> Kiểm âm -> Xuất MP4 HardSub."""
-        from core.hardsub_ass import HardSubStyle
-        from core.project_isolation import ProjectWorkspace, compute_source_fingerprint, new_job_id
-        from core.speaker_diarizer import diarize_segments_from_audio
-        from core.video_merger import probe_video_clip
-
-        if not video_path or not Path(video_path).is_file():
-            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn tệp video trước khi chạy tự động.")
-            return
-
-        if self.current_project is None or self.current_project.id is None:
-            self.on_dub_video_loaded(video_path)
-        assert self.current_project is not None and self.current_project.id is not None
-
-        pid = self.current_project.id
-        job_token = self._active_project_token or new_job_id()
-        self._active_project_token = job_token
-        ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, video_path, job_id=job_token)
-        ff = self.audio_engine._resolve_ffmpeg() or "ffmpeg"
-        params = self.tts_view.current_audio_params()
-        mix_cfg = self.tts_view.current_mix_config()
-        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
-        compute_mode = str(self.config.get("compute_mode", "gpu"))
-
-        def _job(control, progress):
-            progress(5, 100, "[01/13] Đang kiểm tra video hiện tại...")
-            vinfo = probe_video_clip(video_path, ffmpeg_path=str(ff))
-            if not vinfo.probe_ok:
-                raise RuntimeError(f"Video không hợp lệ: {vinfo.probe_error}")
-
-            segs = list(self.current_segments)
-            if not segs:
-                progress(15, 100, "[02/13] Đang tách lời thoại từ video...")
-                out_srt = ws.subtitle_dir / f"{video_path.stem}_orig.srt"
-                self.video_extractor.transcribe_to_srt(
-                    media_path=video_path,
-                    output_srt=out_srt,
-                    model_ref="base",
-                    language="auto",
-                    control=control,
-                    on_progress=progress,
-                )
-                doc = load_subtitle(out_srt)
-                segs = doc.segments
-                if not segs:
-                    raise RuntimeError("Không nhận diện được lời thoại nào trong video.")
-                self.db.replace_segments(pid, segs)
-                segs = self.db.list_segments(pid)
-
-            progress(30, 100, "[03/13] Đang nhận diện nhân vật theo âm thanh gốc...")
-            diar = diarize_segments_from_audio(video_path, segs, ffmpeg_path=str(ff))
-            for s in segs:
-                self.db.update_segment(s)
-
-            # Kiểm tra nếu có câu chưa dịch -> dịch bằng provider hiện hành
-            need_tr = [i for i, s in enumerate(segs) if not (s.translated_text or "").strip()]
-            if need_tr:
-                progress(45, 100, f"[05/13] Đang dịch {len(need_tr)} câu theo ngữ cảnh & thời lượng...")
-                tr_pid, tr_mid = self.translate_view.current_provider_and_model()
-                tr_prov = self.registry.get_translate_provider(tr_pid)
-                self.translate_pipeline.translate_segments(
-                    provider=tr_prov,
-                    segments=segs,
-                    glossary=self.db.list_glossary(pid),
-                    pronouns=self.db.list_pronouns(pid),
-                    model=tr_mid,
-                    indices=need_tr,
-                    control=control,
-                    on_progress=progress,
-                    on_batch_saved=lambda batch: [self.db.update_segment(x) for x in batch],
-                )
-
-            progress(65, 100, "[07/13] Đang tạo giọng AI & kiểm định âm thanh RMS/Peak...")
-            engine = SmartDubbingEngine(cache=self.cache, audio_engine=self.audio_engine, speed_min=0.95, speed_max=1.15)
-            stats = engine.synthesize_batch_resilient(
-                provider_resolver=self.registry.get_tts_provider,
-                segments=segs,
-                voice_map=self.current_voice_map,
-                default_voice=default_voice,
-                params=params,
-                output_dir=ws.audio_dir,
-                compute_mode=compute_mode,
-                clone_consent_confirmed=self.clone_consent_confirmed,
-                control=control,
-                on_progress=progress,
-                on_line_saved=self.db.update_segment,
+    def _on_pipeline_stage_data(self, job_token: str, stage_code: str, segs: list) -> None:
+        """Đồng bộ dữ liệu thực tế sau mỗi công đoạn (Tách Sub -> Dịch -> Lồng tiếng) lên UI & Timeline."""
+        if self._active_project_token != job_token:
+            return  # Người dùng đã chuyển sang video khác -> tuyệt đối không ghi đè!
+        self.current_segments = list(segs)
+        if self.current_project is not None:
+            self.lbl_active_project.setText(
+                f"Dự án: <b>{self.current_project.name}</b> ({len(self.current_segments)} dòng)"
             )
-            clips = [(s.start_ms, Path(s.tts_audio_path), s.index) for s in segs if s.tts_audio_path and Path(s.tts_audio_path).is_file()]
-            if not clips:
-                raise RuntimeError("Không tạo được file âm thanh TTS hợp lệ nào.")
+        self.translate_view.set_segments(self.current_segments)
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
 
-            progress(80, 100, "[09/13] Đang đồng bộ Timeline & phối âm...")
-            dub_wav = ws.audio_dir / f"{ws.video_id}_dubbed.wav"
-            self.audio_engine.merge_segments_to_timeline(clips, dub_wav, control=control, on_progress=progress)
-            mixed_wav = ws.audio_dir / f"{ws.video_id}_mixed.wav"
-            mixer = VocalSeparatorAndMixer(audio_engine=self.audio_engine)
-            final_audio = mixer.mix_final_audio(dub_wav, mixed_wav, mix=mix_cfg, video_path=video_path, normalize=True)
+    def start_auto_dub_pipeline(self, video_path: Path | None = None, *, render_video: bool = True) -> None:
+        """Quy trình tự động 5 công đoạn: 01. Tách Sub -> 02. Dịch -> 03. Lồng tiếng -> 04. Lưu dự án -> 05. Render.
+        Tự động kiểm tra dữ liệu hiện có và chỉ chạy các công đoạn còn thiếu (KHÔNG bắt buộc nhập SRT trước!)."""
+        from core.auto_pipeline import AutoPipelineJob, AutoPipelineOrchestrator
+        from core.project_isolation import ProjectWorkspace, new_job_id
+        from ui.widgets.pipeline_progress_dialog import PipelineProgressDialog
 
-            progress(90, 100, "[12/13] Đang render MP4 có giọng lồng & phụ đề Việt HardSub...")
-            out_mp4 = ws.render_dir / f"{video_path.stem}_vietsub_dub.mp4"
-            exporter = DubExporter(audio_engine=self.audio_engine)
-            opts = DubExportOptions(
-                export_format="mp4_with_sub",
-                hardsub_enabled=True,
-                subtitle_mode="vi",
-                export_srt_sidecar=True,
-                hardsub_style=HardSubStyle(),
-            )
-            exporter.export(final_audio, out_mp4, opts, video_path=video_path, segments=segs)
-            progress(100, 100, "[13/13] Hoàn tất quy trình Dịch & Lồng tiếng tự động!")
-            return segs, dub_wav, out_mp4, stats, diar
+        vid = Path(video_path) if (video_path and Path(video_path).is_file()) else None
+        if vid is None and getattr(self.tts_view, "_video_path", None):
+            cand = Path(self.tts_view._video_path)
+            if cand.is_file():
+                vid = cand
 
-        def _done(res):
-            segs, dub_wav, out_mp4, stats, diar = res
-            if self._active_project_token != job_token:
-                return  # Người dùng đã chuyển sang video khác -> không ghi đè!
-            self.current_segments = segs
-            self.translate_view.set_segments(segs)
-            self.tts_view.set_data(segs, self.current_voice_map)
-            self.tts_view.set_merged_output(dub_wav)
+        has_subs = bool(self.current_segments)
+        if vid is None and not has_subs:
             QMessageBox.information(
                 self,
-                "Dịch & Lồng tiếng tự động hoàn tất",
-                f"Đã xử lý {stats.completed}/{stats.total} câu ({diar.speaker_count} nhân vật).\n"
-                f"Video thành phẩm (có giọng lồng & phụ đề Việt):\n{out_mp4}",
+                "Chưa có dữ liệu đầu vào",
+                "Chưa chọn video và chưa có phụ đề.\nVui lòng chọn tệp video (MP4/MKV/MOV) hoặc nhập tệp SRT trước khi bắt đầu.",
             )
+            return
+
+        if vid is not None and (self.current_project is None or self.current_project.id is None):
+            self.on_dub_video_loaded(vid)
+        if self.current_project is None or self.current_project.id is None:
+            QMessageBox.information(self, "Chưa có dự án", "Vui lòng chọn video hoặc tạo dự án trước.")
+            return
+
+        pid = int(self.current_project.id)
+        job_token = self._active_project_token or new_job_id()
+        self._active_project_token = job_token
+        ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, vid, job_id=job_token)
+
+        tr_pid, tr_mid = self.translate_view.current_provider_and_model()
+        job = AutoPipelineJob(
+            project_id=pid,
+            job_id=job_token,
+            video_path=vid,
+            workspace=ws,
+            segments=list(self.current_segments),
+            voice_map=dict(self.current_voice_map),
+            audio_params=self.tts_view.current_audio_params(),
+            mix_config=self.tts_view.current_mix_config(),
+            compute_mode=str(self.config.get("compute_mode", "gpu")),
+            asr_model_ref=str(self.config.get("asr_model", "base") or "base"),
+            source_language="auto",
+            translate_provider_id=tr_pid,
+            translate_model_id=tr_mid,
+            render_video=bool(render_video and vid is not None),
+            hardsub_enabled=True,
+            clone_consent_confirmed=self.clone_consent_confirmed,
+        )
+
+        orchestrator = AutoPipelineOrchestrator(
+            audio_engine=self.audio_engine,
+            video_extractor=self.video_extractor,
+            translate_pipeline=self.translate_pipeline,
+            provider_registry=self.registry,
+            cache=self.cache,
+            db=self.db,
+            glossary_fn=self.db.list_glossary,
+            pronouns_fn=self.db.list_pronouns,
+            speed_min=float(self.config.get("tts_speed_min", 0.95)),
+            speed_max=float(self.config.get("tts_speed_max", 1.15)),
+        )
+
+        dlg = PipelineProgressDialog(
+            video_title=vid.name if vid is not None else self.current_project.name,
+            parent=self,
+        )
+        dlg.cancel_requested.connect(self.task_manager.cancel_current)
+        self._active_pipeline_dialog = dlg
+        dlg.show()
+
+        vid_id = self.tts_view.current_video_id()
+        default_voice = CharacterVoiceConfig(speaker_id="NV1", display_name="Mặc định")
+
+        def _on_line_saved(seg: Segment) -> None:
+            try:
+                vcfg = job.voice_map.get(seg.speaker_id, default_voice)
+                self.tts_view.tracks_bridge.on_segment_synthesized(
+                    vid_id,
+                    seg,
+                    voice_id=vcfg.voice_id,
+                    provider_id=vcfg.provider_id,
+                    auto_save=True,
+                )
+            except Exception:
+                pass
+
+        def _job(control, progress):
+            report = orchestrator.run_auto_pipeline(
+                job,
+                control=control,
+                on_progress=progress,
+                on_stage_update=lambda idx, st, pct, msg: dlg.stage_signal.emit(idx, st, pct, msg),
+                on_stage_data=lambda code, segs: self._pipeline_stage_data_signal.emit(job_token, code, segs),
+                on_line_saved=_on_line_saved,
+            )
+            return job, report
+
+        def _done(res):
+            done_job, report = res
+            if self._active_project_token != job_token:
+                return  # Người dùng đã chuyển sang video khác -> không ghi đè!
+            self.current_segments = list(done_job.segments)
+            self.translate_view.set_segments(self.current_segments)
+            self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            if done_job.dubbed_audio_path is not None:
+                self.tts_view.set_merged_output(done_job.dubbed_audio_path)
+            out_desc = done_job.output_video_path or done_job.dubbed_audio_path
+            summary = f"Hoàn tất {len(done_job.segments)} câu thoại. Thành phẩm: {out_desc}"
+            dlg.finished_signal.emit(summary)
+
+        def _failed(err: str):
+            first_line = (err or "Lỗi không xác định").splitlines()[0]
+            dlg.failed_signal.emit(first_line)
+
+        def _cancelled(_name: str):
+            dlg.failed_signal.emit("Tác vụ đã được người dùng hủy.")
 
         try:
-            self.task_manager.submit("Dịch & Lồng tiếng tự động", _job, on_finished=_done)
+            self.task_manager.submit(
+                "Quy trình AI tự động (5 công đoạn)",
+                _job,
+                on_finished=_done,
+                on_failed=_failed,
+                on_cancelled=_cancelled,
+            )
         except RuntimeError as exc:
+            dlg.close()
             QMessageBox.warning(self, "Đang bận", str(exc))
 
     def _run_smart_dubbing(self, params: DubAudioParams, target_indices: list[int] | None = None, only_failed: bool = False) -> None:
+        # Nếu đang chọn toàn bộ (hoặc chưa có phụ đề / chưa dịch) và đã có video -> tự động chạy Auto Pipeline!
+        vid = getattr(self.tts_view, "_video_path", None)
+        has_vid = bool(vid and Path(vid).is_file())
+        if target_indices is None and not only_failed:
+            need_auto = (
+                not self.current_project
+                or not self.current_segments
+                or any(not (s.translated_text or "").strip() for s in self.current_segments)
+            )
+            if need_auto and has_vid:
+                self.start_auto_dub_pipeline(Path(vid))
+                return
+
         if not self.current_project or not self.current_segments:
-            QMessageBox.information(self, "Chưa có dữ liệu", "Vui lòng nhập tệp phụ đề hoặc lấy bản dịch trước.")
+            if has_vid:
+                self.start_auto_dub_pipeline(Path(vid))
+                return
+            QMessageBox.information(
+                self,
+                "Chưa có dữ liệu đầu vào",
+                "Chưa chọn video và chưa có phụ đề.\nVui lòng chọn tệp video hoặc nhập tệp SRT trước khi bắt đầu.",
+            )
             return
 
         from core.project_isolation import ProjectWorkspace, new_job_id
