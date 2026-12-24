@@ -1,11 +1,17 @@
-# TASK_STATUS.md — Tiến độ Nâng cấp Demo98 VietSub Pro
+# TASK_STATUS.md — Demo98 VietSub
 
-| Mã | Nhiệm vụ | Mức ưu tiên | Trạng thái | Ghi chú kiểm chứng |
-|---|---|---|---|---|
-| T01 | Full Project Audit (`PROJECT_AUDIT.md`, `FUNCTION_INVENTORY.md`, `REFACTOR_PLAN.md`, `UI_UX_AUDIT.md`) | P0 | PASS | Đã kiểm kê 201 file Python, đo thực tế import & 11.66 GB models |
-| T02 | P0 Core Stability: Project Isolation, Whisper Vocab Validator, Audio/Video Sync, FFprobe Export Service (`core/video_export_service.py`) | P0 | PASS | Xuất MP4 thật bằng FFmpeg + hậu kiểm FFprobe (đủ hình/tiếng, lệch < 0.5s) |
-| T03 | P1 Design System (Pro Dark `#0D1017/#3478F6`, Pro Light `#F3F5F9/#2563EB`) & 4 Workspace Presets (`core/workspace_layout.py`) | P1 | PASS | Đã kiểm thử chuyển theme Dark/Light & thích ứng viewport |
-| T04 | P1 Home Dashboard (`ui/views/home_view.py`) & Video Downloader (`ui/views/video_download_view.py`) | P1 | PASS | Đã kích hoạt mục Trang chủ & Tải Video trên Sidebar, kết nối sang Lồng tiếng |
-| T05 | P1 Account & Commercial License System (`core/license_manager.py`, `AccountCard`, `AccountLicenseDialog`, `001_licensing_schema.sql`) | P1 | PASS | Kiểm thử đủ 7 gói, đếm ngược, nhắc 24h/hết hạn, gia hạn, thu hồi, reset thiết bị |
-| T06 | P2 Unified Top Toolbar, Export Video Dialog (6 presets) & Notification Center (`core/notification_center.py`) | P2 | PASS | Nút Bố cục (4 preset), Thông báo & Xuất video nổi bật trên Header |
-| T07 | P3 End-to-End Testing (29/29 pytest PASS), Real Screenshots & Git Push | P3 | PASS | 29/29 kiểm thử đạt + chụp ảnh xác minh thực tế trên Windows |
+Cập nhật: 2026-12-24
+
+| Phase | Nội dung | Trạng thái |
+|---|---|---|
+| PHASE 01 | Sao lưu Git checkpoint (`backup-pre-audit-20261224`) & kiểm kê 225 file Python + 8 file TS/TSX | **DONE** |
+| PHASE 02 | Kiểm kê chức năng trùng lặp (`FUNCTION_INVENTORY.md`, `REMOVED_DUPLICATES.md`) | **DONE** |
+| PHASE 03 | Xác định nguyên nhân gốc lỗi thiếu dữ liệu, crash Qt Thread, lệch Timeline | **DONE** |
+| PHASE 04 | Hợp nhất Auto Pipeline 5 công đoạn & sửa triệt để lỗi chưa có dữ liệu | **DONE** |
+| PHASE 05 | Hợp nhất đồng bộ Timeline (`timeline_sync.py`, `syncCore.ts`), Web Studio & Source Manager | **DONE** |
+| PHASE 06 | Đồng bộ cấu hình mặc định, 3 chế độ hiệu suất & xuất/nhập Preset (`config_manager.py`) | **DONE** |
+| PHASE 07 | Nâng cấp bảng tiến trình 5 bước (Elapsed/ETA/Copy/Pause) & UI Timeline tím-đen | **DONE** |
+| PHASE 08 | Tối ưu hệ thống Model AI & phân loại 6 mức phần cứng thực tế (RTX 5060) | **DONE** |
+| PHASE 09 | Tối ưu khởi động (`305.3 ms`, 0 heavy AI imports), chống rò rỉ QTimer & FastAPI `lifespan` | **DONE** |
+| PHASE 10 | Kiểm thử hồi quy toàn dự án (`TEST_REPORT.md`) | **DONE** |
+| PHASE 11–12 | Cập nhật 7 báo cáo kiểm toán & đẩy lên GitHub `origin/main` | **DONE** |

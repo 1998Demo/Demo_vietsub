@@ -1,30 +1,46 @@
-# PROJECT_AUDIT.md — Demo98 VietSub Pro
+# PROJECT_AUDIT.md — Demo98 VietSub (Full System Audit)
 
-Ngày kiểm toán: 2026-12-24  
-Thư mục gốc: `d:\Demo98_Vietsub`
+- **Ngày kiểm toán:** 2026-12-24
+- **Git Backup Checkpoint:** tag `backup-pre-audit-20261224` (commit `594c003`)
+- **Thư mục gốc:** `d:\Demo98_Vietsub`
+- **Entry Point chính:** `app.py` → `launch_application()` → Splash 620×360 (`ui/widgets/splash_screen.py`) → `HVSubMainWindow` (`ui/main_window.py`)
+- **Web Studio Entry Point:** `core/web_studio_server.py` (`WebStudioServer` FastAPI + WebSocket) phục vụ bundle `web_studio/dist` (React 18 + TypeScript + Zustand + Framer Motion + Lucide React)
 
-## 1. Kiến trúc hiện tại
-- **Ngôn ngữ & Runtime:** Python 3.11.9 (`.venv`), PySide6 (Qt6 Fusion Dark/Light), SQLite (`core/database.py`), FFmpeg/FFprobe, ONNX Runtime, Faster-Whisper / CTranslate2, httpx.
-- **Quy mô mã nguồn:** 201 tệp Python (`core/`: 63, `ui/`: 47, `providers/`: 28, `connectors/`: 10, `tests/`: 51, `app.py`, `download_all_models.py`).
-- **Entry point:** `app.py` → `ui/main_window.py:run_app()` → `Demo98PixelSplashScreen` (hoặc `SafeSimpleSplashScreen` với `--safe-mode`) → `HVSubMainWindow`.
-- **Phần cứng kiểm thử thực tế:** NVIDIA GeForce RTX 5060 (8151 MiB VRAM, Driver 610.88, `h264_nvenc` / `hevc_nvenc` hoạt động), FFmpeg sẵn sàng, dung lượng thư mục `models/` thực tế trên đĩa ~11.65 GB.
+## 1. Quy mô mã nguồn thực tế
+| Khu vực | Số tệp | Ghi chú |
+|---|---|---|
+| `core/` | 49 tệp `.py` (+ subpackages) | Pipeline, Timeline, Auto Source, AI Connect, License, Audio/Video, Web Server |
+| `ui/` | 47+ tệp `.py` | PySide6 Desktop Views, Widgets, Dialogs, Themes |
+| `providers/` & `connectors/` | 38 tệp `.py` | Dịch thuật Online/Offline, TTS, Browser/OAuth |
+| `tests/` | 55+ tệp `.py` | Unit tests, Integration tests, FFmpeg E2E tests |
+| `web_studio/src/` | 8 tệp `.ts`/`.tsx` | React Web Studio + `syncCore.ts` + Zustand Store |
+| **Tổng Python** | **225 tệp `.py`** | Python 3.11.9 (`.venv`) |
 
-## 2. Đường đi dữ liệu hiện tại
+## 2. Sơ đồ liên kết kiến trúc thống nhất (Single Source of Truth)
 ```
-Video / URL / SRT
-  → ProjectWorkspace (SHA-256 Fingerprint + Job ID riêng — core/project_isolation.py)
-  → FFmpeg Audio Extract 16kHz + Optional UVR Audio Separation (core/uvr_engine.py, core/mdx_model_manager.py, core/vr_model_manager.py)
-  → Faster-Whisper STT + ModelValidator/AutoRepair (core/video_stt.py, core/model_validator.py)
-  → Speaker Diarization (core/speaker_diarizer.py)
-  → Context-Aware Translation: Gemini API (OAuth 2.0 PKCE / API Key Manager — core/google_ai_manager.py) hoặc Ollama Offline
-  → TTS Multi-Voice Synthesis + RMS/Peak Audio Validation (core/dubbing.py, core/audio_engine.py)
-  → Timeline Absolute Timestamp Sync (merge_segments_to_timeline) + Audio Mixer
-  → libass Unicode HardSub (core/hardsub_ass.py) + NVENC/x264 Render & FFprobe Verification
+[Launcher: app.py (305ms, 0 heavy AI imports)]
+       │
+       ├── ConfigManager (config/defaults.json + data/settings.json + Presets)
+       ├── LicenseManager (data/licensing.db) & SecretStore (Windows Credential Manager)
+       ├── HardwareProfile (NVIDIA RTX 5060 7.96GB VRAM · 15.76GB RAM)
+       │
+       ├── Desktop UI (PySide6 HVSubMainWindow) ◄──► Web Studio (FastAPI + WS :17898)
+       │        │                                            │
+       │        ▼                                            ▼
+       │   TracksTimelineWidget ◄── TimelineController + timeline_sync.py ──► SyncedTimeline.tsx
+       │        │                                            │
+       │        ▼                                            ▼
+       └── AutoPipelineOrchestrator (core/auto_pipeline.py — 5 công đoạn / 10 ensure_* steps)
+                │
+                ├── ProjectWorkspace (SHA-256 Fingerprint + Job ID cô lập)
+                ├── VideoSRTExtractor (FFmpeg + Faster-Whisper + ModelValidator)
+                ├── TranslatePipeline (Gemini API / Ollama / HuggingFace Offline)
+                ├── SmartDubbingEngine + AudioEngine (TTS + RMS/Peak + Absolute Timestamp Sync)
+                └── DubExporter (FFmpeg NVENC/x264 + libass HardSub + FFprobe Verify)
 ```
 
-## 3. Các vấn đề tồn tại & Điểm cần tái thiết kế
-1. **Điều hướng & Trang chủ:** Chưa có màn hình **Trang chủ (Home Dashboard)** tinh gọn cho người mới; thanh tiêu đề phía trên còn nhiều nút pill rời rạc thay vì thanh công cụ biên tập thống nhất (Tên dự án, Trạng thái lưu, Hoàn tác/Làm lại, Thêm video, Lưu, Thông báo, Xuất video).
-2. **Design System & Tùy biến giao diện:** Đã có Dark Black–Red và Black–Orange nhưng chưa có bộ **Demo98 Pro Dark (`#0D1017` / `#3478F6` / `#22C7D9`)** & **Pro Light (`#F3F5F9` / `#2563EB`)**, chưa có **4 Workspace Presets** (*Cơ bản, Biên tập, Dịch thuật, Lồng tiếng*) và cơ chế lưu/khôi phục bố cục cá nhân theo độ phân giải.
-3. **Tài khoản khách hàng & Bản quyền thương mại:** Chưa có hệ thống quản lý tài khoản khách hàng, 7 gói bản quyền (3d/7d/30d/90d/180d/365d/Vĩnh viễn), đếm ngược thời hạn, **Account Card** cố định cuối Sidebar, màn hình Đăng nhập/Kích hoạt/Quản trị và migration SQL Supabase.
-4. **Cửa sổ Xuất video riêng & Trung tâm thông báo:** Chưa tách cửa sổ Xuất video tối giản (6 preset, mặc định MP4 H.264 CRF 18 AAC 192k 48kHz, kiểm tra hậu kỳ bằng FFprobe) và Trung tâm thông báo lỗi tiếng Việt có mã lỗi + hướng khắc phục.
-5. **Tải video:** Mục *Tải Video* trên Sidebar đang bị vô hiệu hóa ("Đang phát triển") — cần kích hoạt thành module hoạt động thực tế.
+## 3. Các vấn đề cốt lõi đã phát hiện & xử lý
+1. **Lỗi "Chưa có dữ liệu" khi xử lý video mới:** Đã hợp nhất vào `AutoPipelineOrchestrator` — tự động chạy công đoạn còn thiếu, bỏ qua công đoạn đã hợp lệ.
+2. **Lỗi văng native Qt khi tải/kiểm tra nguồn model:** Đã thay `QThread` + closure không receiver bằng daemon thread + `Qt.ConnectionType.QueuedConnection` trên Main Thread.
+3. **Lỗi phụ đề/giọng vượt thời lượng video & lệch Zoom:** Đã tích hợp `core/timeline_sync.py` + `web_studio/src/core/syncCore.ts` (sai số `< 0.000001 px`), vạch ranh giới cuối video và kiểm định `audit_timeline_sync()`.
+4. **Cấu hình mặc định rời rạc & cảnh báo FastAPI deprecated:** Đã chuẩn hóa `config/defaults.json` (3 chế độ hiệu suất + Export/Import Preset) và chuyển FastAPI sang `lifespan` (0 warnings).

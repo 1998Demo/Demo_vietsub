@@ -52,6 +52,76 @@ class ConfigManager:
     def all_settings(self) -> dict[str, Any]:
         return dict(self._settings)
 
+    def load_defaults(self) -> dict[str, Any]:
+        if self.defaults_path.exists():
+            return json.loads(self.defaults_path.read_text(encoding="utf-8"))
+        return {}
+
+    def reset_to_defaults(self, *, save: bool = True) -> dict[str, Any]:
+        """Khôi phục cấu hình mặc định (chỉ đặt lại cấu hình, KHÔNG xóa dữ liệu dự án/tài khoản/bản quyền)."""
+        self._settings = self.load_defaults()
+        if save:
+            self.save()
+        return dict(self._settings)
+
+    def apply_performance_mode(self, mode: str, *, save: bool = True) -> dict[str, Any]:
+        """Áp dụng 1 trong 3 chế độ hiệu suất chuẩn: fast (Nhanh) | balanced (Cân bằng) | high_quality (Chất lượng cao)."""
+        presets: dict[str, dict[str, Any]] = {
+            "fast": {
+                "performance_mode": "fast",
+                "asr_model": "small",
+                "translate_batch_size": 20,
+                "max_retries": 2,
+                "gpu_acceleration": "AUTO",
+            },
+            "balanced": {
+                "performance_mode": "balanced",
+                "asr_model": "AUTO",
+                "translate_batch_size": 15,
+                "max_retries": 3,
+                "gpu_acceleration": "AUTO",
+            },
+            "high_quality": {
+                "performance_mode": "high_quality",
+                "asr_model": "large-v3",
+                "translate_batch_size": 10,
+                "max_retries": 3,
+                "gpu_acceleration": "AUTO",
+            },
+        }
+        chosen = presets.get(mode, presets["balanced"])
+        self._settings.update(chosen)
+        if save:
+            self.save()
+        return dict(chosen)
+
+    def export_preset(self, out_path: Path) -> Path:
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(self._settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        return p
+
+    def import_preset(self, in_path: Path, *, save: bool = True) -> dict[str, Any]:
+        p = Path(in_path)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Tệp preset cấu hình không hợp lệ.")
+        self._settings = {**self.load_defaults(), **data}
+        if save:
+            self.save()
+        return dict(self._settings)
+
+    def save_user_preset(self, name: str) -> Path:
+        safe = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in (name or "custom").strip()) or "custom"
+        dest = self.data_root / "data" / "presets" / f"{safe}.json"
+        return self.export_preset(dest)
+
+    def list_user_presets(self) -> list[str]:
+        pdir = self.data_root / "data" / "presets"
+        if not pdir.is_dir():
+            return []
+        return sorted(p.stem for p in pdir.glob("*.json"))
+
     def save(self) -> None:
         self.user_settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.user_settings_path.write_text(

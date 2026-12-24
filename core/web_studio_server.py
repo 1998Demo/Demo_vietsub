@@ -9,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -403,7 +404,13 @@ class StudioBackendContext:
 def create_web_studio_app(ctx: StudioBackendContext, dist_dir: Path | None = None) -> FastAPI:
     brand = get_branding()
     app_ver = str(load_app_version(ctx.config.root_dir).get("version", "2.4.0"))
-    app = FastAPI(title=f"{brand.app_name} Web Studio API", version=app_ver)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        ctx.attach_loop(asyncio.get_running_loop())
+        yield
+
+    app = FastAPI(title=f"{brand.app_name} Web Studio API", version=app_ver, lifespan=_lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -412,10 +419,6 @@ def create_web_studio_app(ctx: StudioBackendContext, dist_dir: Path | None = Non
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    @app.on_event("startup")
-    async def _on_startup() -> None:
-        ctx.attach_loop(asyncio.get_running_loop())
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:

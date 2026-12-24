@@ -127,6 +127,8 @@ class AutoPipelineJob:
             has_tr = bool((s.translated_text or "").strip())
             status = "dubbed" if has_audio else ("translated" if has_tr else "transcribed")
             rows.append({
+                "job_id": self.job_id,
+                "project_id": self.project_id,
                 "segment_id": s.index,
                 "start_ms": s.start_ms,
                 "end_ms": s.end_ms,
@@ -135,7 +137,11 @@ class AutoPipelineJob:
                 "speaker_id": s.speaker_id or "NV1",
                 "voice_id": vcfg.voice_id if vcfg else "",
                 "audio_path": s.tts_audio_path or "",
+                "audio_duration_ms": s.tts_duration_ms,
                 "status": status,
+                "error_message": s.duration_warning if (s.duration_warning or "").startswith("LỖI") else "",
+                "user_edited": bool(s.ass_meta.get("user_edited") == "1") if s.ass_meta else False,
+                "locked": bool(s.ass_meta.get("locked") == "1") if s.ass_meta else False,
             })
         return rows
 

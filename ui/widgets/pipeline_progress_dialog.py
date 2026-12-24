@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -33,9 +35,13 @@ class PipelineProgressDialog(QDialog):
     finished_signal = Signal(str)
     failed_signal = Signal(str)
     cancel_requested = Signal()
+    pause_toggled = Signal(bool)  # True = pause, False = resume
 
     def __init__(self, video_title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._started_at = time.monotonic()
+        self._paused = False
+        self._finished = False
         self.setWindowTitle("Demo98 VietSub — Quy trình xử lý AI tự động (5 công đoạn)")
         self.setMinimumSize(640, 460)
         self.setModal(False)
@@ -58,7 +64,12 @@ class PipelineProgressDialog(QDialog):
 
         self.lbl_summary = QLabel("Đang khởi tạo đường ống xử lý thông minh...")
         self.lbl_summary.setStyleSheet("color: #22D3EE; font-size: 12px;")
-        root.addWidget(self.lbl_summary)
+        sum_row = QHBoxLayout()
+        sum_row.addWidget(self.lbl_summary, 1)
+        self.lbl_timing = QLabel("Đã chạy: 00:00 · Còn lại: --:--")
+        self.lbl_timing.setStyleSheet("color: #ABA4BC; font-family: 'Consolas', monospace; font-size: 11px;")
+        sum_row.addWidget(self.lbl_timing)
+        root.addLayout(sum_row)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -103,7 +114,27 @@ class PipelineProgressDialog(QDialog):
         root.addWidget(self.log_box, 1)
 
         foot = QHBoxLayout()
+        self.chk_shutdown = QCheckBox("Hẹn giờ tắt máy sau khi xong")
+        self.chk_shutdown.setStyleSheet("color: #ABA4BC; font-size: 11px;")
+        foot.addWidget(self.chk_shutdown)
         foot.addStretch()
+
+        self.btn_copy_log = QPushButton("Sao chép log")
+        self.btn_copy_log.setStyleSheet(
+            "QPushButton { background-color: #1A1626; color: #D4D0E2; border: 1px solid #292236; border-radius: 6px; padding: 5px 10px; font-size: 11px; }"
+            "QPushButton:hover { border-color: #9333EA; color: #FFFFFF; }"
+        )
+        self.btn_copy_log.clicked.connect(self._copy_logs)
+        foot.addWidget(self.btn_copy_log)
+
+        self.btn_pause = QPushButton("Tạm dừng")
+        self.btn_pause.setStyleSheet(
+            "QPushButton { background-color: #1A1626; color: #F5F3FA; border: 1px solid #30283D; border-radius: 6px; padding: 5px 12px; font-weight: 600; }"
+            "QPushButton:hover { border-color: #22D3EE; }"
+        )
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        foot.addWidget(self.btn_pause)
+
         self.btn_cancel = QPushButton("Hủy tác vụ")
         self.btn_cancel.setStyleSheet(
             "QPushButton { background-color: rgba(239, 68, 68, 0.16); color: #EF4444; "
@@ -123,10 +154,46 @@ class PipelineProgressDialog(QDialog):
         foot.addWidget(self.btn_close)
         root.addLayout(foot)
 
+        # Bộ đếm thời gian đã chạy / ước tính còn lại (tự dừng khi xong hoặc đóng)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._update_elapsed)
+        self._timer.start()
+
         # Kết nối Signal để cập nhật UI an toàn từ luồng nền
         self.stage_signal.connect(self._apply_stage_update)
         self.finished_signal.connect(self._on_finished)
         self.failed_signal.connect(self._on_failed)
+
+    def _copy_logs(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self.log_box.toPlainText())
+            self.lbl_summary.setText("Đã sao chép toàn bộ nhật ký xử lý vào Clipboard.")
+
+    def _toggle_pause(self) -> None:
+        self._paused = not self._paused
+        self.btn_pause.setText("Tiếp tục" if self._paused else "Tạm dừng")
+        self.pause_toggled.emit(self._paused)
+
+    def _update_elapsed(self) -> None:
+        if self._finished:
+            self._timer.stop()
+            return
+        elapsed = max(0, int(time.monotonic() - self._started_at))
+        em, es = divmod(elapsed, 60)
+        pct = self.progress.value()
+        if pct >= 5:
+            est_rem = max(0, int(round(elapsed * (100 - pct) / max(1, pct))))
+            rm, rs = divmod(est_rem, 60)
+            rem_txt = f"{rm:02d}:{rs:02d}"
+        else:
+            rem_txt = "--:--"
+        self.lbl_timing.setText(f"Đã chạy: {em:02d}:{es:02d} · Còn lại: ~{rem_txt}")
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._timer.stop()
+        super().closeEvent(event)
 
     def _apply_stage_update(self, stage_idx: int, status: str, percent: int, detail: str) -> None:
         if 0 <= stage_idx < len(self._stage_badges):
@@ -146,16 +213,22 @@ class PipelineProgressDialog(QDialog):
         self.lbl_summary.setText(detail)
 
     def _on_finished(self, summary: str) -> None:
+        self._finished = True
+        self._timer.stop()
         self.progress.setValue(100)
         self.lbl_summary.setStyleSheet("color: #22C55E; font-size: 12px; font-weight: 700;")
         self.lbl_summary.setText(summary)
         self.log_box.appendPlainText(f"[{time.strftime('%H:%M:%S')}] HOÀN TẤT: {summary}")
+        self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
         self.btn_close.setEnabled(True)
 
     def _on_failed(self, err: str) -> None:
+        self._finished = True
+        self._timer.stop()
         self.lbl_summary.setStyleSheet("color: #EF4444; font-size: 12px; font-weight: 700;")
         self.lbl_summary.setText(f"Lỗi: {err}")
         self.log_box.appendPlainText(f"[{time.strftime('%H:%M:%S')}] LỖI: {err}")
+        self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
         self.btn_close.setEnabled(True)
