@@ -163,3 +163,48 @@ def test_4_pro_ui_views_and_dialogs(tmp_path: Path):
     assert nc.unread_count() == 1
     nc.mark_all_read()
     assert nc.unread_count() == 0
+
+
+def test_5_admin_license_full_key_display_search_and_clipboard(tmp_path: Path):
+    app = _app()
+    mgr = LicenseManager(tmp_path / "admin_lic.db")
+    mgr.register_customer("vip@demo98.vn", "Lê Văn VIP", "pass1234")
+    k_active = mgr.generate_license_keys("plan_30d", 1)[0]
+    k_unused = mgr.generate_license_keys("trial_3d", 1)[0]
+    mgr.activate_license(k_active)
+
+    dlg = AccountLicenseDialog(mgr)
+    assert dlg.width() >= 1000 and dlg.height() >= 650
+    dlg.tabs.setCurrentIndex(2)
+    dlg.show()
+    app.processEvents()
+
+    assert dlg.tbl_keys.columnCount() == 10
+    assert dlg.tbl_keys.rowCount() == 2
+
+    # Xác nhận hiển thị ĐẦY ĐỦ mã key gốc (không dấu "...", không che ký tự)
+    displayed_keys = [dlg.tbl_keys.item(r, 1).text() for r in range(dlg.tbl_keys.rowCount())]
+    assert k_active in displayed_keys
+    assert k_unused in displayed_keys
+    assert all("..." not in dk and "•" not in dk for dk in displayed_keys)
+
+    # Xác nhận trạng thái & gói tiếng Việt
+    statuses = [dlg.tbl_keys.item(r, 4).text() for r in range(dlg.tbl_keys.rowCount())]
+    assert "Đang hoạt động" in statuses
+    assert "Chưa sử dụng" in statuses
+
+    # Xác nhận sao chép vào Clipboard khớp chính xác key gốc, không khoảng trắng thừa
+    dlg.tbl_keys.selectRow(0)
+    expected_key = dlg.tbl_keys.item(0, 1).text()
+    dlg._admin_copy_selected_keys()
+    assert QApplication.clipboard().text() == expected_key
+    assert QApplication.clipboard().text() == expected_key.strip()
+
+    # Xác nhận tìm kiếm theo tên khách hàng
+    dlg.edt_admin_search.setText("Lê Văn VIP")
+    app.processEvents()
+    assert dlg.tbl_keys.rowCount() == 1
+    assert dlg.tbl_keys.item(0, 1).text() == k_active
+
+    dlg.close()
+    app.processEvents()

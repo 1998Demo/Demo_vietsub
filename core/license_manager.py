@@ -398,7 +398,19 @@ class LicenseManager:
 
     def list_all_keys(self) -> list[dict[str, Any]]:
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM license_keys ORDER BY created_at DESC LIMIT 200").fetchall()
+            rows = c.execute(
+                """
+                SELECT
+                    lk.*,
+                    COALESCE(cu.full_name, '') AS customer_name,
+                    COALESCE(cu.email, '') AS customer_email,
+                    (SELECT COUNT(*) FROM license_devices ld WHERE ld.license_key = lk.license_key) AS devices_used
+                FROM license_keys lk
+                LEFT JOIN customers cu ON cu.id = lk.assigned_customer_id
+                ORDER BY lk.created_at DESC
+                LIMIT 500
+                """
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def list_activation_logs(self) -> list[dict[str, Any]]:
