@@ -556,6 +556,11 @@ class ConnectionsView(QWidget):
             b.style().polish(b)
         self._render_provider_cards()
 
+    def refresh_cards(self) -> None:
+        """Tương thích ngược với signal từ MainWindow khi đóng trình duyệt đăng nhập."""
+        self._health_cache.clear()
+        self.refresh_table()
+
     def refresh_table(self) -> None:
         self._render_provider_cards()
         self._refresh_usage_table()

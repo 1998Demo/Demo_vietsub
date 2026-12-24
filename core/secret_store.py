@@ -40,9 +40,12 @@ class SecretStore:
 
     def get_secret(self, provider_id: str, field: str = "api_key") -> str | None:
         key = self._key_name(provider_id, field)
-        if self._backend is not None:
-            return self._backend.get_password(self.service_name, key)
-        return keyring.get_password(self.service_name, key)
+        try:
+            if self._backend is not None:
+                return self._backend.get_password(self.service_name, key)
+            return keyring.get_password(self.service_name, key)
+        except Exception:
+            return None
 
     def has_secret(self, provider_id: str, field: str = "api_key") -> bool:
         val = self.get_secret(provider_id, field=field)

@@ -597,7 +597,10 @@ class AIProviderCenter:
             return {"id": spec.id, "status": "NOT CONFIGURED", "models_count": 0, "latency_ms": None, "message": "Chờ đường dẫn model / chưa kích hoạt.", "badge": meta["badge"]}
 
         if spec.auth_type == "api_key":
-            has_key = bool(self.registry.secrets and self.registry.secrets.has_secret(spec.id, field="api_key"))
+            try:
+                has_key = bool(self.registry.secrets and self.registry.secrets.has_secret(spec.id, field="api_key"))
+            except Exception:
+                has_key = False
             if not has_key:
                 return {"id": spec.id, "status": "NEED API KEY", "models_count": 0, "latency_ms": None, "message": "Chưa nhập API Key.", "badge": "SETUP REQUIRED"}
             if not online_ok:
