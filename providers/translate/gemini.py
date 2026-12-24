@@ -157,18 +157,37 @@ class GeminiTranslateProvider(TranslateProvider):
             display_name = str(item.get("displayName") or model_id)
             desc = str(item.get("description") or "")
             models.append(ModelInfo(id=model_id, name=f"{display_name} ({model_id})", description=desc))
-        # Ưu tiên gemini-2.5-flash / gemini-2.5-pro / gemini-2.0-flash lên đầu
+        # Ưu tiên model Gemini mới hoạt động ổn định (3.5-flash-lite / flash-lite-latest / 4-hydrogen / 3.8-flash)
+        # Đặt gemini-2.5-flash xuống cuối vì Google đã ngừng cấp cho API key mới (HTTP 404).
         def _prio(m: ModelInfo) -> int:
             s = m.id.lower()
-            if "2.5-flash" in s and "lite" not in s:
+            if s == "gemini-3.5-flash-lite":
                 return 0
-            if "2.5-pro" in s:
+            if s == "gemini-flash-lite-latest":
                 return 1
-            if "2.0-flash" in s and "lite" not in s:
+            if s == "gemini-4-hydrogen":
                 return 2
-            return 3
+            if "3.8-flash" in s or "3.5-flash" in s:
+                return 3
+            if "flash-latest" in s or "3.1-flash" in s:
+                return 4
+            if s.startswith("gemini-4-") or s.startswith("gemini-3"):
+                return 5
+            if "2.5-flash" in s and "lite" not in s:
+                return 6
+            if "2.5-pro" in s:
+                return 7
+            if "2.0-flash" in s and "lite" not in s:
+                return 8
+            return 9
         models.sort(key=_prio)
         return models
+
+    _FALLBACK_MODELS: tuple[str, ...] = (
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-4-hydrogen",
+    )
 
     def translate(
         self,
@@ -180,7 +199,7 @@ class GeminiTranslateProvider(TranslateProvider):
         if not api_key:
             raise RuntimeError("Chưa cấu hình Gemini API Key.")
         model_id = context.model.strip().removeprefix("models/")
-        if not model_id:
+        if not model_id or model_id in ("AUTO", "gemini-web-active"):
             avail = self.list_models()
             if not avail:
                 raise RuntimeError("Không tìm thấy model Gemini nào khả dụng từ API.")
@@ -210,16 +229,24 @@ class GeminiTranslateProvider(TranslateProvider):
 
         client, should_close = self._client_ctx()
         try:
-            resp = client.post(
-                f"{self.BASE_URL}/models/{model_id}:generateContent",
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=body,
-            )
-            if resp.status_code >= 400:
-                diag = parse_google_http_error(resp.status_code, resp.text)
-                if resp.status_code in (401, 403):
-                    raise GeminiPermissionError(diag)
-                resp.raise_for_status()
+            candidates_to_try = [model_id] + [m for m in self._FALLBACK_MODELS if m != model_id]
+            resp: httpx.Response | None = None
+            for idx, target_model in enumerate(candidates_to_try):
+                resp = client.post(
+                    f"{self.BASE_URL}/models/{target_model}:generateContent",
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=body,
+                )
+                if resp.status_code == 404 and idx < len(candidates_to_try) - 1:
+                    # Model đã bị Google ngừng hỗ trợ cho key mới -> tự động chuyển sang model tối ưu tương ứng
+                    continue
+                if resp.status_code >= 400:
+                    diag = parse_google_http_error(resp.status_code, resp.text)
+                    if resp.status_code in (401, 403):
+                        raise GeminiPermissionError(diag)
+                    resp.raise_for_status()
+                break
+            assert resp is not None
             data = resp.json()
         finally:
             if should_close:

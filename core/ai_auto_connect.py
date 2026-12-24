@@ -132,29 +132,47 @@ def auto_select_models_for_tasks(gemini_models: list[GeminiModelCapability]) -> 
 
     def _rank_quality(mid: str) -> tuple[int, str]:
         low = mid.lower()
-        if "2.5-pro" in low:
+        if low == "gemini-4-hydrogen":
             return (0, mid)
-        if "2.5-flash" in low and "lite" not in low:
+        if low == "gemini-3.5-flash-lite":
             return (1, mid)
-        if "2.0-flash" in low:
+        if low == "gemini-flash-lite-latest":
             return (2, mid)
-        if "pro" in low:
+        if "3.8-flash" in low or "3.5-flash" in low:
             return (3, mid)
-        if "flash" in low:
+        if low.startswith("gemini-4-") or low.startswith("gemini-3"):
             return (4, mid)
-        return (5, mid)
+        if "2.5-pro" in low:
+            return (5, mid)
+        if "2.5-flash" in low and "lite" not in low:
+            return (6, mid)
+        if "2.0-flash" in low:
+            return (7, mid)
+        if "pro" in low:
+            return (8, mid)
+        if "flash" in low:
+            return (9, mid)
+        return (10, mid)
 
     def _rank_speed(mid: str) -> tuple[int, str]:
         low = mid.lower()
-        if "flash-lite" in low or "flash-8b" in low:
+        if low == "gemini-3.5-flash-lite":
             return (0, mid)
-        if "2.5-flash" in low:
+        if low == "gemini-flash-lite-latest":
             return (1, mid)
-        if "2.0-flash" in low:
+        if low == "gemini-4-hydrogen":
             return (2, mid)
-        if "flash" in low:
+        if "flash-lite" in low or "flash-8b" in low:
             return (3, mid)
-        return (4, mid)
+        if "3.8-flash" in low or "3.5-flash" in low:
+            return (4, mid)
+        if "2.5-flash" in low:
+            return (5, mid)
+        if "2.0-flash" in low:
+            return (6, mid)
+        if "flash" in low:
+            return (7, mid)
+        return (8, mid)
 
     by_quality = sorted(ids, key=_rank_quality)
     by_speed = sorted(ids, key=_rank_speed)

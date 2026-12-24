@@ -181,7 +181,7 @@ def parse_google_http_error(
             raw_message=err_msg,
             vi_title="Project chưa bật thanh toán hoặc hết hạn mức miễn phí",
             vi_explanation="Model hoặc Project đang chọn yêu cầu tài khoản có Billing hợp lệ trên Google Cloud.",
-            vi_action="Chọn model hỗ trợ gói miễn phí (ví dụ gemini-2.5-flash) hoặc chuyển sang Dịch Offline.",
+            vi_action="Chọn model hỗ trợ gói miễn phí (ví dụ gemini-3.5-flash-lite hoặc gemini-4-hydrogen) hoặc chuyển sang Dịch Offline.",
             console_url=AI_STUDIO_APIKEYS_URL,
             retryable=False,
         )
@@ -588,8 +588,8 @@ class GoogleAIManager:
 
             supports_text = True
             supports_tts = ("tts" in low) or ("audio" in low and "speech" in low)
-            supports_audio = ("gemini-2" in low) or ("gemini-1.5" in low) or ("audio" in low)
-            supports_video = ("gemini-2" in low) or ("gemini-1.5" in low) or ("vision" in low)
+            supports_audio = ("gemini-4" in low) or ("gemini-3" in low) or ("gemini-2" in low) or ("gemini-1.5" in low) or ("audio" in low)
+            supports_video = ("gemini-4" in low) or ("gemini-3" in low) or ("gemini-2" in low) or ("gemini-1.5" in low) or ("vision" in low)
 
             cats: list[str] = ["Dịch thuật", "Dịch phụ đề SRT", "Phân tích nội dung", "Viết kịch bản"]
             if supports_video:

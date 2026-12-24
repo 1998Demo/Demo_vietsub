@@ -76,7 +76,19 @@ def _rank_gemini_model(model_id: str, *, prefer_pro: bool = False, prefer_tts: b
         return -1000
 
     score = 100
-    if "2.5" in low:
+    if low == "gemini-3.5-flash-lite":
+        score += 360
+    elif low == "gemini-flash-lite-latest":
+        score += 340
+    elif low == "gemini-4-hydrogen":
+        score += 350 if prefer_pro else 320
+    elif low.startswith("gemini-4-"):
+        score += 310
+    elif "3.8" in low or "3.5" in low:
+        score += 300
+    elif low.startswith("gemini-3"):
+        score += 270
+    elif "2.5" in low:
         score += 200
     elif "2.0" in low:
         score += 140
