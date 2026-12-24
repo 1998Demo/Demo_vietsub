@@ -247,6 +247,12 @@ class HVSubMainWindow(QMainWindow):
         self.btn_hdr_notifications.setProperty("class", "HeaderPill")
         self.btn_hdr_notifications.clicked.connect(self._open_notifications_popup)
 
+        self._web_studio_server = None
+        btn_hdr_web_studio = Animated3DButton(" Web Studio", "monitor_play", ("#FF1744", "#22D3EE"), base_icon_size=16)
+        btn_hdr_web_studio.setProperty("class", "HeaderPill")
+        btn_hdr_web_studio.setToolTip("Mở Demo98 VietSub Web Studio (React + Zustand + 9-Track Synced Timeline)")
+        btn_hdr_web_studio.clicked.connect(self.open_web_studio)
+
         btn_hdr_export = Animated3DButton(" Xuất video", "download", ("#FFFFFF", "#E0F2FE"), base_icon_size=18)
         btn_hdr_export.setProperty("primary", True)
         btn_hdr_export.setToolTip("Mở cửa sổ Xuất Video chuẩn FFmpeg (6 Preset + Hậu kiểm FFprobe)")
@@ -260,6 +266,7 @@ class HVSubMainWindow(QMainWindow):
             btn_hdr_settings,
             self.btn_hdr_notifications,
             btn_hdr_gemini_web,
+            btn_hdr_web_studio,
             btn_hdr_export,
         ):
             th_layout.addWidget(hb)
@@ -854,6 +861,33 @@ class HVSubMainWindow(QMainWindow):
         )
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def open_web_studio(self) -> None:
+        """Khởi động máy chủ cục bộ Demo98 Web Studio (dùng chung backend Python hiện tại) và mở trên trình duyệt."""
+        import webbrowser
+
+        from core.web_studio_server import StudioBackendContext, WebStudioServer
+
+        try:
+            if self._web_studio_server is None:
+                ctx = StudioBackendContext(
+                    config=self.config,
+                    db=self.db,
+                    secrets=self.secrets,
+                    gpu_manager=self.gpu_manager,
+                    registry=self.registry,
+                    model_hub=self.model_hub,
+                    audio_engine=self.audio_engine,
+                    video_extractor=self.video_extractor,
+                    translate_pipeline=self.translate_pipeline,
+                    cache=self.cache,
+                )
+                self._web_studio_server = WebStudioServer(ctx, preferred_port=17898)
+            url = self._web_studio_server.start()
+            webbrowser.open(url)
+            self.lbl_task_status.setText(f"Đã mở Demo98 Web Studio tại {url}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể mở Web Studio", str(exc))
         self.review_view.set_default_movie_title(self.current_project.name)
         self._load_text_layers_for_project(project_id)
         if switch_to_translate:
@@ -1179,6 +1213,33 @@ class HVSubMainWindow(QMainWindow):
         )
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+    def open_web_studio(self) -> None:
+        """Khởi động máy chủ cục bộ Demo98 Web Studio (dùng chung backend Python hiện tại) và mở trên trình duyệt."""
+        import webbrowser
+
+        from core.web_studio_server import StudioBackendContext, WebStudioServer
+
+        try:
+            if self._web_studio_server is None:
+                ctx = StudioBackendContext(
+                    config=self.config,
+                    db=self.db,
+                    secrets=self.secrets,
+                    gpu_manager=self.gpu_manager,
+                    registry=self.registry,
+                    model_hub=self.model_hub,
+                    audio_engine=self.audio_engine,
+                    video_extractor=self.video_extractor,
+                    translate_pipeline=self.translate_pipeline,
+                    cache=self.cache,
+                )
+                self._web_studio_server = WebStudioServer(ctx, preferred_port=17898)
+            url = self._web_studio_server.start()
+            webbrowser.open(url)
+            self.lbl_task_status.setText(f"Đã mở Demo98 Web Studio tại {url}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể mở Web Studio", str(exc))
 
     def _on_pipeline_stage_data(self, job_token: str, stage_code: str, segs: list) -> None:
         """Đồng bộ dữ liệu thực tế sau mỗi công đoạn (Tách Sub -> Dịch -> Lồng tiếng) lên UI & Timeline."""

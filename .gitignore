@@ -41,3 +41,5 @@ exports/
 *.tmp
 temp/
 tmp/
+web_studio/node_modules/
+
