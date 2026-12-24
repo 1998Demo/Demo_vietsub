@@ -59,10 +59,13 @@ class TranslatePipeline:
                 retryable = getattr(exc, "retryable", None)
                 if http_status in (401, 403) or retryable is False:
                     raise
-                if http_status == 429 and attempt < self.max_retries:
-                    wait_s = min(60.0, max(3.0, float(getattr(exc, "retry_after_sec", 15.0) or 15.0)))
+                if http_status is None and hasattr(exc, "response") and getattr(exc, "response", None) is not None:
+                    http_status = getattr(exc.response, "status_code", None)
+                if http_status in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    default_wait = 15.0 if http_status == 429 else min(10.0, 2.0 * (attempt + 1))
+                    wait_s = min(60.0, max(2.0, float(getattr(exc, "retry_after_sec", default_wait) or default_wait)))
                     if on_progress:
-                        on_progress(done, total, f"Đạt giới hạn (429), tạm chờ {int(wait_s)}s trước khi thử lại...")
+                        on_progress(done, total, f"Máy chủ AI tạm bận ({http_status}), tự động chờ {int(wait_s)}s và thử lại...")
                     end_t = time.monotonic() + wait_s
                     while time.monotonic() < end_t:
                         if control:
@@ -70,7 +73,7 @@ class TranslatePipeline:
                         time.sleep(0.4)
                     attempt += 1
                     continue
-                if retryable is True and attempt < self.max_retries:
+                if (retryable is True or "timeout" in str(exc).lower() or "503" in str(exc)) and attempt < self.max_retries:
                     time.sleep(1.5)
                     attempt += 1
                     continue

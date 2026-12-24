@@ -185,9 +185,13 @@ class GeminiTranslateProvider(TranslateProvider):
 
     _FALLBACK_MODELS: tuple[str, ...] = (
         "gemini-3.5-flash-lite",
-        "gemini-flash-lite-latest",
         "gemini-4-hydrogen",
+        "gemini-flash-lite-latest",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
     )
+
+    _ROTATABLE_STATUSES: tuple[int, ...] = (404, 429, 500, 502, 503, 504)
 
     def translate(
         self,
@@ -228,29 +232,70 @@ class GeminiTranslateProvider(TranslateProvider):
         }
 
         client, should_close = self._client_ctx()
+        last_exc: Exception | None = None
+        last_resp: httpx.Response | None = None
+        data: dict[str, Any] | None = None
         try:
             candidates_to_try = [model_id] + [m for m in self._FALLBACK_MODELS if m != model_id]
-            resp: httpx.Response | None = None
-            for idx, target_model in enumerate(candidates_to_try):
-                resp = client.post(
-                    f"{self.BASE_URL}/models/{target_model}:generateContent",
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                    json=body,
-                )
-                if resp.status_code == 404 and idx < len(candidates_to_try) - 1:
-                    # Model đã bị Google ngừng hỗ trợ cho key mới -> tự động chuyển sang model tối ưu tương ứng
-                    continue
-                if resp.status_code >= 400:
-                    diag = parse_google_http_error(resp.status_code, resp.text)
+            max_rounds = 2 if self._client is None else 1
+            for round_idx in range(max_rounds):
+                for idx, target_model in enumerate(candidates_to_try):
+                    try:
+                        resp = client.post(
+                            f"{self.BASE_URL}/models/{target_model}:generateContent",
+                            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                            json=body,
+                        )
+                    except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
+                        last_exc = exc
+                        if self._client is None:
+                            time.sleep(0.8)
+                        continue
+
+                    last_resp = resp
                     if resp.status_code in (401, 403):
+                        diag = parse_google_http_error(resp.status_code, resp.text)
                         raise GeminiPermissionError(diag)
-                    resp.raise_for_status()
-                break
-            assert resp is not None
-            data = resp.json()
+                    if resp.status_code in self._ROTATABLE_STATUSES:
+                        has_more = (idx < len(candidates_to_try) - 1) or (round_idx < max_rounds - 1)
+                        if has_more:
+                            if self._client is None and resp.status_code != 404:
+                                time.sleep(0.8 if round_idx == 0 else 1.8)
+                            continue
+                        break
+                    if resp.status_code >= 400:
+                        resp.raise_for_status()
+                    data = resp.json()
+                    break
+                if data is not None:
+                    break
         finally:
             if should_close:
                 client.close()
+
+        if data is None:
+            # Nếu tất cả model Gemini API đều quá tải 503/429/timeout trong lúc chạy thực tế -> dự phòng mượt sang Google Translate
+            if self._client is None and (
+                (last_resp is not None and last_resp.status_code in (429, 500, 502, 503, 504))
+                or last_exc is not None
+            ):
+                try:
+                    from providers.translate.google_translate import GoogleTranslateProvider
+
+                    fallback_spec = ProviderSpec(
+                        id="google_translate",
+                        name="Google Translate (Dự phòng quá tải Gemini)",
+                        kind="translate",
+                        adapter="providers.translate.google_translate:GoogleTranslateProvider",
+                    )
+                    return GoogleTranslateProvider(fallback_spec).translate(segments, context, glossary)
+                except Exception:
+                    pass
+            if last_resp is not None and last_resp.status_code >= 400:
+                last_resp.raise_for_status()
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError("Không thể nhận phản hồi từ Gemini API.")
 
         candidates = data.get("candidates", [])
         if not candidates:
