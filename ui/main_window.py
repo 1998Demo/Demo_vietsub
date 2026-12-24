@@ -1901,9 +1901,34 @@ class HVSubMainWindow(QMainWindow):
         movie_title: str,
         user_notes: str,
     ) -> None:
-        if not self.current_segments:
-            QMessageBox.information(self, "Chưa có phụ đề", "Vui lòng mở dự án hoặc tách SRT từ video trước.")
+        # 1. Tự đồng bộ phụ đề từ các tab đã nạp (nếu current_segments đang rỗng)
+        segments: list[Segment] = list(self.current_segments)
+        if not segments and hasattr(self, "translate_view") and getattr(self.translate_view, "_segments", None):
+            segments = list(self.translate_view._segments)
+        if not segments and hasattr(self, "tts_view") and getattr(self.tts_view, "_segments", None):
+            segments = list(self.tts_view._segments)
+
+        # 2. Nếu vẫn chưa có phụ đề -> tìm video đang chọn trong ReviewView hoặc TTSView để tự động tách SRT!
+        active_video: Path | None = None
+        if not segments:
+            for cand in (
+                self.review_view.video_queue_panel.active_video_path() if hasattr(self.review_view, "video_queue_panel") else None,
+                self.tts_view.current_video_path() if hasattr(self, "tts_view") and hasattr(self.tts_view, "current_video_path") else None,
+            ):
+                if cand is not None:
+                    p = Path(cand)
+                    if p.is_file():
+                        active_video = p
+                        break
+
+        if not segments and active_video is None:
+            QMessageBox.information(
+                self,
+                "Chưa có video hoặc phụ đề",
+                "Vui lòng thêm ít nhất 1 tệp video vào hàng đợi hoặc mở dự án SRT trước khi tạo Review Phim AI.",
+            )
             return
+
         try:
             provider = self.registry.get_translate_provider(provider_id)
         except Exception as exc:
@@ -1911,19 +1936,48 @@ class HVSubMainWindow(QMainWindow):
             return
 
         def _job(control, progress):
-            return self.review_pipeline.generate_review_script(
+            work_segs = list(segments)
+            if not work_segs and active_video is not None:
+                import tempfile
+                from core.subtitle_io import load_subtitle
+
+                progress(5, 100, f"Đang tự động tách lời thoại từ video {active_video.name}...")
+                out_srt = Path(tempfile.gettempdir()) / f"d98_review_auto_{active_video.stem}.srt"
+                whisper_model = str(self.config.get("asr_model", "base") or "base")
+                if whisper_model.upper() == "AUTO":
+                    whisper_model = "base"
+                self.video_extractor.transcribe_to_srt(
+                    media_path=active_video,
+                    output_srt=out_srt,
+                    model_ref=whisper_model,
+                    language="auto",
+                    control=control,
+                    on_progress=lambda c, t, m: progress(min(45, int(c * 45 / max(1, t))), 100, m),
+                )
+                doc = load_subtitle(out_srt)
+                work_segs = list(doc.segments)
+                if not work_segs:
+                    raise RuntimeError(f"Không tách được lời thoại nào từ video {active_video.name}.")
+
+            script = self.review_pipeline.generate_review_script(
                 provider=provider,
-                segments=self.current_segments,
+                segments=work_segs,
                 style=style,
                 target_minutes=target_minutes,
                 model=model_id,
-                movie_title=movie_title or (self.current_project.name if self.current_project else ""),
+                movie_title=movie_title or (active_video.stem if active_video else (self.current_project.name if self.current_project else "")),
                 user_notes=user_notes,
                 control=control,
-                on_progress=progress,
+                on_progress=lambda c, t, m: progress(45 + int(c * 55 / max(1, t)), 100, m) if not segments else progress(c, t, m),
             )
+            return script, work_segs
 
-        def _done(script: ReviewScript):
+        def _done(result):
+            script, work_segs = result
+            if work_segs and not self.current_segments:
+                self.current_segments = list(work_segs)
+                self.translate_view.set_segments(self.current_segments)
+                self.tts_view.set_data(self.current_segments, self.current_voice_map)
             self.review_view.set_script(script)
 
         try:
