@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from pathlib import Path
+from core.branding import get_app_icon, render_brand_logo_pixmap
 
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -37,18 +37,18 @@ class Demo98LauncherSplash(QWidget):
     cancel_requested = Signal()
 
     SPLASH_W = 620
-    SPLASH_H = 360
+    SPLASH_H = 380
     RADIUS = 20.0
 
-    BG_DARK = "#0B101A"
-    SURFACE = "#121C2C"
-    PRIMARY = "#3478FF"
-    ACCENT = "#00D5FF"
-    LOAD_START = "#2563EB"
-    LOAD_END = "#22D3EE"
-    TRACK_BG = "#263246"
+    BG_DARK = "#080709"
+    SURFACE = "#210910"
+    PRIMARY = "#FF1744"
+    ACCENT = "#FB7185"
+    LOAD_START = "#E11D48"
+    LOAD_END = "#FB7185"
+    TRACK_BG = "#2D1820"
     TEXT_PRI = "#FFFFFF"
-    TEXT_SEC = "#94A3B8"
+    TEXT_SEC = "#CBD5E1"
 
     def __init__(
         self,
@@ -72,6 +72,7 @@ class Demo98LauncherSplash(QWidget):
         self._fade_anim: QPropertyAnimation | None = None
 
         self.setWindowTitle("Demo98 VietSub")
+        self.setWindowIcon(get_app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.SplashScreen
@@ -82,14 +83,14 @@ class Demo98LauncherSplash(QWidget):
 
         # Nút thu nhỏ & đóng ở góc trên bên phải
         btn_style = (
-            "QPushButton { background-color: rgba(18, 28, 44, 210); color: #94A3B8; "
-            "border: 1px solid #263246; border-radius: 7px; font-size: 13px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #1E2D45; color: #FFFFFF; border-color: #3478FF; }"
+            "QPushButton { background-color: rgba(28, 13, 18, 215); color: #CBD5E1; "
+            "border: 1px solid #3D1C26; border-radius: 7px; font-size: 13px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #361520; color: #FFFFFF; border-color: #FF1744; }"
         )
         close_style = (
-            "QPushButton { background-color: rgba(18, 28, 44, 210); color: #94A3B8; "
-            "border: 1px solid #263246; border-radius: 7px; font-size: 14px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #EF4444; color: #FFFFFF; border-color: #EF4444; }"
+            "QPushButton { background-color: rgba(28, 13, 18, 215); color: #CBD5E1; "
+            "border: 1px solid #3D1C26; border-radius: 7px; font-size: 14px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #E11D48; color: #FFFFFF; border-color: #E11D48; }"
         )
 
         self.btn_minimize = QPushButton("—", self)
@@ -106,12 +107,24 @@ class Demo98LauncherSplash(QWidget):
         self.btn_close.setStyleSheet(close_style)
         self.btn_close.clicked.connect(self._on_cancel_clicked)
 
-        # Cache logo & nền tĩnh 1 lần duy nhất -> tiết kiệm CPU/GPU tối đa
-        self._logo_pixmap: QPixmap = self._load_logo_pixmap(76)
+        # Cache logo DM Tool (124px chuẩn 110-140px) & nền tĩnh 1 lần duy nhất -> mượt 60 FPS
+        self._logo_pixmap: QPixmap = self._load_logo_pixmap(124)
         self._static_bg_cache: QPixmap = self._build_static_bg_cache()
+        self._fade_in_anim: QPropertyAnimation | None = None
 
         # Căn chính giữa màn hình hiện tại (hỗ trợ DPI Windows)
         self._center_on_screen()
+
+        # Hiệu ứng Fade In nhẹ khi mở Splash (không tăng thời gian khởi động)
+        if not self._low_power:
+            self.setWindowOpacity(0.0)
+            fin = QPropertyAnimation(self, b"windowOpacity", self)
+            fin.setDuration(220)
+            fin.setStartValue(0.0)
+            fin.setEndValue(1.0)
+            fin.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._fade_in_anim = fin
+            QTimer.singleShot(0, fin.start)
 
         # Timer animation: 60 FPS (16ms) mặc định hoặc 30 FPS (33ms) cho máy cấu hình thấp
         self._anim_timer = QTimer(self)
@@ -156,75 +169,64 @@ class Demo98LauncherSplash(QWidget):
     @staticmethod
     def _load_logo_pixmap(size: int) -> QPixmap:
         try:
-            from core.branding import render_brand_logo_pixmap
-
-            pm = render_brand_logo_pixmap(size)
+            pm = render_brand_logo_pixmap(size, dpr=2.0)
             if pm and not pm.isNull():
                 return pm
         except Exception:
             pass
-        # Fallback vector D98 sắc nét (nền đặc #0B101A, chữ trắng & xanh công nghệ)
         pm = QPixmap(size, size)
         pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(QColor("#121C2C"))
-        p.setPen(QPen(QColor("#3478FF"), 2.0))
-        p.drawRoundedRect(QRectF(2, 2, size - 4, size - 4), 16, 16)
-        p.setPen(QColor("#FFFFFF"))
-        p.setFont(QFont("Segoe UI", int(size * 0.30), QFont.Weight.Black))
-        p.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "D98")
-        p.end()
         return pm
 
     def _build_static_bg_cache(self) -> QPixmap:
-        """Render nền đặc 100% + ánh sáng xanh nhẹ sau logo + chữ tĩnh vào QPixmap cache."""
+        """Render nền đặc 100% đen phối đỏ + ánh sáng đỏ nhẹ sau logo DM Tool vào QPixmap cache."""
         pm = QPixmap(self.SPLASH_W, self.SPLASH_H)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         rect = QRectF(0.5, 0.5, self.SPLASH_W - 1.0, self.SPLASH_H - 1.0)
         clip = QPainterPath()
         clip.addRoundedRect(rect, self.RADIUS, self.RADIUS)
         p.setClipPath(clip)
 
-        # 1. Nền đặc 100% (#0B101A -> #121C2C) — alpha = 255 tuyệt đối
+        # 1. Nền đặc 100% đen phối đỏ (#080709 -> #14080C -> #210910) — alpha = 255 tuyệt đối
         bg_grad = QLinearGradient(0, 0, self.SPLASH_W, self.SPLASH_H)
         bg_grad.setColorAt(0.0, QColor(self.BG_DARK))
-        bg_grad.setColorAt(0.55, QColor("#0E1624"))
+        bg_grad.setColorAt(0.55, QColor("#14080C"))
         bg_grad.setColorAt(1.0, QColor(self.SURFACE))
         p.fillRect(rect, bg_grad)
 
-        # 2. Ánh sáng xanh công nghệ nhẹ phía sau khu vực logo trung tâm
+        # 2. Ánh sáng đỏ nhẹ phía sau logo trung tâm
         glow = QRadialGradient(QPointF(self.SPLASH_W * 0.5, 118.0), 175.0)
-        glow.setColorAt(0.0, QColor(52, 120, 255, 58))
-        glow.setColorAt(0.5, QColor(0, 213, 255, 20))
-        glow.setColorAt(1.0, QColor(11, 16, 26, 0))
+        glow.setColorAt(0.0, QColor(255, 23, 68, 66))
+        glow.setColorAt(0.5, QColor(225, 29, 72, 24))
+        glow.setColorAt(1.0, QColor(8, 7, 9, 0))
         p.fillRect(rect, glow)
 
-        # 3. Logo Demo98 VietSub căn giữa
+        # 3. Logo DM Tool nguyên bản căn giữa (124x124px, giữ Alpha & tỷ lệ 1:1)
         if not self._logo_pixmap.isNull():
-            lw, lh = self._logo_pixmap.width(), self._logo_pixmap.height()
-            p.drawPixmap(int((self.SPLASH_W - lw) / 2), 68, self._logo_pixmap)
+            lw = int(round(self._logo_pixmap.width() / max(1.0, self._logo_pixmap.devicePixelRatio())))
+            p.drawPixmap(int((self.SPLASH_W - lw) / 2), 42, self._logo_pixmap)
 
         # 4. Tên thương hiệu & mô tả gọn sạch
         p.setPen(QColor(self.TEXT_PRI))
-        p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        p.drawText(QRectF(0, 156, self.SPLASH_W, 34), Qt.AlignmentFlag.AlignCenter, "Demo98 VietSub")
+        p.setFont(QFont("Segoe UI", 21, QFont.Weight.Bold))
+        p.drawText(QRectF(0, 178, self.SPLASH_W, 34), Qt.AlignmentFlag.AlignCenter, "Demo98 VietSub")
 
         p.setPen(QColor(self.TEXT_SEC))
-        p.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
+        p.setFont(QFont("Segoe UI", 10.5, QFont.Weight.DemiBold))
         p.drawText(
-            QRectF(0, 192, self.SPLASH_W, 24),
+            QRectF(0, 212, self.SPLASH_W, 22),
             Qt.AlignmentFlag.AlignCenter,
-            "AI Video Translation & Dubbing",
+            "Dịch phim • Lồng tiếng • AI Review",
         )
 
-        # 5. Viền bo góc tinh tế
+        # 5. Viền bo góc đỏ trầm tinh tế
         p.setClipping(False)
-        p.setPen(QPen(QColor("#263246"), 1.2))
+        p.setPen(QPen(QColor("#3D1C26"), 1.2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
         p.end()
@@ -324,39 +326,39 @@ class Demo98LauncherSplash(QWidget):
         # 1. Vẽ nền tĩnh & logo đã cache (nhanh ~0.2ms)
         p.drawPixmap(0, 0, self._static_bg_cache)
 
-        # 2. Vòng ánh sáng thở siêu nhẹ quanh logo (không tốn GPU)
+        # 2. Vòng ánh sáng đỏ thở siêu nhẹ quanh logo DM Tool
         elapsed = time.monotonic() - self._t0
-        pulse = 0.5 + 0.5 * math.sin(elapsed * 2.6)
-        halo = QRadialGradient(QPointF(self.SPLASH_W * 0.5, 106.0), 68.0 + pulse * 8.0)
-        halo.setColorAt(0.0, QColor(0, 213, 255, int(22 + pulse * 18)))
-        halo.setColorAt(1.0, QColor(0, 213, 255, 0))
+        pulse = 0.5 + 0.5 * math.sin(elapsed * 2.4)
+        halo = QRadialGradient(QPointF(self.SPLASH_W * 0.5, 104.0), 82.0 + pulse * 8.0)
+        halo.setColorAt(0.0, QColor(255, 23, 68, int(22 + pulse * 16)))
+        halo.setColorAt(1.0, QColor(255, 23, 68, 0))
         p.setBrush(halo)
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(self.SPLASH_W * 0.5, 106.0), 68.0 + pulse * 8.0, 68.0 + pulse * 8.0)
+        p.drawEllipse(QPointF(self.SPLASH_W * 0.5, 104.0), 82.0 + pulse * 8.0, 82.0 + pulse * 8.0)
 
         # 3. Khu vực phía dưới: Trạng thái + Phần trăm + Thanh Loading 6px
         margin_x = 44.0
         bar_w = self.SPLASH_W - margin_x * 2.0
-        bar_y = 286.0
+        bar_y = 304.0
         bar_h = 6.0
 
-        # Nội dung tác vụ bên trái
+        # Nội dung tác vụ bên trái (chữ trắng)
         p.setPen(QColor(self.TEXT_PRI))
         p.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
-        p.drawText(QRectF(margin_x, 258, bar_w - 70, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._status_text)
+        p.drawText(QRectF(margin_x, 276, bar_w - 70, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._status_text)
 
         # Phần trăm bên phải (hoặc "..." khi indeterminate)
         pct_txt = "•••" if self._indeterminate else f"{int(round(self._display_progress))}%"
         p.setPen(QColor(self.ACCENT))
         p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        p.drawText(QRectF(margin_x + bar_w - 65, 258, 65, 22), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct_txt)
+        p.drawText(QRectF(margin_x + bar_w - 65, 276, 65, 22), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct_txt)
 
-        # Track nền thanh loading (#263246)
+        # Track nền thanh loading
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(self.TRACK_BG))
         p.drawRoundedRect(QRectF(margin_x, bar_y, bar_w, bar_h), bar_h / 2.0, bar_h / 2.0)
 
-        # Fill thanh loading (#2563EB -> #22D3EE) + ánh sáng chạy nhẹ
+        # Fill thanh loading gradient đỏ sang hồng đỏ (#E11D48 -> #FB7185) + ánh sáng chạy nhẹ
         clip_bar = QPainterPath()
         clip_bar.addRoundedRect(QRectF(margin_x, bar_y, bar_w, bar_h), bar_h / 2.0, bar_h / 2.0)
         p.setClipPath(clip_bar)
@@ -366,10 +368,10 @@ class Demo98LauncherSplash(QWidget):
             pos = ((elapsed * 0.85) % 1.35) - 0.35
             sx = margin_x + pos * bar_w
             grad = QLinearGradient(sx, bar_y, sx + seg_w, bar_y)
-            grad.setColorAt(0.0, QColor(37, 99, 235, 0))
+            grad.setColorAt(0.0, QColor(225, 29, 72, 0))
             grad.setColorAt(0.35, QColor(self.LOAD_START))
             grad.setColorAt(0.70, QColor(self.LOAD_END))
-            grad.setColorAt(1.0, QColor(34, 211, 238, 0))
+            grad.setColorAt(1.0, QColor(251, 113, 133, 0))
             p.setBrush(grad)
             p.drawRoundedRect(QRectF(sx, bar_y, seg_w, bar_h), bar_h / 2.0, bar_h / 2.0)
         else:
@@ -398,12 +400,12 @@ class Demo98LauncherSplash(QWidget):
         p.setPen(QColor(self.TEXT_SEC))
         p.setFont(QFont("Segoe UI", 9))
         p.drawText(
-            QRectF(margin_x, 314, bar_w * 0.5, 20),
+            QRectF(margin_x, 332, bar_w * 0.5, 20),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             f"Phiên bản v{self.app_version}",
         )
         p.drawText(
-            QRectF(margin_x + bar_w * 0.5, 314, bar_w * 0.5, 20),
+            QRectF(margin_x + bar_w * 0.5, 332, bar_w * 0.5, 20),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             self._conn_badge,
         )
@@ -422,24 +424,36 @@ class SafeSimpleSplashScreen(QWidget):
 
     def __init__(self, app_version: str = "2.4.0", parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setWindowIcon(get_app_icon())
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
-        self.setFixedSize(480, 220)
-        self.setStyleSheet("QWidget { background-color: #0B101A; color: #FFFFFF; border: 1px solid #263246; border-radius: 12px; }")
+        self.setFixedSize(480, 230)
+        self.setStyleSheet("QWidget { background-color: #0E080A; color: #FFFFFF; border: 1px solid #3D1C26; border-radius: 12px; }")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(10)
 
-        lbl_t = QLabel(f"<b style='font-size:20px;'>Demo98 VietSub</b> <span style='color:#94A3B8; font-size:12px;'>v{app_version} · Safe Mode</span>")
-        lbl_t.setStyleSheet("border: none;")
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        lbl_ic = QLabel()
+        lbl_ic.setStyleSheet("border: none; background: transparent;")
+        lbl_ic.setPixmap(render_brand_logo_pixmap(52))
+        lbl_t = QLabel(f"<b style='font-size:20px;'>Demo98 VietSub</b><br><span style='color:#CBD5E1; font-size:12px;'>v{app_version} · Safe Mode</span>")
+        lbl_t.setStyleSheet("border: none; background: transparent;")
+        top.addWidget(lbl_ic)
+        top.addWidget(lbl_t, 1)
+        lay.addLayout(top)
+
         self.lbl_status = QLabel("Đang khởi động an toàn...")
-        self.lbl_status.setStyleSheet("color: #94A3B8; font-size: 13px; border: none;")
+        self.lbl_status.setStyleSheet("color: #FFFFFF; font-size: 13px; border: none;")
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setFixedHeight(8)
         self.bar.setTextVisible(False)
-        self.bar.setStyleSheet("QProgressBar { background: #263246; border: none; border-radius: 4px; } QProgressBar::chunk { background: #3478FF; border-radius: 4px; }")
+        self.bar.setStyleSheet(
+            "QProgressBar { background: #2D1820; border: none; border-radius: 4px; } "
+            "QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #E11D48, stop:1 #FB7185); border-radius: 4px; }"
+        )
 
-        lay.addWidget(lbl_t)
         lay.addWidget(self.lbl_status)
         lay.addWidget(self.bar)
         lay.addStretch(1)

@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.branding import get_branding, render_brand_logo_pixmap
+from core.branding import get_app_icon, get_branding, render_brand_logo_pixmap
 from core.config_manager import ConfigManager
 from core.models import ConnectionStatus
 from core.provider_setup import format_bytes
@@ -145,23 +146,29 @@ class SupportDialog(QDialog):
         super().__init__(parent)
         brand = get_branding()
         self.setWindowTitle(f"Liên hệ hỗ trợ & Giới thiệu — {brand.app_name}")
+        self.setWindowIcon(get_app_icon())
         self.resize(520, 340)
         self.config = config
         vinfo = load_app_version(config.root_dir)
 
         root = QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setSpacing(12)
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(14)
         logo_lbl = QLabel()
-        logo_lbl.setPixmap(render_brand_logo_pixmap(76, variant="horizontal", width=244, height=76))
-        root.addWidget(logo_lbl)
-        root.addWidget(
-            QLabel(
-                f"<h3>{brand.app_name} v{vinfo.get('version', '2.4.0')}</h3>"
-                f"<p style='color:#D4D4DC;'>{brand.slogan} · Phát triển bởi <b>{brand.developer}</b></p>"
-                f"<p style='color:#A1A1AA;'>Phiên bản phát hành: {vinfo.get('release_date', '—')} · "
-                f"Môi trường: {platform.system()} {platform.release()} · Python {platform.python_version()}</p>"
-            )
+        logo_lbl.setFixedSize(68, 68)
+        logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_lbl.setStyleSheet("background: transparent; border: none;")
+        logo_lbl.setPixmap(render_brand_logo_pixmap(68))
+        title_lbl = QLabel(
+            f"<h3 style='margin:0;'>{brand.app_name} v{vinfo.get('version', '2.4.0')}</h3>"
+            f"<p style='color:#D4D4DC; margin:4px 0 2px 0;'>{brand.slogan} · Phát triển bởi <b>{brand.developer}</b></p>"
+            f"<p style='color:#A1A1AA; margin:0;'>Phiên bản phát hành: {vinfo.get('release_date', '—')} · "
+            f"Môi trường: {platform.system()} {platform.release()} · Python {platform.python_version()}</p>"
         )
+        brand_row.addWidget(logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        brand_row.addWidget(title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(brand_row)
         guide = QLabel(
             "<b>Hướng dẫn nhanh:</b><br>"
             "• Nhấn <b>Ctrl + K</b> để tìm nhanh mọi chức năng trên thanh bên.<br>"

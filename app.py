@@ -88,6 +88,12 @@ def launch_application(argv: list[str] | None = None) -> int:
     app.setStyle("Fusion")
     app.setApplicationName("Demo98 VietSub")
     app.setOrganizationName("Demo98")
+    try:
+        from core.branding import get_app_icon
+
+        app.setWindowIcon(get_app_icon())
+    except Exception:
+        pass
 
     # 1. Single Instance Check (trừ khi chạy test offscreen)
     from core.single_instance import SingleInstanceGuard, recover_corrupt_json_config

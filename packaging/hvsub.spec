@@ -56,7 +56,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="Demo98VietSub",
-    icon=str(ROOT / "assets" / "branding" / "Demo98.ico"),
+    icon=str(ROOT / "assets" / "branding" / "app.ico"),
     version=str(ROOT / "packaging" / "version_info.txt"),
     debug=False,
     bootloader_ignore_signals=False,

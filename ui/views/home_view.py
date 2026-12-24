@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.branding import get_branding
+from core.branding import get_branding, render_brand_logo_pixmap
 from core.models import Project
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
@@ -61,8 +61,15 @@ class HomeView(QWidget):
         scroll.setWidget(body)
         outer.addWidget(scroll)
 
-        # ---- 1. TIÊU ĐỀ CHÀO MỪNG ----
+        # ---- 1. TIÊU ĐỀ CHÀO MỪNG KÈM LOGO DM TOOL ----
         brand = get_branding()
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(14)
+        self.lbl_home_logo = QLabel()
+        self.lbl_home_logo.setFixedSize(52, 52)
+        self.lbl_home_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_home_logo.setStyleSheet("background: transparent; border: none;")
+        self.lbl_home_logo.setPixmap(render_brand_logo_pixmap(52))
         hdr = QVBoxLayout()
         hdr.setSpacing(4)
         self.lbl_welcome = QLabel(f"Chào mừng đến với {brand.app_name}")
@@ -71,7 +78,9 @@ class HomeView(QWidget):
         self.lbl_sub.setObjectName("HomeSub")
         hdr.addWidget(self.lbl_welcome)
         hdr.addWidget(self.lbl_sub)
-        lay.addLayout(hdr)
+        hdr_row.addWidget(self.lbl_home_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr_row.addLayout(hdr, 1)
+        lay.addLayout(hdr_row)
 
         # ---- 2. 4 HÀNH ĐỘNG CHÍNH ----
         act_grid = QGridLayout()

@@ -259,23 +259,24 @@ class HVSubSidebar(QFrame):
         # ===== 1. HEADER THƯƠNG HIỆU DEMO98 VIETSUB (CỐ ĐỊNH) =====
         brand = get_branding()
         self._header_row = QHBoxLayout()
-        self._header_row.setContentsMargins(2, 2, 2, 4)
-        self._header_row.setSpacing(8)
+        self._header_row.setContentsMargins(2, 4, 2, 6)
+        self._header_row.setSpacing(11)
 
         self.lbl_logo = QLabel("")
-        self.lbl_logo.setFixedSize(40, 40)
+        self.lbl_logo.setFixedSize(48, 48)
         self.lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_logo.setToolTip(f"{brand.app_name} — {brand.slogan}")
 
         self._brand_col = QWidget()
         self._brand_col.setStyleSheet("background: transparent;")
         bc = QVBoxLayout(self._brand_col)
         bc.setContentsMargins(0, 0, 0, 0)
-        bc.setSpacing(1)
+        bc.setSpacing(2)
         title_line = QHBoxLayout()
         title_line.setContentsMargins(0, 0, 0, 0)
         title_line.setSpacing(5)
-        self.lbl_brand = QLabel(f"<b>{brand.app_name}</b>")
-        self.lbl_brand.setStyleSheet("font-size: 13px; color: #FFFFFF; background: transparent;")
+        self.lbl_brand = QLabel(brand.app_name)
+        self.lbl_brand.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #FFFFFF; background: transparent;")
         self.lbl_ver_badge = QLabel(f"v{app_version}")
         title_line.addWidget(self.lbl_brand)
         title_line.addWidget(self.lbl_ver_badge)
@@ -286,14 +287,14 @@ class HVSubSidebar(QFrame):
         bc.addWidget(self.lbl_sub)
 
         self.btn_collapse = QPushButton("")
-        self.btn_collapse.setFixedSize(28, 28)
+        self.btn_collapse.setFixedSize(26, 26)
         self.btn_collapse.setToolTip("Thu gọn / Mở rộng thanh chức năng")
         self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_collapse.clicked.connect(self.toggle_collapsed)
 
-        self._header_row.addWidget(self.lbl_logo)
-        self._header_row.addWidget(self._brand_col, 1)
-        self._header_row.addWidget(self.btn_collapse)
+        self._header_row.addWidget(self.lbl_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._header_row.addWidget(self._brand_col, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._header_row.addWidget(self.btn_collapse, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(self._header_row)
 
         # ===== 2. Ô TÌM KIẾM CHỨC NĂNG NHANH (Ctrl+K) =====
@@ -445,10 +446,14 @@ class HVSubSidebar(QFrame):
             f"  border-radius: 14px;"
             f"}}"
         )
-        self.lbl_logo.setStyleSheet(
-            "background-color: #080808; border: 1px solid #26262C; border-radius: 10px;"
-        )
-        self.lbl_logo.setPixmap(render_brand_logo_pixmap(38, variant="icon"))
+        logo_px = 38 if self._collapsed else 48
+        self.lbl_logo.setFixedSize(logo_px, logo_px)
+        self.lbl_logo.setStyleSheet("background: transparent; border: none;")
+        try:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+        except Exception:
+            dpr = 1.0
+        self.lbl_logo.setPixmap(render_brand_logo_pixmap(logo_px, dpr=dpr))
         self.lbl_ver_badge.setStyleSheet(
             f"background-color: rgba({tok.accent_rgb}, 0.16); color: {tok.accent_hover};"
             f"border-radius: 6px; padding: 1px 5px; font-size: 10px; font-weight: 700;"

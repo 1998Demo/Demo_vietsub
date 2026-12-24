@@ -2,16 +2,27 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from pathlib import Path
 
 import pytest
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QImage
 from PySide6.QtWidgets import QApplication
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from core.branding import BRANDING_JSON_PATH, ROOT_DIR, get_app_icon, get_branding, render_brand_logo_pixmap
-from ui.main_window import HVSubMainWindow
+from core.branding import (
+    BRANDING_ASSETS_DIR,
+    BRANDING_JSON_PATH,
+    ROOT_DIR,
+    get_app_icon,
+    get_branding,
+    render_brand_logo_pixmap,
+)
+from core.config_manager import ConfigManager
+from ui.dialogs.system_tools_dialogs import SupportDialog
+from ui.views.home_view import HomeView
+from ui.widgets.sidebar_nav import HVSubSidebar
 from ui.widgets.splash_screen import Demo98PixelSplashScreen
 
 
@@ -23,74 +34,94 @@ def qapp():
     return app
 
 
-def test_branding_json_and_assets(qapp):
+def test_branding_json_and_dm_tool_assets(qapp):
     assert BRANDING_JSON_PATH.is_file()
     raw = json.loads(BRANDING_JSON_PATH.read_text(encoding="utf-8"))
     assert raw["app_name"] == "Demo98 VietSub"
-    assert raw["short_name"] == "D98"
     assert raw["developer"] == "Demo98"
-    assert raw["slogan"] == "Dịch phim • Lồng tiếng • AI Review"
-    assert raw["logo"] == "assets/branding/Demo98.svg"
-    assert raw["logo_horizontal"] == "assets/branding/Demo98_horizontal.svg"
-    assert raw["logo_vertical"] == "assets/branding/Demo98_vertical.svg"
-    assert raw["icon"] == "assets/branding/Demo98.ico"
+    assert raw["logo"] == "assets/branding/logo_master.png"
+    assert raw["icon"] == "assets/branding/app.ico"
     assert raw["executable"] == "Demo98VietSub.exe"
-    bc = raw["brand_colors"]
-    assert bc["BrandBackground"] == "#080808"
-    assert bc["BrandWhite"] == "#FFFFFF"
-    assert bc["BrandRed"] == "#FF0033"
-    assert bc["BrandRedHover"] == "#FF264D"
-    assert bc["BrandRedPressed"] == "#D9002B"
 
     brand = get_branding()
     assert brand.logo_path.is_file()
-    assert brand.logo_horizontal_path.is_file()
-    assert brand.logo_vertical_path.is_file()
-
-    # Xác nhận logo chỉ dùng bảng màu cố định Đen (#080808) · Trắng (#FFFFFF) · Đỏ (#FF0033), không chứa cyan/xanh
-    for svg_p in (brand.logo_path, brand.logo_horizontal_path, brand.logo_vertical_path):
-        txt = svg_p.read_text(encoding="utf-8")
-        assert "#080808" in txt and "#FFFFFF" in txt and "#FF0033" in txt
-        assert "#00D9FF" not in txt and "cyan" not in txt.lower()
-
-    # Render đủ 3 phiên bản SVG (icon, horizontal, vertical) — cố định màu dù truyền màu theme khác
-    pm_icon = render_brand_logo_pixmap(64, variant="icon")
-    pm_horiz = render_brand_logo_pixmap(100, variant="horizontal")
-    pm_vert = render_brand_logo_pixmap(128, variant="vertical")
-    assert not pm_icon.isNull() and pm_icon.width() == 64
-    assert not pm_horiz.isNull() and pm_horiz.width() > pm_horiz.height()
-    assert not pm_vert.isNull() and pm_vert.width() == 128
-
-    # Kiểm tra đủ 8 file PNG nền trong suốt (16..512px)
-    png_dir = ROOT_DIR / "assets" / "branding" / "png"
-    for sz in (16, 24, 32, 48, 64, 128, 256, 512):
-        assert (png_dir / f"Demo98_{sz}.png").is_file()
-
-    # Icon ICO đa kích thước đủ 7 size: 16, 24, 32, 48, 64, 128, 256
     assert brand.icon_path.is_file()
+
+    # 1. Xác nhận bản sao lưu logo cũ còn nguyên để khôi phục
+    assert (BRANDING_ASSETS_DIR / "_backup_legacy" / "Demo98.ico").is_file()
+
+    # 2. Kiểm tra đầy đủ 11 file PNG DM Tool (logo_master + 1024..16) giữ Alpha Transparency
+    master_img = QImage(str(BRANDING_ASSETS_DIR / "logo_master.png"))
+    assert not master_img.isNull()
+    assert master_img.width() == master_img.height()
+    assert master_img.hasAlphaChannel()
+    assert master_img.pixelColor(0, 0).alpha() == 0
+
+    for sz in (1024, 512, 256, 128, 96, 64, 48, 32, 24, 16):
+        p = BRANDING_ASSETS_DIR / f"logo_{sz}.png"
+        assert p.is_file(), f"Thiếu {p.name}"
+        im = QImage(str(p))
+        assert im.width() == sz and im.height() == sz
+        assert im.hasAlphaChannel()
+
+    # 3. Kiểm tra app.ico chứa đủ 10 độ phân giải chuẩn Windows: 16..256px
+    ico_bytes = brand.icon_path.read_bytes()
+    _res, _type, count = struct.unpack("<HHH", ico_bytes[:6])
+    assert _type == 1 and count == 10
+    ico_dims = set()
+    for i in range(count):
+        w, h = struct.unpack("<BB", ico_bytes[6 + i * 16 : 8 + i * 16])
+        ico_dims.add((256 if w == 0 else w, 256 if h == 0 else h))
+    expected_ico_sizes = {16, 20, 24, 32, 40, 48, 64, 96, 128, 256}
+    for sz in expected_ico_sizes:
+        assert (sz, sz) in ico_dims, f"app.ico thiếu size {sz}x{sz}"
+
     ico = QIcon(str(brand.icon_path))
     assert not ico.isNull()
-    sizes = {(s.width(), s.height()) for s in ico.availableSizes()}
-    for sz in (16, 24, 32, 48, 64, 128, 256):
-        assert (sz, sz) in sizes
-
     assert not get_app_icon().isNull()
+
+    # 4. Kiểm tra render HiDPI 100%, 125%, 150%, 200% không méo tỷ lệ
+    for dpr in (1.0, 1.25, 1.5, 2.0):
+        pm = render_brand_logo_pixmap(48, dpr=dpr)
+        assert not pm.isNull()
+        assert pm.width() == pm.height()
+        assert pm.devicePixelRatio() == pytest.approx(dpr)
 
 
 def test_splash_screen_and_main_window_branding(qapp):
-    splash = Demo98PixelSplashScreen(app_version="2.4.0")
-    splash.set_progress(60, "Đang kiểm tra...")
-    splash.grab()  # Trigger paintEvent
+    splash = Demo98PixelSplashScreen(app_version="2.4.0", low_power_mode=True)
+    splash.set_progress(60, "Đang kiểm tra nhận diện thương hiệu...")
+    assert not splash.windowIcon().isNull()
+    splash.grab()
     splash.close()
 
-    win = HVSubMainWindow()
-    assert win.windowTitle().startswith("Demo98 VietSub")
-    assert "HVSub" not in win.windowTitle()
-    assert "Hikari" not in win.windowTitle()
-    assert not win.windowIcon().isNull()
-    assert "Demo98 VietSub" in win._sidebar.lbl_brand.text()
-    assert "HVSub" not in win._sidebar.lbl_brand.text()
-    win.close()
+    cfg = ConfigManager()
+    sb = HVSubSidebar(config=cfg, app_version="2.4.0")
+    assert "Demo98 VietSub" in sb.lbl_brand.text()
+    assert "HVSub" not in sb.lbl_brand.text()
+    assert sb.lbl_logo.width() in (38, 48)
+    assert "Demo98 VietSub" in sb.lbl_logo.toolTip()
+    was_collapsed = sb.is_collapsed()
+    sb.toggle_collapsed()
+    assert sb.lbl_logo.width() == (48 if was_collapsed else 38)
+    sb.toggle_collapsed()
+    sb.close()
+
+    hv = HomeView(
+        on_new_project=lambda: None,
+        on_add_video=lambda: None,
+        on_open_downloader=lambda: None,
+        on_open_project=lambda _pid: None,
+        on_open_ai_manager=lambda: None,
+        on_open_settings=lambda: None,
+    )
+    assert not hv.lbl_home_logo.pixmap().isNull()
+    hv.close()
+
+    dlg = SupportDialog(config=cfg)
+    assert "Demo98 VietSub" in dlg.windowTitle()
+    assert not dlg.windowIcon().isNull()
+    dlg.close()
 
 
 def test_launchers_packaging_and_data_preservation():
@@ -102,10 +133,9 @@ def test_launchers_packaging_and_data_preservation():
     spec_txt = (ROOT_DIR / "packaging" / "hvsub.spec").read_text(encoding="utf-8")
     iss_txt = (ROOT_DIR / "packaging" / "hvsub.iss").read_text(encoding="utf-8")
     ver_txt = (ROOT_DIR / "packaging" / "version_info.txt").read_text(encoding="utf-8")
-    assert 'name="Demo98VietSub"' in spec_txt and "Demo98.ico" in spec_txt
-    assert 'MyAppName "Demo98 VietSub"' in iss_txt and 'MyAppExeName "Demo98VietSub.exe"' in iss_txt
+    assert 'name="Demo98VietSub"' in spec_txt and "app.ico" in spec_txt
+    assert 'MyAppName "Demo98 VietSub"' in iss_txt and "app.ico" in iss_txt
     assert "Demo98VietSub.exe" in ver_txt and "Demo98 VietSub" in ver_txt
 
-    # Bảo toàn dữ liệu cũ & đường dẫn DB
     defaults = json.loads((ROOT_DIR / "config" / "defaults.json").read_text(encoding="utf-8"))
     assert defaults["db_path"] == "data/hvsub.db"

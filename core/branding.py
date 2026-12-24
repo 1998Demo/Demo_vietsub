@@ -1,25 +1,37 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon, QImage, QPixmap
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+
+def _resolve_root_dir() -> Path:
+    """Xác định thư mục gốc dự án cho cả chế độ nguồn Python và bản build PyInstaller (.exe)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        meipass = Path(str(getattr(sys, "_MEIPASS")))
+        if (meipass / "assets" / "branding").is_dir():
+            return meipass
+    return Path(__file__).resolve().parent.parent
+
+
+ROOT_DIR = _resolve_root_dir()
 BRANDING_JSON_PATH = ROOT_DIR / "branding.json"
+BRANDING_ASSETS_DIR = ROOT_DIR / "assets" / "branding"
 
-# Biến màu thương hiệu CỐ ĐỊNH — tách riêng hoàn toàn khỏi Theme giao diện!
-# Dù người dùng đổi sang Theme nào, Logo Demo98 VietSub vẫn giữ đúng Đen (#080808) · Trắng (#FFFFFF) · Đỏ (#FF0033).
+# Biến màu thương hiệu CỐ ĐỊNH — đồng bộ nhận diện DM Tool / Demo98 VietSub (Đen · Trắng · Đỏ)
 BRAND_BACKGROUND = "#080808"
 BRAND_WHITE = "#FFFFFF"
 BRAND_RED = "#FF0033"
 BRAND_RED_HOVER = "#FF264D"
 BRAND_RED_PRESSED = "#D9002B"
+
+_PREBUILT_PNG_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 96, 128, 256, 512, 1024)
 
 
 @dataclass(frozen=True)
@@ -28,10 +40,10 @@ class BrandConfig:
     short_name: str = "D98"
     developer: str = "Demo98"
     slogan: str = "Dịch phim • Lồng tiếng • AI Review"
-    logo: str = "assets/branding/Demo98.svg"
-    logo_horizontal: str = "assets/branding/Demo98_horizontal.svg"
-    logo_vertical: str = "assets/branding/Demo98_vertical.svg"
-    icon: str = "assets/branding/Demo98.ico"
+    logo: str = "assets/branding/logo_master.png"
+    logo_horizontal: str = "assets/branding/logo_master.png"
+    logo_vertical: str = "assets/branding/logo_master.png"
+    icon: str = "assets/branding/app.ico"
     executable: str = "Demo98VietSub.exe"
     brand_background: str = BRAND_BACKGROUND
     brand_white: str = BRAND_WHITE
@@ -68,10 +80,10 @@ def get_branding() -> BrandConfig:
                 short_name=str(raw.get("short_name") or "D98"),
                 developer=str(raw.get("developer") or "Demo98"),
                 slogan=str(raw.get("slogan") or "Dịch phim • Lồng tiếng • AI Review"),
-                logo=str(raw.get("logo") or "assets/branding/Demo98.svg"),
-                logo_horizontal=str(raw.get("logo_horizontal") or "assets/branding/Demo98_horizontal.svg"),
-                logo_vertical=str(raw.get("logo_vertical") or "assets/branding/Demo98_vertical.svg"),
-                icon=str(raw.get("icon") or "assets/branding/Demo98.ico"),
+                logo=str(raw.get("logo") or "assets/branding/logo_master.png"),
+                logo_horizontal=str(raw.get("logo_horizontal") or "assets/branding/logo_master.png"),
+                logo_vertical=str(raw.get("logo_vertical") or "assets/branding/logo_master.png"),
+                icon=str(raw.get("icon") or "assets/branding/app.ico"),
                 executable=str(raw.get("executable") or "Demo98VietSub.exe"),
                 brand_background=str(bc.get("BrandBackground") or BRAND_BACKGROUND),
                 brand_white=str(bc.get("BrandWhite") or BRAND_WHITE),
@@ -84,57 +96,75 @@ def get_branding() -> BrandConfig:
     return BrandConfig()
 
 
+def get_brand_logo_png_path(target_px: int = 128) -> Path:
+    """Chọn file PNG độ phân giải phù hợp nhất từ bộ assets/branding/logo_*.png (ưu tiên sắc nét HiDPI)."""
+    brand = get_branding()
+    for sz in _PREBUILT_PNG_SIZES:
+        if sz >= target_px:
+            cand = BRANDING_ASSETS_DIR / f"logo_{sz}.png"
+            if cand.is_file():
+                return cand
+    if brand.logo_path.is_file():
+        return brand.logo_path
+    return BRANDING_ASSETS_DIR / "logo_master.png"
+
+
 def render_brand_logo_pixmap(
-    size: int = 40,
+    size: int = 48,
     _ignored_primary: str | None = None,
     _ignored_secondary: str | None = None,
     *,
     variant: str = "icon",
     width: int | None = None,
     height: int | None = None,
+    dpr: float = 1.0,
 ) -> QPixmap:
-    """Render logo vector D98 (icon / horizontal / vertical) với màu thương hiệu CỐ ĐỊNH
-    (#080808 · #FFFFFF · #FF0033), hoàn toàn độc lập với Theme giao diện."""
-    brand = get_branding()
-    if variant == "horizontal":
-        svg_path = brand.logo_horizontal_path
-        w = width or int(round(size * 3.2))
-        h = height or size
-    elif variant == "vertical":
-        svg_path = brand.logo_vertical_path
-        w = width or size
-        h = height or size
-    else:
-        svg_path = brand.logo_path
-        w = width or size
-        h = height or size
+    """
+    Trả về QPixmap nguyên bản của logo DM Tool (giữ nguyên tỷ lệ 1:1, giữ Alpha Transparency,
+    KHÔNG vẽ lại, KHÔNG biến dạng, hỗ trợ HiDPI 100%/125%/150%/200%).
+    """
+    del variant  # Giữ tham số tương thích ngược; luôn dùng đúng nguyên bản logo DM Tool 1:1
+    logical_side = max(16, int(min(width, height) if (width and height) else (height or width or size)))
+    eff_dpr = max(1.0, float(dpr))
+    phys_side = max(logical_side, int(round(logical_side * eff_dpr)))
 
-    pm = QPixmap(w, h)
-    pm.fill(Qt.GlobalColor.transparent)
-    if not svg_path.is_file():
+    src_path = get_brand_logo_png_path(phys_side)
+    if not src_path.is_file():
+        pm = QPixmap(logical_side, logical_side)
+        pm.fill(Qt.GlobalColor.transparent)
         return pm
-    try:
-        svg_bytes = svg_path.read_bytes()
-        renderer = QSvgRenderer(QByteArray(svg_bytes))
-        if renderer.isValid():
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            renderer.render(p, QRectF(0.0, 0.0, float(w), float(h)))
-            p.end()
-    except Exception:
-        pass
+
+    img = QImage(str(src_path))
+    if img.isNull():
+        pm = QPixmap(logical_side, logical_side)
+        pm.fill(Qt.GlobalColor.transparent)
+        return pm
+
+    if img.width() != phys_side or img.height() != phys_side:
+        img = img.scaled(
+            phys_side,
+            phys_side,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    pm = QPixmap.fromImage(img)
+    if eff_dpr > 1.0:
+        pm.setDevicePixelRatio(eff_dpr)
     return pm
 
 
 def get_app_icon() -> QIcon:
-    """Trả về QIcon ứng dụng (ưu tiên Demo98.ico đa kích thước 16..256px, nền đen #080808 + D98 trắng đỏ)."""
+    """Trả về QIcon ứng dụng từ bộ nhận diện chính thức assets/branding/app.ico (đa độ phân giải 16..256px)."""
     brand = get_branding()
+    icon = QIcon()
     if brand.icon_path.is_file():
         ico = QIcon(str(brand.icon_path))
         if not ico.isNull():
             return ico
-    icon = QIcon()
-    for sz in (16, 24, 32, 48, 64, 128, 256):
-        icon.addPixmap(render_brand_logo_pixmap(sz, variant="icon"))
+    for sz in (16, 24, 32, 48, 64, 96, 128, 256):
+        p = BRANDING_ASSETS_DIR / f"logo_{sz}.png"
+        if p.is_file():
+            icon.addFile(str(p))
+    if icon.isNull():
+        icon.addPixmap(render_brand_logo_pixmap(128))
     return icon

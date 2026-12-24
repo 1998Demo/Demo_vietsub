@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.branding import get_branding
+from core.branding import get_app_icon, get_branding, render_brand_logo_pixmap
 from core.license_manager import LICENSE_PLANS, LicenseManager, _parse_iso, _utc_now
 from ui.icons import make_svg_icon
 from ui.theme import apply_dark_table_theme
@@ -258,6 +258,7 @@ class AccountLicenseDialog(QDialog):
         self._filtered_rows: list[dict[str, Any]] = []
 
         self.setWindowTitle(f"Tài khoản & Quản trị Bản quyền — {get_branding().app_name}")
+        self.setWindowIcon(get_app_icon())
         self.resize(1040, 660)
         self.setMinimumSize(860, 560)
 
@@ -335,11 +336,20 @@ class AccountLicenseDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(12)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        lbl_logo = QLabel()
+        lbl_logo.setFixedSize(46, 46)
+        lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_logo.setStyleSheet("background: transparent; border: none;")
+        lbl_logo.setPixmap(render_brand_logo_pixmap(46))
         lbl_h = QLabel(
             f"<b style='font-size:20px; color:#F5F6FA;'>Tài khoản &amp; Quản trị Bản quyền</b><br>"
             f"<span style='color:#A0A6B8; font-size:12px;'>Mã thiết bị: {self.mgr.device_id} · Tách biệt hoàn toàn với Gemini API Key.</span>"
         )
-        lay.addWidget(lbl_h)
+        hdr_row.addWidget(lbl_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr_row.addWidget(lbl_h, 1, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(hdr_row)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_account_tab(), "Tài khoản && Kích hoạt")
