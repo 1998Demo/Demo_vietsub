@@ -3,37 +3,40 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-# Bảng màu Minimalist Dark Purple + Cyan chuẩn theo ảnh tham chiếu
+# Bảng màu DM Tool Crimson-Dark Obsidian chuẩn theo ảnh tham chiếu
 TIMELINE_PURPLE_THEME = {
-    "main_bg": "#0D0A14",
-    "timeline_bg": "#110E1B",
-    "toolbar_bg": "#100D18",
-    "track_bg": "#141020",
-    "track_hover": "#21182F",
-    "border": "#292236",
-    "grid_line": "#30283D",
-    "purple": "#9333EA",
+    "main_bg": "#08080A",
+    "timeline_bg": "#0B0B0E",
+    "toolbar_bg": "#0E0E12",
+    "track_bg": "#111116",
+    "track_hover": "#1A1820",
+    "border": "#22222A",
+    "grid_line": "#25252E",
+    "purple": "#8B35D6",
     "purple_hover": "#A855F7",
     "purple_active": "#7E22CE",
+    "crimson": "#E11D48",
+    "crimson_hover": "#F43F5E",
     "cyan": "#22D3EE",
-    "waveform": "#58B8D0",
-    "playhead": "#FFFFFF",
-    "text_primary": "#F5F3FA",
-    "text_secondary": "#ABA4BC",
-    "text_disabled": "#716A82",
-    "success": "#14B8A6",
+    "waveform": "#10B981",
+    "playhead": "#EF233C",
+    "text_primary": "#F4F4F5",
+    "text_secondary": "#A1A1AA",
+    "text_disabled": "#71717A",
+    "success": "#10B981",
     "error": "#EF4444",
 }
 
 TRACK_COLORS = {
-    "V": "#168DA5",  # Video
-    "A1": "#3B82F6", # Audio gốc
-    "A2": "#8B5CF6", # Giọng lồng
-    "A3": "#10B981", # Nhạc nền
-    "A": "#8B5CF6",
-    "S": "#A855F7",  # Phụ đề
-    "T": "#F59E0B",  # Văn bản
-    "F": "#EC4899",  # Hiệu ứng
+    "T": "#1D6FE2",  # Text (Xanh dương nổi bật theo ảnh mẫu)
+    "S": "#8B35D6",  # Phụ đề (Tím đậm theo ảnh mẫu)
+    "V": "#27272E",  # Video gốc (Filmstrip)
+    "A1": "#10B981", # Lồng tiếng AI (Xanh ngọc + sóng âm theo ảnh mẫu)
+    "A2": "#64748B", # Âm thanh gốc (Xám trung tính theo ảnh mẫu)
+    "A3": "#3B82F6", # Nhạc nền (Xanh dương đậm theo ảnh mẫu)
+    "A": "#10B981",
+    "O": "#EC4899",  # Lớp phủ
+    "F": "#E11D48",  # Hiệu ứng
 }
 
 RULER_INTERVALS_SEC: tuple[float, ...] = (

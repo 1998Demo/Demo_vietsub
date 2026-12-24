@@ -314,12 +314,14 @@ class VideoTimelinePlayer(QWidget):
         self.player.playbackStateChanged.connect(self._on_playback_state_changed)
 
     def _apply_timeline_theme(self) -> None:
-        t = get_theme_manager().tokens()
-        self.timeline_slider.setStyleSheet(
-            f"QSlider::groove:horizontal {{ height: 4px; background: {t.border}; border-radius: 2px; }}"
-            f"QSlider::sub-page:horizontal {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {t.grad_start}, stop:1 {t.grad_end}); border-radius: 2px; }}"
-            f"QSlider::handle:horizontal {{ background: #FFFFFF; border: 2px solid {t.accent}; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }}"
+        slider_qss = (
+            "QSlider::groove:horizontal { height: 4px; background: #26262E; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #BE123C, stop:1 #F43F5E); border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #FFFFFF; border: 2px solid #E11D48; width: 12px; height: 12px; margin: -5px 0; border-radius: 6px; }"
         )
+        self.timeline_slider.setStyleSheet(slider_qss)
+        if hasattr(self, "vol_slider"):
+            self.vol_slider.setStyleSheet(slider_qss)
         self.range_bar.update()
 
     def showEvent(self, event) -> None:  # type: ignore[override]

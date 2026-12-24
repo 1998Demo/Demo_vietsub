@@ -141,12 +141,8 @@ class HVSubMainWindow(QMainWindow):
             max_retries=int(self.config.get("translate_max_retries", 3)),
         )
         self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
-        self.translate_pipeline = TranslatePipeline(
-            batch_size=int(self.config.get("translate_batch_size", 40)),
-            context_window=int(self.config.get("translate_context_window", 3)),
-            max_retries=int(self.config.get("translate_max_retries", 2)),
-        )
         self.task_manager = BackgroundTaskManager(self)
+        self._current_task_name: str = ""
 
         # Trạng thái dự án đang mở
         self.current_project: Project | None = None
@@ -177,19 +173,37 @@ class HVSubMainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # ===== THANH TIÊU ĐỀ STUDIO TRÊN CÙNG (theo bố cục mẫu) =====
+        # ===== THANH TIÊU ĐỀ STUDIO TRÊN CÙNG (DM Tool Crimson-Dark) =====
         top_header = QFrame()
         top_header.setObjectName("TopHeader")
-        top_header.setFixedHeight(40)
+        top_header.setFixedHeight(44)
+        top_header.setStyleSheet(
+            "QFrame#TopHeader { background-color: #0A0A0D; border-bottom: 1px solid #1E1E24; }"
+        )
         th_layout = QHBoxLayout(top_header)
         th_layout.setContentsMargins(14, 4, 12, 4)
-        th_layout.setSpacing(6)
+        th_layout.setSpacing(8)
 
-        self.lbl_header_mode = QLabel(f"<b style='font-size:14px; color:#F5F5F5;'>{brand.app_name}</b>")
-        self.lbl_active_project = QLabel("Dự án: Chưa mở")
-        self.lbl_active_project.setStyleSheet("color: #A1A1AA; font-size: 11px; padding-left: 8px;")
+        self.lbl_header_mode = QLabel(
+            f"<b style='font-size:15px; font-style:italic; color:#FFFFFF;'>DM</b>"
+            f"<b style='font-size:14px; color:#F43F5E;'> Tool</b>"
+        )
+        hdr_div = QLabel("|")
+        hdr_div.setStyleSheet("color: #2E2E36; font-size: 13px;")
+        self.lbl_active_project = QLabel("Chưa mở video")
+        self.lbl_active_project.setStyleSheet("color: #D4D4D8; font-size: 12px; font-weight: 500;")
+        hdr_div2 = QLabel("|")
+        hdr_div2.setStyleSheet("color: #2E2E36; font-size: 13px;")
+        self.lbl_ai_status_pill = QLabel("● Sẵn sàng")
+        self.lbl_ai_status_pill.setStyleSheet(
+            "color: #10B981; font-size: 11.5px; font-weight: 600; padding: 2px 8px; "
+            "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 10px;"
+        )
         th_layout.addWidget(self.lbl_header_mode)
+        th_layout.addWidget(hdr_div)
         th_layout.addWidget(self.lbl_active_project)
+        th_layout.addWidget(hdr_div2)
+        th_layout.addWidget(self.lbl_ai_status_pill)
         th_layout.addStretch()
 
         self.btn_toggle_theme = Animated3DButton(" Giao diện", "palette", ("#FF0033", "#FF4455"), base_icon_size=18)
@@ -270,8 +284,33 @@ class HVSubMainWindow(QMainWindow):
         btn_hdr_web_studio.setToolTip("Mở Demo98 VietSub Web Studio (React + Zustand + 9-Track Synced Timeline)")
         btn_hdr_web_studio.clicked.connect(self.open_web_studio)
 
-        btn_hdr_export = Animated3DButton(" Xuất video", "download", ("#FFFFFF", "#E0F2FE"), base_icon_size=18)
+        # Bộ chọn nhanh Độ phân giải & FPS ngay trên thanh tiêu đề (đồng bộ 2 chiều với Export & TTSView)
+        from PySide6.QtWidgets import QComboBox as _HdrCombo
+
+        _hdr_combo_qss = (
+            "QComboBox { background-color: #141419; border: 1px solid #272730; border-radius: 7px; "
+            "color: #E4E4E7; font-size: 11.5px; font-weight: 600; padding: 3px 10px; min-height: 26px; }"
+            "QComboBox:hover { border-color: #3F3F46; }"
+        )
+        self.cmb_hdr_res = _HdrCombo()
+        for _rl, _rc in (("1080p", "1080p"), ("720p", "720p"), ("2K", "2k"), ("4K", "4k"), ("Gốc", "source")):
+            self.cmb_hdr_res.addItem(_rl, _rc)
+        self.cmb_hdr_res.setStyleSheet(_hdr_combo_qss)
+        self.cmb_hdr_res.setToolTip("Độ phân giải xuất video nhanh")
+
+        self.cmb_hdr_fps = _HdrCombo()
+        for _fl, _fv in (("30 FPS", 30), ("60 FPS", 60), ("24 FPS", 24), ("FPS Gốc", 0)):
+            self.cmb_hdr_fps.addItem(_fl, _fv)
+        self.cmb_hdr_fps.setStyleSheet(_hdr_combo_qss)
+        self.cmb_hdr_fps.setToolTip("Tốc độ khung hình xuất video nhanh")
+
+        btn_hdr_export = Animated3DButton(" Xuất video ↗", "download", ("#FFFFFF", "#FFE4E6"), base_icon_size=16)
         btn_hdr_export.setProperty("primary", True)
+        btn_hdr_export.setStyleSheet(
+            "QPushButton { background-color: #E11D48; border: 1px solid #F43F5E; border-radius: 8px; "
+            "color: #FFFFFF; font-size: 12px; font-weight: 700; padding: 4px 14px; min-height: 28px; }"
+            "QPushButton:hover { background-color: #F43F5E; }"
+        )
         btn_hdr_export.setToolTip("Mở cửa sổ Xuất Video chuẩn FFmpeg (6 Preset + Hậu kiểm FFprobe)")
         btn_hdr_export.clicked.connect(self._open_pro_export_dialog)
 
@@ -284,6 +323,8 @@ class HVSubMainWindow(QMainWindow):
             self.btn_hdr_notifications,
             btn_hdr_gemini_web,
             btn_hdr_web_studio,
+            self.cmb_hdr_res,
+            self.cmb_hdr_fps,
             btn_hdr_export,
         ):
             th_layout.addWidget(hb)
@@ -517,12 +558,66 @@ class HVSubMainWindow(QMainWindow):
         self.task_manager.task_cancelled.connect(self._on_task_cancelled)
         self.task_manager.pause_state_changed.connect(self._on_pause_changed)
 
+        # Nối thẻ Xử lý AI & bộ chọn Độ phân giải / FPS trên thanh tiêu đề với TTSView
+        if hasattr(self, "tts_view"):
+            self.tts_view.ai_pause_toggled.connect(
+                lambda paused: self.task_manager.pause() if paused else self.task_manager.resume()
+            )
+            self.tts_view.ai_stop_requested.connect(self.task_manager.cancel)
+            if hasattr(self, "cmb_hdr_res") and hasattr(self.tts_view, "cmb_exp_res"):
+                self.cmb_hdr_res.currentIndexChanged.connect(self._sync_hdr_export_to_tts)
+                self.cmb_hdr_fps.currentIndexChanged.connect(self._sync_hdr_export_to_tts)
+
+    def _sync_hdr_export_to_tts(self) -> None:
+        try:
+            res_code = self.cmb_hdr_res.currentData()
+            fps_val = self.cmb_hdr_fps.currentData()
+            if res_code is not None:
+                idx = self.tts_view.cmb_exp_res.findData(res_code)
+                if idx >= 0:
+                    self.tts_view.cmb_exp_res.setCurrentIndex(idx)
+                self.config.set("video_resolution", str(res_code), save=False)
+            if fps_val is not None:
+                idx = self.tts_view.cmb_exp_fps.findData(fps_val)
+                if idx >= 0:
+                    self.tts_view.cmb_exp_fps.setCurrentIndex(idx)
+                self.config.set("video_fps", "source" if int(fps_val) == 0 else str(fps_val), save=True)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _infer_ai_step(text: str) -> str:
+        low = (text or "").lower()
+        if any(k in low for k in ("render", "xuất", "ghép", "ffmpeg", "export", "mp4")):
+            return "render"
+        if any(k in low for k in ("lồng tiếng", "tts", "giọng", "voice", "âm thanh")):
+            return "tts"
+        if any(k in low for k in ("dịch", "translate", "gemini", "ngữ cảnh")):
+            return "translate"
+        return "stt"
+
     def _on_task_started(self, name: str) -> None:
+        self._current_task_name = name
         self.lbl_task_status.setText(f"Đang chạy: {name}...")
         self.progress_bar.setValue(0)
         self.btn_pause.setEnabled(True)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(True)
+        if hasattr(self, "lbl_ai_status_pill"):
+            self.lbl_ai_status_pill.setText("⟳ Đang xử lý")
+            self.lbl_ai_status_pill.setStyleSheet(
+                "color: #FB7185; font-size: 11.5px; font-weight: 700; padding: 2px 8px; "
+                "background-color: rgba(225, 29, 72, 0.16); border: 1px solid rgba(225, 29, 72, 0.45); border-radius: 10px;"
+            )
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.start_pipeline(total_cues=len(self.current_segments))
+            self.tts_view.ai_card.update_live_progress(
+                step_key=self._infer_ai_step(name),
+                percent=3.0,
+                done_items=0,
+                total_items=len(self.current_segments),
+                detail=f"Đang chạy: {name}",
+            )
         if hasattr(self, "_bg_root"):
             self._bg_root.set_heavy_work_paused(True)
 
@@ -530,6 +625,14 @@ class HVSubMainWindow(QMainWindow):
         pct = int(round((cur / total) * 100)) if total > 0 else 0
         self.progress_bar.setValue(max(0, min(100, pct)))
         self.lbl_task_status.setText(msg)
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.update_live_progress(
+                step_key=self._infer_ai_step(f"{self._current_task_name} {msg}"),
+                percent=float(pct),
+                done_items=cur if total > 0 else 0,
+                total_items=total if total > 0 else len(self.current_segments),
+                detail=msg,
+            )
 
     def _on_task_finished(self, _res: object) -> None:
         self.progress_bar.setValue(100)
@@ -537,14 +640,31 @@ class HVSubMainWindow(QMainWindow):
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)
+        if hasattr(self, "lbl_ai_status_pill"):
+            self.lbl_ai_status_pill.setText("● Sẵn sàng")
+            self.lbl_ai_status_pill.setStyleSheet(
+                "color: #10B981; font-size: 11.5px; font-weight: 600; padding: 2px 8px; "
+                "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 10px;"
+            )
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.finish_pipeline(ok=True, detail=f"Hoàn tất: {self._current_task_name or 'Xử lý AI'}")
         if hasattr(self, "_bg_root"):
             self._bg_root.set_heavy_work_paused(False)
 
     def _on_task_failed(self, err: str) -> None:
+        name = self._current_task_name or "Tác vụ nền"
         self.lbl_task_status.setText("Tác vụ gặp lỗi.")
         self.btn_pause.setEnabled(False)
         self.btn_resume.setEnabled(False)
         self.btn_cancel.setEnabled(False)
+        if hasattr(self, "lbl_ai_status_pill"):
+            self.lbl_ai_status_pill.setText("● Lỗi tác vụ")
+            self.lbl_ai_status_pill.setStyleSheet(
+                "color: #F87171; font-size: 11.5px; font-weight: 700; padding: 2px 8px; "
+                "background-color: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 10px;"
+            )
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.finish_pipeline(ok=False, detail=err.splitlines()[0] if err else "Gặp lỗi.")
         if hasattr(self, "_bg_root"):
             self._bg_root.set_heavy_work_paused(False)
         try:

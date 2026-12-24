@@ -60,6 +60,7 @@ from core.models import CharacterVoiceConfig, Segment
 from core.subtitle_io import ms_to_srt_time
 from ui.icons import get_icon_manager, make_svg_icon
 from ui.theme import get_theme_manager
+from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
 from ui.widgets.dub_tool_panels import (
@@ -69,6 +70,7 @@ from ui.widgets.dub_tool_panels import (
     WatermarkStudioPanel,
 )
 from ui.widgets.resizable_panels import ProSplitter
+from ui.widgets.studio_tool_rail import DMTextEffectQuickPanel, StudioToolRail
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer
@@ -141,6 +143,8 @@ class TTSView(QWidget):
     diarize_requested = Signal(Path)  # phân vai nhân vật theo âm thanh gốc
     ai_separate_requested = Signal(Path, object)  # (video_path, SeparationOptions)
     play_audio_file_requested = Signal(Path)
+    ai_pause_toggled = Signal(bool)
+    ai_stop_requested = Signal()
 
     def __init__(
         self,
@@ -197,26 +201,47 @@ class TTSView(QWidget):
         self._cue_player.mediaStatusChanged.connect(self._on_cue_player_status)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(6, 4, 6, 4)
+        root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(6)
 
-        # ===== BỐ CỤC CHÍNH 3 PHẦN: PANEL TRÁI (320px) | STUDIO VIDEO + TIMELINE | PANEL 8 CÔNG CỤ (350px) =====
+        # ===== BỐ CỤC CHÍNH DM TOOL: THANH RAIL 66px | DRAWER XỔ TRÁI | PREVIEW + TIMELINE | THẺ XỬ LÝ AI + DOCK =====
+        studio_row = QHBoxLayout()
+        studio_row.setContentsMargins(0, 0, 0, 0)
+        studio_row.setSpacing(6)
+
+        self.tool_rail = StudioToolRail()
+        studio_row.addWidget(self.tool_rail)
+
         self.main_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
 
         self.left_panel = self._build_left_accordion_panel()
         self.center_studio = self._build_center_studio()
         self.right_panel = self._build_right_tool_dock()
-        self.right_panel.setVisible(False)  # mở khi bấm 1 trong 8 công cụ, mặc định đóng để tối đa Preview
+        self.right_panel.setVisible(False)  # mở khi bấm công cụ nâng cao, mặc định đóng để tối đa Preview
 
-        self.main_splitter.addWidget(self.left_panel)
+        # Drawer xổ trái chuẩn DM Tool (Bộ lọc · Text Hiệu ứng · Che sub · Lớp phủ · Tùy chọn)
+        self.left_tool_drawer = self._build_left_tool_drawer()
+        self.left_tool_drawer.setVisible(False)
+
+        # Thẻ Xử lý AI nổi bên phải vùng Preview (4 bước: Tách phụ đề -> Dịch -> Lồng tiếng -> Render)
+        self.ai_card = AIProcessingCard()
+        self.ai_card.run_requested.connect(self._trigger_auto_pipeline)
+        self.ai_card.pause_toggled.connect(self.ai_pause_toggled.emit)
+        self.ai_card.stop_requested.connect(self.ai_stop_requested.emit)
+
+        self.tool_rail.tool_selected.connect(self._on_rail_tool_selected)
+
+        self.main_splitter.addWidget(self.left_tool_drawer)
         self.main_splitter.addWidget(self.center_studio)
         self.main_splitter.addWidget(self.right_panel)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([320, 920, 350])
-        root.addWidget(self.main_splitter, 1)
+        self.main_splitter.setSizes([276, 920, 340])
+        studio_row.addWidget(self.main_splitter, 1)
+        studio_row.addWidget(self.ai_card, 0, Qt.AlignmentFlag.AlignTop)
+        root.addLayout(studio_row, 1)
 
         # Phím ESC đóng bảng điều chỉnh khi không đang nhập liệu
         self._esc_sc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
@@ -259,6 +284,110 @@ class TTSView(QWidget):
 
         self._sync_mixer_to_dub_syncer()
         self._refresh_voice_library()
+
+    def _build_left_tool_drawer(self) -> QFrame:
+        """Drawer xổ mượt bên trái cho 4 công cụ chính (Bộ lọc · Text · Che sub · Lớp phủ) + Tùy chọn xử lý."""
+        drawer = QFrame()
+        drawer.setObjectName("DM_LeftToolDrawer")
+        drawer.setMinimumWidth(264)
+        drawer.setMaximumWidth(360)
+        drawer.setStyleSheet(
+            "QFrame#DM_LeftToolDrawer {"
+            "  background-color: #111116; border: 1px solid #23232C; border-radius: 12px;"
+            "}"
+        )
+        dl = QVBoxLayout(drawer)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(0)
+
+        hdr = QFrame()
+        hdr.setFixedHeight(40)
+        hdr.setStyleSheet("background: transparent; border-bottom: 1px solid #22222A;")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(12, 4, 8, 4)
+        self._drawer_title = QLabel("Text")
+        self._drawer_title.setStyleSheet("color: #FAFAFA; font-size: 14px; font-weight: 700; border: none;")
+        btn_close = QPushButton("«")
+        btn_close.setFixedSize(26, 26)
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setToolTip("Thu gọn thanh công cụ để tối đa hóa Preview")
+        btn_close.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #A1A1AA; font-size: 15px; font-weight: 700; }"
+            "QPushButton:hover { color: #FFFFFF; }"
+        )
+        btn_close.clicked.connect(lambda: self._on_rail_tool_selected(""))
+        hl.addWidget(self._drawer_title)
+        hl.addStretch()
+        hl.addWidget(btn_close)
+        dl.addWidget(hdr)
+
+        self._drawer_stack = QStackedWidget()
+        self._drawer_indices: dict[str, int] = {}
+
+        self.dm_text_quick_panel = DMTextEffectQuickPanel(self.text_studio_panel)
+        self.dm_text_quick_panel.effect_applied.connect(self._on_dm_text_effect_applied)
+
+        # Đặt các panel thật vào drawer (tái sử dụng 100% logic đã có, không tạo dữ liệu giả)
+        for key, widget in (
+            ("filter", self.color_filter_panel),
+            ("text", self.dm_text_quick_panel),
+            ("sub_mask", self.sub_mask_panel),
+            ("overlay", self.overlay_panel),
+            ("options", self.left_panel),
+        ):
+            self._drawer_indices[key] = self._drawer_stack.addWidget(widget)
+
+        dl.addWidget(self._drawer_stack, 1)
+        return drawer
+
+    def _on_rail_tool_selected(self, key: str) -> None:
+        titles = {
+            "filter": "Bộ lọc màu",
+            "text": "T  Text",
+            "sub_mask": "Che phụ đề",
+            "overlay": "Lớp phủ",
+            "options": "Tùy chọn xử lý & Hàng đợi",
+        }
+        if not key or key not in self._drawer_indices:
+            self.left_tool_drawer.setVisible(False)
+            self.tool_rail.set_active_tool("")
+            return
+        self._drawer_title.setText(titles.get(key, key))
+        self._drawer_stack.setCurrentIndex(self._drawer_indices[key])
+        self.left_tool_drawer.setVisible(True)
+        self.tool_rail.set_active_tool(key)
+
+    def _on_dm_text_effect_applied(self, payload: dict) -> None:
+        """Đồng bộ tức thì Text Layer vừa chỉnh sang VideoPreviewCanvas và Track T1 (Text) trên Timeline."""
+        text_label = str(payload.get("text") or "Text").strip() or "Text"
+        try:
+            tl = self.video_player.tracks_widget
+            cur_ms = max(0, int(self.video_player.player.position()))
+            dur_ms = max(3000, int(self.video_player.player.duration() or 15000))
+            end_ms = min(dur_ms, cur_ms + 5000)
+            if hasattr(tl, "add_or_update_text_clip"):
+                tl.add_or_update_text_clip(text_label, cur_ms, end_ms)
+            elif hasattr(tl, "tracks"):
+                from ui.widgets.tracks_timeline import TimelineClip
+
+                for tr in tl.tracks:
+                    if tr.track_id == "T1" or tr.kind == "T":
+                        if tr.clips:
+                            tr.clips[-1].label = text_label
+                        else:
+                            tr.clips.append(
+                                TimelineClip(
+                                    clip_id=f"txt_{cur_ms}",
+                                    label=text_label,
+                                    start_ms=cur_ms,
+                                    end_ms=end_ms,
+                                    color_hex="#1D6FE2",
+                                )
+                            )
+                        tl.update()
+                        break
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # 1. PANEL TÙY CHỌN XỬ LÝ BÊN TRÁI (4 NHÓM ACCORDION)
