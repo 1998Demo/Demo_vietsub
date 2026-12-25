@@ -152,7 +152,16 @@ def probe_review_video(video_path: Path, *, audio_engine: AudioEngine | None = N
         "-show_streams",
         str(p),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False, **no_window_kwargs())
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+        **no_window_kwargs(),
+    )
     if proc.returncode != 0 or not (proc.stdout or "").strip():
         info.error = f"Video bị hỏng hoặc không thể đọc bằng FFprobe: {(proc.stderr or '').strip()[:200]}"
         return info
@@ -240,7 +249,16 @@ def extract_embedded_subtitles(
         "0:s:0",
         str(out_srt),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False, **no_window_kwargs())
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+        **no_window_kwargs(),
+    )
     if proc.returncode == 0 and out_srt.is_file() and out_srt.stat().st_size > 10:
         try:
             doc = load_subtitle(out_srt)
@@ -280,7 +298,16 @@ def detect_visual_scenes(
             "null",
             "-",
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25, check=False, **no_window_kwargs())
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            check=False,
+            **no_window_kwargs(),
+        )
         for m in re.finditer(r"pts_time:(\d+(?:\.\d+)?)", proc.stderr or ""):
             ts = float(m.group(1))
             if 0.8 < ts < dur - 0.8 and (ts - cut_times[-1]) >= max(2.0, dur / (max_keyframes * 1.5)):
@@ -578,7 +605,16 @@ class StandaloneReviewOrchestrator:
                 else:
                     cmd.append("-an")
                 cmd.append(str(out_p))
-                p_ren = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False, **no_window_kwargs())
+                p_ren = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                    check=False,
+                    **no_window_kwargs(),
+                )
                 if p_ren.returncode != 0:
                     raise RuntimeError(f"Render video thất bại: {(p_ren.stderr or '')[-300:]}")
 
