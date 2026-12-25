@@ -4,11 +4,11 @@ import math
 import time
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
-    QConicalGradient,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -20,38 +20,104 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from core.ai_progress_controller import DMProgressController
 from ui.icons import make_svg_icon
 
+HOTLINE_BANNER_TEXT: str = "DM Tool / Hotline: 0899 360 678"
 
-class _CrimsonWaveRingWidget(QWidget):
-    """Vòng tròn tiến độ % đỏ thẫm kèm nền sóng chấm kỹ thuật số chuyển động mượt (60ms timer chỉ chạy khi đang xử lý)."""
+
+class _HotlineMarqueeBanner(QWidget):
+    """Dòng chữ Hotline duy nhất ở đầu cột Xử lý AI (§6.1):
+    - Đúng từng ký tự: 'DM Tool / Hotline: 0899 360 678'
+    - Chữ gradient hồng -> trắng trên nền đỏ rượu tối, cắt trong vùng riêng.
+    - Chu kỳ 8 giây: đứng yên 1.6s -> trượt phải sang trái 4.8s (ease-in-out) -> đứng yên 1.6s.
+    - Khi paused / error / review / complete / idle / reduced_motion: căn giữa tĩnh hiện trọn số.
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(148)
-        self._percent: float = 0.0
-        self._phase: float = 0.0
-        self._active: bool = False
-        self._timer = QTimer(self)
-        self._timer.setInterval(60)
-        self._timer.timeout.connect(self._tick)
+        self.setFixedHeight(28)
+        self._text: str = HOTLINE_BANNER_TEXT
+        self._anim_t: float = 0.0
+        self._scrolling: bool = False
 
-    def set_progress(self, percent: float, active: bool) -> None:
-        self._percent = max(0.0, min(100.0, float(percent)))
-        self._active = bool(active)
-        if self._active and not self._timer.isActive():
-            self._timer.start()
-        elif not self._active and self._timer.isActive():
-            self._timer.stop()
+    def set_anim_state(self, anim_t: float, scrolling: bool) -> None:
+        self._anim_t = float(anim_t)
+        self._scrolling = bool(scrolling)
         self.update()
 
-    def _tick(self) -> None:
-        self._phase = (self._phase + 0.14) % (math.tau * 10)
+    def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(0, 0, self.width(), self.height())
+
+        # Nền đỏ rượu tối bo góc 8px
+        bg_path = QPainterPath()
+        bg_path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
+        p.setClipPath(bg_path)
+        bg = QLinearGradient(0, 0, rect.width(), 0)
+        bg.setColorAt(0.0, QColor("#290711"))
+        bg.setColorAt(0.5, QColor("#3A0A18"))
+        bg.setColorAt(1.0, QColor("#24060F"))
+        p.fillPath(bg_path, bg)
+        p.setPen(QPen(QColor(255, 23, 68, 95), 1.0))
+        p.drawPath(bg_path)
+
+        font = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        tw = fm.horizontalAdvance(self._text)
+        ty = (self.height() + fm.ascent() - fm.descent()) / 2.0
+
+        # Tính tọa độ x theo chu kỳ 8s (1.6s nghỉ -> 4.8s trượt -> 1.6s nghỉ)
+        if not self._scrolling:
+            tx = (self.width() - tw) / 2.0
+        else:
+            cycle = self._anim_t % 8.0
+            if cycle < 1.6 or cycle >= 6.4:
+                tx = (self.width() - tw) / 2.0
+            else:
+                u = (cycle - 1.6) / 4.8
+                # Ease-in-out cubic
+                eased = 4 * u * u * u if u < 0.5 else 1 - pow(-2 * u + 2, 3) / 2
+                start_x = float(self.width()) + 12.0
+                end_x = -float(tw) - 12.0
+                tx = start_x + (end_x - start_x) * eased
+
+        # Gradient chữ hồng -> trắng
+        txt_grad = QLinearGradient(tx, 0, tx + max(1, tw), 0)
+        txt_grad.setColorAt(0.0, QColor("#FF85A1"))
+        txt_grad.setColorAt(0.45, QColor("#FFD6E0"))
+        txt_grad.setColorAt(1.0, QColor("#FFFFFF"))
+        p.setPen(QPen(txt_grad, 1.0))
+        p.drawText(QPointF(tx, ty), self._text)
+        p.end()
+
+
+class _CrimsonWaveRingWidget(QWidget):
+    """Vòng tiến độ 48 vạch bắt đầu từ 12 giờ theo chiều kim đồng hồ (§6.1) + sóng chấm đỏ + số % rộng đều."""
+
+    NUM_TICKS = 48
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(152)
+        self._percent: float | None = 0.0  # None = indeterminate (total == 0)
+        self._anim_t: float = 0.0
+        self._mode: str = "idle"
+
+    def set_state(self, percent: float | None, anim_t: float, mode: str) -> None:
+        self._percent = None if percent is None else max(0.0, min(100.0, float(percent)))
+        self._anim_t = float(anim_t)
+        self._mode = mode
         self.update()
 
     def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
@@ -59,119 +125,91 @@ class _CrimsonWaveRingWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2.0, h / 2.0
+        active = self._mode == "running"
 
-        # 1) Ánh sáng nền đỏ dịu tỏa từ trung tâm
-        rad = QRadialGradient(cx, cy, max(w, h) * 0.52)
-        rad.setColorAt(0.0, QColor(225, 29, 72, 46 if self._active else 22))
-        rad.setColorAt(0.55, QColor(159, 18, 57, 18 if self._active else 8))
+        # 1) Ánh sáng nền đỏ dịu
+        rad = QRadialGradient(cx, cy, max(w, h) * 0.50)
+        rad.setColorAt(0.0, QColor(255, 23, 68, 42 if active else 18))
+        rad.setColorAt(0.6, QColor(159, 18, 57, 14 if active else 6))
         rad.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.fillRect(0, 0, w, h, rad)
 
-        # 2) Lưới sóng đỏ kỹ thuật số 3 lớp chạy ngang qua sau vòng tròn
-        for layer, (amp, freq, alpha) in enumerate(((16.0, 0.036, 95), (11.0, 0.052, 65), (7.0, 0.070, 45))):
+        # 2) Sóng hạt đỏ trang trí (tắt chuyển động khi không running)
+        phase = (self._anim_t * 1.8) % math.tau
+        for layer, (amp, freq, alpha) in enumerate(((14.0, 0.036, 85), (9.0, 0.055, 55))):
             path = QPainterPath()
             first = True
-            for x in range(4, w - 4, 4):
+            for x in range(6, w - 6, 4):
                 nx = (x - cx) / max(1.0, cx)
-                env = max(0.15, 1.0 - 0.55 * (nx * nx))
-                y = cy + math.sin(x * freq + self._phase + layer * 1.1) * amp * env
+                env = max(0.15, 1.0 - 0.55 * nx * nx)
+                y = cy + math.sin(x * freq + phase + layer * 1.2) * amp * env
                 if first:
                     path.moveTo(x, y)
                     first = False
                 else:
                     path.lineTo(x, y)
-            pen = QPen(QColor(244, 63, 94, alpha if self._active else alpha // 2), 1.4)
-            p.setPen(pen)
+            p.setPen(QPen(QColor(255, 23, 68, alpha if active else alpha // 2), 1.3))
             p.drawPath(path)
 
-            # Chấm hạt sáng nhỏ dọc theo sóng
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(251, 113, 133, alpha if self._active else alpha // 2))
-            for x in range(8, w - 8, 12):
-                nx = (x - cx) / max(1.0, cx)
-                env = max(0.15, 1.0 - 0.55 * (nx * nx))
-                y = cy + math.sin(x * freq + self._phase + layer * 1.1) * amp * env
-                p.drawEllipse(QPointF(x, y), 1.1, 1.1)
-
-        # 3) Vòng tròn trung tâm đen mịn + rãnh nền
-        radius = min(w, h) * 0.37
-        ring_rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
+        # 3) Đĩa tròn đen trung tâm (tỷ lệ 1:1 không kéo méo)
+        outer_r = min(w, h) * 0.42
+        inner_r = outer_r - 12.0
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(14, 11, 15, 232))
-        p.drawEllipse(ring_rect)
+        p.setBrush(QColor(11, 11, 16, 238))
+        p.drawEllipse(QPointF(cx, cy), inner_r - 2.0, inner_r - 2.0)
 
-        # Rãnh vòng ngoài
-        p.setPen(QPen(QColor(52, 44, 54, 190), 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawEllipse(ring_rect)
+        # 4) Vòng 48 vạch bắt đầu từ 12 giờ (-90°), tăng theo chiều kim đồng hồ
+        if self._percent is None:
+            # Vòng chờ không định trước tổng (total == 0)
+            lead_idx = int((self._anim_t * 18.0) % self.NUM_TICKS)
+            for i in range(self.NUM_TICKS):
+                angle = math.radians(-90.0 + i * (360.0 / self.NUM_TICKS))
+                dist = (lead_idx - i) % self.NUM_TICKS
+                is_lit = dist < 10
+                alpha = max(35, 255 - dist * 22) if is_lit else 55
+                col = QColor(255, 23, 68, alpha) if is_lit else QColor("#2D2F3A")
+                p.setPen(QPen(col, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(
+                    QPointF(cx + math.cos(angle) * inner_r, cy + math.sin(angle) * inner_r),
+                    QPointF(cx + math.cos(angle) * outer_r, cy + math.sin(angle) * outer_r),
+                )
+        else:
+            lit_count = int(round((self._percent / 100.0) * self.NUM_TICKS))
+            sweep_pos = ((self._anim_t * 24.0) % max(1, lit_count)) if (active and lit_count > 0) else -1
+            for i in range(self.NUM_TICKS):
+                angle = math.radians(-90.0 + i * (360.0 / self.NUM_TICKS))
+                if i < lit_count:
+                    # Chỉ ánh sáng chạy trên vùng đã làm xong
+                    if self._mode == "complete":
+                        col = QColor("#26D7A0")
+                    elif self._mode == "error":
+                        col = QColor("#FFB84D")
+                    elif active and abs(i - sweep_pos) <= 2:
+                        col = QColor("#FF85A1")
+                    else:
+                        col = QColor("#FF1744")
+                    width = 2.8 if (active and i == lit_count - 1) else 2.2
+                else:
+                    col = QColor("#292B34")
+                    width = 1.8
+                p.setPen(QPen(col, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(
+                    QPointF(cx + math.cos(angle) * inner_r, cy + math.sin(angle) * inner_r),
+                    QPointF(cx + math.cos(angle) * outer_r, cy + math.sin(angle) * outer_r),
+                )
 
-        # Cung tiến độ đỏ rực phát sáng
-        if self._percent > 0.0:
-            span = -int(round((self._percent / 100.0) * 360.0 * 16.0))
-            # Lớp glow ngoài
-            p.setPen(QPen(QColor(225, 29, 72, 90), 12.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(ring_rect, 90 * 16, span)
-            # Cung chính
-            grad = QConicalGradient(cx, cy, 90)
-            grad.setColorAt(0.0, QColor("#FB7185"))
-            grad.setColorAt(0.5, QColor("#E11D48"))
-            grad.setColorAt(1.0, QColor("#9F1239"))
-            p.setPen(QPen(grad, 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(ring_rect, 90 * 16, span)
-
-        # Vạch chia nhỏ bên trong vòng tròn
-        p.setPen(QPen(QColor(244, 63, 94, 70), 1.2))
-        inner_r1 = radius - 10.0
-        inner_r2 = radius - 6.0
-        for deg in range(0, 360, 10):
-            rad_a = math.radians(deg)
-            p.drawLine(
-                QPointF(cx + math.cos(rad_a) * inner_r1, cy + math.sin(rad_a) * inner_r1),
-                QPointF(cx + math.cos(rad_a) * inner_r2, cy + math.sin(rad_a) * inner_r2),
-            )
-
-        # 4) Số phần trăm trắng sắc nét ở chính giữa
-        p.setPen(QColor("#FAFAFA"))
-        font = QFont("Segoe UI", 22, QFont.Weight.Bold)
+        # 5) Số phần trăm cố định độ rộng (monospace) ở giữa
+        p.setPen(QColor("#F5F6FA"))
+        font = QFont("Consolas", 21, QFont.Weight.Bold)
         p.setFont(font)
-        p.drawText(ring_rect, Qt.AlignmentFlag.AlignCenter, f"{int(round(self._percent))}%")
-        p.end()
-
-
-class _MiniSegmentedMeter(QWidget):
-    """Thanh vạch sáng đỏ dạng equalizer bên cạnh bước đang xử lý."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(62, 12)
-        self._ratio: float = 0.0
-        self._active: bool = False
-
-    def set_level(self, ratio: float, active: bool) -> None:
-        self._ratio = max(0.0, min(1.0, float(ratio)))
-        self._active = bool(active)
-        self.setVisible(self._active)
-        self.update()
-
-    def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
-        if not self._active:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bars = 10
-        filled = max(1, int(round(self._ratio * bars)))
-        bw = 4.0
-        gap = 2.0
-        for i in range(bars):
-            x = i * (bw + gap)
-            color = QColor("#F43F5E") if i < filled else QColor("#2D2630")
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color)
-            p.drawRoundedRect(QRectF(x, 1.0, bw, 10.0), 1.5, 1.5)
+        center_rect = QRectF(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2)
+        label_txt = "..." if self._percent is None else f"{int(round(self._percent))}%"
+        p.drawText(center_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
         p.end()
 
 
 class _StepDot(QWidget):
-    """Chấm trạng thái bước: pending (xám rỗng), active (vòng đỏ phát sáng), done (xanh lá tick)."""
+    """Chấm trạng thái bước: pending, active (#FF1744), done (#26D7A0), error (#FFB84D)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -188,42 +226,44 @@ class _StepDot(QWidget):
         cx, cy = self.width() / 2.0, self.height() / 2.0
         if self._state == "done":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#10B981"))
+            p.setBrush(QColor("#26D7A0"))
             p.drawEllipse(QPointF(cx, cy), 7.5, 7.5)
-            p.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setPen(QPen(QColor("#090A0E"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawLine(QPointF(cx - 3.2, cy + 0.2), QPointF(cx - 0.8, cy + 2.8))
             p.drawLine(QPointF(cx - 0.8, cy + 2.8), QPointF(cx + 3.6, cy - 2.6))
         elif self._state == "active":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(225, 29, 72, 70))
+            p.setBrush(QColor(255, 23, 68, 70))
             p.drawEllipse(QPointF(cx, cy), 8.5, 8.5)
-            p.setPen(QPen(QColor("#F43F5E"), 2.0))
+            p.setPen(QPen(QColor("#FF1744"), 2.0))
             p.setBrush(QColor("#1A0D12"))
             p.drawEllipse(QPointF(cx, cy), 6.2, 6.2)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#FB7185"))
+            p.setBrush(QColor("#FF85A1"))
             p.drawEllipse(QPointF(cx, cy), 2.5, 2.5)
+        elif self._state == "error":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FFB84D"))
+            p.drawEllipse(QPointF(cx, cy), 7.0, 7.0)
         else:
             p.setPen(QPen(QColor("#52525B"), 1.6))
-            p.setBrush(QColor("#141418"))
+            p.setBrush(QColor("#15161C"))
             p.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
         p.end()
 
 
 class AIProcessingCard(QFrame):
-    """Thẻ 'Xử lý AI' nổi bên phải vùng Preview — bám sát thiết kế tham chiếu DM Tool.
-
-    - Hiển thị tiến độ thật 4 bước: 1) Tách phụ đề  2) Dịch  3) Lồng tiếng  4) Render.
-    - Nối trực tiếp tới luồng xử lý thật (không dữ liệu giả):
-      * run_requested: phát khi người dùng bấm Chạy xử lý AI
-      * pause_toggled(bool): tạm dừng / tiếp tục TaskControl thật
-      * stop_requested: hủy tác vụ đang chạy
-      * collapse_toggled(bool): thu gọn / mở rộng thẻ
+    """Cột 'Xử lý AI' kéo dài hết chiều cao cột phải (§6, §6.1, §6.2):
+    - Dòng Hotline chuẩn 'DM Tool / Hotline: 0899 360 678' ở trên cùng (marquee 8s khi chạy, tĩnh căn giữa khi dừng).
+    - Vòng tiến độ 48 vạch + thanh tiến độ ngang đồng bộ 1-1 + đồng hồ hoạt ảnh tối đa 30 FPS (bỏ qua thời gian dừng).
+    - 4 bước duy nhất: Tách phụ đề -> Dịch -> Lồng tiếng -> Render.
+    - Tích hợp DMProgressController (bind/update/dispose) lọc sự kiện lặp/sai phiên.
     """
 
     run_requested = Signal()
     pause_toggled = Signal(bool)
     stop_requested = Signal()
+    retry_failed_requested = Signal()
     collapse_toggled = Signal(bool)
 
     STEPS: tuple[tuple[str, str, str], ...] = (
@@ -236,113 +276,155 @@ class AIProcessingCard(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DM_AIProcessingCard")
-        self.setFixedWidth(262)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumWidth(260)
+
+        self.controller = DMProgressController()
         self._running = False
         self._paused = False
         self._collapsed = False
+        self._reduced_motion = False
         self._started_at: float = 0.0
+        self._anim_elapsed_s: float = 0.0
+        self._last_tick_mono: float = 0.0
         self._step_states: dict[str, str] = {k: "pending" for k, _, _ in self.STEPS}
+
+        # Một bộ hẹn giờ duy nhất tối đa 30 FPS (33ms), CHỈ chạy khi mode == 'running' & visible
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(33)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
 
         self.setStyleSheet(
             "QFrame#DM_AIProcessingCard {"
-            "  background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #170E13, stop:0.45 #110E13, stop:1 #0F0D12);"
-            "  border: 1px solid rgba(225, 29, 72, 0.48);"
-            "  border-radius: 14px;"
+            "  background-color: #15161C;"
+            "  border: 1px solid #292B34;"
+            "  border-radius: 12px;"
             "}"
         )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(12, 10, 12, 12)
+        root.setSpacing(8)
 
-        # Header
+        # 1) Banner Hotline duy nhất ở đầu cột (thay ngôi sao cũ)
+        self.hotline_banner = _HotlineMarqueeBanner()
+        root.addWidget(self.hotline_banner)
+
+        # 2) Header Xử lý AI + trạng thái + thu gọn
         hdr = QHBoxLayout()
-        hdr.setSpacing(8)
+        hdr.setSpacing(6)
         ic_lbl = QLabel()
-        ic_lbl.setPixmap(make_svg_icon("activity", "#F43F5E", 16).pixmap(16, 16))
+        ic_lbl.setPixmap(make_svg_icon("activity", "#FF1744", 16).pixmap(16, 16))
         self.lbl_title = QLabel("Xử lý AI")
-        self.lbl_title.setStyleSheet("color: #FAFAFA; font-size: 14px; font-weight: 700; background: transparent;")
+        self.lbl_title.setStyleSheet("color: #F5F6FA; font-size: 14px; font-weight: 700; background: transparent;")
+        self.lbl_mode_badge = QLabel("Sẵn sàng")
+        self.lbl_mode_badge.setStyleSheet(
+            "color: #A9ACB8; font-size: 10.5px; font-weight: 600; padding: 2px 7px; "
+            "background-color: #1D1F28; border: 1px solid #292B34; border-radius: 8px;"
+        )
         self.btn_collapse = QPushButton("⌄")
         self.btn_collapse.setFixedSize(24, 24)
         self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_collapse.setToolTip("Thu gọn / mở rộng thẻ Xử lý AI")
+        self.btn_collapse.setToolTip("Thu gọn / mở rộng phần tiến độ (không hủy tác vụ)")
         self.btn_collapse.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #A1A1AA; font-size: 16px; font-weight: 700; }"
-            "QPushButton:hover { color: #FAFAFA; }"
+            "QPushButton { background: transparent; border: none; color: #A9ACB8; font-size: 16px; font-weight: 700; }"
+            "QPushButton:hover { color: #F5F6FA; }"
         )
         self.btn_collapse.clicked.connect(self._toggle_collapse)
         hdr.addWidget(ic_lbl)
         hdr.addWidget(self.lbl_title)
         hdr.addStretch()
+        hdr.addWidget(self.lbl_mode_badge)
         hdr.addWidget(self.btn_collapse)
         root.addLayout(hdr)
 
-        # Body (có thể thu gọn)
+        # 3) Phần giữa có thể cuộn khi màn hình thấp (giữ nút hành động dưới luôn thấy)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+
         self.body_widget = QWidget()
         self.body_widget.setStyleSheet("background: transparent;")
         bl = QVBoxLayout(self.body_widget)
         bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(10)
+        bl.setSpacing(8)
 
         self.ring = _CrimsonWaveRingWidget()
         bl.addWidget(self.ring)
 
-        # 4-Step Vertical Stepper
+        # Nhãn giai đoạn & bộ đếm câu (VD: "Lồng tiếng · 16 / 21 câu")
+        self.lbl_stage_counter = QLabel("Chờ bắt đầu · 0 / 0 câu")
+        self.lbl_stage_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_stage_counter.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;")
+        bl.addWidget(self.lbl_stage_counter)
+
+        # Thanh tiến độ ngang đồng bộ 1-1 với vòng 48 vạch
+        self.hbar = QProgressBar()
+        self.hbar.setRange(0, 100)
+        self.hbar.setValue(0)
+        self.hbar.setTextVisible(False)
+        self.hbar.setFixedHeight(6)
+        self.hbar.setStyleSheet(
+            "QProgressBar { background-color: #22242E; border: none; border-radius: 3px; }"
+            "QProgressBar::chunk { background-color: #FF1744; border-radius: 3px; }"
+        )
+        bl.addWidget(self.hbar)
+
+        # 4 bước nối dọc duy nhất
         self._step_dots: dict[str, _StepDot] = {}
         self._step_labels: dict[str, QLabel] = {}
-        self._step_meters: dict[str, _MiniSegmentedMeter] = {}
-
         step_box = QVBoxLayout()
-        step_box.setSpacing(8)
+        step_box.setSpacing(7)
         for key, label, icon_name in self.STEPS:
             row = QHBoxLayout()
             row.setContentsMargins(2, 0, 2, 0)
             row.setSpacing(8)
             dot = _StepDot()
             ic = QLabel()
-            ic.setPixmap(make_svg_icon(icon_name, "#A1A1AA", 14).pixmap(14, 14))
+            ic.setPixmap(make_svg_icon(icon_name, "#A9ACB8", 14).pixmap(14, 14))
             lbl = QLabel(label)
-            lbl.setStyleSheet("color: #A1A1AA; font-size: 12.5px; font-weight: 500; background: transparent;")
-            meter = _MiniSegmentedMeter()
-            meter.setVisible(False)
+            lbl.setStyleSheet("color: #A9ACB8; font-size: 12.5px; font-weight: 500; background: transparent;")
             row.addWidget(dot)
             row.addWidget(ic)
             row.addWidget(lbl, 1)
-            row.addWidget(meter)
             step_box.addLayout(row)
             self._step_dots[key] = dot
             self._step_labels[key] = lbl
-            self._step_meters[key] = meter
         bl.addLayout(step_box)
 
-        # Divider
         sep = QFrame()
         sep.setFixedHeight(1)
-        sep.setStyleSheet("background-color: rgba(255,255,255,0.08);")
+        sep.setStyleSheet("background-color: #292B34;")
         bl.addWidget(sep)
 
-        # Stats row: "26 / 35 câu | Còn 00:18"
+        # Stats row: "16 / 21 câu | Còn 00:18"
         stats_row = QHBoxLayout()
         stats_row.setSpacing(6)
         self.lbl_count = QLabel("0 / 0 câu")
-        self.lbl_count.setStyleSheet("color: #D4D4D8; font-size: 11.5px; font-weight: 600; background: transparent;")
+        self.lbl_count.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600;")
         vdiv = QLabel("|")
-        vdiv.setStyleSheet("color: #3F3F46; background: transparent;")
+        vdiv.setStyleSheet("color: #292B34;")
         self.lbl_eta = QLabel("Sẵn sàng")
         self.lbl_eta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_eta.setStyleSheet("color: #A1A1AA; font-size: 11.5px; background: transparent;")
+        self.lbl_eta.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 11.5px;")
         stats_row.addWidget(self.lbl_count)
         stats_row.addWidget(vdiv)
         stats_row.addWidget(self.lbl_eta, 1)
         bl.addLayout(stats_row)
 
-        # Status detail line (1 dòng gọn)
-        self.lbl_detail = QLabel("Chọn video để bắt đầu quy trình AI 4 bước.")
+        self.lbl_detail = QLabel("Chọn video mới rồi bấm Chạy xử lý AI để tách, dịch và lồng tiếng.")
         self.lbl_detail.setWordWrap(True)
-        self.lbl_detail.setStyleSheet("color: #71717A; font-size: 10.5px; background: transparent;")
+        self.lbl_detail.setStyleSheet("color: #A9ACB8; font-size: 11px; background: transparent;")
         bl.addWidget(self.lbl_detail)
+        bl.addStretch(1)
 
-        # Action buttons row
+        scroll.setWidget(self.body_widget)
+        self._scroll_area = scroll
+        root.addWidget(scroll, 1)
+
+        # 4) Nhóm nút hành động luôn ghim ở đáy cột
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.btn_primary = QPushButton(" ▶  Chạy xử lý AI")
@@ -355,37 +437,77 @@ class AIProcessingCard(QFrame):
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop.setToolTip("Dừng tác vụ AI đang chạy")
         self.btn_stop.setStyleSheet(
-            "QPushButton { background-color: #1A1418; border: 1px solid #3F2A32; border-radius: 8px; "
-            "color: #E4E4E7; font-size: 13px; }"
-            "QPushButton:hover { border-color: #E11D48; color: #FFFFFF; background-color: #2A1219; }"
-            "QPushButton:disabled { color: #52525B; border-color: #27272A; }"
+            "QPushButton { background-color: #1D1F28; border: 1px solid #292B34; border-radius: 8px; "
+            "color: #F5F6FA; font-size: 13px; }"
+            "QPushButton:hover { border-color: #FF1744; background-color: #2C1219; }"
+            "QPushButton:disabled { color: #525563; }"
         )
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop_requested.emit)
 
         btn_row.addWidget(self.btn_primary, 1)
         btn_row.addWidget(self.btn_stop)
-        bl.addLayout(btn_row)
+        root.addLayout(btn_row)
 
-        root.addWidget(self.body_widget)
         self._apply_button_style()
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self._sync_anim_timer()
+
+    def _sync_anim_timer(self) -> None:
+        should_run = (
+            self._running
+            and not self._paused
+            and not self._collapsed
+            and not self._reduced_motion
+            and self.isVisible()
+        )
+        if should_run:
+            if not self._anim_timer.isActive():
+                self._last_tick_mono = time.monotonic()
+                self._anim_timer.start()
+        else:
+            if self._anim_timer.isActive():
+                self._anim_timer.stop()
+            self.hotline_banner.set_anim_state(self._anim_elapsed_s, False)
+
+    def _on_anim_tick(self) -> None:
+        now = time.monotonic()
+        if self._last_tick_mono > 0:
+            # Giới hạn dt để khi resume sau tạm dừng KHÔNG chạy bù khoảng thời gian đã dừng
+            dt = min(0.06, max(0.0, now - self._last_tick_mono))
+            self._anim_elapsed_s += dt
+        self._last_tick_mono = now
+        st = self.controller.state
+        pct = st.percent if st.total > 0 else (None if st.mode == "running" else 0)
+        self.ring.set_state(pct, self._anim_elapsed_s, st.mode)
+        self.hotline_banner.set_anim_state(self._anim_elapsed_s, True)
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        super().hideEvent(event)
+        self._sync_anim_timer()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._sync_anim_timer()
 
     def _apply_button_style(self) -> None:
         if self._running:
             label = " ▶  Tiếp tục" if self._paused else " ❚❚  Tạm dừng"
             self.btn_primary.setText(label)
             self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #1F1217; border: 1px solid #E11D48; border-radius: 8px; "
-                "color: #FAFAFA; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #2E151E; border-color: #F43F5E; }"
+                "QPushButton { background-color: #1F1217; border: 1px solid #FF1744; border-radius: 8px; "
+                "color: #F5F6FA; font-size: 12.5px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #2E151E; }"
             )
             self.btn_stop.setEnabled(True)
         else:
             self.btn_primary.setText(" ▶  Chạy xử lý AI")
             self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #E11D48; border: 1px solid #F43F5E; border-radius: 8px; "
+                "QPushButton { background-color: #FF1744; border: 1px solid #FF4565; border-radius: 8px; "
                 "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #F43F5E; }"
+                "QPushButton:hover { background-color: #FF4565; }"
             )
             self.btn_stop.setEnabled(False)
 
@@ -394,44 +516,107 @@ class AIProcessingCard(QFrame):
             self.run_requested.emit()
         else:
             self._paused = not self._paused
+            self.controller.state.mode = "paused" if self._paused else "running"
             self._apply_button_style()
+            self._sync_anim_timer()
             self.pause_toggled.emit(self._paused)
 
     def _toggle_collapse(self) -> None:
         self._collapsed = not self._collapsed
-        self.body_widget.setVisible(not self._collapsed)
+        self._scroll_area.setVisible(not self._collapsed)
         self.btn_collapse.setText("⌃" if self._collapsed else "⌄")
+        self._sync_anim_timer()
         self.collapse_toggled.emit(self._collapsed)
 
     # ------------------------------------------------------------------
-    # PUBLIC LIVE STATE API (gắn trực tiếp với pipeline thật)
+    # §6.2 STRUCTURED EVENT API + BACKWARD-COMPATIBLE METHODS
     # ------------------------------------------------------------------
+    def bind_session(self, video_id: str, generation: int) -> None:
+        self.controller.bind(video_id, generation)
+        self._anim_elapsed_s = 0.0
+        self._sync_anim_timer()
+
+    def apply_progress_event(self, event: dict[str, Any]) -> bool:
+        """Nhận sự kiện chuẩn {videoId, epoch, seq, stage, mode, done, total, unit}."""
+        if not self.controller.update(event):
+            return False
+        st = self.controller.state
+        stage_key = self.STEPS[st.stage][0]
+        stage_name = self.STEPS[st.stage][1]
+        self._running = st.mode in ("running", "paused")
+        self._paused = st.mode == "paused"
+
+        order = [k for k, _, _ in self.STEPS]
+        for i, k in enumerate(order):
+            if st.mode == "complete":
+                self.set_step_state(k, "done")
+            elif st.mode == "review":
+                self.set_step_state(k, "done" if i < 3 else "pending")
+            elif i < st.stage:
+                self.set_step_state(k, "done")
+            elif i == st.stage:
+                self.set_step_state(k, "error" if st.mode == "error" else "active")
+            else:
+                self.set_step_state(k, "pending")
+
+        pct = st.percent
+        self.ring.set_state(pct, self._anim_elapsed_s, st.mode)
+        self.hbar.setValue(0 if pct is None else pct)
+        self.lbl_stage_counter.setText(f"{stage_name} · {st.done} / {st.total} {st.unit}")
+        self.lbl_count.setText(f"{st.done} / {st.total} {st.unit}")
+
+        badge_map = {
+            "running": ("Đang chạy", "#FF1744"),
+            "paused": ("Tạm dừng", "#FFB84D"),
+            "error": ("Lỗi", "#FFB84D"),
+            "review": ("Sẵn sàng chỉnh sửa", "#26D7A0"),
+            "complete": ("Hoàn tất", "#26D7A0"),
+            "idle": ("Sẵn sàng", "#A9ACB8"),
+        }
+        btxt, bcol = badge_map.get(st.mode, ("Sẵn sàng", "#A9ACB8"))
+        self.lbl_mode_badge.setText(btxt)
+        self.lbl_mode_badge.setStyleSheet(
+            f"color: {bcol}; font-size: 10.5px; font-weight: 700; padding: 2px 7px; "
+            f"background-color: #1D1F28; border: 1px solid {bcol}; border-radius: 8px;"
+        )
+        if st.detail:
+            self.lbl_detail.setText(st.detail)
+        self._apply_button_style()
+        self._sync_anim_timer()
+        return True
+
     def start_pipeline(self, total_cues: int = 0) -> None:
         self._running = True
         self._paused = False
         self._started_at = time.monotonic()
+        self.controller.state.mode = "running"
         for k in self._step_states:
             self._step_states[k] = "pending"
-        self.set_step_state("stt", "active", 0.05)
-        self.ring.set_progress(2.0, True)
+        self.set_step_state("stt", "active")
+        self.ring.set_state(None if total_cues <= 0 else 0.0, self._anim_elapsed_s, "running")
+        self.hbar.setValue(0)
         self.lbl_count.setText(f"0 / {max(0, int(total_cues))} câu")
-        self.lbl_eta.setText("Đang tính...")
-        self.lbl_detail.setText("Đang khởi chạy quy trình AI...")
+        self.lbl_stage_counter.setText(f"Tách phụ đề · 0 / {max(0, int(total_cues))} câu")
+        self.lbl_eta.setText("Đang ước tính")
+        self.lbl_mode_badge.setText("Đang chạy")
+        self.lbl_detail.setText("Đang khởi chạy quy trình AI 4 bước...")
         self._apply_button_style()
+        self._sync_anim_timer()
 
-    def set_step_state(self, step_key: str, state: str, sub_ratio: float = 0.0) -> None:
+    def set_step_state(self, step_key: str, state: str, _sub_ratio: float = 0.0) -> None:
         if step_key not in self._step_dots:
             return
         self._step_states[step_key] = state
         self._step_dots[step_key].set_state(state)
         lbl = self._step_labels[step_key]
         if state == "done":
-            lbl.setStyleSheet("color: #E4E4E7; font-size: 12.5px; font-weight: 600; background: transparent;")
+            lbl.setStyleSheet("color: #F5F6FA; font-size: 12.5px; font-weight: 600; background: transparent;")
         elif state == "active":
             lbl.setStyleSheet("color: #FFFFFF; font-size: 12.5px; font-weight: 700; background: transparent;")
+        elif state == "error":
+            lbl.setStyleSheet("color: #FFB84D; font-size: 12.5px; font-weight: 700; background: transparent;")
         else:
             lbl.setStyleSheet("color: #71717A; font-size: 12.5px; font-weight: 500; background: transparent;")
-        self._step_meters[step_key].set_level(sub_ratio, state == "active")
 
     def update_live_progress(
         self,
@@ -443,59 +628,80 @@ class AIProcessingCard(QFrame):
         detail: str = "",
     ) -> None:
         order = [k for k, _, _ in self.STEPS]
+        stage_name = "Xử lý AI"
         if step_key in order:
             idx = order.index(step_key)
+            stage_name = self.STEPS[idx][1]
             for i, k in enumerate(order):
                 if i < idx:
-                    self.set_step_state(k, "done", 1.0)
+                    self.set_step_state(k, "done")
                 elif i == idx:
-                    sub = (done_items / total_items) if total_items > 0 else max(0.15, (percent % 25.0) / 25.0)
-                    self.set_step_state(k, "active", sub)
+                    self.set_step_state(k, "active")
                 else:
-                    self.set_step_state(k, "pending", 0.0)
+                    self.set_step_state(k, "pending")
 
         pct = max(0.0, min(100.0, float(percent)))
         if not self._running and pct < 100.0:
             self._running = True
             self._started_at = self._started_at or time.monotonic()
+            self.controller.state.mode = "running"
             self._apply_button_style()
+            self._sync_anim_timer()
 
-        self.ring.set_progress(pct, self._running and not self._paused)
+        self.controller.state.done = done_items
+        self.controller.state.total = total_items
+        self.ring.set_state(pct if total_items > 0 or pct > 0 else None, self._anim_elapsed_s, "paused" if self._paused else "running")
+        self.hbar.setValue(int(round(pct)))
         if total_items > 0:
             self.lbl_count.setText(f"{done_items} / {total_items} câu")
-        if self._started_at > 0 and pct > 2.0 and pct < 100.0:
+            self.lbl_stage_counter.setText(f"{stage_name} · {done_items} / {total_items} câu")
+        else:
+            self.lbl_stage_counter.setText(f"{stage_name} · {int(round(pct))}%")
+        if self._started_at > 0 and pct > 3.0 and pct < 100.0:
             elapsed = max(0.1, time.monotonic() - self._started_at)
             rem = int(round(elapsed * (100.0 - pct) / pct))
             mm, ss = divmod(max(0, rem), 60)
             self.lbl_eta.setText(f"Còn {mm:02d}:{ss:02d}")
+        else:
+            self.lbl_eta.setText("Đang ước tính")
         if detail:
             self.lbl_detail.setText(detail)
+
+    def mark_ready_for_editing(self, total_cues: int = 0) -> None:
+        """Trạng thái 'review' sau TTS: tắt hoạt ảnh, giữ bước Render ở trạng thái chờ duyệt Xuất video."""
+        self._running = False
+        self._paused = False
+        self.controller.state.mode = "review"
+        for k in ("stt", "translate", "tts"):
+            self.set_step_state(k, "done")
+        self.set_step_state("render", "pending")
+        self.ring.set_state(100.0, self._anim_elapsed_s, "review")
+        self.hbar.setValue(100)
+        if total_cues > 0:
+            self.lbl_count.setText(f"{total_cues} / {total_cues} câu")
+            self.lbl_stage_counter.setText(f"Lồng tiếng · {total_cues} / {total_cues} câu")
+        self.lbl_mode_badge.setText("Sẵn sàng chỉnh sửa")
+        self.lbl_eta.setText("Sẵn sàng chỉnh sửa")
+        self.lbl_detail.setText("Đã bàn giao lời thoại & giọng AI về Preview. Chỉnh sửa xong bấm 'Xuất video' để Render.")
+        self._apply_button_style()
+        self._sync_anim_timer()
 
     def finish_pipeline(self, ok: bool = True, detail: str = "") -> None:
         self._running = False
         self._paused = False
+        self.controller.state.mode = "complete" if ok else "error"
         if ok:
             for k, _, _ in self.STEPS:
-                self.set_step_state(k, "done", 1.0)
-            self.ring.set_progress(100.0, False)
+                self.set_step_state(k, "done")
+            self.ring.set_state(100.0, self._anim_elapsed_s, "complete")
+            self.hbar.setValue(100)
+            self.lbl_mode_badge.setText("Hoàn tất")
             self.lbl_eta.setText("Hoàn tất")
             self.lbl_detail.setText(detail or "Đã hoàn thành xử lý AI.")
         else:
-            self.ring.set_progress(self.ring._percent, False)
+            self.ring.set_state(self.ring._percent, self._anim_elapsed_s, "error")
+            self.lbl_mode_badge.setText("Đã dừng")
             self.lbl_eta.setText("Đã dừng")
             self.lbl_detail.setText(detail or "Quy trình AI đã dừng.")
         self._apply_button_style()
-
-    def mark_ready_for_editing(self, total_cues: int = 0) -> None:
-        """Hoàn tất 3 bước AI (Tách phụ đề -> Dịch -> Lồng tiếng), giữ bước Render ở trạng thái chờ duyệt Xuất video."""
-        self._running = False
-        self._paused = False
-        for k in ("stt", "translate", "tts"):
-            self.set_step_state(k, "done", 1.0)
-        self.set_step_state("render", "pending", 0.0)
-        self.ring.set_progress(100.0, False)
-        if total_cues > 0:
-            self.lbl_count.setText(f"{total_cues} / {total_cues} câu")
-        self.lbl_eta.setText("Sẵn sàng chỉnh sửa")
-        self.lbl_detail.setText("Đã bàn giao lời thoại & giọng AI về Preview. Chỉnh sửa xong bấm 'Xuất video' để Render.")
-        self._apply_button_style()
+        self._sync_anim_timer()

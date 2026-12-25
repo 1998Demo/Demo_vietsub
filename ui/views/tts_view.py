@@ -64,6 +64,7 @@ from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
 from ui.widgets.cue_inspector_card import CueInspectorCard
+from ui.widgets.dual_subtitle_bar import DualSubtitleInlineBar
 from ui.widgets.dub_tool_panels import (
     OverlayStudioPanel,
     SubtitleStudioPanel,
@@ -71,6 +72,7 @@ from ui.widgets.dub_tool_panels import (
     WatermarkStudioPanel,
 )
 from ui.widgets.resizable_panels import ProSplitter
+from ui.widgets.robot_assistant import AIAssistantPanel
 from ui.widgets.studio_tool_rail import DMTextEffectQuickPanel, StudioToolRail
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
@@ -242,23 +244,42 @@ class TTSView(QWidget):
         self.cue_inspector.regenerate_cue_requested.connect(self._on_inspector_regen_cue)
 
         self.right_context_stack = QStackedWidget()
-        self.right_context_stack.setFixedWidth(320)
+        self.right_context_stack.setMinimumWidth(290)
+        self.right_context_stack.setMaximumWidth(410)
         self.right_context_stack.addWidget(self.ai_card)        # 0: Xử lý AI
         self.right_context_stack.addWidget(self.cue_inspector)  # 1: Lời thoại
         self.right_context_stack.setCurrentIndex(0)
 
         self.tool_rail.tool_selected.connect(self._on_rail_tool_selected)
+        self.tool_rail.robot_toggled.connect(self._toggle_ai_assistant_panel)
+
+        # Cửa sổ nổi Trợ lý AI (kéo, ghim, đổi kích thước 360×360, mặc định ẩn cạnh Robot)
+        _sec = getattr(self.registry, "secrets", None) if self.registry is not None else None
+        _cfg = getattr(self.registry, "config", None) if self.registry is not None else None
+        self.ai_assistant_panel = AIAssistantPanel(secrets=_sec, config=_cfg, parent=self)
+        self.ai_assistant_panel.setVisible(False)
+        self.ai_assistant_panel.closed_or_minimized.connect(lambda: self.tool_rail.btn_robot.setChecked(False))
+
+        # Thanh 2 hàng Chữ gốc + Bản dịch giữa Preview và Timeline (§7)
+        self.dual_sub_bar = DualSubtitleInlineBar()
+        self.dual_sub_bar.source_edited.connect(self._on_dual_bar_source_edited)
+        self.dual_sub_bar.translation_edited.connect(self._on_dual_bar_translation_edited)
+        self.dual_sub_bar.retranslate_requested.connect(self.retranslate_cue_requested.emit)
+        self.dual_sub_bar.preview_voice_requested.connect(self.on_preview_row)
+        self.dual_sub_bar.regen_voice_requested.connect(lambda r: self._on_inspector_regen_cue(r, self._segments[r].translated_text if 0 <= r < len(self._segments) else "", self._cue_versions.get(r, 1), 1.0, 100))
 
         self.main_splitter.addWidget(self.left_tool_drawer)
         self.main_splitter.addWidget(self.center_studio)
         self.main_splitter.addWidget(self.right_panel)
+        self.main_splitter.addWidget(self.right_context_stack)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([310, 880, 340])
+        self.main_splitter.setStretchFactor(3, 0)
+        self.main_splitter.setSizes([310, 820, 320, 310])
         studio_row.addWidget(self.main_splitter, 1)
-        studio_row.addWidget(self.right_context_stack, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(studio_row, 1)
+        root.addWidget(self.dual_sub_bar)
 
         # Phím ESC đóng bảng điều chỉnh khi không đang nhập liệu
         self._esc_sc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
@@ -373,6 +394,31 @@ class TTSView(QWidget):
         self._drawer_stack.setCurrentIndex(self._drawer_indices[key])
         self.left_tool_drawer.setVisible(True)
         self.tool_rail.set_active_tool(key)
+        # Nếu mở công cụ trái khi Trợ lý AI chưa ghim -> thu Trợ lý để tránh che nhau (§3.2)
+        if hasattr(self, "ai_assistant_panel") and self.ai_assistant_panel.isVisible() and not self.ai_assistant_panel.is_pinned:
+            self.ai_assistant_panel.setVisible(False)
+            self.tool_rail.btn_robot.setChecked(False)
+
+    def _toggle_ai_assistant_panel(self) -> None:
+        if not hasattr(self, "ai_assistant_panel"):
+            return
+        show = not self.ai_assistant_panel.isVisible()
+        if show:
+            x = self.tool_rail.width() + 10
+            y = max(12, min(self.height() - self.ai_assistant_panel.height() - 16, 120))
+            self.ai_assistant_panel.move(x, y)
+            self.ai_assistant_panel.raise_()
+        self.ai_assistant_panel.setVisible(show)
+        self.tool_rail.btn_robot.setChecked(show)
+
+    def _on_dual_bar_source_edited(self, row_idx: int, new_orig: str) -> None:
+        if 0 <= row_idx < len(self._segments):
+            self._segments[row_idx].source_text = new_orig
+
+    def _on_dual_bar_translation_edited(self, row_idx: int, new_tr: str) -> None:
+        if 0 <= row_idx < len(self._segments):
+            ver = self._cue_versions.get(row_idx, 1) + 1
+            self._on_inspector_text_edited(row_idx, new_tr, ver, True)
 
     def show_right_ai_panel(self) -> None:
         self.right_context_stack.setCurrentIndex(0)
@@ -1718,6 +1764,9 @@ class TTSView(QWidget):
             self.table.selectRow(row)
             self.table.blockSignals(False)
             self.show_right_cue_panel(row)
+            if hasattr(self, "dual_sub_bar") and 0 <= row < len(self._segments):
+                seg = self._segments[row]
+                self.dual_sub_bar.load_cue(row, seg.source_text or "", seg.translated_text or "")
         if kind == "sub":
             self.video_player.seek_ms(cue.sub_start_ms)
 

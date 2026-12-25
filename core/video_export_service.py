@@ -136,6 +136,66 @@ class VideoExportService:
             )
         return (len(errors) == 0), errors, warnings
 
+    @staticmethod
+    def normalize_export_filename(
+        raw_name: str,
+        *,
+        ext: str = "mp4",
+        target_dir: Path | None = None,
+        source_video: Path | None = None,
+    ) -> tuple[bool, Path | str, str]:
+        """Chuẩn hóa 'Tên video' xuất theo §10:
+        - Không lặp đuôi (Tap_01 và Tap_01.mp4 đều ra Tap_01.mp4).
+        - Chặn tên rỗng, ký tự không hợp lệ, tên dành riêng Windows (CON/PRN/AUX/NUL/COM1..9/LPT1..9) và ký tự đường dẫn.
+        - Nếu trùng tệp tại target_dir -> đề xuất hậu tố tăng dần (_1, _2...).
+        - Cấm ghi đè video nguồn kể cả khi đường dẫn tương đương.
+        """
+        import re
+
+        clean_ext = (ext or "mp4").strip().lstrip(".").lower() or "mp4"
+        name = (raw_name or "").strip()
+        if not name:
+            return False, "", "Tên video không được để trống."
+        if "/" in name or "\\" in name or ".." in name:
+            return False, "", "Tên video không được chứa ký tự đường dẫn (/, \\, ..)."
+        if re.search(r'[<>:"|?*\x00-\x1f]', name):
+            return False, "", 'Tên video chứa ký tự không hợp lệ (< > : " | ? *).'
+
+        # Bỏ đuôi trùng nếu người dùng gõ sẵn .mp4
+        suffix = f".{clean_ext}"
+        stem = name[:-len(suffix)] if name.lower().endswith(suffix) else name
+        stem = stem.strip().rstrip(".")
+        if not stem:
+            return False, "", "Tên video không hợp lệ."
+
+        reserved = {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }
+        if stem.upper() in reserved:
+            return False, "", f"'{stem}' là tên dành riêng của hệ thống Windows."
+
+        filename = f"{stem}{suffix}"
+        if target_dir is None:
+            return True, filename, ""
+
+        out_dir = Path(target_dir)
+        cand = out_dir / filename
+        src_res = Path(source_video).resolve() if source_video is not None else None
+        if src_res is not None and cand.resolve() == src_res:
+            return False, "", "Không được ghi đè lên tệp video nguồn. Hãy đổi tên video khác."
+
+        if cand.exists():
+            counter = 1
+            while True:
+                alt = out_dir / f"{stem}_{counter}{suffix}"
+                if not alt.exists() and (src_res is None or alt.resolve() != src_res):
+                    cand = alt
+                    break
+                counter += 1
+        return True, cand, ""
+
     def probe_media(self, path: Path) -> dict:
         if not path.is_file():
             return {}

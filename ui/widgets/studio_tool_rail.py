@@ -19,15 +19,16 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icons import make_svg_icon
+from ui.widgets.robot_assistant import RobotAvatarWidget
 
 
 class StudioToolRail(QFrame):
-    """Thanh công cụ dọc 82px bên trái CHỈ gồm đúng 4 mục theo đặc tả DM Tool:
-    1. Bộ lọc  2. Text  3. Che sub  4. Lớp phủ.
-    Nhấn để mở drawer bên cạnh, nhấn lại hoặc bấm « để thu gọn (không làm mất vị trí phát hay dữ liệu).
+    """Thanh công cụ dọc 82px bên trái gồm đúng 4 công cụ biên tập (Bộ lọc · Text · Che sub · Lớp phủ)
+    và nút thứ 5 bên dưới là Robot 'Trợ lý AI' (§3.1 & §9).
     """
 
     tool_selected = Signal(str)  # "filter" | "text" | "sub_mask" | "overlay" | ""
+    robot_toggled = Signal()
 
     PRIMARY_TOOLS: tuple[tuple[str, str, str], ...] = (
         ("filter", "Bộ lọc", "sparkles"),
@@ -58,6 +59,33 @@ class StudioToolRail(QFrame):
             btn = self._make_rail_button(key, label, icon_name)
             lay.addWidget(btn)
             self._buttons[key] = btn
+
+        # Nút thứ 5: Robot Trợ lý AI ngay dưới Lớp phủ (§3.1)
+        self.btn_robot = QPushButton()
+        self.btn_robot.setObjectName("DM_RobotAssistantButton")
+        self.btn_robot.setAccessibleName("Trợ lý AI")
+        self.btn_robot.setToolTip("Mở / Thu gọn Trợ lý AI (Enter hoặc Space)")
+        self.btn_robot.setCheckable(True)
+        self.btn_robot.setFixedSize(66, 72)
+        self.btn_robot.setCursor(Qt.CursorShape.PointingHandCursor)
+        rlay = QVBoxLayout(self.btn_robot)
+        rlay.setContentsMargins(2, 4, 2, 4)
+        rlay.setSpacing(2)
+        self.robot_avatar = RobotAvatarWidget(size_px=44)
+        self.robot_avatar.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        lbl_rob = QLabel("Trợ lý AI")
+        lbl_rob.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_rob.setStyleSheet("color: #F5F6FA; font-size: 10px; font-weight: 700; background: transparent;")
+        lbl_rob.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        rlay.addWidget(self.robot_avatar, alignment=Qt.AlignmentFlag.AlignCenter)
+        rlay.addWidget(lbl_rob)
+        self.btn_robot.setStyleSheet(
+            "QPushButton#DM_RobotAssistantButton { background-color: #15161C; border: 1px solid #292B34; border-radius: 10px; }"
+            "QPushButton#DM_RobotAssistantButton:hover { border-color: #FF1744; background-color: #1E131A; }"
+            "QPushButton#DM_RobotAssistantButton:checked { border: 1.5px solid #FF1744; background-color: rgba(255, 23, 68, 0.20); }"
+        )
+        self.btn_robot.clicked.connect(self.robot_toggled.emit)
+        lay.addWidget(self.btn_robot)
 
         lay.addStretch(1)
         self._refresh_styles()
