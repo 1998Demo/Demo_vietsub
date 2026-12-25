@@ -1236,7 +1236,8 @@ class TracksTimelineWidget(QWidget):
         rl_top.addWidget(self.btn_expand_timeline)
         tr_l.addWidget(right_box, 1)
 
-        root.addWidget(transport_bar)
+        self._timeline_transport_bar = transport_bar
+        self._timeline_transport_bar.hide()
 
         # =====================================================================
         # KHU VỰC B & C: THANH CÔNG CỤ ICON-ONLY (TRÁI) + TỐC ĐỘ & ZOOM (PHẢI) (34px)
