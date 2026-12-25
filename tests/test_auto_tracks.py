@@ -229,3 +229,54 @@ def test_sync_issue_detector_all_six_rules(tmp_path: Path):
     assert "missing_tts" in codes
     assert "missing_audio_file" in codes
     assert "exceeds_video" in codes
+
+
+def test_align_subtitle_to_audio_tail_trims_long_silence_and_respects_manual_edits(tmp_path: Path):
+    """Tái hiện đúng lỗi ảnh chụp: S1/S2 kéo dài 4.8s (gồm 2.4s vỗ tay/im lặng) trong khi A1 chỉ 2.4s."""
+    ae = AudioEngine()
+    wav_24 = _make_wav(ae, tmp_path / "nv2_2400ms.wav", duration_s=2.4, freq=480)
+    dur_ms = ae.get_duration_ms(wav_24)
+    assert 2350 <= dur_ms <= 2450
+
+    store = AutoTrackProjectStore(storage_dir=tmp_path / "tail_align_store")
+    bridge = AutoTracksBridge(store=store)
+    vid = "video_tail_align"
+
+    # 1. ASR tách câu 0..4800ms (kèm 2.4s vỗ tay sau lời thoại)
+    seg = Segment(
+        index=1,
+        start_ms=0,
+        end_ms=4800,
+        speaker_id="NV2",
+        source_text="對我剛剛的表演滿意嗎",
+        translated_text="Mọi người có hài lòng với màn biểu diễn vừa rồi của tôi không",
+    )
+    bridge.on_segment_translated(vid, seg, auto_save=True)
+    cue_before = store.get_cue(vid, make_cue_id(1))
+    assert cue_before is not None
+    assert cue_before.sub_end_ms == 4800
+
+    # 2. Khi TTS tạo xong clip 2.4s -> S1/S2 tự thu gọn khớp A1 (+180ms pad), giữ nguyên orig_end_ms=4800
+    emitted_subs: list[int] = []
+    bridge.subtitle_cue_ready.connect(lambda _v, c: emitted_subs.append(c.sub_end_ms))
+    seg.tts_audio_path = str(wav_24)
+    seg.tts_duration_ms = dur_ms
+    bridge.on_segment_synthesized(vid, seg, voice_id="vi-VN-NamMinhNeural", provider_id="edge_tts", auto_save=True)
+
+    cue_after = store.get_cue(vid, make_cue_id(1))
+    assert cue_after is not None
+    assert cue_after.orig_end_ms == 4800
+    assert cue_after.sub_end_ms == cue_after.effective_audio_end_ms + 180
+    assert emitted_subs and emitted_subs[-1] == cue_after.sub_end_ms
+
+    # 3. Nếu người dùng đã chỉnh tay (manual_audio_pos=True) hoặc bỏ liên kết (linked=False) -> KHÔNG tự cắt
+    cue_after.sub_end_ms = 4800
+    cue_after.manual_audio_pos = True
+    assert cue_after.align_subtitle_to_audio_tail() is False
+    assert cue_after.sub_end_ms == 4800
+
+    cue_after.manual_audio_pos = False
+    cue_after.linked = False
+    assert cue_after.align_subtitle_to_audio_tail() is False
+    assert cue_after.sub_end_ms == 4800
+

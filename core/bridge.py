@@ -94,9 +94,11 @@ class AutoTracksBridge(QObject):
                 cue.audio_start_ms = cue.sub_start_ms
             dur = cue.audio_duration_ms if cue.audio_duration_ms > 0 else max(100, cue.sub_end_ms - cue.sub_start_ms)
             cue.audio_end_ms = cue.audio_start_ms + dur
+            cue.align_subtitle_to_audio_tail()
             cue.dirty_tts = False
 
         self.store.upsert_cue(cue, auto_save=auto_save)
+        self.subtitle_cue_ready.emit(video_id, cue)
         issues = detect_sync_issues(self.store.get_cues(video_id), self.store.get_video_duration(video_id))
         self.audio_cue_ready.emit(video_id, cue)
         self.sync_issues_updated.emit(video_id, issues)

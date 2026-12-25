@@ -1095,6 +1095,9 @@ class ReviewView(QWidget):
 
         tw = self.video_player.tracks_widget
         cues = list(session.cues or [])
+        for c in cues:
+            if hasattr(c, "align_subtitle_to_audio_tail"):
+                c.align_subtitle_to_audio_tail()
         self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
         tw.clear_auto_tracks()
         tw.set_show_original_subtitle_track(True, cues)
@@ -1146,6 +1149,9 @@ class ReviewView(QWidget):
         self._dub_session = session
         tw = self.video_player.tracks_widget
         cues = list(session.cues or [])
+        for c in cues:
+            if hasattr(c, "align_subtitle_to_audio_tail"):
+                c.align_subtitle_to_audio_tail()
         self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
         per_cue = 0
         for c in cues:

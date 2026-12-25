@@ -117,6 +117,20 @@ class AutoTrackCue:
         dur = self.audio_duration_ms if self.audio_duration_ms > 0 else max(100, self.audio_end_ms - self.audio_start_ms)
         return self.effective_audio_start_ms + max(100, int(round(dur / max(0.25, self.speed))))
 
+    def align_subtitle_to_audio_tail(self, tail_pad_ms: int = 180, min_excess_ms: int = 350) -> bool:
+        """Cắt bớt đuôi im lặng/vỗ tay thừa trên khung phụ đề S1/S2 để khớp gọn với clip giọng lồng A1.
+        Giữ nguyên orig_start_ms / orig_end_ms để có thể khôi phục mốc gốc bất cứ lúc nào."""
+        if not self.linked or self.manual_audio_pos or self.audio_duration_ms <= 0:
+            return False
+        audio_end = self.effective_audio_end_ms
+        if self.sub_end_ms > audio_end + min_excess_ms:
+            cap = self.orig_end_ms if self.orig_end_ms > self.sub_start_ms else self.sub_end_ms
+            new_end = max(self.sub_start_ms + 250, min(cap, audio_end + tail_pad_ms))
+            if new_end < self.sub_end_ms:
+                self.sub_end_ms = new_end
+                return True
+        return False
+
     @property
     def sub_duration_ms(self) -> int:
         return max(100, int(self.sub_end_ms) - int(self.sub_start_ms))
@@ -140,7 +154,7 @@ class AutoTrackCue:
     def from_segment(cls, video_id: str, seg: Segment, voice_id: str = "", provider_id: str = "") -> "AutoTrackCue":
         cue_id = make_cue_id(seg.index, seg.id)
         dur = seg.tts_duration_ms if seg.tts_duration_ms > 0 else max(100, seg.end_ms - seg.start_ms)
-        return cls(
+        cue = cls(
             cue_id=cue_id,
             video_id=video_id,
             index=seg.index,
@@ -159,6 +173,8 @@ class AutoTrackCue:
             provider_id=provider_id,
             speed=seg.tts_speed_applied if seg.tts_speed_applied > 0 else 1.0,
         )
+        cue.align_subtitle_to_audio_tail()
+        return cue
 
 
 def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> list[SyncIssue]:
@@ -383,6 +399,7 @@ class AutoTrackProjectStore:
                 for item in raw.get("cues", []):
                     cue = AutoTrackCue.from_dict(item)
                     cue.video_id = video_id
+                    cue.align_subtitle_to_audio_tail()
                     if cue.cue_id not in deleted:
                         bucket[cue.cue_id] = cue
             except Exception:
@@ -428,6 +445,7 @@ class AutoTrackProjectStore:
                     if seg.tts_duration_ms > 0:
                         existing.audio_duration_ms = seg.tts_duration_ms
                         existing.audio_end_ms = existing.audio_start_ms + seg.tts_duration_ms
+                        existing.align_subtitle_to_audio_tail()
                 if vid:
                     existing.voice_id = vid
                 if pid:
