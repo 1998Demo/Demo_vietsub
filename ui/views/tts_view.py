@@ -64,7 +64,6 @@ from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
 from ui.widgets.cue_inspector_card import CueInspectorCard
-from ui.widgets.dual_subtitle_bar import DualSubtitleInlineBar
 from ui.widgets.dub_tool_panels import (
     OverlayStudioPanel,
     SubtitleStudioPanel,
@@ -260,14 +259,6 @@ class TTSView(QWidget):
         self.ai_assistant_panel.setVisible(False)
         self.ai_assistant_panel.closed_or_minimized.connect(lambda: self.tool_rail.btn_robot.setChecked(False))
 
-        # Thanh 2 hàng Chữ gốc + Bản dịch giữa Preview và Timeline (§7)
-        self.dual_sub_bar = DualSubtitleInlineBar()
-        self.dual_sub_bar.source_edited.connect(self._on_dual_bar_source_edited)
-        self.dual_sub_bar.translation_edited.connect(self._on_dual_bar_translation_edited)
-        self.dual_sub_bar.retranslate_requested.connect(self.retranslate_cue_requested.emit)
-        self.dual_sub_bar.preview_voice_requested.connect(self.on_preview_row)
-        self.dual_sub_bar.regen_voice_requested.connect(lambda r: self._on_inspector_regen_cue(r, self._segments[r].translated_text if 0 <= r < len(self._segments) else "", self._cue_versions.get(r, 1), 1.0, 100))
-
         self.main_splitter.addWidget(self.left_tool_drawer)
         self.main_splitter.addWidget(self.center_studio)
         self.main_splitter.addWidget(self.right_panel)
@@ -279,7 +270,6 @@ class TTSView(QWidget):
         self.main_splitter.setSizes([310, 820, 320, 310])
         studio_row.addWidget(self.main_splitter, 1)
         root.addLayout(studio_row, 1)
-        root.addWidget(self.dual_sub_bar)
 
         # Phím ESC đóng bảng điều chỉnh khi không đang nhập liệu
         self._esc_sc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
@@ -410,15 +400,6 @@ class TTSView(QWidget):
             self.ai_assistant_panel.raise_()
         self.ai_assistant_panel.setVisible(show)
         self.tool_rail.btn_robot.setChecked(show)
-
-    def _on_dual_bar_source_edited(self, row_idx: int, new_orig: str) -> None:
-        if 0 <= row_idx < len(self._segments):
-            self._segments[row_idx].source_text = new_orig
-
-    def _on_dual_bar_translation_edited(self, row_idx: int, new_tr: str) -> None:
-        if 0 <= row_idx < len(self._segments):
-            ver = self._cue_versions.get(row_idx, 1) + 1
-            self._on_inspector_text_edited(row_idx, new_tr, ver, True)
 
     def show_right_ai_panel(self) -> None:
         self.right_context_stack.setCurrentIndex(0)
@@ -1764,9 +1745,6 @@ class TTSView(QWidget):
             self.table.selectRow(row)
             self.table.blockSignals(False)
             self.show_right_cue_panel(row)
-            if hasattr(self, "dual_sub_bar") and 0 <= row < len(self._segments):
-                seg = self._segments[row]
-                self.dual_sub_bar.load_cue(row, seg.source_text or "", seg.translated_text or "")
         if kind == "sub":
             self.video_player.seek_ms(cue.sub_start_ms)
 
