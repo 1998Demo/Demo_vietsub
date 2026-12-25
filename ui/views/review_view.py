@@ -220,6 +220,9 @@ class ReviewView(QWidget):
         self._bgm_path: Path | None = None
         self._video_queue: list[Path] = []
         self._dub_session: DubbingHandoffSession | None = None
+        self._suppress_queue_switch: bool = False
+        self._sub_undo_stack: list[tuple[str, str, int, int, str, int, int]] = []
+        self._sub_redo_stack: list[tuple[str, str, int, int, str, int, int]] = []
         self.dub_syncer = TimelineDubAudioSyncer(self)
 
         # Trạng thái cấu hình Review & hiệu ứng
@@ -572,6 +575,9 @@ class ReviewView(QWidget):
         self.video_player.player.positionChanged.connect(self._on_review_dub_pos_changed)
         self.video_player.player.playbackStateChanged.connect(self._on_review_dub_state_changed)
         self.dub_syncer.player_error.connect(self._on_review_dub_player_error)
+        self.video_player.tracks_widget.cue_double_clicked.connect(self._on_review_cue_double_clicked)
+        if hasattr(self.video_player.video_canvas, "subtitle_edited"):
+            self.video_player.video_canvas.subtitle_edited.connect(self._on_review_canvas_subtitle_edited)
 
         # Trang 2: Kịch bản phân cảnh Review AI
         script_page = QWidget()
@@ -1075,34 +1081,205 @@ class ReviewView(QWidget):
             cur_vid = getattr(self.video_player, "_video_path", None)
             if cur_vid is None or Path(cur_vid).resolve() != Path(vid).resolve():
                 self.video_player.load_video(Path(vid), auto_play=False)
-            if hasattr(self, "video_queue_panel") and Path(vid) not in self._video_queue:
+            if Path(vid) not in self._video_queue:
                 self._video_queue.append(Path(vid))
+            # Đăng ký vào video_queue_panel (chặn reload thừa) để tiêu đề & mọi nút công cụ đều nhận đúng video đích
+            if hasattr(self, "video_queue_panel"):
+                existing = [it.path_obj.resolve() for it in self.video_queue_panel.items() if it.path_obj.exists()]
+                if Path(vid).resolve() not in existing:
+                    self._suppress_queue_switch = True
+                    try:
+                        self.video_queue_panel.add_video_paths([Path(vid)])
+                    finally:
+                        self._suppress_queue_switch = False
 
-        self.video_player.video_canvas.set_subtitle_cues(list(session.cues or session.segments))
-        if hasattr(self.video_player.tracks_widget, "clear_auto_tracks"):
-            self.video_player.tracks_widget.clear_auto_tracks()
-        if hasattr(self.video_player.tracks_widget, "set_show_original_subtitle_track"):
-            self.video_player.tracks_widget.set_show_original_subtitle_track(True, list(session.cues))
-        for c in session.cues:
-            if hasattr(self.video_player.tracks_widget, "upsert_auto_cue"):
-                self.video_player.tracks_widget.upsert_auto_cue(c)
+        tw = self.video_player.tracks_widget
+        cues = list(session.cues or [])
+        self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
+        tw.clear_auto_tracks()
+        tw.set_show_original_subtitle_track(True, cues)
+        for c in cues:
+            tw.upsert_subtitle_cue(c)
+
+        # Khởi tạo track A1 (Giọng lồng tiếng) ngay lập tức bên dưới V1:
+        # - Có audio từng câu hợp lệ -> tạo từng clip thật theo cue_id & timestamp
+        # - Chỉ có WAV tổng -> tạo đúng 1 clip theo thời lượng WAV (không tạo giả 25 clip)
+        per_cue_audio_added = 0
+        for c in cues:
+            if getattr(c, "audio_path", "") and Path(str(c.audio_path)).is_file():
+                if tw.upsert_audio_cue(c) is not None:
+                    per_cue_audio_added += 1
+        if per_cue_audio_added == 0:
+            dur_ms = max(0, int(self.video_player.duration_ms()))
+            if session.dubbed_audio_path and Path(session.dubbed_audio_path).is_file():
+                tw.set_merged_audio_clip(session.dubbed_audio_path, duration_ms=dur_ms)
+            else:
+                tw.set_merged_audio_clip(None, error_msg="Chưa có tệp WAV")
 
         self._attach_session_audio(session)
 
+        # Đặt playhead ở câu lỗi đầu tiên (nếu có), nếu không thì câu đầu có giọng, và chỉ chọn ĐÚNG 1 clip S2
         summ = session.audit_summary
+        target_idx = -1
         if summ is not None and 0 <= summ.first_error_cue_index < len(session.segments):
-            self.video_player.seek_ms(max(0, int(getattr(session.segments[summ.first_error_cue_index], "start_ms", 0))))
+            target_idx = summ.first_error_cue_index
         elif summ is not None and 0 <= summ.first_voiced_cue_index < len(session.segments):
-            self.video_player.seek_ms(max(0, int(getattr(session.segments[summ.first_voiced_cue_index], "start_ms", 0))))
+            target_idx = summ.first_voiced_cue_index
+        elif cues:
+            target_idx = 0
+
+        if 0 <= target_idx < len(session.segments):
+            self.video_player.seek_ms(max(0, int(getattr(session.segments[target_idx], "start_ms", 0))))
+        if 0 <= target_idx < len(cues):
+            tw.canvas.selected_clip_ids = {f"sub_{cues[target_idx].cue_id}"}
+            tw.canvas.selected_clip_id = f"sub_{cues[target_idx].cue_id}"
+            tw.canvas.update()
+        else:
+            tw.canvas.selected_clip_ids.clear()
+            tw.canvas.selected_clip_id = ""
+            tw.canvas.update()
+
+        self._sync_top_status()
 
     def update_dubbing_session_inplace(self, session: DubbingHandoffSession) -> None:
         """Cập nhật tại chỗ khi chạy lại 1 câu hoặc nhóm câu — giữ nguyên playhead, mức zoom, hai lớp phụ đề và bố cục."""
         self._dub_session = session
-        self.video_player.video_canvas.set_subtitle_cues(list(session.cues or session.segments))
-        for c in session.cues:
-            if hasattr(self.video_player.tracks_widget, "upsert_auto_cue"):
-                self.video_player.tracks_widget.upsert_auto_cue(c)
+        tw = self.video_player.tracks_widget
+        cues = list(session.cues or [])
+        self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
+        per_cue = 0
+        for c in cues:
+            tw.upsert_subtitle_cue(c)
+            if getattr(c, "audio_path", "") and Path(str(c.audio_path)).is_file():
+                if tw.upsert_audio_cue(c) is not None:
+                    per_cue += 1
+        if per_cue == 0 and session.dubbed_audio_path and Path(session.dubbed_audio_path).is_file():
+            tw.set_merged_audio_clip(session.dubbed_audio_path, duration_ms=max(0, int(self.video_player.duration_ms())))
         self._attach_session_audio(session)
+
+    def _find_session_cue_by_id(self, cue_id: str):
+        if self._dub_session is None:
+            return None
+        for c in self._dub_session.cues:
+            if str(getattr(c, "cue_id", "")) == str(cue_id):
+                return c
+        return None
+
+    def _apply_s2_cue_edit(self, cue_id: str, new_text: str, start_ms: int, end_ms: int, *, record_undo: bool = True) -> bool:
+        cue = self._find_session_cue_by_id(cue_id)
+        if cue is None:
+            return False
+        old_text = str(getattr(cue, "translated_text", "") or "")
+        old_s = int(getattr(cue, "sub_start_ms", getattr(cue, "start_ms", 0)) or 0)
+        old_e = int(getattr(cue, "sub_end_ms", getattr(cue, "end_ms", old_s)) or old_s)
+        if new_text == old_text and start_ms == old_s and end_ms == old_e:
+            return False
+        if record_undo:
+            self._sub_undo_stack.append((cue_id, old_text, old_s, old_e, new_text, start_ms, end_ms))
+            self._sub_redo_stack.clear()
+        cue.translated_text = new_text
+        if hasattr(cue, "sub_start_ms"):
+            cue.sub_start_ms = start_ms
+        if hasattr(cue, "sub_end_ms"):
+            cue.sub_end_ms = max(start_ms + 100, end_ms)
+        if hasattr(cue, "manual_edited"):
+            cue.manual_edited = True
+        if hasattr(cue, "dirty_tts"):
+            cue.dirty_tts = True
+        # Đồng bộ ngược sang segment tương ứng theo cue_id / index mà KHÔNG sửa S1 (source_text)
+        if self._dub_session is not None:
+            for seg in self._dub_session.segments:
+                if str(getattr(seg, "index", "")) == str(getattr(cue, "index", "")):
+                    seg.translated_text = new_text
+                    seg.start_ms = start_ms
+                    seg.end_ms = max(start_ms + 100, end_ms)
+                    break
+        self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+        self.video_player.video_canvas.set_subtitle_cues(list(self._dub_session.cues))
+        self.video_player.video_canvas.update()
+        return True
+
+    def undo_s2_edit(self) -> bool:
+        if not self._sub_undo_stack:
+            return False
+        cue_id, old_text, old_s, old_e, new_text, new_s, new_e = self._sub_undo_stack.pop()
+        self._sub_redo_stack.append((cue_id, old_text, old_s, old_e, new_text, new_s, new_e))
+        return self._apply_s2_cue_edit(cue_id, old_text, old_s, old_e, record_undo=False)
+
+    def redo_s2_edit(self) -> bool:
+        if not self._sub_redo_stack:
+            return False
+        cue_id, old_text, old_s, old_e, new_text, new_s, new_e = self._sub_redo_stack.pop()
+        self._sub_undo_stack.append((cue_id, old_text, old_s, old_e, new_text, new_s, new_e))
+        return self._apply_s2_cue_edit(cue_id, new_text, new_s, new_e, record_undo=False)
+
+    def _on_review_canvas_subtitle_edited(self, cue_idx: int, new_text: str) -> None:
+        if self._dub_session is None or not (0 <= cue_idx < len(self._dub_session.cues)):
+            return
+        cue = self._dub_session.cues[cue_idx]
+        s_ms = int(getattr(cue, "sub_start_ms", getattr(cue, "start_ms", 0)) or 0)
+        e_ms = int(getattr(cue, "sub_end_ms", getattr(cue, "end_ms", s_ms + 500)) or (s_ms + 500))
+        self._apply_s2_cue_edit(cue.cue_id, new_text, s_ms, e_ms, record_undo=True)
+
+    def _on_review_cue_double_clicked(self, cue_id: str, kind: str) -> None:
+        if kind != "sub":
+            return
+        cue = self._find_session_cue_by_id(cue_id)
+        if cue is None:
+            return
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Sửa Bản dịch (S2) — Câu #{getattr(cue, 'index', cue_id)}")
+        dlg.setMinimumWidth(480)
+        dl = QVBoxLayout(dlg)
+        dl.setContentsMargins(14, 12, 14, 12)
+        dl.setSpacing(8)
+
+        src_lbl = QLabel(f"<span style='color:#94A3B8; font-size:11px;'>Chữ gốc (S1 · giữ nguyên):</span><br><b>{getattr(cue, 'source_text', '') or '(Trống)'}</b>")
+        src_lbl.setWordWrap(True)
+        dl.addWidget(src_lbl)
+
+        ed = QPlainTextEdit()
+        ed.setPlainText(str(getattr(cue, "translated_text", "") or ""))
+        ed.setMinimumHeight(96)
+        ed.setPlaceholderText("Nhập bản dịch tiếng Việt (Ctrl+Enter để lưu, Esc để hủy)...")
+        dl.addWidget(ed)
+
+        time_row = QHBoxLayout()
+        sp_in = QSpinBox()
+        sp_in.setRange(0, 36_000_000)
+        sp_in.setSuffix(" ms")
+        sp_in.setValue(int(getattr(cue, "sub_start_ms", getattr(cue, "start_ms", 0)) or 0))
+        sp_out = QSpinBox()
+        sp_out.setRange(100, 36_000_000)
+        sp_out.setSuffix(" ms")
+        sp_out.setValue(int(getattr(cue, "sub_end_ms", getattr(cue, "end_ms", 1000)) or 1000))
+        time_row.addWidget(QLabel("Vào:"))
+        time_row.addWidget(sp_in)
+        time_row.addWidget(QLabel("Ra:"))
+        time_row.addWidget(sp_out)
+        dl.addLayout(time_row)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_cancel = QPushButton("Hủy (Esc)")
+        b_cancel.clicked.connect(dlg.reject)
+        b_ok = QPushButton("Lưu thay đổi (Ctrl+Enter)")
+        b_ok.setProperty("primary", True)
+        b_ok.clicked.connect(dlg.accept)
+        btns.addWidget(b_cancel)
+        btns.addWidget(b_ok)
+        dl.addLayout(btns)
+
+        sc_ok = QShortcut(QKeySequence("Ctrl+Return"), dlg)
+        sc_ok.activated.connect(dlg.accept)
+        sc_ok2 = QShortcut(QKeySequence("Ctrl+Enter"), dlg)
+        sc_ok2.activated.connect(dlg.accept)
+
+        ed.setFocus()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._apply_s2_cue_edit(cue.cue_id, ed.toPlainText().strip(), sp_in.value(), sp_out.value(), record_undo=True)
 
     def _on_queue_selection_changed(self, _row: int) -> None:
         self._sync_top_status()
@@ -1851,6 +2028,9 @@ class ReviewView(QWidget):
         self.color_filter_panel.set_stack(c_stack)
 
     def _on_queue_item_switched(self, prev_id: str, new_id: str) -> None:
+        if self._suppress_queue_switch:
+            self._sync_top_status()
+            return
         if prev_id:
             self._capture_item_config(prev_id, mark_saved=False)
         self._sync_top_status()
@@ -1872,7 +2052,8 @@ class ReviewView(QWidget):
         vid = self._active_queue_video()
         total = len(self.video_queue_panel.items())
         if vid:
-            self.lbl_video_status.setText(f"{vid.name} · Sẵn sàng ({total} video)")
+            cnt_txt = f"{total} video" if total > 0 else "Phiên lồng tiếng"
+            self.lbl_video_status.setText(f"{vid.name} · Sẵn sàng ({cnt_txt})")
         else:
             self.lbl_video_status.setText("Chưa chọn video · Sẵn sàng")
 
@@ -1908,7 +2089,15 @@ class ReviewView(QWidget):
         self.video_queue_panel.confirm_and_clear()
 
     def _active_queue_video(self) -> Path | None:
-        return self.video_queue_panel.active_video_path()
+        qvid = self.video_queue_panel.active_video_path()
+        if qvid is not None and qvid.is_file():
+            return qvid
+        if self._dub_session is not None and self._dub_session.video_path and Path(self._dub_session.video_path).is_file():
+            return Path(self._dub_session.video_path)
+        pvid = getattr(self.video_player, "_video_path", None)
+        if pvid is not None and Path(pvid).is_file():
+            return Path(pvid)
+        return None
 
     def save_queue_state(self) -> None:
         cur = self.video_queue_panel.active_item()

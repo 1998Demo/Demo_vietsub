@@ -2657,6 +2657,52 @@ class TracksTimelineWidget(QWidget):
             self.canvas.update()
         return clip
 
+    def set_merged_audio_clip(self, wav_path: str | Path | None, duration_ms: int = 0, error_msg: str = "") -> TimelineClip | None:
+        """Hiển thị đúng 1 clip WAV tổng trên track A1 (DUB_AI) khi chỉ có file WAV trộn, không tạo giả N clip."""
+        tr_dub = self._ensure_auto_track("DUB_AI", "A", "A1 · Giọng lồng tiếng")
+        tr_dub.clips = [c for c in tr_dub.clips if c.clip_id != "aud_merged_master"]
+        if wav_path and Path(wav_path).is_file():
+            p = Path(wav_path)
+            peaks = self._waveform_cache.get(str(p))
+            if peaks is None:
+                peaks = extract_audio_waveform_peaks(str(p), num_bars=120)
+                if peaks:
+                    self._waveform_cache[str(p)] = peaks
+            real_dur = max(1000, int(duration_ms))
+            if real_dur <= 1000:
+                try:
+                    import wave
+
+                    with wave.open(str(p), "rb") as wf:
+                        if wf.getframerate() > 0:
+                            real_dur = max(1000, int(round((wf.getnframes() / float(wf.getframerate())) * 1000.0)))
+                except Exception:
+                    pass
+            clip = TimelineClip(
+                clip_id="aud_merged_master",
+                label=f"A1 · {p.name}",
+                start_ms=0,
+                end_ms=real_dur,
+                source_path=str(p),
+                has_embedded_audio=False,
+                volume=1.0,
+                speed=1.0,
+                cue_id="aud_merged_master",
+                color_hex="#22C55E",
+                waveform_peaks=list(peaks or []),
+            )
+            tr_dub.clips.append(clip)
+            if real_dur + 1000 > self.canvas.duration_ms:
+                self.canvas.duration_ms = real_dur + 1000
+            self.canvas.sync_size()
+            self.canvas.update()
+            return clip
+        if error_msg:
+            tr_dub.name = f"A1 · Giọng lồng ({error_msg[:24]})"
+        self.canvas.sync_size()
+        self.canvas.update()
+        return None
+
     def clear_auto_tracks(self) -> None:
         """Xóa sạch toàn bộ clip phụ đề (SUB_VI, SUB_ORIG) và giọng lồng (DUB_AI) cũ để không lẫn sang video mới."""
         for tid in ("SUB_VI", "SUB_ORIG", "DUB_AI"):
@@ -2665,6 +2711,7 @@ class TracksTimelineWidget(QWidget):
                 tr.clips.clear()
         self.canvas.linked_cue_id = ""
         self.canvas.selected_clip_id = ""
+        self.canvas.selected_clip_ids.clear()
         v_tr = self._find_track("V1")
         if v_tr and v_tr.clips:
             self.canvas.duration_ms = max(1000, max(c.end_ms for c in v_tr.clips))
@@ -3028,6 +3075,12 @@ class TracksTimelineWidget(QWidget):
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
 
+        if key == Qt.Key.Key_F2:
+            tr, clip = self._selected_track_and_clip()
+            if tr is not None and clip is not None and clip.cue_id and tr.track_id in ("SUB_VI", "SUB_ORIG"):
+                self.cue_double_clicked.emit(clip.cue_id, "sub")
+                event.accept()
+                return
         if key == Qt.Key.Key_Space:
             self.play_pause_requested.emit()
             event.accept()
