@@ -128,12 +128,14 @@ def detect_hardware_profile(storage_path: Path | None = None) -> HardwareProfile
     torch_ver = _pkg_version("torch")
     cuda_ok = False
     cuda_ver = ""
-    if torch_ver and importlib.util.find_spec("torch") is not None:
-        try:
-            import torch  # type: ignore
+    # Tuyệt đối không `import torch` đồng bộ trên UI Thread lúc khởi động (gây treo LoadLibraryExW hàng chục giây)
+    import sys as _sys
 
-            cuda_ok = bool(torch.cuda.is_available())
-            cuda_ver = str(getattr(torch.version, "cuda", "") or "")
+    loaded_torch = _sys.modules.get("torch")
+    if loaded_torch is not None:
+        try:
+            cuda_ok = bool(loaded_torch.cuda.is_available())
+            cuda_ver = str(getattr(loaded_torch.version, "cuda", "") or "")
         except Exception:
             pass
     elif vendor == "NVIDIA" and vram_gb > 0:

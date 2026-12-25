@@ -280,11 +280,15 @@ class ResourceUpdateManager:
         hw = detect_hardware_profile(self.hub.models_root)
         installed_meta = self.load_installed_versions()
 
-        src_files = [
-            p
-            for p in self.root_dir.rglob("*.py")
-            if ".venv" not in p.parts and "__pycache__" not in p.parts and "build" not in p.parts and "dist" not in p.parts
-        ]
+        src_files: list[Path] = []
+        for _top_py in self.root_dir.glob("*.py"):
+            src_files.append(_top_py)
+        for _sub_name in ("core", "providers", "connectors", "ui", "database"):
+            _sub_dir = self.root_dir / _sub_name
+            if _sub_dir.is_dir():
+                for _p in _sub_dir.rglob("*.py"):
+                    if "__pycache__" not in _p.parts:
+                        src_files.append(_p)
         cfg_files = list((self.root_dir / "config").glob("*.json")) if (self.root_dir / "config").exists() else []
         venv_dir = self.root_dir / ".venv"
         venv_active = venv_dir.is_dir() or (sys.prefix != sys.base_prefix)

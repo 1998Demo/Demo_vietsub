@@ -204,11 +204,13 @@ def probe_nvidia_gpu_telemetry(ffmpeg_path: str = "ffmpeg", check_nvenc: bool = 
             tel.onnx_cuda_available = "CUDAExecutionProvider" in ort.get_available_providers()
         except Exception:
             pass
-    if importlib.util.find_spec("torch") is not None:
-        try:
-            import torch  # type: ignore
+    # Chỉ kiểm tra torch.cuda nếu torch đã được nạp sẵn (không nạp DLL PyTorch nặng trên luồng giao diện)
+    import sys as _sys
 
-            tel.torch_cuda_available = bool(torch.cuda.is_available())
+    loaded_torch = _sys.modules.get("torch")
+    if loaded_torch is not None:
+        try:
+            tel.torch_cuda_available = bool(loaded_torch.cuda.is_available())
         except Exception:
             pass
 

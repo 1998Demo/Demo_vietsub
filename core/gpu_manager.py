@@ -77,9 +77,10 @@ class GPUManager:
     @staticmethod
     def _empty_cuda_cache() -> None:
         try:
-            import torch  # type: ignore
+            import sys as _sys
 
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            loaded_torch = _sys.modules.get("torch")
+            if loaded_torch is not None and loaded_torch.cuda.is_available():
+                loaded_torch.cuda.empty_cache()
         except Exception:
             pass
