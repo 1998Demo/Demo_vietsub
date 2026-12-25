@@ -73,6 +73,7 @@ from ui.widgets.dub_tool_panels import (
 )
 from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.robot_assistant import AIAssistantPanel
+from ui.widgets.source_video_panel import SourceVideoComparisonPanel
 from ui.widgets.studio_tool_rail import DMTextEffectQuickPanel, StudioToolRail
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
@@ -207,13 +208,23 @@ class TTSView(QWidget):
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(6)
 
-        # ===== BỐ CỤC CHÍNH DM TOOL: THANH RAIL 66px | DRAWER XỔ TRÁI | PREVIEW + TIMELINE | THẺ XỬ LÝ AI + DOCK =====
+        # ===== BỐ CỤC CHÍNH DM TOOL: VIDEO GỐC TRÁI (18-20%) | DRAWER | PREVIEW + TIMELINE | CỘT PHẢI (XỬ LÝ AI / TRỢ LÝ AI) =====
         studio_row = QHBoxLayout()
         studio_row.setContentsMargins(0, 0, 0, 0)
         studio_row.setSpacing(6)
 
+        # Giữ thuộc tính tool_rail ở trạng thái ẩn để tương thích ngược; các công cụ chỉnh sửa nằm ở hàng ngang phía trên Timeline
         self.tool_rail = StudioToolRail()
-        studio_row.addWidget(self.tool_rail)
+        self.tool_rail.setVisible(False)
+
+        _ff_cfg = getattr(self.registry, "config", None) if self.registry is not None else None
+        _ff_path = str(_ff_cfg.get("ffmpeg_path", "ffmpeg") or "ffmpeg") if _ff_cfg is not None else "ffmpeg"
+        self.source_video_panel = SourceVideoComparisonPanel(ffmpeg_path=_ff_path)
+        self.source_video_panel.collapse_requested.connect(self._collapse_source_video_panel)
+        self.source_video_panel.sync_toggled.connect(self._on_source_sync_toggled)
+        self.source_video_panel.source_seek_requested.connect(self._on_source_seek_requested)
+        self.source_video_panel.source_play_toggled.connect(self._on_source_play_toggled)
+        self.source_video_panel.source_audio_activated.connect(self._on_source_audio_activated)
 
         self.main_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
@@ -223,11 +234,11 @@ class TTSView(QWidget):
         self.right_panel = self._build_right_tool_dock()
         self.right_panel.setVisible(False)  # mở khi bấm công cụ nâng cao, mặc định đóng để tối đa Preview
 
-        # Drawer xổ trái chuẩn DM Tool (Bộ lọc · Text Hiệu ứng · Che sub · Lớp phủ · Tùy chọn)
+        # Drawer xổ trái cho công cụ khi cần
         self.left_tool_drawer = self._build_left_tool_drawer()
         self.left_tool_drawer.setVisible(False)
 
-        # Thẻ Xử lý AI (index 0) và Bảng Lời thoại (index 1) dùng chung 1 vị trí bên phải — chuyển đổi KHÔNG tải lại video
+        # Cột phải thống nhất 2 tab: Xử lý AI (index 0) | Lời thoại (index 1) | Trợ lý AI (index 2)
         self._cue_versions: dict[int, int] = {}
         self._dirty_cue_rows: set[int] = set()
         self.ai_card = AIProcessingCard()
@@ -243,32 +254,66 @@ class TTSView(QWidget):
         self.cue_inspector.preview_cue_requested.connect(self.on_preview_row)
         self.cue_inspector.regenerate_cue_requested.connect(self._on_inspector_regen_cue)
 
+        _sec = getattr(self.registry, "secrets", None) if self.registry is not None else None
+        _cfg = getattr(self.registry, "config", None) if self.registry is not None else None
+        self.ai_assistant_panel = AIAssistantPanel(secrets=_sec, config=_cfg, parent=self)
+        self.ai_assistant_panel.closed_or_minimized.connect(self.show_right_ai_panel)
+
         self.right_context_stack = QStackedWidget()
-        self.right_context_stack.setMinimumWidth(290)
-        self.right_context_stack.setMaximumWidth(410)
-        self.right_context_stack.addWidget(self.ai_card)        # 0: Xử lý AI
-        self.right_context_stack.addWidget(self.cue_inspector)  # 1: Lời thoại
+        self.right_context_stack.addWidget(self.ai_card)             # 0: Xử lý AI
+        self.right_context_stack.addWidget(self.cue_inspector)       # 1: Lời thoại
+        self.right_context_stack.addWidget(self.ai_assistant_panel)  # 2: Trợ lý AI
         self.right_context_stack.setCurrentIndex(0)
+
+        self.right_column_wrap = QFrame()
+        self.right_column_wrap.setObjectName("DM_RightTabbedColumn")
+        self.right_column_wrap.setMinimumWidth(290)
+        self.right_column_wrap.setMaximumWidth(420)
+        self.right_column_wrap.setStyleSheet(
+            "QFrame#DM_RightTabbedColumn { background-color: #101117; border: 1px solid #252734; border-radius: 12px; }"
+        )
+        rc_lay = QVBoxLayout(self.right_column_wrap)
+        rc_lay.setContentsMargins(6, 6, 6, 6)
+        rc_lay.setSpacing(6)
+
+        tab_bar = QHBoxLayout()
+        tab_bar.setContentsMargins(2, 0, 2, 0)
+        tab_bar.setSpacing(6)
+        self.btn_right_tab_ai = QPushButton(" Xử lý AI")
+        self.btn_right_tab_ai.setIcon(make_svg_icon("sparkles", "#FFFFFF", 14))
+        self.btn_right_tab_ai.setCheckable(True)
+        self.btn_right_tab_ai.setChecked(True)
+        self.btn_right_tab_ai.setFixedHeight(32)
+        self.btn_right_tab_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_right_tab_ai.clicked.connect(self.show_right_ai_panel)
+
+        self.btn_right_tab_assistant = QPushButton(" Trợ lý AI")
+        self.btn_right_tab_assistant.setIcon(make_svg_icon("bot", "#E4E4EC", 14))
+        self.btn_right_tab_assistant.setCheckable(True)
+        self.btn_right_tab_assistant.setFixedHeight(32)
+        self.btn_right_tab_assistant.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_right_tab_assistant.clicked.connect(self.show_right_assistant_panel)
+
+        tab_bar.addWidget(self.btn_right_tab_ai, 1)
+        tab_bar.addWidget(self.btn_right_tab_assistant, 1)
+        rc_lay.addLayout(tab_bar)
+        rc_lay.addWidget(self.right_context_stack, 1)
+        self._refresh_right_tab_styles()
 
         self.tool_rail.tool_selected.connect(self._on_rail_tool_selected)
         self.tool_rail.robot_toggled.connect(self._toggle_ai_assistant_panel)
 
-        # Cửa sổ nổi Trợ lý AI (kéo, ghim, đổi kích thước 360×360, mặc định ẩn cạnh Robot)
-        _sec = getattr(self.registry, "secrets", None) if self.registry is not None else None
-        _cfg = getattr(self.registry, "config", None) if self.registry is not None else None
-        self.ai_assistant_panel = AIAssistantPanel(secrets=_sec, config=_cfg, parent=self)
-        self.ai_assistant_panel.setVisible(False)
-        self.ai_assistant_panel.closed_or_minimized.connect(lambda: self.tool_rail.btn_robot.setChecked(False))
-
+        self.main_splitter.addWidget(self.source_video_panel)
         self.main_splitter.addWidget(self.left_tool_drawer)
         self.main_splitter.addWidget(self.center_studio)
         self.main_splitter.addWidget(self.right_panel)
-        self.main_splitter.addWidget(self.right_context_stack)
+        self.main_splitter.addWidget(self.right_column_wrap)
         self.main_splitter.setStretchFactor(0, 0)
-        self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.setStretchFactor(1, 0)
+        self.main_splitter.setStretchFactor(2, 1)
         self.main_splitter.setStretchFactor(3, 0)
-        self.main_splitter.setSizes([310, 820, 320, 310])
+        self.main_splitter.setStretchFactor(4, 0)
+        self.main_splitter.setSizes([250, 0, 820, 0, 320])
         studio_row.addWidget(self.main_splitter, 1)
         root.addLayout(studio_row, 1)
 
@@ -296,9 +341,9 @@ class TTSView(QWidget):
         tl.play_pause_requested.connect(self.video_player.toggle_play)
         tl.save_project_requested.connect(lambda: self.tracks_bridge.store.save_video_state(self._current_video_id))
 
-        # P0: Đồng bộ phát giọng lồng AI & VU Meter thực tế trực tiếp theo VideoTimelinePlayer
+        # P0: Đồng bộ phát giọng lồng AI, VU Meter & khung đối chiếu Video gốc trực tiếp theo VideoTimelinePlayer
         self.video_player.player.positionChanged.connect(self._on_video_pos_sync_dub)
-        self.video_player.player.playbackStateChanged.connect(self.dub_syncer.on_playback_state_changed)
+        self.video_player.player.playbackStateChanged.connect(self._on_preview_playback_state_changed)
         self.dub_syncer.vu_levels_updated.connect(self._on_vu_levels_updated)
 
         # P0: Nối 2 chiều Text Preview Canvas <-> TextStudioPanel & Subtitle Style
@@ -391,19 +436,80 @@ class TTSView(QWidget):
             self.tool_rail.btn_robot.setChecked(False)
 
     def _toggle_ai_assistant_panel(self) -> None:
-        if not hasattr(self, "ai_assistant_panel"):
+        if self.right_context_stack.currentIndex() == 2:
+            self.show_right_ai_panel()
+        else:
+            self.show_right_assistant_panel()
+
+    def _refresh_right_tab_styles(self) -> None:
+        if not hasattr(self, "btn_right_tab_ai"):
             return
-        show = not self.ai_assistant_panel.isVisible()
-        if show:
-            x = self.tool_rail.width() + 10
-            y = max(12, min(self.height() - self.ai_assistant_panel.height() - 16, 120))
-            self.ai_assistant_panel.move(x, y)
-            self.ai_assistant_panel.raise_()
-        self.ai_assistant_panel.setVisible(show)
-        self.tool_rail.btn_robot.setChecked(show)
+        is_assist = self.right_context_stack.currentIndex() == 2
+        self.btn_right_tab_ai.setChecked(not is_assist)
+        self.btn_right_tab_assistant.setChecked(is_assist)
+        act_qss = (
+            "QPushButton { background-color: rgba(255, 23, 68, 0.16); color: #FFFFFF; "
+            "border: none; border-bottom: 2px solid #FF1744; border-radius: 6px; font-size: 12.5px; font-weight: 700; }"
+        )
+        idle_qss = (
+            "QPushButton { background-color: transparent; color: #A9ACB8; "
+            "border: none; border-bottom: 2px solid transparent; border-radius: 6px; font-size: 12.5px; font-weight: 600; }"
+            "QPushButton:hover { background-color: rgba(255,255,255,0.05); color: #FFFFFF; }"
+        )
+        self.btn_right_tab_ai.setStyleSheet(idle_qss if is_assist else act_qss)
+        self.btn_right_tab_assistant.setStyleSheet(act_qss if is_assist else idle_qss)
 
     def show_right_ai_panel(self) -> None:
         self.right_context_stack.setCurrentIndex(0)
+        self._refresh_right_tab_styles()
+
+    def show_right_assistant_panel(self) -> None:
+        self.right_context_stack.setCurrentIndex(2)
+        self._refresh_right_tab_styles()
+
+    def _collapse_source_video_panel(self) -> None:
+        # Thu gọn khung Video gốc nhường chỗ cho Preview (không dừng tác vụ AI)
+        self.source_video_panel.setVisible(False)
+        self.source_video_panel.player.pause()
+        if hasattr(self, "btn_open_source_video"):
+            self.btn_open_source_video.setVisible(True)
+
+    def _expand_source_video_panel(self) -> None:
+        self.source_video_panel.setVisible(True)
+        if hasattr(self, "btn_open_source_video"):
+            self.btn_open_source_video.setVisible(False)
+        if self.source_video_panel.is_sync_enabled and self._video_path is not None:
+            is_playing = self.video_player.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            self.source_video_panel.sync_from_preview(self.video_player.player.position(), is_playing, force_seek=True)
+
+    def _on_source_sync_toggled(self, enabled: bool) -> None:
+        if enabled and self._video_path is not None:
+            # Bật lại Đồng bộ Preview -> bám ngay vị trí & trạng thái phát của Preview
+            self.source_video_panel.set_muted_silent(True)
+            is_playing = self.video_player.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            self.source_video_panel.sync_from_preview(self.video_player.player.position(), is_playing, force_seek=True)
+
+    def _on_source_seek_requested(self, pos_ms: int) -> None:
+        if self._video_path is not None:
+            self.video_player.player.setPosition(max(0, int(pos_ms)))
+
+    def _on_source_play_toggled(self, playing: bool) -> None:
+        if self._video_path is None:
+            return
+        if playing:
+            self.video_player.player.play()
+        else:
+            self.video_player.player.pause()
+
+    def _on_source_audio_activated(self) -> None:
+        # Chỉ phát 1 đường âm thanh tại một thời điểm: mở loa Video gốc -> tắt loa Preview
+        self.video_player.audio_output.setMuted(True)
+
+    def _on_preview_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
+        self.dub_syncer.on_playback_state_changed(state)
+        if hasattr(self, "source_video_panel") and self.source_video_panel.isVisible() and self.source_video_panel.is_sync_enabled:
+            is_playing = state == QMediaPlayer.PlaybackState.PlayingState
+            self.source_video_panel.sync_from_preview(self.video_player.player.position(), is_playing)
 
     def show_right_cue_panel(self, row_idx: int) -> None:
         if row_idx < 0 or row_idx >= len(self._segments):
@@ -669,6 +775,19 @@ class TTSView(QWidget):
         tbl = QHBoxLayout(tb)
         tbl.setContentsMargins(10, 2, 10, 2)
         tbl.setSpacing(8)
+
+        self.btn_open_source_video = QPushButton(" Video gốc")
+        self.btn_open_source_video.setIcon(make_svg_icon("file_video", "#FF1744", 15))
+        self.btn_open_source_video.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_source_video.setToolTip("Mở lại khung đối chiếu Video gốc bên trái")
+        self.btn_open_source_video.setVisible(False)
+        self.btn_open_source_video.setStyleSheet(
+            "QPushButton { background-color: rgba(255,23,68,0.14); color: #FFFFFF; border: 1px solid #FF1744; "
+            "border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: rgba(255,23,68,0.26); }"
+        )
+        self.btn_open_source_video.clicked.connect(self._expand_source_video_panel)
+        tbl.addWidget(self.btn_open_source_video)
 
         self.lbl_video_status = QLabel("Chưa chọn video · Sẵn sàng")
         self.lbl_video_status.setStyleSheet("color: #A1A1AA; font-size: 12px; border: none; background: transparent;")
@@ -1615,6 +1734,8 @@ class TTSView(QWidget):
                 if slc:
                     orig_peak = slc[0]
         self.dub_syncer.sync_to_position(pos_ms, orig_peak=orig_peak)
+        if hasattr(self, "source_video_panel") and self.source_video_panel.isVisible() and self.source_video_panel.is_sync_enabled:
+            self.source_video_panel.sync_from_preview(pos_ms)
 
     def _on_vu_levels_updated(self, orig_lv: float, dub_lv: float, bgm_lv: float) -> None:
         if hasattr(self, "vu_orig"):
@@ -2020,6 +2141,8 @@ class TTSView(QWidget):
         self._video_path = path
         self._current_video_id = make_video_id(path)
         self.video_player.load_video(path)
+        if hasattr(self, "source_video_panel"):
+            self.source_video_panel.load_video(path)
         self.lbl_video_status.setText(f"{path.name} · Sẵn sàng")
         self._switch_center_mode(1)
         # Thông báo cho MainWindow cô lập Project ID / Fingerprint & chặn ghi đè từ tác vụ cũ
