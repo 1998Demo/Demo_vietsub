@@ -406,6 +406,16 @@ class VideoPreviewCanvas(QWidget):
                 return idx
         return -1
 
+    def active_subtitle_cue_at(self, time_ms: int | None = None) -> tuple[str, str]:
+        """Trả về (cue_id, text) của câu phụ đề đang hiển thị tại time_ms."""
+        idx = self.active_subtitle_index_at(time_ms)
+        if 0 <= idx < len(self._subtitle_cues):
+            c = self._subtitle_cues[idx]
+            cid = str(getattr(c, "cue_id", "") or getattr(c, "index", idx + 1))
+            txt = str(getattr(c, "translated_text", "") or getattr(c, "source_text", "") or "").strip()
+            return cid, txt
+        return "", ""
+
     def active_subtitle_text_at(self, time_ms: int | None = None) -> str:
         """Trả về chuỗi phụ đề đang hiển thị tại mốc time_ms (dùng cho Preview & kiểm thử)."""
         if not self._subtitle_style.get("enabled", True):
