@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -44,6 +45,11 @@ from ui.icons import make_3d_icon, make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.color_grade import ColorFilterPanel
+from ui.widgets.dub_tool_panels import (
+    OverlayStudioPanel,
+    SubtitleStudioPanel,
+    WatermarkStudioPanel,
+)
 from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
@@ -395,9 +401,11 @@ class ReviewView(QWidget):
         self.btn_fx_overlay = self._make_fx_toggle("Lớp phủ", "layers")
 
         self.btn_fx_filter.clicked.connect(lambda: self.toggle_panel("filter"))
+        self.btn_fx_sub.clicked.connect(lambda: self.toggle_panel("subtitle"))
         self.btn_fx_text.clicked.connect(lambda: self.toggle_panel("text"))
-        self.btn_fx_watermark.clicked.connect(self._edit_watermark_text)
+        self.btn_fx_watermark.clicked.connect(lambda: self.toggle_panel("watermark"))
         self.btn_fx_chesub.clicked.connect(lambda: self.toggle_panel("coverSub"))
+        self.btn_fx_overlay.clicked.connect(lambda: self.toggle_panel("overlay"))
 
         for b in (
             self.btn_fx_filter,
@@ -607,12 +615,23 @@ class ReviewView(QWidget):
             lut_storage=lut_lib_path,
         )
 
+        self.subtitle_panel = SubtitleStudioPanel()
+        self.subtitle_panel.style_changed.connect(self.video_player.video_canvas.set_subtitle_style)
+        self.subtitle_panel.import_requested.connect(self._pick_subtitle_file)
+        self.subtitle_panel.open_editor_requested.connect(lambda: self._switch_stage_tab(2))
+
+        self.watermark_panel = WatermarkStudioPanel()
+        self.overlay_panel = OverlayStudioPanel()
+
         self.right_tool_stack = QStackedWidget()
         self.right_tool_stack.setMinimumWidth(300)
         self.right_tool_stack.setMaximumWidth(450)
-        self.right_tool_stack.addWidget(self.text_studio_panel)  # index 0: Text Studio Pro
-        self.right_tool_stack.addWidget(self.sub_mask_panel)  # index 1: Che Sub Pro
-        self.right_tool_stack.addWidget(self.color_filter_panel)  # index 2: Bộ lọc Compact
+        self.right_tool_stack.addWidget(self.text_studio_panel)   # 0: Text Studio Pro
+        self.right_tool_stack.addWidget(self.sub_mask_panel)      # 1: Che Sub Pro
+        self.right_tool_stack.addWidget(self.color_filter_panel)  # 2: Bộ lọc màu
+        self.right_tool_stack.addWidget(self.subtitle_panel)      # 3: Phụ đề Studio
+        self.right_tool_stack.addWidget(self.watermark_panel)     # 4: Watermark Studio
+        self.right_tool_stack.addWidget(self.overlay_panel)       # 5: Lớp phủ Studio
         self.right_tool_stack.hide()
 
         self._wire_text_studio()
@@ -724,7 +743,9 @@ class ReviewView(QWidget):
         self.sp_voice_pct.setRange(0, 200)
         self.sp_voice_pct.setValue(120)
         self.sp_voice_pct.setSuffix("%")
-        self.sp_voice_pct.setFixedWidth(56)
+        self.sp_voice_pct.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.sp_voice_pct.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sp_voice_pct.setFixedWidth(52)
         self.lbl_voice_speed = QLabel("120%")
         self.lbl_voice_speed.setVisible(False)  # giữ tương thích code cũ đọc .text()
 
@@ -762,7 +783,9 @@ class ReviewView(QWidget):
         self.sp_orig_pct.setRange(0, 200)
         self.sp_orig_pct.setValue(20)
         self.sp_orig_pct.setSuffix("%")
-        self.sp_orig_pct.setFixedWidth(56)
+        self.sp_orig_pct.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.sp_orig_pct.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sp_orig_pct.setFixedWidth(52)
 
         self.orig_audio_slider.valueChanged.connect(self._on_orig_audio_vol_changed)
         self.sp_orig_pct.valueChanged.connect(lambda v: self.orig_audio_slider.setValue(v) if self.orig_audio_slider.value() != v else None)
@@ -984,8 +1007,11 @@ class ReviewView(QWidget):
     def _sync_panel_buttons(self) -> None:
         mapping = {
             "filter": self.btn_fx_filter,
+            "subtitle": self.btn_fx_sub,
             "text": self.btn_fx_text,
+            "watermark": self.btn_fx_watermark,
             "coverSub": self.btn_fx_chesub,
+            "overlay": self.btn_fx_overlay,
         }
         for key, btn in mapping.items():
             btn.blockSignals(True)
@@ -1009,8 +1035,8 @@ class ReviewView(QWidget):
             self.set_active_panel(panel)
 
     def set_active_panel(self, panel: str | None) -> None:
-        """Nguồn trạng thái duy nhất điều khiển đóng/mở 3 Panel: Bộ lọc, Text, Che Sub."""
-        if panel not in (None, "filter", "text", "coverSub"):
+        """Nguồn trạng thái duy nhất điều khiển đóng/mở đủ 6 Panel chỉnh sửa Review."""
+        if panel not in (None, "filter", "subtitle", "text", "watermark", "coverSub", "overlay"):
             return
         prev = self._active_panel
         self._active_panel = panel
@@ -1024,8 +1050,11 @@ class ReviewView(QWidget):
 
         target_map = {
             "filter": self.color_filter_panel,
+            "subtitle": self.subtitle_panel,
             "text": self.text_studio_panel,
+            "watermark": self.watermark_panel,
             "coverSub": self.sub_mask_panel,
+            "overlay": self.overlay_panel,
         }
         target_widget = target_map[panel]
         was_visible = self.right_tool_stack.isVisible()
@@ -1486,8 +1515,20 @@ class ReviewView(QWidget):
     def _current_pro_config(self) -> ReviewProConfig:
         saved = self.config.get("review_pro_config") if self.config is not None else None
         cfg = ReviewProConfig.from_dict(saved) if isinstance(saved, dict) else ReviewProConfig()
-        cfg.provider_id = self._cfg_provider_id
-        cfg.model_id = self._cfg_model_id
+        web_on = bool(self.config.get("web_session_mode_enabled", False)) if self.config is not None else False
+        pid = self._cfg_provider_id or cfg.provider_id or "gemini"
+        mid = self._cfg_model_id or cfg.model_id or "gemini-3.5-flash-lite"
+        if pid == "gemini_web" and not web_on:
+            pid = "gemini"
+        if not mid or (pid == "gemini" and mid == "gemini-web-active"):
+            mid = str(self.config.get("default_translate_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite") if self.config is not None else "gemini-3.5-flash-lite"
+        cfg.provider_id = pid
+        cfg.model_id = mid
+        # Nâng cấp tự động nếu cấu hình cũ đang trỏ sang mock_tts
+        if not cfg.voice.provider_id or cfg.voice.provider_id == "mock_tts":
+            cfg.voice.provider_id = "local_v1"
+            cfg.voice.voice_id = "ngochuyen1-ngoc_huyen"
+            cfg.voice.voice_name = "Ngọc Huyền (Local V1)"
         cfg.style_id = self._cfg_style
         cfg.movie_title = self._cfg_movie_title
         cfg.director_notes = self._cfg_notes

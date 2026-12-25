@@ -300,9 +300,9 @@ class ReviewVoiceConfig:
     """Cấu hình giọng Review lưu độc lập hoàn toàn với giọng lồng tiếng phim."""
 
     language: str = "Tiếng Việt"
-    provider_id: str = "edge_tts"
-    voice_id: str = "vi-VN-NamMinhNeural"
-    voice_name: str = "Nam Minh (Edge-TTS)"
+    provider_id: str = "local_v1"
+    voice_id: str = "ngochuyen1-ngoc_huyen"
+    voice_name: str = "Ngọc Huyền (Local V1)"
     speed: float = 1.15
     volume_pct: int = 120
     pitch_semitones: float = 0.0
@@ -317,8 +317,8 @@ class ReviewProConfig:
 
     # Cột trái: Cách dựng, AI phân tích, Tài khoản, Model, Song song
     build_mode: str = "cumulative_segments"  # fixed_frame | stretch_to_voice | cumulative_segments | smart_cut
-    provider_id: str = "gemini_web"
-    model_id: str = ""
+    provider_id: str = "gemini"
+    model_id: str = "gemini-3.5-flash-lite"
     analysis_method: str = "subtitle"  # video | image | subtitle
     parallel_enabled: bool = True
     chunk_minutes: int = 10
