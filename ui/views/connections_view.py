@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -128,9 +129,35 @@ class _ProviderConfigDialog(QDialog):
         self.edt_key = QLineEdit()
         self.edt_key.setEchoMode(QLineEdit.EchoMode.Password)
         has_key = bool(registry.secrets and registry.secrets.has_secret(spec.id, field="api_key"))
-        self.edt_key.setPlaceholderText("Đã lưu API Key bảo mật (nhập mới để thay đổi)..." if has_key else "Dán API Key của bạn vào đây...")
+        self.edt_key.setPlaceholderText("Đã lưu API Key bảo mật (dán hoặc nhập mới để thay đổi)..." if has_key else "Dán hoặc nhập API Key của bạn vào đây...")
         if spec.auth_type == "api_key":
-            form.addRow("API Key (BYOK):", self.edt_key)
+            key_row = QWidget()
+            krl = QHBoxLayout(key_row)
+            krl.setContentsMargins(0, 0, 0, 0)
+            krl.setSpacing(6)
+            krl.addWidget(self.edt_key, 1)
+
+            btn_eye = QPushButton("Hiện")
+            btn_eye.setObjectName("AIBtnSec")
+            btn_eye.setCheckable(True)
+            btn_eye.setFixedWidth(54)
+            btn_eye.setToolTip("Hiện / ẩn API Key")
+            btn_eye.toggled.connect(
+                lambda on, b=btn_eye: (
+                    self.edt_key.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password),
+                    b.setText("Ẩn" if on else "Hiện"),
+                )
+            )
+
+            btn_paste = QPushButton("Dán")
+            btn_paste.setObjectName("AIBtnSec")
+            btn_paste.setFixedWidth(54)
+            btn_paste.setToolTip("Dán API Key từ khay nhớ tạm")
+            btn_paste.clicked.connect(self._paste_key)
+
+            krl.addWidget(btn_eye)
+            krl.addWidget(btn_paste)
+            form.addRow("API Key (BYOK):", key_row)
 
         self.edt_base_url = QLineEdit()
         cur_url = str(registry.config.get(f"providers.{spec.id}.base_url") or spec.default_options.get("base_url") or "")
@@ -168,6 +195,15 @@ class _ProviderConfigDialog(QDialog):
         btns.addWidget(btn_save)
         lay.addLayout(btns)
 
+    def _paste_key(self) -> None:
+        cb = QApplication.clipboard()
+        txt = (cb.text() if cb is not None else "").strip()
+        if not txt:
+            show_toast(self, "Khay nhớ tạm hiện đang trống.", "warning")
+            return
+        self.edt_key.setText(txt)
+        self.edt_key.setFocus()
+
     def _delete_key(self) -> None:
         if self.registry.secrets:
             self.registry.secrets.delete_secret(self.spec.id, field="api_key")
@@ -175,12 +211,16 @@ class _ProviderConfigDialog(QDialog):
 
     def _save(self) -> None:
         key_val = self.edt_key.text().strip()
-        if key_val and self.registry.secrets:
-            self.registry.secrets.set_secret(self.spec.id, key_val, field="api_key")
-        if self.edt_base_url.text().strip():
-            self.registry.config.set(f"providers.{self.spec.id}.base_url", self.edt_base_url.text().strip(), save=True)
-        if self.edt_region.text().strip():
-            self.registry.config.set(f"providers.{self.spec.id}.region", self.edt_region.text().strip(), save=True)
+        try:
+            if key_val and self.registry.secrets:
+                self.registry.secrets.set_secret(self.spec.id, key_val, field="api_key")
+            if self.edt_base_url.text().strip():
+                self.registry.config.set(f"providers.{self.spec.id}.base_url", self.edt_base_url.text().strip(), save=True)
+            if self.edt_region.text().strip():
+                self.registry.config.set(f"providers.{self.spec.id}.region", self.edt_region.text().strip(), save=True)
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi lưu cấu hình", f"Không thể lưu API Key: {exc}")
+            return
         self.accept()
 
 

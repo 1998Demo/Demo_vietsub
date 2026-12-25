@@ -663,18 +663,88 @@ class GoogleAISettingsPanel(QFrame):
             self.run_auto_connect_async(use_reconnect=False)
 
     def _prompt_add_api_key(self) -> None:
-        label, ok1 = QInputDialog.getText(self, "Thiết lập Gemini API Key", "Tên hồ sơ:", text="Google AI Studio")
-        if not ok1:
-            return
-        key, ok2 = QInputDialog.getText(
-            self,
-            "Nhập Gemini API Key",
-            "Dán API Key lấy từ https://aistudio.google.com/apikey\n(Lưu bảo mật bằng Windows Credential Manager — thiết lập 1 lần dùng cho mọi lần mở sau):",
-            QLineEdit.EchoMode.Password,
+        from PySide6.QtWidgets import QApplication, QDialog, QFormLayout
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Thiết lập Gemini API Key")
+        dlg.setMinimumWidth(460)
+        dlg.setStyleSheet(_PANEL_QSS)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        lay.addWidget(
+            QLabel(
+                "<b>Dán Gemini API Key</b><br>"
+                "<span style='color:#A8A8BA; font-size:11.5px;'>Lấy tại https://aistudio.google.com/apikey — lưu mã hóa an toàn trên máy này.</span>"
+            )
         )
-        if not ok2 or not key.strip():
+        form = QFormLayout()
+        form.setSpacing(8)
+        edt_label = QLineEdit("Google AI Studio")
+        form.addRow("Tên hồ sơ:", edt_label)
+
+        key_row = QWidget()
+        krl = QHBoxLayout(key_row)
+        krl.setContentsMargins(0, 0, 0, 0)
+        krl.setSpacing(6)
+        edt_key = QLineEdit()
+        edt_key.setEchoMode(QLineEdit.EchoMode.Password)
+        edt_key.setPlaceholderText("Dán hoặc nhập Gemini API Key...")
+        btn_eye = QPushButton("Hiện")
+        btn_eye.setObjectName("GAIBtnSec")
+        btn_eye.setCheckable(True)
+        btn_eye.setFixedWidth(54)
+        btn_eye.toggled.connect(
+            lambda on: (
+                edt_key.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password),
+                btn_eye.setText("Ẩn" if on else "Hiện"),
+            )
+        )
+        btn_paste = QPushButton("Dán")
+        btn_paste.setObjectName("GAIBtnSec")
+        btn_paste.setFixedWidth(54)
+
+        def _do_paste() -> None:
+            cb = QApplication.clipboard()
+            txt = (cb.text() if cb is not None else "").strip()
+            if txt:
+                edt_key.setText(txt)
+                edt_key.setFocus()
+            else:
+                show_toast(dlg, "Khay nhớ tạm hiện đang trống.", "warning")
+
+        btn_paste.clicked.connect(_do_paste)
+        krl.addWidget(edt_key, 1)
+        krl.addWidget(btn_eye)
+        krl.addWidget(btn_paste)
+        form.addRow("API Key:", key_row)
+        lay.addLayout(form)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_cancel = QPushButton("Hủy")
+        b_cancel.setObjectName("GAIBtnSec")
+        b_cancel.clicked.connect(dlg.reject)
+        b_save = QPushButton("Lưu & Kết nối")
+        b_save.setObjectName("GAIBtnPrimary")
+        b_save.clicked.connect(dlg.accept)
+        btns.addWidget(b_cancel)
+        btns.addWidget(b_save)
+        lay.addLayout(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        self.mgr.add_or_update_api_key(label, key.strip(), set_default=True)
+        key = edt_key.text().strip()
+        label = edt_label.text().strip() or "Google AI Studio"
+        if not key:
+            show_toast(self, "API Key không được để trống.", "warning")
+            return
+        try:
+            self.mgr.add_or_update_api_key(label, key, set_default=True)
+        except Exception as exc:
+            QMessageBox.warning(self, "Lỗi lưu API Key", f"Không thể lưu Gemini API Key: {exc}")
+            return
         self.refresh_state()
         self.config_synced.emit()
         self.run_auto_connect_async(use_reconnect=False)
