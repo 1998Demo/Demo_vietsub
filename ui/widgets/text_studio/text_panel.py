@@ -605,10 +605,14 @@ class TextStudioPanel(QWidget):
             ly.strokes[0].width = float(style.get("outline_width", 2))
             ly.strokes[0].enabled = ly.strokes[0].width > 0.0
             ly.strokes[0].color = str(style.get("outline_color") or "#000000")
-        if cue_changed or not self.text_edit.hasFocus():
-            ly.text = text or ""
+        new_txt = text or ""
+        text_changed = (ly.text != new_txt)
+        if cue_changed or (text_changed and not self.text_edit.hasFocus()):
+            ly.text = new_txt
             if self._target_mode == "subtitle":
                 self._sync_ui_from_selected()
+        elif style and self._target_mode == "subtitle":
+            self._sync_ui_from_selected()
 
     def export_subtitle_style(self) -> dict[str, Any]:
         ly = self._sub_style_layer

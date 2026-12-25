@@ -286,6 +286,7 @@ class TimelineMediaLoader(QObject):
         self.cache_root = cache_root
         self._pool = QThreadPool.globalInstance()
         self._mem_cache: dict[str, TimelineMediaData] = {}
+        self._in_flight: set[str] = set()
         self._active: list[tuple[_MediaExtractWorker, _MediaWorkerSignals]] = []
 
     def request_media(self, video_path: Path) -> None:
@@ -293,6 +294,9 @@ class TimelineMediaLoader(QObject):
         if key in self._mem_cache:
             self.media_ready.emit(key, self._mem_cache[key])
             return
+        if key in self._in_flight:
+            return
+        self._in_flight.add(key)
         sig = _MediaWorkerSignals()
         worker = _MediaExtractWorker(Path(video_path), self.cache_root, sig)
         self._active.append((worker, sig))
@@ -302,14 +306,19 @@ class TimelineMediaLoader(QObject):
 
     @Slot(str, object)
     def _on_worker_done(self, path_str: str, data: object) -> None:
+        key = str(Path(path_str).resolve())
+        self._in_flight.discard(key)
         if isinstance(data, TimelineMediaData):
-            key = str(Path(path_str).resolve())
             self._mem_cache[key] = data
             self.media_ready.emit(key, data)
         self._cleanup_finished()
 
     @Slot(str, str)
     def _on_worker_fail(self, path_str: str, err: str) -> None:
+        try:
+            self._in_flight.discard(str(Path(path_str).resolve()))
+        except Exception:
+            pass
         logger.warning("Trích xuất Filmstrip/Waveform lỗi (%s): %s", path_str, err)
         self._cleanup_finished()
 

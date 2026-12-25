@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -194,6 +194,8 @@ class VideoPreviewCanvas(QWidget):
         self._sub_selected: bool = False
         self._sub_hover: bool = False
         self._inline_sub_cue_id: str = ""
+        self._sub_tb_sync_scheduled: bool = False
+        self._sub_tb_last_state: tuple[bool, int, int] = (False, -1, -1)
 
         # Thanh công cụ nổi cho phụ đề đang chọn (lên/xuống, sửa lời trực tiếp, tạo lại giọng, xuất MP4)
         self._sub_toolbar = QFrame(self)
@@ -468,7 +470,14 @@ class VideoPreviewCanvas(QWidget):
         self._inline_editor.setFocus()
         self._inline_editor.selectAll()
 
+    def _schedule_sub_floating_toolbar_sync(self) -> None:
+        if self._sub_tb_sync_scheduled:
+            return
+        self._sub_tb_sync_scheduled = True
+        QTimer.singleShot(0, self._sync_sub_floating_toolbar)
+
     def _sync_sub_floating_toolbar(self) -> None:
+        self._sub_tb_sync_scheduled = False
         if (
             not self._sub_selected
             or self._last_sub_rect is None
@@ -477,23 +486,35 @@ class VideoPreviewCanvas(QWidget):
             or self._inline_editor.isVisible()
             or self._mask_edit_active
         ):
-            self._sub_toolbar.hide()
+            if self._sub_toolbar.isVisible():
+                self._sub_toolbar.hide()
+            self._sub_tb_last_state = (False, -1, -1)
             return
         vrect = self._video_rect()
         if vrect.width() < 80 or vrect.height() < 60:
-            self._sub_toolbar.hide()
+            if self._sub_toolbar.isVisible():
+                self._sub_toolbar.hide()
+            self._sub_tb_last_state = (False, -1, -1)
             return
         box = self._last_sub_rect
-        self._sub_toolbar.adjustSize()
+        if self._sub_toolbar.width() <= 0 or self._sub_toolbar.height() <= 0:
+            self._sub_toolbar.adjustSize()
         tw, th = self._sub_toolbar.width(), self._sub_toolbar.height()
         tx = box.center().x() - tw * 0.5
         tx = max(6.0, min(float(self.width()) - tw - 6.0, tx))
         ty = box.top() - th - 8.0
         if ty < 6.0:
             ty = min(float(self.height()) - th - 6.0, box.bottom() + 8.0)
-        self._sub_toolbar.move(int(round(tx)), int(round(ty)))
-        self._sub_toolbar.show()
-        self._sub_toolbar.raise_()
+        ix, iy = int(round(tx)), int(round(ty))
+        new_state = (True, ix, iy)
+        if new_state == self._sub_tb_last_state and self._sub_toolbar.isVisible():
+            return
+        self._sub_tb_last_state = new_state
+        if self._sub_toolbar.x() != ix or self._sub_toolbar.y() != iy:
+            self._sub_toolbar.move(ix, iy)
+        if not self._sub_toolbar.isVisible():
+            self._sub_toolbar.show()
+            self._sub_toolbar.raise_()
 
     def _paint_active_subtitle(self, painter: QPainter, vrect: QRectF) -> None:
         """Vẽ phụ đề Unicode tiếng Việt độc lập (hỗ trợ kéo lên/xuống 2..85% & sửa trực tiếp trên Preview)."""
@@ -501,14 +522,16 @@ class VideoPreviewCanvas(QWidget):
         if not st.get("enabled", True):
             self._last_sub_rect = None
             self._last_sub_cue_id = ""
-            self._sub_toolbar.hide()
+            if self._sub_toolbar.isVisible():
+                self._schedule_sub_floating_toolbar_sync()
             return
         active_cid, _ = self.active_subtitle_cue_at(self._time_ms)
         raw_text = self.active_subtitle_text_at(self._time_ms)
         if not raw_text:
             self._last_sub_rect = None
             self._last_sub_cue_id = ""
-            self._sub_toolbar.hide()
+            if self._sub_toolbar.isVisible():
+                self._schedule_sub_floating_toolbar_sync()
             return
 
         # Tự xuống dòng + giới hạn tối đa max_lines (mặc định 2 dòng)
@@ -534,7 +557,8 @@ class VideoPreviewCanvas(QWidget):
         if not display_text:
             self._last_sub_rect = None
             self._last_sub_cue_id = ""
-            self._sub_toolbar.hide()
+            if self._sub_toolbar.isVisible():
+                self._schedule_sub_floating_toolbar_sync()
             return
 
         painter.save()
@@ -640,7 +664,8 @@ class VideoPreviewCanvas(QWidget):
                 painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, self._hud_text)
 
         painter.restore()
-        self._sync_sub_floating_toolbar()
+        if self._sub_selected or self._sub_toolbar.isVisible():
+            self._schedule_sub_floating_toolbar_sync()
 
     def set_selected_layer(self, layer_id: str) -> None:
         self._selected_id = layer_id

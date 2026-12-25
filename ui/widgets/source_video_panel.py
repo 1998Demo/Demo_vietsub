@@ -4,6 +4,7 @@ import json
 import math
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -532,13 +533,17 @@ class SourceVideoComparisonPanel(QFrame):
         self.lbl_time.setText(f"{_fmt_hms(self.player.position())} / {_fmt_hms(self._duration_ms)}")
 
     def sync_from_preview(self, preview_pos_ms: int, is_playing: bool | None = None, *, force_seek: bool = False) -> None:
-        """Đồng bộ vị trí & trạng thái phát từ Preview chính sang khung Video gốc."""
+        """Đồng bộ vị trí & trạng thái phát từ Preview chính sang khung Video gốc (có tiết lưu tránh khóa decoder)."""
         if not self._sync_enabled or self._video_path is None:
             return
         self._internal_sync_guard = True
         try:
+            now = time.monotonic()
+            last_seek = getattr(self, "_last_sync_seek_ts", 0.0)
             cur = self.player.position()
-            if force_seek or abs(cur - preview_pos_ms) > 180:
+            drift_limit = 180 if force_seek else 420
+            if force_seek or (abs(cur - preview_pos_ms) > drift_limit and (now - last_seek) >= 0.35):
+                self._last_sync_seek_ts = now
                 self.player.setPosition(max(0, int(preview_pos_ms)))
             if is_playing is not None:
                 want = QMediaPlayer.PlaybackState.PlayingState if is_playing else QMediaPlayer.PlaybackState.PausedState

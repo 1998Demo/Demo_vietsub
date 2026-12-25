@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -595,6 +596,7 @@ class _ProjectGalleryCard(QFrame):
     context_action_requested = Signal(int, str)  # (project_id, action_key)
     hover_preview_started = Signal(object)  # self
     selection_toggled = Signal(int, bool)  # (project_id, selected)
+    _hover_frames_ready = Signal(list)  # list[str] file paths (chuyển sang QPixmap trên UI Thread)
 
     def __init__(
         self,
@@ -638,6 +640,8 @@ class _ProjectGalleryCard(QFrame):
         self._hover_delay_timer.setSingleShot(True)
         self._hover_delay_timer.setInterval(550)
         self._hover_delay_timer.timeout.connect(self._begin_hover_preview)
+        self._hover_frames_ready.connect(self._on_hover_frames_ready, Qt.ConnectionType.QueuedConnection)
+        self._hover_loading = False
 
         self._preview_cycle_timer = QTimer(self)
         self._preview_cycle_timer.setInterval(750)
@@ -905,16 +909,31 @@ class _ProjectGalleryCard(QFrame):
             self._preview_idx = 0
             self._preview_cycle_timer.start()
             return
+        if self._hover_loading:
+            return
+        self._hover_loading = True
         vid = self.linked_video
 
         def _worker() -> None:
-            frames = self.thumb_service.get_or_create_hover_preview_frames(vid, count=5)
-            pms = [QPixmap(str(f)) for f in frames if f.is_file()]
-            if pms and self._hovered:
-                self._preview_pixmaps = pms
-                QTimer.singleShot(0, self._start_cycle_if_hovered)
+            try:
+                frames = self.thumb_service.get_or_create_hover_preview_frames(vid, count=5)
+                paths = [str(f) for f in frames if f.is_file()]
+                try:
+                    self._hover_frames_ready.emit(paths)
+                except RuntimeError:
+                    pass
+            except Exception:
+                self._hover_loading = False
 
         threading.Thread(target=_worker, name="d98-hover-preview", daemon=True).start()
+
+    def _on_hover_frames_ready(self, paths: list[str]) -> None:
+        self._hover_loading = False
+        pms = [QPixmap(p) for p in paths if p and Path(p).is_file()]
+        pms = [pm for pm in pms if not pm.isNull()]
+        if pms:
+            self._preview_pixmaps = pms
+            self._start_cycle_if_hovered()
 
     def _start_cycle_if_hovered(self) -> None:
         if self._hovered and self._preview_pixmaps:
@@ -1210,6 +1229,8 @@ class HomeView(QWidget):
         self._active_preview_card: _ProjectGalleryCard | None = None
         self._last_cols: int = 0
         self._metrics_running = False
+        self._gallery_gen: int = 0
+        self._thumb_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="d98-home-thumb")
 
         self._thumb_ready_sig.connect(self._on_thumb_ready, Qt.ConnectionType.QueuedConnection)
         self._metrics_ready_sig.connect(self._on_metrics_ready, Qt.ConnectionType.QueuedConnection)
@@ -1733,6 +1754,7 @@ class HomeView(QWidget):
         self._render_gallery()
 
     def _render_gallery(self) -> None:
+        self._gallery_gen += 1
         self._cards_by_pid.clear()
         self._active_preview_card = None
         while self.gallery_grid.count():
@@ -1839,25 +1861,34 @@ class HomeView(QWidget):
                 self._schedule_async_media_load(pid, Path(proj.source_path), "audio")
 
     def _schedule_async_media_load(self, pid: int, media_path: Path, mtype: str) -> None:
+        gen = self._gallery_gen
+
         def _worker() -> None:
+            if gen != self._gallery_gen:
+                return
             try:
                 if mtype == "audio":
                     meta = self.thumb_service.probe_media(media_path)
                     peaks = extract_audio_waveform_peaks(media_path, num_bins=44)
-                    try:
-                        self._thumb_ready_sig.emit(pid, "", meta, peaks)
-                    except RuntimeError:
-                        pass
+                    if gen == self._gallery_gen:
+                        try:
+                            self._thumb_ready_sig.emit(pid, "", meta, peaks)
+                        except RuntimeError:
+                            pass
                 else:
                     thumb, meta = self.thumb_service.get_or_create_video_thumbnail(media_path)
-                    try:
-                        self._thumb_ready_sig.emit(pid, str(thumb) if thumb else "", meta, None)
-                    except RuntimeError:
-                        pass
+                    if gen == self._gallery_gen:
+                        try:
+                            self._thumb_ready_sig.emit(pid, str(thumb) if thumb else "", meta, None)
+                        except RuntimeError:
+                            pass
             except Exception:
                 pass
 
-        threading.Thread(target=_worker, name=f"d98-home-thumb-{pid}", daemon=True).start()
+        try:
+            self._thumb_pool.submit(_worker)
+        except Exception:
+            pass
 
     def _on_thumb_ready(self, pid: int, thumb_str: str, meta: Any, waveform: Any) -> None:
         card = self._cards_by_pid.get(pid)
