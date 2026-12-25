@@ -51,6 +51,7 @@ class VideoPreviewCanvas(QWidget):
     mask_undo_requested = Signal()
     mask_quick_action = Signal(str, str)  # (region_id, action: cycle_mode|blur_dec|blur_inc|toggle_lock|toggle_vis)
     frame_sampled = Signal(object)  # QImage mẫu cho lưới thumbnail 84 Preset & Scopes
+    subtitle_edited = Signal(int, str)  # (cue_index, new_text) khi nhấp đúp sửa trực tiếp phụ đề trên video
 
     _HANDLE_R = 5.5
     _ROTATE_OFFSET = 26.0
@@ -83,6 +84,14 @@ class VideoPreviewCanvas(QWidget):
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
         self._subtitle_cues: list[Any] = []
+        self._last_subtitle_rect: QRectF = QRectF()
+        self._last_subtitle_idx: int = -1
+        self._inline_subtitle_idx: int = -1
+        self._wm_enabled: bool = False
+        self._wm_items: list[Any] = []
+        self._wm_img_cache: dict[str, QImage] = {}
+        self._overlay_items: list[Any] = []
+        self._overlay_img_cache: dict[str, QImage] = {}
         self._subtitle_style: dict[str, Any] = {
             "enabled": True,
             "bilingual": False,
@@ -207,6 +216,143 @@ class VideoPreviewCanvas(QWidget):
                 if hasattr(style, k):
                     self._subtitle_style[k] = getattr(style, k)
         self.update()
+
+    def set_watermarks(self, enabled: bool, items: list[Any]) -> None:
+        """Cập nhật danh sách Watermark (ảnh/chữ) để hiển thị trực tiếp trên Video Preview."""
+        self._wm_enabled = bool(enabled)
+        self._wm_items = list(items or [])
+        self.update()
+
+    def set_overlays(self, items: list[Any]) -> None:
+        """Cập nhật danh sách Lớp phủ (Overlay / PIP / Khung) để hiển thị trực tiếp trên Video Preview."""
+        self._overlay_items = list(items or [])
+        self.update()
+
+    def _load_cached_image(self, path_str: str, cache: dict[str, QImage]) -> QImage:
+        if not path_str:
+            return QImage()
+        img = cache.get(path_str)
+        if img is None:
+            img = QImage(path_str)
+            cache[path_str] = img
+        return img
+
+    def _paint_overlays(self, painter: QPainter, vrect: QRectF) -> None:
+        if not self._overlay_items:
+            return
+        blend_map = {
+            "normal": QPainter.CompositionMode.CompositionMode_SourceOver,
+            "multiply": QPainter.CompositionMode.CompositionMode_Multiply,
+            "screen": QPainter.CompositionMode.CompositionMode_Screen,
+            "overlay": QPainter.CompositionMode.CompositionMode_Overlay,
+            "soft_light": QPainter.CompositionMode.CompositionMode_SoftLight,
+        }
+        for item in self._overlay_items:
+            if not getattr(item, "enabled", True):
+                continue
+            path_str = str(getattr(item, "file_path", "") or "")
+            img = self._load_cached_image(path_str, self._overlay_img_cache)
+            if img.isNull():
+                continue
+            mode = str(getattr(item, "mode", "pip") or "pip")
+            op = max(0.0, min(1.0, float(getattr(item, "opacity_pct", 100)) / 100.0))
+            rot = float(getattr(item, "rotation", 0.0) or 0.0)
+            flip_h = bool(getattr(item, "flip_h", False))
+            blend = str(getattr(item, "blend_mode", "normal") or "normal")
+            if flip_h:
+                img = img.mirrored(True, False)
+            if mode in ("frame", "bg_image"):
+                dst = QRectF(vrect)
+            else:
+                ow = vrect.width() * 0.36
+                oh = ow * (img.height() / max(1, img.width()))
+                if oh > vrect.height() * 0.45:
+                    oh = vrect.height() * 0.45
+                    ow = oh * (img.width() / max(1, img.height()))
+                dst = QRectF(vrect.right() - ow - 14, vrect.top() + 14, ow, oh)
+            painter.save()
+            painter.setClipRect(vrect)
+            painter.setOpacity(op)
+            painter.setCompositionMode(blend_map.get(blend, QPainter.CompositionMode.CompositionMode_SourceOver))
+            if abs(rot) > 0.1:
+                c = dst.center()
+                painter.translate(c)
+                painter.rotate(rot)
+                painter.translate(-c)
+            painter.drawImage(dst, img)
+            painter.restore()
+
+    def _paint_watermarks(self, painter: QPainter, vrect: QRectF) -> None:
+        if not self._wm_enabled or not self._wm_items:
+            return
+        pos_map = {
+            "top_left": (0.04, 0.04, 0.0, 0.0),
+            "top_center": (0.50, 0.04, 0.5, 0.0),
+            "top_right": (0.96, 0.04, 1.0, 0.0),
+            "mid_left": (0.04, 0.50, 0.0, 0.5),
+            "center": (0.50, 0.50, 0.5, 0.5),
+            "mid_right": (0.96, 0.50, 1.0, 0.5),
+            "bottom_left": (0.04, 0.96, 0.0, 1.0),
+            "bottom_center": (0.50, 0.96, 0.5, 1.0),
+            "bottom_right": (0.96, 0.96, 1.0, 1.0),
+        }
+        for wm in self._wm_items:
+            if not getattr(wm, "enabled", True):
+                continue
+            pos_code = str(getattr(wm, "position", "top_right") or "top_right")
+            fx, fy, ax, ay = pos_map.get(pos_code, (0.96, 0.04, 1.0, 0.0))
+            scale_pct = max(5, min(100, int(getattr(wm, "scale_pct", 18))))
+            op = max(0.0, min(1.0, float(getattr(wm, "opacity_pct", 80)) / 100.0))
+            rot = float(getattr(wm, "rotation", 0.0) or 0.0)
+            kind = str(getattr(wm, "kind", "text") or "text")
+            painter.save()
+            painter.setClipRect(vrect)
+            painter.setOpacity(op)
+            if kind == "image":
+                img = self._load_cached_image(str(getattr(wm, "file_path", "") or ""), self._wm_img_cache)
+                if not img.isNull():
+                    w = vrect.width() * (scale_pct / 100.0)
+                    h = w * (img.height() / max(1, img.width()))
+                    x = vrect.left() + fx * vrect.width() - ax * w
+                    y = vrect.top() + fy * vrect.height() - ay * h
+                    dst = QRectF(x, y, w, h)
+                    if abs(rot) > 0.1:
+                        c = dst.center()
+                        painter.translate(c)
+                        painter.rotate(rot)
+                        painter.translate(-c)
+                    painter.drawImage(dst, img)
+            else:
+                txt = str(getattr(wm, "text", "") or "").strip()
+                if txt:
+                    px_sz = max(11, int(vrect.height() * (scale_pct / 100.0) * 0.22))
+                    f = QFont("Be Vietnam Pro", px_sz, QFont.Weight.Bold)
+                    painter.setFont(f)
+                    fm = painter.fontMetrics()
+                    tw = fm.horizontalAdvance(txt) + 12
+                    th = fm.height() + 6
+                    x = vrect.left() + fx * vrect.width() - ax * tw
+                    y = vrect.top() + fy * vrect.height() - ay * th
+                    dst = QRectF(x, y, tw, th)
+                    if abs(rot) > 0.1:
+                        c = dst.center()
+                        painter.translate(c)
+                        painter.rotate(rot)
+                        painter.translate(-c)
+                    painter.setPen(QColor(0, 0, 0, 180))
+                    painter.drawText(dst.translated(1.5, 1.5), Qt.AlignmentFlag.AlignCenter, txt)
+                    painter.setPen(QColor("#FFFFFF"))
+                    painter.drawText(dst, Qt.AlignmentFlag.AlignCenter, txt)
+            painter.restore()
+
+    def active_subtitle_index_at(self, time_ms: int | None = None) -> int:
+        t = self._time_ms if time_ms is None else int(time_ms)
+        for idx, c in enumerate(self._subtitle_cues):
+            s_ms = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)))
+            e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)))
+            if s_ms <= t <= e_ms:
+                return idx
+        return -1
 
     def active_subtitle_text_at(self, time_ms: int | None = None) -> str:
         """Trả về chuỗi phụ đề đang hiển thị tại mốc time_ms (dùng cho Preview & kiểm thử)."""
@@ -581,7 +727,20 @@ class VideoPreviewCanvas(QWidget):
                     painter.fillRect(mr, QColor(r.color1 or "#18181f"))
                     painter.restore()
 
+        # 1.4. Vẽ Lớp phủ (Overlay / PIP) & Watermark
+        self._paint_overlays(painter, vrect)
+        self._paint_watermarks(painter, vrect)
+
         # 1.5. Vẽ Phụ đề dịch (độc lập với TextLayer, hiển thị khi phát lẫn tạm dừng)
+        self._last_subtitle_idx = self.active_subtitle_index_at(self._time_ms)
+        margin_b = max(0.02, min(0.45, float(self._subtitle_style.get("bottom_margin_pct", 8)) / 100.0))
+        sub_h = max(36.0, vrect.height() * 0.14)
+        self._last_subtitle_rect = QRectF(
+            vrect.left() + vrect.width() * 0.05,
+            vrect.bottom() - vrect.height() * margin_b - sub_h,
+            vrect.width() * 0.90,
+            sub_h,
+        )
         self._paint_active_subtitle(painter, vrect)
 
         # 2. Vẽ toàn bộ TextLayer theo đúng hệ tọa độ video (khớp 100% lúc Export)
@@ -727,24 +886,56 @@ class VideoPreviewCanvas(QWidget):
                     ly.text = new_text
                     self.layer_changed.emit(ly.layer_id)
                 break
+        if self._inline_subtitle_idx >= 0:
+            idx = self._inline_subtitle_idx
+            self._inline_subtitle_idx = -1
+            if 0 <= idx < len(self._subtitle_cues):
+                cue = self._subtitle_cues[idx]
+                old_txt = str(getattr(cue, "translated_text", "") or "")
+                if new_text != old_txt:
+                    if hasattr(cue, "translated_text"):
+                        cue.translated_text = new_text
+                    self.subtitle_edited.emit(idx, new_text)
         self._inline_layer_id = ""
         self.update()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        sel = self._selected_layer()
-        if sel is None or sel.locked:
-            return
         vrect = self._video_rect()
-        box = self.renderer.compute_layer_rect(
-            sel, self._time_ms, max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
-        ).translated(vrect.topLeft())
-        if box.adjusted(-12, -12, 12, 12).contains(event.position()):
-            self._inline_layer_id = sel.layer_id
-            self._inline_editor.setPlainText(sel.text)
-            ed_w = max(220, int(box.width() + 24))
-            ed_h = max(64, int(box.height() + 24))
-            ex = max(6, min(self.width() - ed_w - 6, int(box.center().x() - ed_w / 2)))
-            ey = max(6, min(self.height() - ed_h - 6, int(box.center().y() - ed_h / 2)))
+        sel = self._selected_layer()
+        if sel is not None and not sel.locked:
+            box = self.renderer.compute_layer_rect(
+                sel, self._time_ms, max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
+            ).translated(vrect.topLeft())
+            if box.adjusted(-12, -12, 12, 12).contains(event.position()):
+                self._inline_subtitle_idx = -1
+                self._inline_layer_id = sel.layer_id
+                self._inline_editor.setPlainText(sel.text)
+                ed_w = max(220, int(box.width() + 24))
+                ed_h = max(64, int(box.height() + 24))
+                ex = max(6, min(self.width() - ed_w - 6, int(box.center().x() - ed_w / 2)))
+                ey = max(6, min(self.height() - ed_h - 6, int(box.center().y() - ed_h / 2)))
+                self._inline_editor.setGeometry(ex, ey, ed_w, ed_h)
+                self._inline_editor.show()
+                self._inline_editor.setFocus()
+                return
+
+        # Nhấp đúp trực tiếp lên dòng Phụ đề đang hiện trên Video để sửa lời thoại tức thì
+        if (
+            self._subtitle_style.get("enabled", True)
+            and self._last_subtitle_idx >= 0
+            and not self._last_subtitle_rect.isNull()
+            and self._last_subtitle_rect.adjusted(-12, -12, 12, 12).contains(event.position())
+        ):
+            cue = self._subtitle_cues[self._last_subtitle_idx]
+            cur_txt = str(getattr(cue, "translated_text", "") or getattr(cue, "source_text", "") or "")
+            self._inline_layer_id = ""
+            self._inline_subtitle_idx = self._last_subtitle_idx
+            self._inline_editor.setPlainText(cur_txt)
+            box = self._last_subtitle_rect
+            ed_w = max(260, min(self.width() - 16, int(box.width())))
+            ed_h = 68
+            ex = max(8, min(self.width() - ed_w - 8, int(box.center().x() - ed_w / 2)))
+            ey = max(8, min(self.height() - ed_h - 8, int(box.center().y() - ed_h / 2)))
             self._inline_editor.setGeometry(ex, ey, ed_w, ed_h)
             self._inline_editor.show()
             self._inline_editor.setFocus()

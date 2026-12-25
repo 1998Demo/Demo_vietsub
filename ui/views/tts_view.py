@@ -347,15 +347,8 @@ class TTSView(QWidget):
         self.video_player.player.playbackStateChanged.connect(self._on_preview_playback_state_changed)
         self.dub_syncer.vu_levels_updated.connect(self._on_vu_levels_updated)
 
-        # P0: Nối 2 chiều Text Preview Canvas <-> TextStudioPanel & Subtitle Style
-        self.subtitle_panel.style_changed.connect(self.video_player.video_canvas.set_subtitle_style)
-        vc = self.video_player.video_canvas
-        if hasattr(vc, "layer_selected") and hasattr(self.text_studio_panel, "select_layer"):
-            vc.layer_selected.connect(self.text_studio_panel.select_layer)
-        if hasattr(vc, "layer_geometry_changed") and hasattr(self.text_studio_panel, "on_canvas_geometry_changed"):
-            vc.layer_geometry_changed.connect(self.text_studio_panel.on_canvas_geometry_changed)
-        if hasattr(vc, "layer_text_edited") and hasattr(self.text_studio_panel, "on_canvas_text_edited"):
-            vc.layer_text_edited.connect(self.text_studio_panel.on_canvas_text_edited)
+        # P0: Nối 2 chiều đầy đủ cả 6 Studio chỉnh sửa (Text, Che Sub, Bộ lọc, Phụ đề, Watermark, Lớp phủ) <-> VideoPreviewCanvas <-> Timeline
+        self._wire_all_editing_studios()
 
         self._sync_mixer_to_dub_syncer()
         self._refresh_voice_library()
@@ -1328,28 +1321,138 @@ class TTSView(QWidget):
         dl.addWidget(ft)
         return dock
 
+    def _wire_all_editing_studios(self) -> None:
+        """Đồng bộ 2 chiều đầy đủ giữa 6 Studio (Text, Che Sub, Bộ lọc, Phụ đề, Watermark, Lớp phủ), VideoPreviewCanvas & Timeline."""
+        canvas = self.video_player.video_canvas
+        tracks = self.video_player.tracks_widget
+
+        # 1. Text Studio <-> Canvas <-> Timeline
+        tp = self.text_studio_panel
+        tp.selection_changed.connect(canvas.set_selected_layer)
+        if hasattr(tp, "eyedropper_requested"):
+            tp.eyedropper_requested.connect(lambda: canvas.set_eyedropper_mode(True))
+        if hasattr(tp, "safe_area_toggled"):
+            tp.safe_area_toggled.connect(canvas.set_safe_area_visible)
+        if hasattr(tp, "seek_requested"):
+            tp.seek_requested.connect(self.video_player.seek_ms)
+        if hasattr(tp, "apply_clicked"):
+            tp.apply_clicked.connect(lambda: show_toast(self, f"Đã áp dụng {len(tp.layers())} lớp Text lên video.", "success"))
+
+        canvas.layer_selected.connect(tp.select_layer)
+        canvas.layer_changed.connect(lambda _lid: (tp._sync_ui_from_selected(), tracks.load_text_layers(tp.layers())))
+        canvas.layer_delete_requested.connect(tp.delete_layer)
+        canvas.layer_duplicate_requested.connect(tp.duplicate_layer)
+        canvas.undo_requested.connect(tp.undo)
+        canvas.redo_requested.connect(tp.redo)
+        canvas.color_picked.connect(tp.apply_eyedropper_color)
+
+        if hasattr(tracks, "canvas"):
+            tracks.canvas.clip_selected.connect(lambda _tid, cid: tp.select_layer(cid))
+            def _on_tl_text_moved(clip_id: str, start_ms: int, end_ms: int) -> None:
+                for ly in tp.layers():
+                    if ly.layer_id == clip_id:
+                        ly.start_ms = start_ms
+                        ly.end_ms = end_ms
+                        canvas.update()
+                        if tp.selected_layer() is ly:
+                            tp._sync_ui_from_selected()
+                        break
+            tracks.canvas.clip_timing_changed.connect(_on_tl_text_moved)
+
+        # 2. Che Sub Studio <-> Canvas <-> Timeline
+        mp = self.sub_mask_panel
+        mp.selection_changed.connect(canvas.set_selected_mask)
+        mp.draw_mode_toggled.connect(canvas.set_mask_draw_mode)
+        mp.apply_clicked.connect(lambda: show_toast(self, f"Đã áp dụng {len(mp.regions())} vùng Che Sub.", "success"))
+
+        canvas.mask_selected.connect(mp.select_region)
+        canvas.mask_changed.connect(lambda _rid: (mp._sync_ui_from_selected(), tracks.load_sub_mask_regions(mp.regions())))
+        canvas.mask_drawn.connect(lambda x, y, w, h: (mp.add_region(x, y, w, h), mp.btn_draw.setChecked(False)))
+        canvas.mask_delete_requested.connect(mp.delete_region)
+        canvas.mask_duplicate_requested.connect(mp.duplicate_region)
+        canvas.mask_undo_requested.connect(mp.undo)
+        canvas.mask_quick_action.connect(mp.handle_quick_action)
+        canvas.frame_sampled.connect(mp.set_sample_frame)
+
+        # 3. Bộ lọc màu <-> Canvas
+        fp = self.color_filter_panel
+        if hasattr(fp, "set_sample_frame"):
+            canvas.frame_sampled.connect(fp.set_sample_frame)
+        if hasattr(fp, "apply_clicked"):
+            fp.apply_clicked.connect(lambda: show_toast(self, "Đã áp dụng Bộ lọc màu lên video.", "success"))
+
+        # 4. Phụ đề <-> Canvas (kể cả sửa trực tiếp bằng nhấp đúp trên video)
+        self.subtitle_panel.style_changed.connect(canvas.set_subtitle_style)
+        if hasattr(canvas, "subtitle_edited"):
+            canvas.subtitle_edited.connect(self._on_canvas_subtitle_edited)
+
+        # 5. Watermark <-> Canvas
+        self.watermark_panel.watermarks_changed.connect(canvas.set_watermarks)
+
+        # 6. Lớp phủ (Overlay) <-> Canvas
+        self.overlay_panel.overlays_changed.connect(canvas.set_overlays)
+
+        # 7. Đồng bộ thời gian phát cho các studio
+        def _sync_ctx(pos_ms: int, dur_ms: int) -> None:
+            for p in (tp, mp, fp):
+                if hasattr(p, "set_playback_context"):
+                    p.set_playback_context(pos_ms, dur_ms)
+        self.video_player.time_updated.connect(_sync_ctx)
+
+    def _on_canvas_subtitle_edited(self, cue_idx: int, new_text: str) -> None:
+        if 0 <= cue_idx < len(self._segments):
+            self._segments[cue_idx].translated_text = new_text
+            if hasattr(self, "table") and cue_idx < self.table.rowCount():
+                it = self.table.item(cue_idx, 4)
+                if it is not None:
+                    self.table.blockSignals(True)
+                    it.setText(new_text)
+                    self.table.blockSignals(False)
+            cues = self.tracks_bridge.store.get_cues(self._current_video_id)
+            if 0 <= cue_idx < len(cues):
+                cues[cue_idx].translated_text = new_text
+                self.video_player.tracks_widget.update_cue_clip(cues[cue_idx])
+            show_toast(self, f"Đã cập nhật lời thoại câu #{cue_idx + 1}.", "success")
+
     def _on_dub_color_changed(self, stack=None) -> None:
         st = stack if stack is not None else getattr(self.color_filter_panel, "_stack", None)
         if st is not None:
             self.video_player.video_canvas.set_color_stack(st)
 
     def _on_dub_text_layers_changed(self, layers=None) -> None:
-        lyrs = layers if layers is not None else getattr(self.text_studio_panel, "_layers", [])
-        sel_id = self.text_studio_panel.selected_layer_id() if hasattr(self.text_studio_panel, "selected_layer_id") else None
-        # Đảm bảo Text mới tạo nằm ngay tại Playhead hiện tại để hiển thị tức thì trên Video Preview
+        lyrs = layers if layers is not None else (self.text_studio_panel.layers() if hasattr(self.text_studio_panel, "layers") else getattr(self.text_studio_panel, "_layers", []))
+        sel_ly = self.text_studio_panel.selected_layer() if hasattr(self.text_studio_panel, "selected_layer") else None
+        sel_id = sel_ly.layer_id if sel_ly is not None else (self.text_studio_panel.selected_layer_id() if hasattr(self.text_studio_panel, "selected_layer_id") else "")
         cur_ms = self.video_player.current_position_ms()
+        dur_ms = max(5000, self.video_player.duration_ms())
         for ly in lyrs:
-            if getattr(ly, "start_ms", 0) == 0 and getattr(ly, "end_ms", 5000) == 5000 and cur_ms > 5000:
+            if getattr(ly, "start_ms", 0) == 0 and getattr(ly, "end_ms", 5000) == 5000 and cur_ms > 4500:
                 ly.start_ms = cur_ms
-                ly.end_ms = cur_ms + 4000
+                ly.end_ms = min(dur_ms, cur_ms + 5000)
         self.video_player.video_canvas.set_layers(lyrs, sel_id)
         if hasattr(self.video_player.tracks_widget, "load_text_layers"):
             self.video_player.tracks_widget.load_text_layers(lyrs)
 
     def _on_dub_mask_regions_changed(self, regs=None) -> None:
         rg = regs if regs is not None else (self.sub_mask_panel.regions() if hasattr(self.sub_mask_panel, "regions") else [])
-        sel_id = self.sub_mask_panel.selected_region_id() if hasattr(self.sub_mask_panel, "selected_region_id") else None
+        sel_r = self.sub_mask_panel.selected_region() if hasattr(self.sub_mask_panel, "selected_region") else None
+        sel_id = sel_r.region_id if sel_r is not None else (self.sub_mask_panel.selected_region_id() if hasattr(self.sub_mask_panel, "selected_region_id") else "")
         self.video_player.video_canvas.set_mask_regions(rg, sel_id)
+        if hasattr(self.video_player.tracks_widget, "load_sub_mask_regions"):
+            self.video_player.tracks_widget.load_sub_mask_regions(rg)
+
+    def _set_right_tool_dock_width(self, target_w: int) -> None:
+        """Mở rộng hoặc thu gọn thực sự cột công cụ (index 3) trong main_splitter để bảng luôn hiển thị rõ ràng."""
+        sizes = list(self.main_splitter.sizes())
+        if len(sizes) != 5:
+            return
+        cur_w = sizes[3]
+        delta = target_w - cur_w
+        if delta == 0:
+            return
+        sizes[3] = target_w
+        sizes[2] = max(360, sizes[2] - delta)
+        self.main_splitter.setSizes(sizes)
 
     def toggle_tool_panel(self, panel_id: str) -> None:
         """Trạng thái activePanel duy nhất: bấm cùng nút để đóng, bấm nút khác để chuyển mượt không gián đoạn video."""
@@ -1358,6 +1461,12 @@ class TTSView(QWidget):
         if self.active_panel == panel_id:
             self.close_tool_panel()
             return
+        canvas = self.video_player.video_canvas
+        if hasattr(canvas, "is_mask_draw_mode") and canvas.is_mask_draw_mode():
+            canvas.set_mask_draw_mode(False)
+            if hasattr(self.sub_mask_panel, "btn_draw"):
+                self.sub_mask_panel.btn_draw.setChecked(False)
+
         self.active_panel = panel_id
         target_w = self._panel_widgets.get(panel_id)
         if target_w is not None:
@@ -1365,17 +1474,35 @@ class TTSView(QWidget):
         else:
             self.right_tool_stack.setCurrentIndex(self._panel_indices[panel_id])
         self.lbl_panel_title.setText(f"<b>{self._panel_titles.get(panel_id, panel_id)}</b>")
-        # Các Studio tự chứa sẵn Header + Footer chuẩn (Text, Bộ lọc, Che sub) -> ẩn khung bọc thừa để giống mẫu 100%
+
+        # Các Studio tự chứa sẵn Header + Footer chuẩn (Text, Bộ lọc, Che sub) -> ẩn khung bọc thừa
         has_own_chrome = panel_id in ("text", "filter", "coverSub")
         if hasattr(self, "_right_dock_header"):
             self._right_dock_header.setVisible(not has_own_chrome)
         if hasattr(self, "_right_dock_footer"):
             self._right_dock_footer.setVisible(not has_own_chrome)
+
         self.right_panel.setVisible(True)
+        self._set_right_tool_dock_width(350 if panel_id == "coverSub" else 340)
+
+        # Kích hoạt chế độ tương tác trực tiếp trên Video Preview Canvas
+        canvas.set_mask_edit_active(panel_id == "coverSub")
+        if panel_id == "text" and hasattr(self.text_studio_panel, "layers") and not self.text_studio_panel.layers():
+            self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+        elif panel_id == "coverSub" and hasattr(self.sub_mask_panel, "all_regions") and not self.sub_mask_panel.all_regions():
+            self.sub_mask_panel.add_region()
         self._sync_top_tool_buttons()
 
     def close_tool_panel(self) -> None:
+        canvas = self.video_player.video_canvas
+        if hasattr(canvas, "set_mask_draw_mode"):
+            canvas.set_mask_draw_mode(False)
+        if hasattr(canvas, "set_mask_edit_active"):
+            canvas.set_mask_edit_active(False)
+        if hasattr(self.sub_mask_panel, "btn_draw"):
+            self.sub_mask_panel.btn_draw.setChecked(False)
         self.active_panel = None
+        self._set_right_tool_dock_width(0)
         self.right_panel.setVisible(False)
         self._sync_top_tool_buttons()
 
