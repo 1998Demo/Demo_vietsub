@@ -1,0 +1,32 @@
+{
+  "glossary": {},
+  "context": "Ví dụ đối chiếu văn bản, không có WAV tương ứng",
+  "relations": {},
+  "voices": {},
+  "rows": [
+    {
+      "id": 1,
+      "start": 0,
+      "end": 2000,
+      "source": "NV1: 懒得理你",
+      "speaker": "A",
+      "listener": "B",
+      "subtitle": "Chẳng buồn chấp cậu nữa.",
+      "dub": "Chẳng buồn chấp cậu nữa.",
+      "short": "",
+      "manual": true
+    },
+    {
+      "id": 2,
+      "start": 5000,
+      "end": 6000,
+      "source": "走吧",
+      "speaker": "A",
+      "listener": "B",
+      "subtitle": "Đi thôi.",
+      "dub": "",
+      "short": "",
+      "manual": true
+    }
+  ]
+}
