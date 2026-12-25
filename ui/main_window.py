@@ -38,6 +38,7 @@ from core.dubbing import (
     SmartDubbingEngine,
     VocalSeparatorAndMixer,
 )
+from core.dubbing.handoff import DubbingHandoffSession, HandoffCoordinator
 from core.gpu_manager import GPUManager
 from core.license_manager import LicenseManager
 from core.model_hub import ModelAsset, ModelHubManager
@@ -430,6 +431,13 @@ class HVSubMainWindow(QMainWindow):
             is_app_busy_fn=lambda: bool(self.task_manager.is_running()),
         )
         self.models_view.resources_changed.connect(self.translate_view.reload_models)
+        self.handoff_coordinator = HandoffCoordinator()
+        self.tts_view.ai_card.reopen_review_requested.connect(
+            lambda: self.navigate_to_route(HandoffCoordinator.TARGET_ROUTE_ID)
+        )
+        self.review_view.retry_failed_requested.connect(
+            lambda: self._run_smart_dubbing(self.tts_view.current_audio_params(), only_failed=True)
+        )
         self.settings_view = SettingsView(
             config=self.config,
             on_theme_changed=self.apply_theme,
@@ -911,6 +919,44 @@ class HVSubMainWindow(QMainWindow):
                 self.review_view.video_player.load_video(str(path))
             except Exception:
                 pass
+
+    def navigate_to_route(self, route_id: str) -> bool:
+        """Điều hướng theo ID route thật (không bấm giả lập, không dựa vào số thứ tự tab, không tạo tab trùng)."""
+        route_widgets: dict[str, QWidget] = {
+            "home": self.home_view,
+            "translate": self.translate_view,
+            "dubbing": self.tts_view,
+            "review_ai": self.review_view,
+            "connections": self.connections_view,
+            "models": self.models_view,
+            "settings": self.settings_view,
+            "video_merge": self.video_merge_view,
+        }
+        w = route_widgets.get(route_id)
+        if w is None:
+            return False
+        idx = self.stack.indexOf(w)
+        if idx < 0:
+            return False
+        self.switch_page(idx)
+        return True
+
+    def complete_dubbing_handoff(self, session: DubbingHandoffSession) -> tuple[bool, str]:
+        """Bàn giao phiên lồng tiếng vào 'Review phim AI' & chuyển tab 1 lần duy nhất cho mỗi cặp (session_id, batch_id)."""
+        self.handoff_coordinator.set_active_session(str(self._active_project_token))
+        should_switch, reason = self.handoff_coordinator.should_navigate(session)
+        if reason in ("cancelled", "stale_session", "total_failure_no_data"):
+            return False, reason
+        if session.is_partial_retry:
+            self.review_view.update_dubbing_session_inplace(session)
+            return False, reason
+        if should_switch:
+            self.review_view.load_dubbing_session(session)
+            if hasattr(self.tts_view, "ai_card"):
+                self.tts_view.ai_card.set_reopen_review_visible(True)
+            self.navigate_to_route(HandoffCoordinator.TARGET_ROUTE_ID)
+            return True, "handoff_ok"
+        return False, reason
 
     def switch_page(self, index: int) -> None:
         prev_idx = self.stack.currentIndex()
@@ -1725,6 +1771,27 @@ class HVSubMainWindow(QMainWindow):
             if dlg is not None:
                 out_desc = done_job.output_video_path or done_job.dubbed_audio_path
                 dlg.finished_signal.emit(f"{summary.status_line}. {out_desc or ''}")
+
+            # ƯU TIÊN SỐ 1: Tự chuyển sang tab 'Review phim AI' ngay khi kết thúc toàn bộ lượt lồng tiếng (1 lần / session+batch)
+            all_cues = self.tts_view.tracks_bridge.store.get_cues(self.tts_view._current_video_id)
+            handoff_session = DubbingHandoffSession(
+                session_id=str(job_token),
+                batch_id=f"batch-{job_token}-{len(done_job.segments)}",
+                video_path=Path(done_job.video_path) if done_job.video_path else self.tts_view._video_path,
+                segments=list(done_job.segments),
+                cues=list(all_cues),
+                voice_map=dict(done_job.voice_map),
+                dubbed_audio_path=Path(done_job.dubbed_audio_path) if done_job.dubbed_audio_path else None,
+                output_video_path=Path(done_job.output_video_path) if done_job.output_video_path else None,
+                audit_summary=summary,
+                orig_vol_pct=int(self.tts_view.sl_bar_orig.value()),
+                dub_vol_pct=int(self.tts_view.sl_bar_dub.value()),
+                bgm_vol_pct=int(self.tts_view.sl_bar_bgm.value()),
+                listen_mode=str(self.tts_view.cmb_listen_mode.currentData() or "combined"),
+                is_partial_retry=False,
+                cancelled=False,
+            )
+            self.complete_dubbing_handoff(handoff_session)
 
         def _failed(err: str):
             first_line = (err or "Lỗi không xác định").splitlines()[0]

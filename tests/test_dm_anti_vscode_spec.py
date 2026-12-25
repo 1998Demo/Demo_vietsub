@@ -199,3 +199,68 @@ def test_case5_tts_view_layout_unlock_focus_and_all_8_panels(qapp):
     assert v.source_video_panel.isVisible()
     assert v.right_column_wrap.isVisible()
     assert not v.right_panel.isVisible()
+
+
+def test_priority1_handoff_49_ok_and_46_ok_3_err_and_guards(qapp, tmp_path: Path):
+    """Ưu tiên số 1: Chuyển 1 lần sang 'review_ai' cho 49/49 và 46/49, chặn trùng/hủy/sai video/chạy lại cục bộ."""
+    from core.dubbing.handoff import DubbingHandoffSession, HandoffCoordinator
+
+    wav = _write_wav(tmp_path / "merged_dub.wav", duration_ms=1000, amp=0.4)
+    good_cues = [
+        _MockCue(f"c{i+1}", i + 1, i * 1000, i * 1000 + 800, f"Src {i+1}", f"Dịch {i+1}", audio_path=str(wav), audio_duration_ms=800)
+        for i in range(49)
+    ]
+    summ_ok = audit_dubbing_cues(good_cues, video_duration_ms=60000)
+    assert summ_ok.ok_count == 49 and summ_ok.error_count == 0
+
+    coord = HandoffCoordinator()
+    coord.set_active_session("sess-A")
+
+    # 1) 49/49 đạt -> chuyển 1 lần duy nhất
+    s1 = DubbingHandoffSession(
+        session_id="sess-A",
+        batch_id="batch-1",
+        video_path=None,
+        segments=good_cues,
+        cues=good_cues,
+        dubbed_audio_path=wav,
+        audit_summary=summ_ok,
+    )
+    ok_nav, reason = coord.should_navigate(s1)
+    assert ok_nav and reason == "handoff_ok"
+    assert coord.TARGET_ROUTE_ID == "review_ai"
+
+    # 2) Phát sự kiện hoàn tất lần 2 (trùng session+batch) -> KHÔNG chuyển lặp
+    ok_dup, reason_dup = coord.should_navigate(s1)
+    assert not ok_dup and reason_dup == "duplicate_batch"
+
+    # 3) Kết quả đến muộn từ video cũ (stale session) -> BỎ QUA
+    s_stale = DubbingHandoffSession(session_id="sess-OLD", batch_id="batch-9", video_path=None, segments=good_cues, cues=good_cues)
+    ok_stale, reason_stale = coord.should_navigate(s_stale)
+    assert not ok_stale and reason_stale == "stale_session"
+
+    # 4) Lượt bị hủy -> BỎ QUA
+    s_cancel = DubbingHandoffSession(session_id="sess-A", batch_id="batch-2", video_path=None, segments=good_cues, cues=good_cues, cancelled=True)
+    ok_can, reason_can = coord.should_navigate(s_cancel)
+    assert not ok_can and reason_can == "cancelled"
+
+    # 5) Lỗi hoàn toàn (0 câu) -> giữ tại Xử lý AI
+    s_fail = DubbingHandoffSession(session_id="sess-A", batch_id="batch-3", video_path=None, segments=[], cues=[])
+    ok_fail, reason_fail = coord.should_navigate(s_fail)
+    assert not ok_fail and reason_fail == "total_failure_no_data"
+
+    # 6) 46/49 câu đạt + 3 câu lỗi -> VẪN chuyển sang review_ai; chạy lại riêng 1 câu -> cập nhật tại chỗ KHÔNG chuyển tab
+    bad_cues = list(good_cues)
+    for idx in (6, 20, 44):
+        bad_cues[idx] = _MockCue(f"c{idx+1}", idx + 1, idx * 1000, idx * 1000 + 800, f"Src {idx+1}", f"Dịch {idx+1}", audio_path="", error="TTS fail")
+    summ_46 = audit_dubbing_cues(bad_cues, video_duration_ms=60000)
+    assert summ_46.ok_count == 46 and summ_46.error_count == 3
+
+    s_46 = DubbingHandoffSession(session_id="sess-A", batch_id="batch-46", video_path=None, segments=bad_cues, cues=bad_cues, dubbed_audio_path=wav, audit_summary=summ_46)
+    ok_46, r_46 = coord.should_navigate(s_46)
+    assert ok_46 and r_46 == "handoff_ok"
+
+    s_retry = DubbingHandoffSession(session_id="sess-A", batch_id="batch-46-retry21", video_path=None, segments=bad_cues, cues=bad_cues, dubbed_audio_path=wav, audit_summary=summ_46, is_partial_retry=True)
+    ok_ret, r_ret = coord.should_navigate(s_retry)
+    assert not ok_ret and r_ret == "partial_retry_inplace"
+

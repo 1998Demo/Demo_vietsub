@@ -270,6 +270,7 @@ class AIProcessingCard(QFrame):
     retry_failed_requested = Signal()
     collapse_toggled = Signal(bool)
     preview_play_requested = Signal()
+    reopen_review_requested = Signal()
     reinit_preview_requested = Signal()
     reaudit_requested = Signal()
     issue_goto_requested = Signal(int, int)  # (cue_index, start_ms)
@@ -528,6 +529,17 @@ class AIProcessingCard(QFrame):
         self.btn_retry_all_errors.clicked.connect(self.retry_failed_requested.emit)
         isl.addWidget(self.btn_retry_all_errors)
 
+        self.btn_reopen_review = QPushButton(" ↗  Mở lại Review phim AI")
+        self.btn_reopen_review.setVisible(False)
+        self.btn_reopen_review.setFixedHeight(28)
+        self.btn_reopen_review.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reopen_review.setStyleSheet(
+            "QPushButton { background-color: #13252C; border: 1px solid #22D3EE; border-radius: 6px; color: #FFFFFF; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1A3742; }"
+        )
+        self.btn_reopen_review.clicked.connect(self.reopen_review_requested.emit)
+        isl.addWidget(self.btn_reopen_review)
+
         bl.addWidget(self._issues_section)
         bl.addStretch(1)
 
@@ -667,6 +679,9 @@ class AIProcessingCard(QFrame):
         self._ring_collapsed = not self._ring_collapsed
         self.ring.setVisible(not self._ring_collapsed)
         self.btn_toggle_ring.setText("Hiện vòng" if self._ring_collapsed else "Thu gọn vòng")
+
+    def set_reopen_review_visible(self, visible: bool) -> None:
+        self.btn_reopen_review.setVisible(bool(visible))
 
     def set_video_summary(self, info_text: str) -> None:
         self.lbl_video_meta.setText(info_text or "Video: Chưa có")

@@ -4,7 +4,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -33,6 +34,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.color_grade import ColorGradeStack
+from core.dub_preview_sync import TimelineDubAudioSyncer
+from core.dubbing.handoff import DubbingHandoffSession
 from core.review_pipeline import REVIEW_STYLES, ReviewRenderOptions, ReviewScene, ReviewScript
 from core.review_studio import REVIEW_STYLE_LIBRARY, ReviewProConfig
 from core.subtitle_io import ms_to_srt_time
@@ -54,7 +57,6 @@ from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
-from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.video_queue_panel import VideoQueuePanel
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
@@ -172,6 +174,8 @@ class ReviewView(QWidget):
       Tỷ lệ / 1080p / 60 fps / Áp dụng, Tích lũy 10p/phần và nút Bắt đầu Review.
     """
 
+    retry_failed_requested = Signal()
+
     def __init__(
         self,
         registry: ProviderRegistry,
@@ -215,6 +219,8 @@ class ReviewView(QWidget):
         self._suppress_edit = False
         self._bgm_path: Path | None = None
         self._video_queue: list[Path] = []
+        self._dub_session: DubbingHandoffSession | None = None
+        self.dub_syncer = TimelineDubAudioSyncer(self)
 
         # Trạng thái cấu hình Review & hiệu ứng
         self._cfg_provider_id = "gemini"
@@ -562,9 +568,10 @@ class ReviewView(QWidget):
 
         # Trang 1: Trình phát Video + Timeline điều chỉnh
         self.video_player = VideoTimelinePlayer()
-        if hasattr(self.video_player.tracks_widget, "set_bottom_bar_visible"):
-            self.video_player.tracks_widget.set_bottom_bar_visible(False)
         self.video_player.time_updated.connect(self._on_player_time_updated)
+        self.video_player.player.positionChanged.connect(self._on_review_dub_pos_changed)
+        self.video_player.player.playbackStateChanged.connect(self._on_review_dub_state_changed)
+        self.dub_syncer.player_error.connect(self._on_review_dub_player_error)
 
         # Trang 2: Kịch bản phân cảnh Review AI
         script_page = QWidget()
@@ -600,6 +607,34 @@ class ReviewView(QWidget):
         self.table.setColumnWidth(2, 150)
         self.table.itemChanged.connect(self._on_scene_edited)
         sp_layout.addWidget(self.table, 1)
+
+        # Thanh trạng thái bàn giao phiên Lồng tiếng AI -> Review phim AI (ẩn mặc định, hiện ngay khi bàn giao)
+        self._dub_handoff_bar = QFrame()
+        self._dub_handoff_bar.setVisible(False)
+        self._dub_handoff_bar.setFixedHeight(32)
+        self._dub_handoff_bar.setStyleSheet(
+            "QFrame { background-color: #14151E; border: 1px solid #2C2F3E; border-radius: 7px; }"
+            "QPushButton { font-size: 11px; padding: 2px 8px; min-height: 22px; background: #1E202C; border: 1px solid #323548; border-radius: 5px; color: #F5F6FA; }"
+            "QPushButton:hover { border-color: #FF1744; background: #2D1620; }"
+        )
+        hbl = QHBoxLayout(self._dub_handoff_bar)
+        hbl.setContentsMargins(8, 2, 8, 2)
+        hbl.setSpacing(6)
+        self.lbl_dub_handoff_status = QLabel("Đang nạp bản lồng tiếng...")
+        self.lbl_dub_handoff_status.setStyleSheet("color: #22D3EE; font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
+        self.btn_dub_goto_err = QPushButton("Đi tới lỗi đầu")
+        self.btn_dub_goto_err.setVisible(False)
+        self.btn_dub_goto_err.clicked.connect(self._goto_first_dub_error)
+        self.btn_dub_retry_err = QPushButton("↻ Chạy lại lỗi")
+        self.btn_dub_retry_err.setVisible(False)
+        self.btn_dub_retry_err.clicked.connect(self.retry_failed_requested.emit)
+        self.btn_dub_reload_audio = QPushButton("↻ Nạp lại audio")
+        self.btn_dub_reload_audio.clicked.connect(self._reload_dubbing_audio_only)
+        hbl.addWidget(self.lbl_dub_handoff_status, 1)
+        hbl.addWidget(self.btn_dub_goto_err)
+        hbl.addWidget(self.btn_dub_retry_err)
+        hbl.addWidget(self.btn_dub_reload_audio)
+        stage_layout.addWidget(self._dub_handoff_bar)
 
         self.stage_stack.addWidget(empty_page)
         self.stage_stack.addWidget(self.video_player)
@@ -670,12 +705,8 @@ class ReviewView(QWidget):
         f_layout.setContentsMargins(4, 2, 4, 2)
         f_layout.setSpacing(4)
 
-        ctrl_wrap = QWidget()
-        ctrl_wrap.setStyleSheet("background: transparent;")
-        ctrl_wrap.setFixedHeight(30)
-        ctrl_row = QHBoxLayout(ctrl_wrap)
-        ctrl_row.setContentsMargins(0, 0, 0, 0)
-        ctrl_row.setSpacing(6)
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(5)
         self.lbl_timecode = QLabel("00:00:00 - 00:00:00")
         self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 11px;")
         ctrl_row.addWidget(self.lbl_timecode)
@@ -862,7 +893,7 @@ class ReviewView(QWidget):
         ctrl_row.addWidget(self.res_combo)
         ctrl_row.addWidget(self.fps_combo)
         ctrl_row.addWidget(btn_apply)
-        f_layout.addWidget(make_horizontal_scroll_strip(ctrl_wrap))
+        f_layout.addLayout(ctrl_row)
 
         # Hàng nút cuối siêu gọn
         bottom_row = QHBoxLayout()
@@ -959,6 +990,119 @@ class ReviewView(QWidget):
         self.text_studio_panel.set_playback_context(pos_ms, dur_ms)
         self.sub_mask_panel.set_playback_context(pos_ms, dur_ms)
         self.color_filter_panel.set_playback_context(pos_ms, dur_ms)
+
+    # ------------------------------------------------------------------
+    # BÀN GIAO PHIÊN LỒNG TIẾNG AI -> REVIEW PHIM AI (ƯU TIÊN SỐ 1)
+    # ------------------------------------------------------------------
+    def _on_review_dub_pos_changed(self, pos_ms: int) -> None:
+        if self._dub_session is not None:
+            self.dub_syncer.sync_to_position(int(pos_ms))
+
+    def _on_review_dub_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
+        if self._dub_session is not None:
+            self.dub_syncer.on_playback_state_changed(state)
+
+    def _on_review_dub_player_error(self, msg: str) -> None:
+        self._dub_handoff_bar.setVisible(True)
+        self.lbl_dub_handoff_status.setText(f"⚠ Lỗi nạp audio Preview: {msg} — Bấm 'Nạp lại audio' (không cần gọi lại TTS).")
+        self.lbl_dub_handoff_status.setStyleSheet("color: #FFB84D; font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
+
+    def _reload_dubbing_audio_only(self) -> None:
+        if self._dub_session is None:
+            return
+        self.dub_syncer.reset_player()
+        self._attach_session_audio(self._dub_session)
+
+    def _goto_first_dub_error(self) -> None:
+        if self._dub_session is None or self._dub_session.audit_summary is None:
+            return
+        idx = self._dub_session.audit_summary.first_error_cue_index
+        if 0 <= idx < len(self._dub_session.segments):
+            self.video_player.seek_ms(max(0, int(getattr(self._dub_session.segments[idx], "start_ms", 0))))
+
+    def _attach_session_audio(self, session: DubbingHandoffSession) -> None:
+        self.dub_syncer.set_cues(list(session.cues))
+        self.dub_syncer.set_mixer_state(
+            listen_mode=session.listen_mode,
+            orig_vol_pct=session.orig_vol_pct,
+            dub_vol_pct=session.dub_vol_pct,
+            bgm_vol_pct=session.bgm_vol_pct,
+        )
+        if session.output_video_path is not None and Path(session.output_video_path).is_file():
+            self.dub_syncer.set_baked_video_mode(True)
+            self.dub_syncer.set_merged_dub_audio(None)
+            self.video_player.audio_output.setMuted(False)
+            self.video_player.audio_output.setVolume(max(0.0, min(1.0, session.dub_vol_pct / 100.0)))
+        elif session.dubbed_audio_path is not None and Path(session.dubbed_audio_path).is_file():
+            self.dub_syncer.set_baked_video_mode(False)
+            self.dub_syncer.set_merged_dub_audio(session.dubbed_audio_path)
+            self.video_player.audio_output.setVolume(self.dub_syncer.effective_orig_volume())
+        else:
+            self.dub_syncer.set_baked_video_mode(False)
+            self.dub_syncer.set_merged_dub_audio(None)
+
+        ready, msg = self.dub_syncer.is_preview_audio_ready()
+        summ = session.audit_summary
+        err_cnt = summ.error_count if summ is not None else 0
+        ok_cnt = summ.ok_count if summ is not None else len(session.segments)
+        tot = summ.total if summ is not None else len(session.segments)
+
+        self._dub_handoff_bar.setVisible(True)
+        self.btn_dub_goto_err.setVisible(err_cnt > 0)
+        self.btn_dub_retry_err.setVisible(err_cnt > 0)
+        if err_cnt > 0:
+            self.lbl_dub_handoff_status.setText(
+                f"⚠ Phiên lồng tiếng: {ok_cnt}/{tot} câu đạt · {err_cnt} câu lỗi — có thể nghe câu đạt và chạy lại từng câu lỗi."
+            )
+            self.lbl_dub_handoff_status.setStyleSheet("color: #FFB84D; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+        elif ready:
+            self.lbl_dub_handoff_status.setText(f"✔ Sẵn sàng nghe lồng tiếng ({ok_cnt}/{tot} câu · {msg})")
+            self.lbl_dub_handoff_status.setStyleSheet("color: #26D7A0; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+        else:
+            self.lbl_dub_handoff_status.setText(f"⚠ Chưa nạp được audio lồng ({msg}) — Bấm 'Nạp lại audio'.")
+            self.lbl_dub_handoff_status.setStyleSheet("color: #FFB84D; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+
+    def load_dubbing_session(self, session: DubbingHandoffSession) -> None:
+        """Nhận bàn giao toàn bộ phiên lồng tiếng từ Xử lý AI vào Review phim AI (không tạo phiên trống, không hỏi lưu dự án)."""
+        self._dub_session = session
+        self._dub_handoff_bar.setVisible(True)
+        self.lbl_dub_handoff_status.setText("Đang nạp bản lồng tiếng...")
+        self.lbl_dub_handoff_status.setStyleSheet("color: #22D3EE; font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
+
+        vid = session.output_video_path if (session.output_video_path and Path(session.output_video_path).is_file()) else session.video_path
+        if vid is not None and Path(vid).is_file():
+            self.stage_stack.setCurrentIndex(1)
+            cur_vid = getattr(self.video_player, "_video_path", None)
+            if cur_vid is None or Path(cur_vid).resolve() != Path(vid).resolve():
+                self.video_player.load_video(Path(vid), auto_play=False)
+            if hasattr(self, "video_queue_panel") and Path(vid) not in self._video_queue:
+                self._video_queue.append(Path(vid))
+
+        self.video_player.video_canvas.set_subtitle_cues(list(session.cues or session.segments))
+        if hasattr(self.video_player.tracks_widget, "clear_auto_tracks"):
+            self.video_player.tracks_widget.clear_auto_tracks()
+        if hasattr(self.video_player.tracks_widget, "set_show_original_subtitle_track"):
+            self.video_player.tracks_widget.set_show_original_subtitle_track(True, list(session.cues))
+        for c in session.cues:
+            if hasattr(self.video_player.tracks_widget, "upsert_auto_cue"):
+                self.video_player.tracks_widget.upsert_auto_cue(c)
+
+        self._attach_session_audio(session)
+
+        summ = session.audit_summary
+        if summ is not None and 0 <= summ.first_error_cue_index < len(session.segments):
+            self.video_player.seek_ms(max(0, int(getattr(session.segments[summ.first_error_cue_index], "start_ms", 0))))
+        elif summ is not None and 0 <= summ.first_voiced_cue_index < len(session.segments):
+            self.video_player.seek_ms(max(0, int(getattr(session.segments[summ.first_voiced_cue_index], "start_ms", 0))))
+
+    def update_dubbing_session_inplace(self, session: DubbingHandoffSession) -> None:
+        """Cập nhật tại chỗ khi chạy lại 1 câu hoặc nhóm câu — giữ nguyên playhead, mức zoom, hai lớp phụ đề và bố cục."""
+        self._dub_session = session
+        self.video_player.video_canvas.set_subtitle_cues(list(session.cues or session.segments))
+        for c in session.cues:
+            if hasattr(self.video_player.tracks_widget, "upsert_auto_cue"):
+                self.video_player.tracks_widget.upsert_auto_cue(c)
+        self._attach_session_audio(session)
 
     def _on_queue_selection_changed(self, _row: int) -> None:
         self._sync_top_status()
