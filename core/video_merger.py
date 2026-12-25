@@ -4,9 +4,12 @@ import json
 import logging
 import os
 import re
+import shutil
+import struct
 import subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,10 +64,40 @@ class MergeClipItem:
     audio_timebase: str = ""
     audio_start_time: float = 0.0
     size_bytes: int = 0
+    video_bitrate_bps: int = 0  # Chỉ lấy bitrate riêng của luồng video (0 = Chưa xác định)
+    container_format: str = ""
+    color_space: str = ""
+    subtitle_streams: list[dict[str, str]] = field(default_factory=list)
     probe_ok: bool = False
     probe_error: str = ""
     thumbnail_path: Path | None = None
-    status: str = "pending"  # pending | processing | done | error
+    filmstrip_thumbs: list[Path] = field(default_factory=list)
+    waveform_peaks: list[float] = field(default_factory=list)
+    clip_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+    status: str = "pending"  # loading | pending | warning | processing | done | error
+
+    @property
+    def display_width(self) -> int:
+        return self.height if self.rotation in (90, 270) else self.width
+
+    @property
+    def display_height(self) -> int:
+        return self.width if self.rotation in (90, 270) else self.height
+
+
+@dataclass
+class MergeOutputSettings:
+    """Cấu hình đầu ra đầy đủ cho Ghép video (Mục 12.3 & 12.5)."""
+
+    resolution: str = "source"  # source | 480p | 720p | 1080p | 1440p | 2160p
+    aspect_ratio: str = "source"  # source | 16:9 | 9:16 | 1:1 | 4:5 | 4:3
+    fit_mode: str = "fit"  # fit (vừa khung) | crop (cắt đầy khung)
+    fps: str = "source"  # source | 24 | 25 | 30 | 50 | 60
+    video_codec: str = "h264"  # h264 | h265
+    audio_bitrate: str = "192k"  # 128k | 192k | 256k | 320k
+    container: str = "mp4"  # mp4 | mkv | mov
+    keep_subtitles: bool = False
+    target_bitrate_bps: int = 0  # 0 = chế độ chất lượng tự động (CQ/CRF)
 
 
 @dataclass
@@ -108,6 +141,9 @@ class MergeProgressInfo:
     total_duration_sec: float
     phase: str = "merging"  # probing | merging | verifying | done
     active_mode_label: str = ""
+    bytes_written: int = 0
+    elapsed_sec: float = 0.0
+    encoder_label: str = ""
 
 
 @dataclass
@@ -196,6 +232,7 @@ def probe_video_clip(path: Path, ffmpeg_path: str = "ffmpeg") -> MergeClipItem:
         data: dict[str, Any] = json.loads(proc.stdout)
         fmt = data.get("format") or {}
         fmt_dur = float(fmt.get("duration") or 0.0)
+        item.container_format = str(fmt.get("format_name") or "").split(",")[0].upper()
         streams = data.get("streams") or []
 
         has_video = False
@@ -206,6 +243,16 @@ def probe_video_clip(path: Path, ffmpeg_path: str = "ffmpeg") -> MergeClipItem:
                 item.video_codec = str(s.get("codec_name") or "").lower()
                 item.video_profile = str(s.get("profile") or "")
                 item.pix_fmt = str(s.get("pix_fmt") or "")
+                item.color_space = str(s.get("color_space") or s.get("color_primaries") or "")
+                # Chỉ lấy bitrate riêng của luồng video (không thay bằng tổng bitrate container)
+                raw_vbr = s.get("bit_rate")
+                if raw_vbr is not None:
+                    try:
+                        vbr_int = int(float(raw_vbr))
+                        if vbr_int > 0:
+                            item.video_bitrate_bps = vbr_int
+                    except (ValueError, TypeError):
+                        pass
                 item.width = int(s.get("width") or 0)
                 item.height = int(s.get("height") or 0)
                 item.sar = str(s.get("sample_aspect_ratio") or "1:1")
@@ -256,6 +303,15 @@ def probe_video_clip(path: Path, ffmpeg_path: str = "ffmpeg") -> MergeClipItem:
                         item.audio_duration_sec = max(0.0, float(s["duration"]))
                     except ValueError:
                         pass
+            elif ctype == "subtitle":
+                st_tags = s.get("tags") or {}
+                item.subtitle_streams.append(
+                    {
+                        "codec": str(s.get("codec_name") or "unknown").lower(),
+                        "language": str(st_tags.get("language") or "und"),
+                        "index": str(s.get("index") or ""),
+                    }
+                )
 
         # Thời lượng thực tế ưu tiên video_duration_sec -> format duration
         if item.video_duration_sec <= 0:
@@ -313,6 +369,225 @@ def check_stream_copy_compatibility(clips: list[MergeClipItem]) -> tuple[bool, s
     return True, "Tất cả tập hoàn toàn đồng nhất (Codec, FPS, Timebase, Độ phân giải, Âm thanh)."
 
 
+def analyze_merge_compatibility(clips: list[MergeClipItem]) -> dict[str, Any]:
+    """Phân tích chi tiết các khác biệt giữa các đoạn đầu vào (hình, hướng dọc/ngang, FPS, âm thanh, phụ đề)."""
+    diffs: list[str] = []
+    valid_clips = [c for c in clips if c.probe_ok]
+    if len(valid_clips) < 2:
+        return {"compatible_fast": False, "reason": "Cần ít nhất 2 video hợp lệ.", "diffs": [], "has_mixed_orientation": False}
+
+    compat_ok, compat_reason = check_stream_copy_compatibility(valid_clips)
+    dims = {(c.display_width, c.display_height) for c in valid_clips}
+    if len(dims) > 1:
+        diffs.append("Khác độ phân giải (" + ", ".join(f"{w}×{h}" for w, h in sorted(dims)[:4]) + ")")
+    has_portrait = any(c.display_height > c.display_width for c in valid_clips)
+    has_landscape = any(c.display_width > c.display_height for c in valid_clips)
+    mixed_orient = has_portrait and has_landscape
+    if mixed_orient:
+        diffs.append("Có cả video dọc và ngang — mặc định Vừa khung (giữ toàn ảnh, thêm đệm đen)")
+    fps_vals = {round(c.fps, 1) for c in valid_clips if c.fps > 0}
+    if len(fps_vals) > 1 or any(c.is_vfr for c in valid_clips):
+        diffs.append("Khác tốc độ khung hình / VFR (" + ", ".join(f"{f:g} FPS" for f in sorted(fps_vals)[:4]) + ")")
+    codecs = {c.video_codec.upper() for c in valid_clips if c.video_codec}
+    if len(codecs) > 1:
+        diffs.append("Khác codec hình (" + ", ".join(sorted(codecs)) + ")")
+    has_a = any(c.has_audio for c in valid_clips)
+    no_a = any(not c.has_audio for c in valid_clips)
+    if has_a and no_a:
+        diffs.append("Có đoạn thiếu âm thanh — sẽ bù khoảng lặng đúng thời lượng để không lệch mốc")
+    sub_codecs = {s.get("codec", "") for c in valid_clips for s in c.subtitle_streams}
+    if sub_codecs:
+        diffs.append("Có luồng phụ đề nhúng (" + ", ".join(sorted(sub_codecs)) + ")")
+
+    return {
+        "compatible_fast": compat_ok,
+        "reason": compat_reason,
+        "diffs": diffs,
+        "has_mixed_orientation": mixed_orient,
+        "has_subtitles": bool(sub_codecs),
+    }
+
+
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def validate_merge_output_path(
+    output_dir: Path,
+    raw_name: str,
+    container: str,
+    input_paths: list[Path],
+    min_free_bytes: int = 20 * 1024 * 1024,
+) -> tuple[bool, Path | None, str, Path | None]:
+    """Kiểm tra tên tệp xuất (tách đuôi, chống lặp đuôi, chống ghi đè đầu vào, kiểm tra quyền ghi & dung lượng đĩa).
+
+    Trả về: (ok, target_path, error_or_warning_msg, suggested_alt_path)
+    """
+    ext = "." + container.strip().lstrip(".").lower()
+    if ext not in (".mp4", ".mkv", ".mov"):
+        ext = ".mp4"
+    name = (raw_name or "").strip()
+    if not name:
+        return False, None, "Tên video không được để trống.", None
+    if any(sep in name for sep in ("/", "\\", ":")):
+        return False, None, "Tên video không được chứa ký tự đường dẫn (/ \\ :).", None
+    if re.search(r'[<>"|?*\x00-\x1f]', name):
+        return False, None, 'Tên video chứa ký tự không hợp lệ (< > " | ? *).', None
+    # Loại bỏ đuôi lặp nếu người dùng gõ sẵn .mp4 / .mkv / .mov
+    lower_name = name.lower()
+    for known_ext in (".mp4", ".mkv", ".mov"):
+        if lower_name.endswith(known_ext):
+            name = name[: -len(known_ext)].strip()
+            break
+    if not name:
+        return False, None, "Tên video không được chỉ chứa phần mở rộng.", None
+    if name.upper().rstrip(". ") in _WIN_RESERVED_NAMES:
+        return False, None, f"'{name}' là tên dành riêng của Windows, hãy chọn tên khác.", None
+
+    out_dir = Path(output_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, None, f"Không thể tạo thư mục xuất: {exc}", None
+
+    # Kiểm tra quyền ghi vào thư mục
+    probe_tmp = out_dir / f".d98_wtest_{uuid.uuid4().hex[:6]}"
+    try:
+        probe_tmp.write_bytes(b"ok")
+        probe_tmp.unlink(missing_ok=True)
+    except OSError:
+        return False, None, f"Không có quyền ghi vào thư mục '{out_dir}'.", None
+
+    # Kiểm tra dung lượng trống trên đĩa
+    try:
+        usage = shutil.disk_usage(out_dir)
+        if usage.free < min_free_bytes:
+            free_mb = usage.free / (1024 * 1024)
+            return False, None, f"Ổ đĩa gần đầy (chỉ còn {free_mb:.1f} MB trống).", None
+    except OSError:
+        pass
+
+    target = out_dir / f"{name}{ext}"
+    resolved_target = target.resolve()
+    for inp in input_paths:
+        try:
+            if Path(inp).resolve() == resolved_target:
+                return False, target, "Không được ghi đè lên chính tệp video đầu vào. Hãy đổi tên khác.", None
+        except OSError:
+            pass
+
+    if target.exists():
+        idx = 1
+        while True:
+            cand = out_dir / f"{name}_{idx}{ext}"
+            if not cand.exists():
+                return True, target, f"Tệp '{target.name}' đã tồn tại (gợi ý: '{cand.name}').", cand
+            idx += 1
+
+    return True, target, "", None
+
+
+def extract_filmstrip_frames(
+    path: Path,
+    out_dir: Path,
+    ffmpeg_path: str = "ffmpeg",
+    duration_sec: float = 0.0,
+    count: int = 4,
+) -> list[Path]:
+    """Trích xuất nhiều khung hình thật phân bố đều dọc theo clip cho Filmstrip Timeline."""
+    if not path.exists() or count <= 0:
+        return []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        sz = path.stat().st_size
+    except OSError:
+        sz = 0
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{path.stem}_{sz}")[:56]
+    dur = max(0.5, float(duration_sec or 0.0))
+    thumbs: list[Path] = []
+    for i in range(count):
+        out_jpg = out_dir / f"{safe_key}_fs{i}.jpg"
+        if out_jpg.exists() and out_jpg.stat().st_size > 150:
+            thumbs.append(out_jpg)
+            continue
+        ts = min(max(0.05, dur * ((i + 0.5) / count)), max(0.05, dur - 0.1))
+        cmd = [
+            ffmpeg_path,
+            "-y",
+            "-ss",
+            f"{ts:.2f}",
+            "-i",
+            str(path),
+            "-vframes",
+            "1",
+            "-vf",
+            "scale=160:-1:flags=fast_bilinear",
+            "-q:v",
+            "6",
+            str(out_jpg),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=8, **no_window_kwargs())
+            if proc.returncode == 0 and out_jpg.exists() and out_jpg.stat().st_size > 100:
+                thumbs.append(out_jpg)
+        except Exception:
+            pass
+    return thumbs
+
+
+def extract_audio_waveform_bars(
+    path: Path,
+    ffmpeg_path: str = "ffmpeg",
+    num_bars: int = 48,
+) -> list[float]:
+    """Đọc dữ liệu PCM thực tế từ tệp video bằng FFmpeg để vẽ waveform thật trên Timeline."""
+    if not path.exists() or num_bars <= 0:
+        return []
+    cmd = [
+        ffmpeg_path,
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "s16le",
+        "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=15, **no_window_kwargs())
+        raw = proc.stdout or b""
+        if proc.returncode != 0 or len(raw) < 64:
+            return []
+        total_samples = len(raw) // 2
+        step = max(1, total_samples // num_bars)
+        peaks: list[float] = []
+        for b in range(num_bars):
+            start_s = b * step
+            end_s = min(total_samples, start_s + step)
+            if start_s >= total_samples:
+                peaks.append(0.05)
+                continue
+            # Lấy mẫu tối đa 256 điểm trong mỗi bin để siêu nhanh
+            sub_step = max(1, (end_s - start_s) // 256)
+            mx = 0
+            for idx in range(start_s, end_s, sub_step):
+                val = abs(struct.unpack_from("<h", raw, idx * 2)[0])
+                if val > mx:
+                    mx = val
+            peaks.append(round(min(1.0, max(0.04, mx / 32768.0)), 3))
+        return peaks
+    except Exception:
+        return []
+
+
 def detect_hardware_h264_encoder(ffmpeg_path: str = "ffmpeg") -> tuple[str, str]:
     """Tự nhận diện GPU tăng tốc phần cứng khả dụng (NVENC / QSV / AMF), fallback CPU libx264."""
     if ffmpeg_path in _HW_ENCODER_CACHE:
@@ -355,14 +630,39 @@ def detect_hardware_h264_encoder(ffmpeg_path: str = "ffmpeg") -> tuple[str, str]
     return "libx264", "CPU libx264"
 
 
-def _encoder_args(encoder: str) -> list[str]:
+def _encoder_args(encoder: str, video_codec: str = "h264", target_bitrate_bps: int = 0) -> list[str]:
+    is_h265 = video_codec.lower() in ("h265", "hevc")
+    if is_h265:
+        if encoder == "h264_nvenc":
+            args = ["-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-pix_fmt", "yuv420p"]
+        elif encoder == "h264_qsv":
+            args = ["-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "23", "-pix_fmt", "yuv420p"]
+        elif encoder == "h264_amf":
+            args = ["-c:v", "hevc_amf", "-quality", "balanced", "-pix_fmt", "yuv420p"]
+        else:
+            args = ["-c:v", "libx265", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p"]
+        if target_bitrate_bps > 0:
+            args.extend(["-b:v", str(target_bitrate_bps)])
+        return args
+
     if encoder == "h264_nvenc":
-        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-pix_fmt", "yuv420p"]
+        args = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-pix_fmt", "yuv420p"]
+        args.extend(["-b:v", str(target_bitrate_bps) if target_bitrate_bps > 0 else "0"])
+        return args
     if encoder == "h264_qsv":
-        return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20", "-pix_fmt", "yuv420p"]
+        args = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20", "-pix_fmt", "yuv420p"]
+        if target_bitrate_bps > 0:
+            args.extend(["-b:v", str(target_bitrate_bps)])
+        return args
     if encoder == "h264_amf":
-        return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"]
+        args = ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p"]
+        if target_bitrate_bps > 0:
+            args.extend(["-b:v", str(target_bitrate_bps)])
+        return args
+    args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"]
+    if target_bitrate_bps > 0:
+        args.extend(["-b:v", str(target_bitrate_bps)])
+    return args
 
 
 def extract_clip_thumbnail(
@@ -536,6 +836,8 @@ def _run_ffmpeg_monitored(
     on_progress: Callable[[MergeProgressInfo], None] | None,
     base_pct: float = 0.0,
     pct_span: float = 95.0,
+    output_path: Path | None = None,
+    encoder_label: str = "",
 ) -> tuple[int, str]:
     _write_merge_log("CMD: " + " ".join(cmd))
     proc = subprocess.Popen(
@@ -554,7 +856,9 @@ def _run_ffmpeg_monitored(
                 return i
         return max(0, len(probed) - 1)
 
-    last_speed = 0.0
+    t_start = time.monotonic()
+    paused_total = 0.0
+    smoothed_speed = 0.0
     last_sec = 0.0
     tail_lines: list[str] = []
     assert proc.stdout is not None
@@ -563,11 +867,14 @@ def _run_ffmpeg_monitored(
             if control.is_cancelled:
                 proc.kill()
                 raise TaskCancelledError("Đã hủy ghép video theo yêu cầu người dùng.")
-            while control.is_paused:
-                time.sleep(0.12)
-                if control.is_cancelled:
-                    proc.kill()
-                    raise TaskCancelledError("Đã hủy ghép video khi đang tạm dừng.")
+            if control.is_paused:
+                t_p0 = time.monotonic()
+                while control.is_paused:
+                    time.sleep(0.12)
+                    if control.is_cancelled:
+                        proc.kill()
+                        raise TaskCancelledError("Đã hủy ghép video khi đang tạm dừng.")
+                paused_total += time.monotonic() - t_p0
 
         line = raw_line.strip()
         if line:
@@ -576,16 +883,27 @@ def _run_ffmpeg_monitored(
                 tail_lines.pop(0)
         spd = _parse_ffmpeg_speed(line)
         if spd is not None and spd > 0:
-            last_speed = spd
+            smoothed_speed = spd if smoothed_speed <= 0 else (smoothed_speed * 0.65 + spd * 0.35)
 
         sec = _parse_ffmpeg_time_sec(line)
         if sec is not None:
             last_sec = max(last_sec, sec)
+            active_elapsed = max(0.05, (time.monotonic() - t_start) - paused_total)
+            # Tốc độ thực tế = giây nội dung đã xử lý / giây chạy thật (không tính tạm dừng)
+            wall_speed = last_sec / active_elapsed if active_elapsed >= 0.4 else 0.0
+            eff_speed = smoothed_speed if smoothed_speed > 0.05 else wall_speed
             rel = min(1.0, last_sec / total_dur) if total_dur > 0 else 0.0
             pct = min(99.0, base_pct + rel * pct_span)
             idx = _clip_index_at(last_sec)
             rem_media = max(0.0, total_dur - last_sec)
-            eta = (rem_media / last_speed) if last_speed > 0.05 else 0.0
+            eta = (rem_media / eff_speed) if (eff_speed > 0.05 and active_elapsed >= 0.8) else 0.0
+            written = 0
+            if output_path is not None:
+                try:
+                    if output_path.exists():
+                        written = output_path.stat().st_size
+                except OSError:
+                    written = 0
             if on_progress is not None:
                 on_progress(
                     MergeProgressInfo(
@@ -593,12 +911,15 @@ def _run_ffmpeg_monitored(
                         current_index=idx,
                         total_clips=len(probed),
                         current_name=probed[idx].path.name,
-                        speed_x=last_speed,
+                        speed_x=round(eff_speed, 2),
                         eta_seconds=eta,
                         out_time_sec=last_sec,
                         total_duration_sec=total_dur,
                         phase="merging",
                         active_mode_label=mode_label,
+                        bytes_written=written,
+                        elapsed_sec=active_elapsed,
+                        encoder_label=encoder_label,
                     )
                 )
 
@@ -609,19 +930,53 @@ def _run_ffmpeg_monitored(
     return proc.returncode, tail_txt
 
 
-def _choose_target_video_params(probed: list[MergeClipItem]) -> tuple[int, int, float]:
-    """Giữ nguyên độ phân giải & FPS thực tế của nguồn chính (không ép 30/60fps tùy tiện)."""
+def _choose_target_video_params(
+    probed: list[MergeClipItem],
+    settings: MergeOutputSettings | None = None,
+) -> tuple[int, int, float]:
+    """Tính độ phân giải & FPS đích theo cài đặt người dùng hoặc nguồn chính."""
     ref = probed[0]
-    w = ref.width if ref.width > 0 else 1920
-    h = ref.height if ref.height > 0 else 1080
-    # Xoay 90/270 độ thì hoán đổi hiển thị
-    if ref.rotation in (90, 270):
-        w, h = h, w
-    w += w % 2
-    h += h % 2
+    src_w = ref.display_width if ref.display_width > 0 else 1920
+    src_h = ref.display_height if ref.display_height > 0 else 1080
+    is_portrait = src_h > src_w
 
-    # Chọn FPS thực tế giữ đúng tốc độ phát nguồn (ưu tiên FPS của tập đầu, nằm trong [12, 120])
-    fps = ref.fps if 12.0 <= ref.fps <= 120.0 else 30.0
+    ar = (settings.aspect_ratio if settings else "source") or "source"
+    res = (settings.resolution if settings else "source") or "source"
+
+    res_map = {"480p": 480, "720p": 720, "1080p": 1080, "1440p": 1440, "2160p": 2160}
+    ar_map = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5), "4:3": (4, 3)}
+
+    if res == "source" and ar == "source":
+        w, h = src_w, src_h
+    else:
+        short_side = res_map.get(res, min(src_w, src_h))
+        if ar in ar_map:
+            rw, rh = ar_map[ar]
+            if rw >= rh:
+                h = short_side
+                w = int(round(h * rw / rh))
+            else:
+                w = short_side
+                h = int(round(w * rh / rw))
+        else:
+            if is_portrait:
+                w = short_side
+                h = int(round(w * (src_h / max(1, src_w))))
+            else:
+                h = short_side
+                w = int(round(h * (src_w / max(1, src_h))))
+
+    w = max(16, w + (w % 2))
+    h = max(16, h + (h % 2))
+
+    fps_str = (settings.fps if settings else "source") or "source"
+    if fps_str != "source":
+        try:
+            fps = float(fps_str)
+        except ValueError:
+            fps = ref.fps if 12.0 <= ref.fps <= 120.0 else 30.0
+    else:
+        fps = ref.fps if 12.0 <= ref.fps <= 120.0 else 30.0
     return w, h, round(fps, 3)
 
 
@@ -674,6 +1029,8 @@ def _merge_fast_copy(
             mode_label="Ghép Nhanh (Stream Copy)",
             control=control,
             on_progress=on_progress,
+            output_path=output_path,
+            encoder_label="Stream Copy",
         )
         return rc == 0, tail
     finally:
@@ -692,6 +1049,7 @@ def _merge_safe_normalized(
     cumulative: list[float],
     control: TaskControl | None,
     on_progress: Callable[[MergeProgressInfo], None] | None,
+    output_settings: MergeOutputSettings | None = None,
 ) -> tuple[bool, str, str]:
     """Ghép An Toàn: chuẩn hóa CFR/PTS/Audio/Resolution, chèn im lặng cho tập thiếu tiếng.
 
@@ -699,10 +1057,28 @@ def _merge_safe_normalized(
     - > 8 tập (10, 50, 100 tập): chuẩn hóa từng tập sang MP4 đồng chuẩn (chung H.264/AAC/timebase 90k/FPS CFR)
       rồi ghép bằng Concat Demuxer -c copy để không bao giờ tràn RAM hay vượt giới hạn lệnh Windows.
     """
-    ref_w, ref_h, target_fps = _choose_target_video_params(probed)
+    cfg = output_settings or MergeOutputSettings()
+    ref_w, ref_h, target_fps = _choose_target_video_params(probed, cfg)
     any_audio = any(c.has_audio for c in probed)
     encoder, enc_label = detect_hardware_h264_encoder(ffmpeg_path)
-    mode_label = f"Ghép An Toàn ({enc_label} · {ref_w}x{ref_h} · {target_fps:g}fps)"
+    codec_tag = "H.265" if cfg.video_codec.lower() in ("h265", "hevc") else "H.264"
+    enc_display = f"{codec_tag} ({enc_label})" if encoder != "libx264" else codec_tag
+    audio_br = cfg.audio_bitrate if cfg.audio_bitrate in ("128k", "192k", "256k", "320k") else "192k"
+    mode_label = f"Ghép An Toàn ({enc_display} · {ref_w}×{ref_h} · {target_fps:g} FPS)"
+
+    def _scale_filter() -> str:
+        if cfg.fit_mode == "crop":
+            return (
+                f"scale={ref_w}:{ref_h}:force_original_aspect_ratio=increase,"
+                f"crop={ref_w}:{ref_h}"
+            )
+        return (
+            f"scale={ref_w}:{ref_h}:force_original_aspect_ratio=decrease,"
+            f"pad={ref_w}:{ref_h}:(ow-iw)/2:(oh-ih)/2:black"
+        )
+
+    sf = _scale_filter()
+    v_enc_args = _encoder_args(encoder, cfg.video_codec, cfg.target_bitrate_bps)
 
     # Nhánh 1: <= 8 tập -> FFmpeg concat filter 1-pass
     if len(probed) <= 8:
@@ -717,8 +1093,7 @@ def _merge_safe_normalized(
             filter_parts.append(
                 f"[{i}:v]setpts=PTS-STARTPTS,"
                 f"fps=fps={target_fps}:round=near,"
-                f"scale={ref_w}:{ref_h}:force_original_aspect_ratio=decrease,"
-                f"pad={ref_w}:{ref_h}:(ow-iw)/2:(oh-ih)/2:black,"
+                f"{sf},"
                 f"setsar=1,format=yuv420p[v{i}]"
             )
             if any_audio:
@@ -740,11 +1115,12 @@ def _merge_safe_normalized(
 
         if any_audio:
             filter_complex = ";".join(filter_parts) + f";{''.join(concat_inputs)}concat=n={len(probed)}:v=1:a=1[vout][aout]"
-            map_args = ["-map", "[vout]", "-map", "[aout]", *_encoder_args(encoder), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+            map_args = ["-map", "[vout]", "-map", "[aout]", *v_enc_args, "-c:a", "aac", "-b:a", audio_br, "-ar", "48000", "-ac", "2"]
         else:
             filter_complex = ";".join(filter_parts) + f";{''.join(concat_inputs)}concat=n={len(probed)}:v=1:a=0[vout]"
-            map_args = ["-map", "[vout]", *_encoder_args(encoder)]
+            map_args = ["-map", "[vout]", *v_enc_args]
 
+        extra_mux = ["-movflags", "+faststart"] if output_path.suffix.lower() in (".mp4", ".mov") else []
         cmd.extend(
             [
                 "-filter_complex",
@@ -752,8 +1128,7 @@ def _merge_safe_normalized(
                 *map_args,
                 "-video_track_timescale",
                 "90000",
-                "-movflags",
-                "+faststart",
+                *extra_mux,
                 "-progress",
                 "pipe:1",
                 "-nostats",
@@ -769,12 +1144,14 @@ def _merge_safe_normalized(
             mode_label=mode_label,
             control=control,
             on_progress=on_progress,
+            output_path=output_path,
+            encoder_label=enc_display,
         )
         # Nếu GPU encoder lỗi đột ngột -> tự động thử lại bằng CPU libx264
         if rc != 0 and encoder != "libx264":
             _write_merge_log(f"GPU encoder {encoder} lỗi, tự động chuyển sang CPU libx264.")
             _HW_ENCODER_CACHE[ffmpeg_path] = ("libx264", "CPU libx264")
-            return _merge_safe_normalized(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress)
+            return _merge_safe_normalized(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=cfg)
         return rc == 0, tail, encoder
 
     # Nhánh 2: > 8 tập (10, 50, 100 tập) -> chuẩn hóa từng tập về chung thông số rồi concat -c copy
@@ -789,8 +1166,7 @@ def _merge_safe_normalized(
             seg_out = tmp_root / f"seg_{i:04d}.mp4"
             vf = (
                 f"setpts=PTS-STARTPTS,fps=fps={target_fps}:round=near,"
-                f"scale={ref_w}:{ref_h}:force_original_aspect_ratio=decrease,"
-                f"pad={ref_w}:{ref_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p"
+                f"{sf},setsar=1,format=yuv420p"
             )
             seg_cmd = [ffmpeg_path, "-y", "-i", str(c.path)]
             if any_audio and not c.has_audio:
@@ -799,8 +1175,8 @@ def _merge_safe_normalized(
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-vf", vf,
                     "-af", f"atrim=0:{dur:.6f},asetpts=PTS-STARTPTS",
-                    *_encoder_args(encoder),
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    *v_enc_args,
+                    "-c:a", "aac", "-b:a", audio_br, "-ar", "48000", "-ac", "2",
                     "-video_track_timescale", "90000",
                     "-progress", "pipe:1", "-nostats",
                     str(seg_out),
@@ -810,8 +1186,8 @@ def _merge_safe_normalized(
                     "-map", "0:v:0", "-map", "0:a:0",
                     "-vf", vf,
                     "-af", f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{dur:.6f},asetpts=PTS-STARTPTS",
-                    *_encoder_args(encoder),
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    *v_enc_args,
+                    "-c:a", "aac", "-b:a", audio_br, "-ar", "48000", "-ac", "2",
                     "-video_track_timescale", "90000",
                     "-progress", "pipe:1", "-nostats",
                     str(seg_out),
@@ -820,7 +1196,7 @@ def _merge_safe_normalized(
                 seg_cmd.extend([
                     "-map", "0:v:0",
                     "-vf", vf,
-                    *_encoder_args(encoder),
+                    *v_enc_args,
                     "-video_track_timescale", "90000",
                     "-progress", "pipe:1", "-nostats",
                     str(seg_out),
@@ -836,11 +1212,13 @@ def _merge_safe_normalized(
                 on_progress=on_progress,
                 base_pct=(i / n) * 88.0,
                 pct_span=(1.0 / n) * 88.0,
+                output_path=seg_out,
+                encoder_label=enc_display,
             )
             if rc != 0:
                 if encoder != "libx264":
                     _HW_ENCODER_CACHE[ffmpeg_path] = ("libx264", "CPU libx264")
-                    return _merge_safe_normalized(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress)
+                    return _merge_safe_normalized(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=cfg)
                 return False, tail, encoder
             norm_files.append(seg_out)
 
@@ -849,9 +1227,10 @@ def _merge_safe_normalized(
             "\n".join(f"file '{str(p.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in norm_files) + "\n",
             encoding="utf-8",
         )
+        extra_mux = ["-movflags", "+faststart"] if output_path.suffix.lower() in (".mp4", ".mov") else []
         final_cmd = [
             ffmpeg_path, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
-            "-c", "copy", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(output_path),
+            "-c", "copy", *extra_mux, "-progress", "pipe:1", "-nostats", str(output_path),
         ]
         rc, tail = _run_ffmpeg_monitored(
             final_cmd,
@@ -863,8 +1242,53 @@ def _merge_safe_normalized(
             on_progress=on_progress,
             base_pct=88.0,
             pct_span=8.0,
+            output_path=output_path,
+            encoder_label=enc_display,
         )
         return rc == 0, tail, encoder
+
+
+def _export_shifted_subtitles_sidecar(
+    probed: list[MergeClipItem],
+    timeline_segments: list[TimelineClipSegment],
+    output_path: Path,
+    ffmpeg_path: str,
+) -> Path | None:
+    """Trích xuất luồng phụ đề chữ từ các đoạn có phụ đề, dịch mốc theo vị trí ghép và xuất tệp .srt kèm theo."""
+    from core.models import Segment, SubtitleDocument
+    from core.subtitle_io import export_subtitle, load_subtitle
+
+    merged_segs: list[Segment] = []
+    idx_counter = 1
+    with tempfile.TemporaryDirectory(prefix="d98_sub_merge_") as td:
+        for clip, tseg in zip(probed, timeline_segments):
+            if not clip.subtitle_streams:
+                continue
+            tmp_srt = Path(td) / f"sub_{tseg.index}.srt"
+            cmd = [ffmpeg_path, "-y", "-v", "error", "-i", str(clip.path), "-map", "0:s:0", str(tmp_srt)]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=20, **no_window_kwargs())
+                if proc.returncode == 0 and tmp_srt.is_file() and tmp_srt.stat().st_size > 8:
+                    doc = load_subtitle(tmp_srt)
+                    offset_ms = int(round(tseg.start_sec * 1000.0))
+                    for seg in doc.segments:
+                        merged_segs.append(
+                            Segment(
+                                index=idx_counter,
+                                start_ms=seg.start_ms + offset_ms,
+                                end_ms=seg.end_ms + offset_ms,
+                                source_text=seg.source_text,
+                                translated_text=seg.translated_text,
+                            )
+                        )
+                        idx_counter += 1
+            except Exception:
+                continue
+    if not merged_segs:
+        return None
+    out_srt = output_path.with_suffix(".srt")
+    export_subtitle(SubtitleDocument(format="srt", source_path=str(out_srt), segments=merged_segs), out_srt, use_translated=False)
+    return out_srt
 
 
 def merge_videos_ffmpeg(
@@ -874,6 +1298,7 @@ def merge_videos_ffmpeg(
     mode: str = "safe",  # "safe" (mặc định) | "auto" | "fast" (alias "copy"/"normalize")
     control: TaskControl | None = None,
     on_progress: Callable[[MergeProgressInfo], None] | None = None,
+    output_settings: MergeOutputSettings | None = None,
 ) -> MergeResult:
     """Ghép video chuẩn điện ảnh với 3 chế độ (An toàn · Tự động · Nhanh), tự nhận diện GPU và hậu kiểm bắt buộc."""
     if len(clips) < 2:
@@ -928,87 +1353,102 @@ def merge_videos_ffmpeg(
     mode_used = "safe"
     encoder_used = "libx264"
     fallback_reason = ""
+    tmp_out = output_path.with_name(f".{output_path.stem}_tmp_{uuid.uuid4().hex[:6]}{output_path.suffix}")
 
-    if mode_norm == "fast":
-        if not compat_ok:
-            raise RuntimeError(
-                f"Không thể dùng Ghép Nhanh (Stream Copy) vì nguồn không tương thích: {compat_reason}\n"
-                "Hãy chọn 'Ghép An Toàn (Mặc định)' hoặc 'Ghép Tự Động'."
-            )
-        ok_fast, tail_fast = _merge_fast_copy(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress)
-        if not ok_fast:
-            raise RuntimeError(f"FFmpeg Ghép Nhanh thất bại: {tail_fast[-350:]}")
-        mode_used = "fast"
-        encoder_used = "stream_copy"
+    try:
+        if mode_norm == "fast":
+            if not compat_ok:
+                raise RuntimeError(
+                    f"Không thể dùng Ghép Nhanh (Stream Copy) vì nguồn không tương thích: {compat_reason}\n"
+                    "Hãy chọn 'Ghép An Toàn (Mặc định)' hoặc 'Ghép Tự Động'."
+                )
+            ok_fast, tail_fast = _merge_fast_copy(probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress)
+            if not ok_fast:
+                raise RuntimeError(f"FFmpeg Ghép Nhanh thất bại: {tail_fast[-350:]}")
+            mode_used = "fast"
+            encoder_used = "stream_copy"
 
-    elif mode_norm == "auto":
-        if compat_ok:
-            ok_fast, tail_fast = _merge_fast_copy(probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress)
-            if ok_fast:
-                ver_fast = verify_merged_output(output_path, total_dur, expected_audio, ffmpeg_path)
-                if ver_fast.passed:
-                    mode_used = "fast"
-                    encoder_used = "stream_copy"
+        elif mode_norm == "auto":
+            if compat_ok:
+                ok_fast, tail_fast = _merge_fast_copy(probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress)
+                if ok_fast:
+                    ver_fast = verify_merged_output(tmp_out, total_dur, expected_audio, ffmpeg_path)
+                    if ver_fast.passed:
+                        mode_used = "fast"
+                        encoder_used = "stream_copy"
+                    else:
+                        fallback_reason = f"Ghép nhanh không đạt hậu kiểm ({ver_fast.summary}) → tự động chuyển sang Ghép An Toàn."
+                        _write_merge_log(fallback_reason)
+                        ok_safe, tail_safe, encoder_used = _merge_safe_normalized(
+                            probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=output_settings
+                        )
+                        if not ok_safe:
+                            raise RuntimeError(f"FFmpeg Ghép An Toàn thất bại: {tail_safe[-350:]}")
+                        mode_used = "safe"
                 else:
-                    fallback_reason = f"Ghép nhanh không đạt hậu kiểm ({ver_fast.summary}) → tự động chuyển sang Ghép An Toàn."
+                    fallback_reason = "Ghép nhanh lỗi FFmpeg → tự động chuyển sang Ghép An Toàn."
                     _write_merge_log(fallback_reason)
                     ok_safe, tail_safe, encoder_used = _merge_safe_normalized(
-                        probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress
+                        probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=output_settings
                     )
                     if not ok_safe:
                         raise RuntimeError(f"FFmpeg Ghép An Toàn thất bại: {tail_safe[-350:]}")
                     mode_used = "safe"
             else:
-                fallback_reason = "Ghép nhanh lỗi FFmpeg → tự động chuyển sang Ghép An Toàn."
+                fallback_reason = f"Tự động chọn Ghép An Toàn do: {compat_reason}"
                 _write_merge_log(fallback_reason)
                 ok_safe, tail_safe, encoder_used = _merge_safe_normalized(
-                    probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress
+                    probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=output_settings
                 )
                 if not ok_safe:
                     raise RuntimeError(f"FFmpeg Ghép An Toàn thất bại: {tail_safe[-350:]}")
                 mode_used = "safe"
-        else:
-            fallback_reason = f"Tự động chọn Ghép An Toàn do: {compat_reason}"
-            _write_merge_log(fallback_reason)
+
+        else:  # mode_norm == "safe" (Mặc định)
             ok_safe, tail_safe, encoder_used = _merge_safe_normalized(
-                probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress
+                probed, tmp_out, ffmpeg_path, total_dur, cumulative, control, on_progress, output_settings=output_settings
             )
             if not ok_safe:
                 raise RuntimeError(f"FFmpeg Ghép An Toàn thất bại: {tail_safe[-350:]}")
             mode_used = "safe"
 
-    else:  # mode_norm == "safe" (Mặc định)
-        ok_safe, tail_safe, encoder_used = _merge_safe_normalized(
-            probed, output_path, ffmpeg_path, total_dur, cumulative, control, on_progress
-        )
-        if not ok_safe:
-            raise RuntimeError(f"FFmpeg Ghép An Toàn thất bại: {tail_safe[-350:]}")
-        mode_used = "safe"
-
-    # Hậu kiểm tự động bắt buộc
-    if on_progress is not None:
-        on_progress(
-            MergeProgressInfo(
-                percent=98.0,
-                current_index=len(probed) - 1,
-                total_clips=len(probed),
-                current_name=output_path.name,
-                speed_x=0.0,
-                eta_seconds=0.0,
-                out_time_sec=total_dur,
-                total_duration_sec=total_dur,
-                phase="verifying",
-                active_mode_label="Đang hậu kiểm đầu ra...",
+        # Hậu kiểm tự động bắt buộc trên tệp tạm trước khi công bố thành phẩm
+        if on_progress is not None:
+            on_progress(
+                MergeProgressInfo(
+                    percent=98.0,
+                    current_index=len(probed) - 1,
+                    total_clips=len(probed),
+                    current_name=output_path.name,
+                    speed_x=0.0,
+                    eta_seconds=0.0,
+                    out_time_sec=total_dur,
+                    total_duration_sec=total_dur,
+                    phase="verifying",
+                    active_mode_label="Đang hậu kiểm đầu ra...",
+                    bytes_written=tmp_out.stat().st_size if tmp_out.exists() else 0,
+                    elapsed_sec=time.monotonic() - t_start,
+                )
             )
-        )
 
-    ver = verify_merged_output(output_path, total_dur, expected_audio, ffmpeg_path=ffmpeg_path)
-    _write_merge_log(f"Hậu kiểm: passed={ver.passed} | {ver.summary}")
-    if not ver.passed:
-        raise RuntimeError(
-            f"File ghép không đạt kiểm tra chất lượng: {ver.summary}\n"
-            "Vui lòng thử lại với chế độ 'Ghép An Toàn (Mặc định)'."
-        )
+        ver = verify_merged_output(tmp_out, total_dur, expected_audio, ffmpeg_path=ffmpeg_path)
+        _write_merge_log(f"Hậu kiểm: passed={ver.passed} | {ver.summary}")
+        if not ver.passed:
+            raise RuntimeError(
+                f"File ghép không đạt kiểm tra chất lượng: {ver.summary}\n"
+                "Vui lòng thử lại với chế độ 'Ghép An Toàn (Mặc định)'."
+            )
+
+        os.replace(tmp_out, output_path)
+    except Exception:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    if output_settings is not None and output_settings.keep_subtitles:
+        _export_shifted_subtitles_sidecar(probed, timeline_segments, output_path, ffmpeg_path)
 
     final_size = output_path.stat().st_size if output_path.exists() else 0
     if on_progress is not None:

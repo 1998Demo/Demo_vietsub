@@ -517,6 +517,7 @@ class HVSubMainWindow(QMainWindow):
 
         # Thanh tác vụ nền (tiến độ, Tạm dừng, Chạy tiếp, Hủy)
         task_bar = QFrame()
+        self._global_task_bar = task_bar
         task_bar.setFrameShape(QFrame.Shape.StyledPanel)
         tb_layout = QHBoxLayout(task_bar)
         tb_layout.setContentsMargins(12, 6, 12, 6)
@@ -930,6 +931,8 @@ class HVSubMainWindow(QMainWindow):
         sb_id, label = page_to_sidebar.get(index, ("review_ai", brand.app_name))
         self._sidebar.set_active_item(sb_id)
         self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>{brand.app_name} · {label}</b>")
+        if hasattr(self, "_global_task_bar"):
+            self._global_task_bar.setVisible(self.stack.currentWidget() is not self.video_merge_view)
 
         # Chuyển module mượt 250ms EaseOut khi hiệu ứng giao diện đang bật
         ap = get_theme_manager().appearance()
