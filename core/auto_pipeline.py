@@ -383,6 +383,22 @@ class AutoPipelineOrchestrator:
             doc = load_subtitle(out_srt)
             job.segments = doc.segments
 
+        # Kẹp tuyệt đối mọi câu phụ đề trong biên thời lượng video thật (loại bỏ câu vượt quá độ dài video)
+        if job.video_info is not None and job.video_info.duration_sec > 0.2 and job.segments:
+            max_vid_ms = int(round(job.video_info.duration_sec * 1000.0))
+            clamped: list[Segment] = []
+            for seg in job.segments:
+                st = max(0, int(seg.start_ms))
+                en = min(max_vid_ms, int(seg.end_ms))
+                if st >= max_vid_ms - 80 or en <= st + 80:
+                    continue
+                seg.start_ms = st
+                seg.end_ms = en
+                seg.index = len(clamped) + 1
+                clamped.append(seg)
+            if clamped:
+                job.segments = clamped
+
         if not job.has_valid_transcript():
             raise RuntimeError(
                 "Không phát hiện lời thoại nào trong âm thanh video "

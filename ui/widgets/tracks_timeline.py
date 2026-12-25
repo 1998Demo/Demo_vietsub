@@ -1480,7 +1480,7 @@ class TracksTimelineWidget(QWidget):
         self.canvas.wheel_hscroll_requested.connect(
             lambda dx: self.scroll.horizontalScrollBar().setValue(self.scroll.horizontalScrollBar().value() + dx)
         )
-        self._show_orig_sub_track = False
+        self._show_orig_sub_track = True
         self._waveform_cache: dict[str, list[float]] = {}
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -2508,8 +2508,8 @@ class TracksTimelineWidget(QWidget):
         return tr
 
     def upsert_subtitle_cue(self, cue: AutoTrackCue) -> TimelineClip:
-        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong (Track S độc lập với Text T)."""
-        tr_vi = self._ensure_auto_track("SUB_VI", "S", "S1 Phụ đề Việt")
+        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong (tách riêng Chữ gốc & Bản dịch)."""
+        tr_vi = self._ensure_auto_track("SUB_VI", "S", "Bản dịch")
         clip_id = f"sub_{cue.cue_id}"
         label = (cue.translated_text or cue.source_text or f"Câu #{cue.index}").strip()
         clip = next((c for c in tr_vi.clips if c.clip_id == clip_id), None)
@@ -2547,9 +2547,9 @@ class TracksTimelineWidget(QWidget):
             clip.dirty_tts = cue.dirty_tts
             clip.warnings = list(cue.warnings)
 
-        # Nếu đang bật Track phụ đề gốc để đối chiếu -> đồng bộ luôn câu gốc
+        # Tách riêng hàng Chữ gốc (xanh dương) và Bản dịch (tím) trên Timeline để chỉnh sửa độc lập
         if self._show_orig_sub_track and (cue.source_text or "").strip():
-            tr_orig = self._ensure_auto_track("SUB_ORIG", "S", "S2 Phụ đề gốc")
+            tr_orig = self._ensure_auto_track("SUB_ORIG", "S", "Chữ gốc")
             oid = f"orig_{cue.cue_id}"
             oclip = next((c for c in tr_orig.clips if c.clip_id == oid), None)
             if oclip is None:
@@ -2565,11 +2565,15 @@ class TracksTimelineWidget(QWidget):
                         speaker_id=cue.speaker_id,
                         source_text=cue.source_text,
                         translated_text=cue.translated_text,
-                        color_hex="#64748B",
+                        color_hex="#2563EB",
                     )
                 )
             else:
                 oclip.label = cue.source_text.strip()
+                oclip.start_ms = cue.orig_start_ms
+                oclip.end_ms = max(cue.orig_start_ms + 100, cue.orig_end_ms)
+                oclip.source_text = cue.source_text
+                oclip.translated_text = cue.translated_text
 
         if clip.end_ms + 2000 > self.canvas.duration_ms:
             self.canvas.duration_ms = clip.end_ms + 2000
@@ -2646,6 +2650,20 @@ class TracksTimelineWidget(QWidget):
             self.canvas.update()
         return clip
 
+    def clear_auto_tracks(self) -> None:
+        """Xóa sạch toàn bộ clip phụ đề (SUB_VI, SUB_ORIG) và giọng lồng (DUB_AI) cũ để không lẫn sang video mới."""
+        for tid in ("SUB_VI", "SUB_ORIG", "DUB_AI"):
+            tr = self._find_track(tid)
+            if tr is not None:
+                tr.clips.clear()
+        self.canvas.linked_cue_id = ""
+        self.canvas.selected_clip_id = ""
+        v_tr = self._find_track("V1")
+        if v_tr and v_tr.clips:
+            self.canvas.duration_ms = max(1000, max(c.end_ms for c in v_tr.clips))
+        self.canvas.sync_size()
+        self.canvas.update()
+
     def remove_cue_clips(self, cue_id: str) -> None:
         for tr in self.tracks:
             tr.clips = [c for c in tr.clips if c.cue_id != cue_id]
@@ -2662,7 +2680,7 @@ class TracksTimelineWidget(QWidget):
             self._rebuild_headers()
             self.canvas.sync_size()
         else:
-            self._ensure_auto_track("SUB_ORIG", "S", "S2 Phụ đề gốc")
+            self._ensure_auto_track("SUB_ORIG", "S", "Chữ gốc")
             for c in cues or []:
                 self.upsert_subtitle_cue(c)
 

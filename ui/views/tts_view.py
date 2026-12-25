@@ -65,6 +65,7 @@ from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
 from ui.widgets.compact_ui import CompactSliderRow
 from ui.widgets.cue_inspector_card import CueInspectorCard
+from ui.widgets.dual_subtitle_bar import DualSubtitleInlineBar
 from ui.widgets.dub_tool_panels import (
     OverlayStudioPanel,
     SubtitleStudioPanel,
@@ -854,6 +855,15 @@ class TTSView(QWidget):
         self.center_stack.addWidget(self._build_dialogue_table_page())
         lay.addWidget(self.center_stack, 1)
 
+        # --- HAI HÀNG SỬA THỦ CÔNG TÁCH RIÊNG: CHỮ GỐC & BẢN DỊCH ---
+        self.dual_sub_bar = DualSubtitleInlineBar()
+        self.dual_sub_bar.source_edited.connect(self._on_dual_source_edited)
+        self.dual_sub_bar.translation_edited.connect(self._on_dual_translation_edited)
+        self.dual_sub_bar.preview_voice_requested.connect(self.on_preview_row)
+        self.dual_sub_bar.regen_voice_requested.connect(self._on_inspector_regen_cue)
+        self.dual_sub_bar.visibility_changed.connect(self._on_dual_sub_visibility_changed)
+        lay.addWidget(self.dual_sub_bar)
+
         # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS ---
         lay.addWidget(self._build_auto_tracks_preview_bar())
 
@@ -1057,7 +1067,8 @@ class TTSView(QWidget):
         btn_next_cue.clicked.connect(lambda: self._step_cue(1))
 
         self.chk_show_orig_track = QCheckBox("Phụ đề gốc")
-        self.chk_show_orig_track.setToolTip("Bật/tắt Track phụ đề gốc trên Timeline để đối chiếu")
+        self.chk_show_orig_track.setChecked(True)
+        self.chk_show_orig_track.setToolTip("Bật/tắt Track Chữ gốc tách riêng trên Timeline để đối chiếu & sửa thủ công")
         self.chk_show_orig_track.toggled.connect(
             lambda on: self.video_player.tracks_widget.set_show_original_subtitle_track(
                 on, self.tracks_bridge.store.get_cues(self._current_video_id)
@@ -1685,12 +1696,64 @@ class TTSView(QWidget):
 
     def _populate_timeline_from_cues(self, cues: list[AutoTrackCue]) -> None:
         tl = self.video_player.tracks_widget
+        # Xóa sạch clip cũ của video trước để tuyệt đối không còn dư clip kéo dài vượt thời lượng video hiện tại!
+        tl.clear_auto_tracks()
+        vid_dur_ms = int(self.video_player.duration_ms() or 0)
+        if vid_dur_ms <= 0 and hasattr(self, "source_video_panel") and self.source_video_panel._duration_ms > 0:
+            vid_dur_ms = int(self.source_video_panel._duration_ms)
+        if vid_dur_ms > 0:
+            tl.canvas.duration_ms = vid_dur_ms
+            tl.canvas.sync_size()
+
+        clean_cues: list[AutoTrackCue] = []
         for cue in cues:
+            if vid_dur_ms > 0:
+                if cue.sub_start_ms >= vid_dur_ms - 50:
+                    continue
+                if cue.sub_end_ms > vid_dur_ms:
+                    cue.sub_end_ms = vid_dur_ms
+                if cue.orig_end_ms > vid_dur_ms:
+                    cue.orig_end_ms = vid_dur_ms
+            clean_cues.append(cue)
             if (cue.translated_text or cue.source_text or "").strip():
                 tl.upsert_subtitle_cue(cue)
             if cue.has_valid_audio():
                 tl.upsert_audio_cue(cue)
-        self._refresh_preview_subtitles_and_audio(cues)
+        self._refresh_preview_subtitles_and_audio(clean_cues)
+        if hasattr(self, "dual_sub_bar") and self._segments:
+            self.dual_sub_bar.load_cue(0, self._segments[0].source_text, self._segments[0].translated_text)
+
+    def _on_dual_source_edited(self, row_idx: int, new_src: str) -> None:
+        """Sửa thủ công Chữ gốc: cập nhật riêng track Chữ gốc và bảng dữ liệu, KHÔNG ghi đè Bản dịch."""
+        if not (0 <= row_idx < len(self._segments)):
+            return
+        seg = self._segments[row_idx]
+        seg.source_text = new_src
+        cid = make_cue_id(seg.index, seg.id)
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+        if cue is not None:
+            cue.source_text = new_src
+            self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+            self._refresh_preview_subtitles_and_audio()
+
+    def _on_dual_translation_edited(self, row_idx: int, new_tr: str) -> None:
+        """Sửa thủ công Bản dịch: cập nhật Preview, Timeline và đánh dấu cần tạo lại giọng."""
+        if not (0 <= row_idx < len(self._segments)):
+            return
+        self._on_inspector_text_edited(row_idx, new_tr, True, self._cue_versions.get(row_idx, 1))
+
+    def _on_dual_sub_visibility_changed(self, show_orig: bool, show_tr: bool) -> None:
+        tl = self.video_player.tracks_widget
+        cues = self.tracks_bridge.store.get_cues(self._current_video_id)
+        if hasattr(self, "chk_show_orig_track"):
+            self.chk_show_orig_track.blockSignals(True)
+            self.chk_show_orig_track.setChecked(show_orig)
+            self.chk_show_orig_track.blockSignals(False)
+        tl.set_show_original_subtitle_track(show_orig, cues)
+        tr_vi = tl._find_track("SUB_VI")
+        if tr_vi is not None:
+            tr_vi.visible = bool(show_tr)
+            tl.canvas.update()
 
     def _refresh_preview_subtitles_and_audio(self, cues: list[AutoTrackCue] | None = None) -> None:
         """Đồng bộ tức thì Phụ đề lên VideoPreviewCanvas và Audio Clip vào bộ phát giọng lồng."""
@@ -1876,6 +1939,8 @@ class TTSView(QWidget):
             self.table.selectRow(row)
             self.table.blockSignals(False)
             self.show_right_cue_panel(row)
+            if hasattr(self, "dual_sub_bar"):
+                self.dual_sub_bar.load_cue(row, cue.source_text, cue.translated_text)
         if kind == "sub":
             self.video_player.seek_ms(cue.sub_start_ms)
 
