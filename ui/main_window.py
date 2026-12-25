@@ -164,14 +164,7 @@ class HVSubMainWindow(QMainWindow):
         self._bind_task_signals()
         self._sync_theme_controls_only(_init_theme)
         self._refresh_projects()
-        # Nếu đã đăng nhập Google AI Studio từ trước -> tự động chọn Gemini Web cho Tab Dịch & Review Phim AI
-        try:
-            from connectors.gemini_web.browser_session import GoogleBrowserSession
-
-            if GoogleBrowserSession()._load_saved_login_flag():
-                self._activate_gemini_web_as_default()
-        except Exception:
-            pass
+        # Chỉ dùng Gemini Web nếu người dùng chủ động chọn gemini_web; không tự ghi đè khi đang dùng Gemini API / Offline.
 
     def _build_ui(self) -> None:
         brand = get_branding()

@@ -49,9 +49,21 @@ class PiperTTSProvider(TTSProvider):
         if models_dir is not None:
             self._models_dir = Path(models_dir)
         else:
+            import sys as _sys
+
             root = config.root_dir if config is not None else Path(__file__).resolve().parent.parent.parent
             rel = str(spec.default_options.get("models_dir", "models/piper"))
-            self._models_dir = Path(rel) if Path(rel).is_absolute() else root / rel
+            if Path(rel).is_absolute():
+                self._models_dir = Path(rel)
+            else:
+                candidates: list[Path] = [root / rel, Path.cwd() / rel]
+                if config is not None and hasattr(config, "data_root"):
+                    candidates.append(Path(config.data_root) / rel)
+                if getattr(_sys, "frozen", False):
+                    exe_dir = Path(_sys.executable).resolve().parent
+                    candidates.extend([exe_dir / rel, exe_dir.parent.parent / rel])
+                found = next((c for c in candidates if c.exists() and any(c.rglob("*.onnx"))), None)
+                self._models_dir = found or (Path.cwd() / rel if (Path.cwd() / "models").exists() else root / rel)
 
     @property
     def models_dir(self) -> Path:

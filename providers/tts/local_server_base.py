@@ -46,10 +46,18 @@ class LocalHybridTTSProvider(TTSProvider):
         self.config = config
         self._client = http_client
 
+        import sys as _sys
+
         root = config.root_dir if config is not None else Path(__file__).resolve().parent.parent.parent
         rel = str(spec.default_options.get("models_dir", self.DEFAULT_MODELS_REL))
         self._models_dir = Path(rel) if Path(rel).is_absolute() else root / rel
-        self._fallback_piper_dir = root / "models" / "piper"
+        piper_cands = [root / "models" / "piper", Path.cwd() / "models" / "piper"]
+        if config is not None and hasattr(config, "data_root"):
+            piper_cands.append(Path(config.data_root) / "models" / "piper")
+        if getattr(_sys, "frozen", False):
+            exe_dir = Path(_sys.executable).resolve().parent
+            piper_cands.extend([exe_dir / "models" / "piper", exe_dir.parent.parent / "models" / "piper"])
+        self._fallback_piper_dir = next((c for c in piper_cands if c.exists() and any(c.rglob("*.onnx"))), root / "models" / "piper")
 
     def _get_base_url(self) -> str:
         if self.config is not None:
