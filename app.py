@@ -12,6 +12,35 @@ ROOT_DIR = Path(__file__).resolve().parent
 STARTUP_LOG = ROOT_DIR / "logs" / "startup_error.log"
 
 
+def _attach_external_ai_runtime() -> None:
+    """Attach optional external Python 3.11 AI runtime (torch, funasr, vieneu, rapidocr, cv2, librosa)
+    at the tail of sys.path so bundled core packages always take priority."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "runtime" / "ai-runtime-py311-win64" / "site-packages")
+        candidates.append(exe_dir / "_internal" / "runtime" / "ai-runtime-py311-win64" / "site-packages")
+    candidates.append(ROOT_DIR / "runtime" / "ai-runtime-py311-win64" / "site-packages")
+    for sp in candidates:
+        if not sp.is_dir():
+            continue
+        sp_str = str(sp)
+        if sp_str not in sys.path:
+            sys.path.append(sp_str)
+        if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+            for dll_rel in ("torch/lib", "cv2", "onnxruntime/capi"):
+                dll_dir = sp / dll_rel
+                if dll_dir.is_dir():
+                    try:
+                        os.add_dll_directory(str(dll_dir))
+                    except Exception:
+                        pass
+        break
+
+
+_attach_external_ai_runtime()
+
+
 def _write_error_log(text: str) -> None:
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     entry = f"[{stamp}]\n{text}\n{'-' * 60}\n"
