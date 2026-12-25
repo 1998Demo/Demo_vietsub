@@ -9,6 +9,7 @@ from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -1004,7 +1005,16 @@ class TTSView(QWidget):
             sp.setRange(0, max_val)
             sp.setValue(default_val)
             sp.setSuffix("%")
-            sp.setFixedWidth(58)
+            sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sp.setFixedWidth(54)
+            sp.setStyleSheet(
+                "QSpinBox { padding: 0 4px; background-color: #101116; "
+                "border: 1px solid #2A2C34; border-radius: 6px; color: #F5F5F7; "
+                "font-size: 12px; font-weight: 600; }"
+                "QSpinBox:focus { border-color: #FF0033; }"
+                "QSpinBox::up-button, QSpinBox::down-button { width: 0px; border: none; }"
+            )
 
             sl.valueChanged.connect(lambda v, s=sp, fn=on_val: (s.blockSignals(True), s.setValue(v), s.blockSignals(False), fn(v)))
             sp.valueChanged.connect(lambda v, s=sl: s.setValue(v) if s.value() != v else None)
