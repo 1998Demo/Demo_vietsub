@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import math
+import os
 import time
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QLinearGradient,
@@ -16,10 +19,15 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
+from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -261,10 +269,13 @@ class AIProcessingCard(QFrame):
     """
 
     run_requested = Signal()
+    continue_tts_requested = Signal()
+    edit_srt_requested = Signal()
     pause_toggled = Signal(bool)
     stop_requested = Signal()
     retry_failed_requested = Signal()
     collapse_toggled = Signal(bool)
+    output_dir_changed = Signal(str)
 
     STEPS: tuple[tuple[str, str, str], ...] = (
         ("stt", "Tách phụ đề", "subtitles"),
@@ -282,6 +293,7 @@ class AIProcessingCard(QFrame):
         self.controller = DMProgressController()
         self._running = False
         self._paused = False
+        self._awaiting_srt_edit = False
         self._collapsed = False
         self._reduced_motion = False
         self._started_at: float = 0.0
@@ -424,7 +436,98 @@ class AIProcessingCard(QFrame):
         self._scroll_area = scroll
         root.addWidget(scroll, 1)
 
-        # 4) Nhóm nút hành động luôn ghim ở đáy cột
+        # 4) Tùy chọn tự động xóa sub gốc + chọn thư mục lưu xuất + dừng sửa SRT
+        self.chk_auto_erase_sub = QCheckBox("Tự động xóa sub gốc (AI)")
+        self.chk_auto_erase_sub.setChecked(True)
+        self.chk_auto_erase_sub.setToolTip(
+            "Khi bấm Chạy xử lý AI / Bắt đầu xử lý, tự động dùng RapidOCR dò vùng sub cứng và xóa nền bằng model AI đã chọn."
+        )
+        self.chk_auto_erase_sub.setStyleSheet("QCheckBox { color: #FDE68A; font-size: 11px; font-weight: 600; spacing: 5px; }")
+        root.addWidget(self.chk_auto_erase_sub)
+
+        self.cmb_erase_model = QComboBox()
+        self.cmb_erase_model.setFixedHeight(26)
+        self.cmb_erase_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_erase_model.setMinimumContentsLength(10)
+        self.cmb_erase_model.setToolTip("Chọn model AI xóa phụ đề gốc tự động")
+        self.cmb_erase_model.addItem("VSR STTN Auto (CUDA · Liên khung mượt)", "sttn_cuda")
+        self.cmb_erase_model.addItem("LaMa FP32 AI (Xóa kỹ · Rất mịn)", "lama")
+        self.cmb_erase_model.addItem("MI-GAN AI (Nhẹ · Nhanh CPU/GPU)", "migan")
+        self.cmb_erase_model.addItem("Blur mờ (FFmpeg · Siêu nhanh)", "fast_blur")
+        self.cmb_erase_model.addItem("Lấp nền lân cận (Nhanh · Không AI)", "fast_clone")
+        try:
+            from core.sub_mask import get_inpaint_model_status
+
+            st_inp = get_inpaint_model_status()
+            if st_inp.get("sttn_cuda", (False, ""))[0]:
+                self.cmb_erase_model.setCurrentIndex(0)
+            elif st_inp.get("lama", (False, ""))[0]:
+                self.cmb_erase_model.setCurrentIndex(1)
+            else:
+                self.cmb_erase_model.setCurrentIndex(2)
+        except Exception:
+            pass
+        self.chk_auto_erase_sub.toggled.connect(self.cmb_erase_model.setEnabled)
+        root.addWidget(self.cmb_erase_model)
+
+        self.chk_auto_export_folder = QCheckBox("Tự xuất MP4 vào thư mục:")
+        self.chk_auto_export_folder.setChecked(True)
+        self.chk_auto_export_folder.setToolTip(
+            "Khi hoàn tất tạo giọng lồng tiếng, tự động xóa sub gốc (nếu bật), ghi phụ đề Việt và lưu MP4 vào thư mục bên dưới."
+        )
+        self.chk_auto_export_folder.setStyleSheet("QCheckBox { color: #D4D4DC; font-size: 11px; spacing: 5px; }")
+        root.addWidget(self.chk_auto_export_folder)
+
+        out_row = QHBoxLayout()
+        out_row.setSpacing(4)
+        self.edt_output_dir = QLineEdit()
+        self.edt_output_dir.setPlaceholderText("Chọn thư mục lưu video xuất...")
+        self.edt_output_dir.setFixedHeight(26)
+        self.edt_output_dir.setStyleSheet(
+            "QLineEdit { background-color: #101116; border: 1px solid #292B34; border-radius: 6px; "
+            "color: #E4E4EC; font-size: 11px; padding: 0 6px; }"
+            "QLineEdit:focus { border-color: #FF1744; }"
+        )
+        self.edt_output_dir.editingFinished.connect(
+            lambda: self.output_dir_changed.emit(self.edt_output_dir.text().strip())
+        )
+        btn_pick_dir = QPushButton("📁")
+        btn_pick_dir.setFixedSize(28, 26)
+        btn_pick_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_dir.setToolTip("Chọn thư mục lưu video xuất")
+        btn_pick_dir.clicked.connect(self._pick_output_dir)
+
+        btn_open_dir = QPushButton("📂")
+        btn_open_dir.setFixedSize(28, 26)
+        btn_open_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_open_dir.setToolTip("Mở thư mục lưu video xuất")
+        btn_open_dir.clicked.connect(self._open_output_dir)
+
+        out_row.addWidget(self.edt_output_dir, 1)
+        out_row.addWidget(btn_pick_dir)
+        out_row.addWidget(btn_open_dir)
+        root.addLayout(out_row)
+
+        self.chk_pause_before_tts = QCheckBox("Dừng sửa SRT trước tạo giọng")
+        self.chk_pause_before_tts.setChecked(True)
+        self.chk_pause_before_tts.setToolTip(
+            "Sau khi tách phụ đề và dịch xong, tạm dừng để bạn kiểm tra & chỉnh sửa lời thoại SRT trước khi tạo giọng đọc AI."
+        )
+        self.chk_pause_before_tts.setStyleSheet("QCheckBox { color: #D4D4DC; font-size: 11px; spacing: 5px; }")
+        root.addWidget(self.chk_pause_before_tts)
+
+        self.btn_edit_srt = QPushButton(" ✎  Mở bảng sửa SRT")
+        self.btn_edit_srt.setFixedHeight(30)
+        self.btn_edit_srt.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_edit_srt.setStyleSheet(
+            "QPushButton { background-color: #1D1F28; border: 1px solid #FFB84D; border-radius: 7px; "
+            "color: #FDE68A; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background-color: #2B2418; color: #FFFFFF; }"
+        )
+        self.btn_edit_srt.setVisible(False)
+        self.btn_edit_srt.clicked.connect(self.edit_srt_requested.emit)
+        root.addWidget(self.btn_edit_srt)
+
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.btn_primary = QPushButton(" ▶  Chạy xử lý AI")
@@ -450,6 +553,44 @@ class AIProcessingCard(QFrame):
         root.addLayout(btn_row)
 
         self._apply_button_style()
+
+    def set_output_dir(self, path: str | Path) -> None:
+        txt = str(path or "").strip()
+        if txt:
+            self.edt_output_dir.setText(txt)
+
+    def output_dir_path(self) -> Path | None:
+        txt = self.edt_output_dir.text().strip()
+        return Path(txt) if txt else None
+
+    def selected_erase_model(self) -> str:
+        return str(self.cmb_erase_model.currentData() or "sttn_cuda")
+
+    def is_auto_erase_enabled(self) -> bool:
+        return bool(self.chk_auto_erase_sub.isChecked())
+
+    def is_auto_export_enabled(self) -> bool:
+        return bool(self.chk_auto_export_folder.isChecked())
+
+    def _pick_output_dir(self) -> None:
+        start = self.edt_output_dir.text().strip() or str(Path.cwd())
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu video xuất", start)
+        if folder:
+            self.edt_output_dir.setText(folder)
+            self.output_dir_changed.emit(folder)
+
+    def _open_output_dir(self) -> None:
+        p = self.output_dir_path()
+        if p is None:
+            return
+        p.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            try:
+                os.startfile(str(p))
+                return
+            except OSError:
+                pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self._reduced_motion = bool(enabled)
@@ -502,6 +643,16 @@ class AIProcessingCard(QFrame):
                 "QPushButton:hover { background-color: #2E151E; }"
             )
             self.btn_stop.setEnabled(True)
+            self.btn_edit_srt.setVisible(False)
+        elif self._awaiting_srt_edit:
+            self.btn_primary.setText(" ▶  Tiếp tục tạo giọng")
+            self.btn_primary.setStyleSheet(
+                "QPushButton { background-color: #16A34A; border: 1px solid #22C55E; border-radius: 8px; "
+                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #22C55E; }"
+            )
+            self.btn_stop.setEnabled(False)
+            self.btn_edit_srt.setVisible(True)
         else:
             self.btn_primary.setText(" ▶  Chạy xử lý AI")
             self.btn_primary.setStyleSheet(
@@ -510,10 +661,16 @@ class AIProcessingCard(QFrame):
                 "QPushButton:hover { background-color: #FF4565; }"
             )
             self.btn_stop.setEnabled(False)
+            self.btn_edit_srt.setVisible(False)
 
     def _on_primary_clicked(self) -> None:
         if not self._running:
-            self.run_requested.emit()
+            if self._awaiting_srt_edit:
+                self._awaiting_srt_edit = False
+                self._apply_button_style()
+                self.continue_tts_requested.emit()
+            else:
+                self.run_requested.emit()
         else:
             self._paused = not self._paused
             self.controller.state.mode = "paused" if self._paused else "running"
@@ -588,6 +745,7 @@ class AIProcessingCard(QFrame):
     def start_pipeline(self, total_cues: int = 0) -> None:
         self._running = True
         self._paused = False
+        self._awaiting_srt_edit = False
         self._started_at = time.monotonic()
         self.controller.state.mode = "running"
         for k in self._step_states:
@@ -667,10 +825,38 @@ class AIProcessingCard(QFrame):
         if detail:
             self.lbl_detail.setText(detail)
 
+    def mark_paused_for_srt_edit(self, total_cues: int = 0) -> None:
+        """Tạm dừng sau khi Tách phụ đề + Dịch xong để người dùng chỉnh sửa SRT trước khi tạo giọng AI."""
+        self._running = False
+        self._paused = False
+        self._awaiting_srt_edit = True
+        self.controller.state.mode = "paused"
+        self.set_step_state("stt", "done")
+        self.set_step_state("translate", "done")
+        self.set_step_state("tts", "pending")
+        self.set_step_state("render", "pending")
+        self.ring.set_state(50.0, self._anim_elapsed_s, "paused")
+        self.hbar.setValue(50)
+        if total_cues > 0:
+            self.lbl_count.setText(f"{total_cues} / {total_cues} câu")
+            self.lbl_stage_counter.setText(f"Chờ sửa SRT · {total_cues} câu")
+        self.lbl_mode_badge.setText("Chờ sửa SRT")
+        self.lbl_mode_badge.setStyleSheet(
+            "color: #FFB84D; font-size: 10.5px; font-weight: 700; padding: 2px 7px; "
+            "background-color: #1D1F28; border: 1px solid #FFB84D; border-radius: 8px;"
+        )
+        self.lbl_eta.setText("Đang chờ bạn sửa SRT")
+        self.lbl_detail.setText(
+            "Đã tách & dịch xong SRT. Hãy chỉnh sửa lời thoại/thời gian rồi bấm 'Tiếp tục tạo giọng'."
+        )
+        self._apply_button_style()
+        self._sync_anim_timer()
+
     def mark_ready_for_editing(self, total_cues: int = 0) -> None:
         """Trạng thái 'review' sau TTS: tắt hoạt ảnh, giữ bước Render ở trạng thái chờ duyệt Xuất video."""
         self._running = False
         self._paused = False
+        self._awaiting_srt_edit = False
         self.controller.state.mode = "review"
         for k in ("stt", "translate", "tts"):
             self.set_step_state(k, "done")

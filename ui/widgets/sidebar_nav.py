@@ -495,11 +495,11 @@ class HVSubSidebar(QFrame):
         for sid, sw in self._sub_containers.items():
             sw.setVisible((not c) and (sid in self._open_submenus))
         if c:
-            self.setMinimumWidth(64)
-            self.setMaximumWidth(64)
+            self.setMinimumWidth(58)
+            self.setMaximumWidth(58)
         else:
-            self.setMinimumWidth(200)
-            self.setMaximumWidth(300)
+            self.setMinimumWidth(180)
+            self.setMaximumWidth(280)
         self.apply_theme_refresh()
 
     def set_active_item(self, item_id: str) -> None:

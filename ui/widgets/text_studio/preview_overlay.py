@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -51,6 +51,13 @@ class VideoPreviewCanvas(QWidget):
     mask_undo_requested = Signal()
     mask_quick_action = Signal(str, str)  # (region_id, action: cycle_mode|blur_dec|blur_inc|toggle_lock|toggle_vis)
     frame_sampled = Signal(object)  # QImage mẫu cho lưới thumbnail 84 Preset & Scopes
+
+    # Tín hiệu chỉnh sửa trực tiếp phụ đề (kéo lên/xuống, sửa lời inline, tạo lại giọng, xuất MP4)
+    subtitle_cue_clicked = Signal(str)           # cue_id
+    subtitle_text_edited = Signal(str, str)      # (cue_id, new_text)
+    subtitle_position_changed = Signal(float)    # bottom_margin_pct (2..85)
+    subtitle_regen_requested = Signal(str)       # cue_id
+    subtitle_export_requested = Signal()
 
     _HANDLE_R = 5.5
     _ROTATE_OFFSET = 26.0
@@ -172,13 +179,58 @@ class VideoPreviewCanvas(QWidget):
         self._mask_toolbar.adjustSize()
         self._mask_toolbar.hide()
 
-        # Trình sửa chữ trực tiếp khi nhấp đúp lên preview
+        # Trạng thái tương tác trực tiếp với khung phụ đề dịch trên Video Preview
+        self._last_sub_rect: QRectF | None = None
+        self._last_sub_cue_id: str = ""
+        self._sub_selected: bool = False
+        self._sub_hover: bool = False
+        self._inline_sub_cue_id: str = ""
+
+        # Thanh công cụ nổi cho phụ đề đang chọn (lên/xuống, sửa lời trực tiếp, tạo lại giọng, xuất MP4)
+        self._sub_toolbar = QFrame(self)
+        self._sub_toolbar.setObjectName("SubFloatingBar")
+        self._sub_toolbar.setStyleSheet(
+            "QFrame#SubFloatingBar { background-color: rgba(16, 16, 22, 238); border: 1px solid #FF1744; border-radius: 8px; }"
+            "QFrame#SubFloatingBar QPushButton { background: transparent; border: none; color: #F5F5F5; "
+            "border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 600; min-height: 22px; }"
+            "QFrame#SubFloatingBar QPushButton:hover { background-color: rgba(255, 23, 68, 0.28); color: #FFFFFF; }"
+            "QFrame#SubFloatingBar QPushButton#SubExportBtn { background-color: #FF1744; color: #FFFFFF; padding: 2px 8px; }"
+            "QFrame#SubFloatingBar QPushButton#SubExportBtn:hover { background-color: #FF3358; }"
+        )
+        sub_tb_lay = QHBoxLayout(self._sub_toolbar)
+        sub_tb_lay.setContentsMargins(6, 3, 6, 3)
+        sub_tb_lay.setSpacing(3)
+
+        self._stb_up = QPushButton("↑ Lên")
+        self._stb_up.setToolTip("Đẩy phụ đề lên trên (+2%) — hoặc kéo trực tiếp bằng chuột")
+        self._stb_up.clicked.connect(lambda: self._nudge_subtitle_margin(2.0))
+        self._stb_down = QPushButton("↓ Xuống")
+        self._stb_down.setToolTip("Hạ phụ đề xuống dưới (-2%) — hoặc kéo trực tiếp bằng chuột")
+        self._stb_down.clicked.connect(lambda: self._nudge_subtitle_margin(-2.0))
+        self._stb_edit = QPushButton("✎ Sửa lời")
+        self._stb_edit.setToolTip("Sửa trực tiếp lời phụ đề tại đây (hoặc nhấp đúp vào phụ đề)")
+        self._stb_edit.clicked.connect(self._open_subtitle_inline_editor)
+        self._stb_regen = QPushButton("↻ Tạo lại giọng")
+        self._stb_regen.setToolTip("Tạo lại giọng đọc AI cho câu phụ đề đang hiển thị")
+        self._stb_regen.clicked.connect(self._request_regen_active_subtitle)
+        self._stb_export = QPushButton("⬇ Xuất MP4")
+        self._stb_export.setObjectName("SubExportBtn")
+        self._stb_export.setToolTip("Xuất video MP4 kèm phụ đề ở đúng vị trí hiện tại & giọng lồng đã cập nhật")
+        self._stb_export.clicked.connect(self.subtitle_export_requested.emit)
+
+        for w_stb in (self._stb_up, self._stb_down, self._stb_edit, self._stb_regen, self._stb_export):
+            sub_tb_lay.addWidget(w_stb)
+        self._sub_toolbar.adjustSize()
+        self._sub_toolbar.hide()
+
+        # Trình sửa chữ trực tiếp khi nhấp đúp lên preview (hỗ trợ cả TextLayer & Phụ đề)
         self._inline_editor = QTextEdit(self)
         self._inline_editor.hide()
         self._inline_editor.setStyleSheet(
-            "QTextEdit { background: rgba(15, 11, 26, 225); color: #ffffff; border: 2px solid #a855f7; "
-            "border-radius: 6px; padding: 4px; font-size: 14px; }"
+            "QTextEdit { background: rgba(15, 11, 26, 238); color: #ffffff; border: 2px solid #FF1744; "
+            "border-radius: 6px; padding: 6px; font-size: 14px; font-weight: 600; }"
         )
+        self._inline_editor.installEventFilter(self)
         self._inline_layer_id: str = ""
 
     # ------------------------------------------------------------------
@@ -208,6 +260,22 @@ class VideoPreviewCanvas(QWidget):
                     self._subtitle_style[k] = getattr(style, k)
         self.update()
 
+    def active_subtitle_cue_at(self, time_ms: int | None = None) -> tuple[str, str]:
+        """Trả về (cue_id, text_vi) của câu phụ đề đang hiển thị tại mốc time_ms."""
+        if not self._subtitle_style.get("enabled", True):
+            return "", ""
+        t = self._time_ms if time_ms is None else int(time_ms)
+        for c in self._subtitle_cues:
+            s_ms = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)))
+            e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)))
+            if s_ms <= t <= e_ms:
+                vi = str(getattr(c, "translated_text", "") or "").strip()
+                src = str(getattr(c, "source_text", "") or "").strip()
+                txt = vi or src
+                if txt:
+                    return str(getattr(c, "cue_id", "") or ""), txt
+        return "", ""
+
     def active_subtitle_text_at(self, time_ms: int | None = None) -> str:
         """Trả về chuỗi phụ đề đang hiển thị tại mốc time_ms (dùng cho Preview & kiểm thử)."""
         if not self._subtitle_style.get("enabled", True):
@@ -227,13 +295,80 @@ class VideoPreviewCanvas(QWidget):
                         lines.append(src)
         return "\n".join(lines)
 
+    def _nudge_subtitle_margin(self, delta_pct: float) -> None:
+        cur = float(self._subtitle_style.get("bottom_margin_pct", 8))
+        new_pct = round(max(2.0, min(85.0, cur + float(delta_pct))), 1)
+        self._subtitle_style["bottom_margin_pct"] = new_pct
+        self._sub_selected = True
+        self.subtitle_position_changed.emit(new_pct)
+        self.update()
+
+    def _request_regen_active_subtitle(self) -> None:
+        if self._inline_editor.isVisible():
+            self._commit_inline_edit()
+        cid = self._last_sub_cue_id or self.active_subtitle_cue_at(self._time_ms)[0]
+        if cid:
+            self.subtitle_regen_requested.emit(cid)
+
+    def _open_subtitle_inline_editor(self) -> None:
+        cid, cur_txt = self.active_subtitle_cue_at(self._time_ms)
+        if not cid or self._last_sub_rect is None:
+            return
+        self._sub_toolbar.hide()
+        self._inline_layer_id = ""
+        self._inline_sub_cue_id = cid
+        self._inline_editor.setPlainText(cur_txt)
+        box = self._last_sub_rect
+        ed_w = max(260, min(self.width() - 16, int(box.width() + 48)))
+        ed_h = max(62, int(box.height() + 26))
+        ex = max(6, min(self.width() - ed_w - 6, int(box.center().x() - ed_w / 2)))
+        ey = max(6, min(self.height() - ed_h - 6, int(box.center().y() - ed_h / 2)))
+        self._inline_editor.setGeometry(ex, ey, ed_w, ed_h)
+        self._inline_editor.show()
+        self._inline_editor.setFocus()
+        self._inline_editor.selectAll()
+
+    def _sync_sub_floating_toolbar(self) -> None:
+        if (
+            not self._sub_selected
+            or self._last_sub_rect is None
+            or not self._last_sub_cue_id
+            or self._drag_mode
+            or self._inline_editor.isVisible()
+            or self._mask_edit_active
+        ):
+            self._sub_toolbar.hide()
+            return
+        vrect = self._video_rect()
+        if vrect.width() < 80 or vrect.height() < 60:
+            self._sub_toolbar.hide()
+            return
+        box = self._last_sub_rect
+        self._sub_toolbar.adjustSize()
+        tw, th = self._sub_toolbar.width(), self._sub_toolbar.height()
+        tx = box.center().x() - tw * 0.5
+        tx = max(6.0, min(float(self.width()) - tw - 6.0, tx))
+        ty = box.top() - th - 8.0
+        if ty < 6.0:
+            ty = min(float(self.height()) - th - 6.0, box.bottom() + 8.0)
+        self._sub_toolbar.move(int(round(tx)), int(round(ty)))
+        self._sub_toolbar.show()
+        self._sub_toolbar.raise_()
+
     def _paint_active_subtitle(self, painter: QPainter, vrect: QRectF) -> None:
-        """Vẽ phụ đề Unicode tiếng Việt độc lập (mặc định: Be Vietnam Pro/Arial, Trắng, Đậm, Viền đen, cách mép dưới 8%, tối đa 2 dòng)."""
+        """Vẽ phụ đề Unicode tiếng Việt độc lập (hỗ trợ kéo lên/xuống 2..85% & sửa trực tiếp trên Preview)."""
         st = self._subtitle_style
         if not st.get("enabled", True):
+            self._last_sub_rect = None
+            self._last_sub_cue_id = ""
+            self._sub_toolbar.hide()
             return
+        active_cid, _ = self.active_subtitle_cue_at(self._time_ms)
         raw_text = self.active_subtitle_text_at(self._time_ms)
         if not raw_text:
+            self._last_sub_rect = None
+            self._last_sub_cue_id = ""
+            self._sub_toolbar.hide()
             return
 
         # Tự xuống dòng + giới hạn tối đa max_lines (mặc định 2 dòng)
@@ -257,6 +392,9 @@ class VideoPreviewCanvas(QWidget):
             wrapped.append(cur)
         display_text = "\n".join(wrapped[:max_lines])
         if not display_text:
+            self._last_sub_rect = None
+            self._last_sub_cue_id = ""
+            self._sub_toolbar.hide()
             return
 
         painter.save()
@@ -273,7 +411,8 @@ class VideoPreviewCanvas(QWidget):
         painter.setFont(font)
 
         safe_pad_x = vrect.width() * (0.08 if st.get("safe_zone", True) else 0.03)
-        bottom_pct = max(2, min(40, int(st.get("bottom_margin_pct", 8)))) / 100.0
+        bottom_pct_val = max(2.0, min(85.0, float(st.get("bottom_margin_pct", 8))))
+        bottom_pct = bottom_pct_val / 100.0
         max_box_w = max(80.0, vrect.width() - safe_pad_x * 2.0)
 
         align_str = str(st.get("align", "center")).lower()
@@ -292,8 +431,10 @@ class VideoPreviewCanvas(QWidget):
         box_h = float(br.height()) + pad_y * 2.0
         box_x = vrect.left() + (vrect.width() - box_w) * (0.08 if align_str == "left" else (0.92 - box_w / max(1.0, vrect.width()) if align_str == "right" else 0.5))
         box_x = max(vrect.left() + safe_pad_x, min(vrect.right() - safe_pad_x - box_w, box_x))
-        box_y = max(vrect.top() + 8.0, vrect.bottom() - vrect.height() * bottom_pct - box_h)
+        box_y = max(vrect.top() + 8.0, min(vrect.bottom() - box_h - 6.0, vrect.bottom() - vrect.height() * bottom_pct - box_h))
         bg_rect = QRectF(box_x, box_y, box_w, box_h)
+        self._last_sub_rect = QRectF(bg_rect)
+        self._last_sub_cue_id = active_cid
 
         # Nền phụ đề bán trong suốt
         bg_op = max(0, min(100, int(st.get("bg_opacity_pct", 45))))
@@ -320,7 +461,38 @@ class VideoPreviewCanvas(QWidget):
 
         painter.setPen(QColor(str(st.get("text_color", "#FFFFFF"))))
         painter.drawText(text_rect, flags, display_text)
+
+        # Khung tương tác (chỉ hiển thị trên Preview khi hover/chọn/kéo, KHÔNG xuất vào video)
+        if self._drag_mode == "subtitle_move" or self._sub_selected or self._sub_hover:
+            is_act = self._drag_mode == "subtitle_move" or self._sub_selected
+            pen_col = QColor("#FF1744") if is_act else QColor(56, 189, 248, 200)
+            pen_style = Qt.PenStyle.SolidLine if is_act else Qt.PenStyle.DashLine
+            painter.setPen(QPen(pen_col, 1.6 if is_act else 1.2, pen_style))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(bg_rect.adjusted(-2.0, -2.0, 2.0, 2.0), 6.0, 6.0)
+            # Nắm kéo lên/xuống ở giữa mép trên & dưới
+            if is_act:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#FF1744"))
+                cx = bg_rect.center().x()
+                painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.top() - 4.0, 28.0, 4.0), 2.0, 2.0)
+                painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.bottom(), 28.0, 4.0), 2.0, 2.0)
+            if self._drag_mode == "subtitle_move" and self._hud_text:
+                hud_w, hud_h = 160.0, 22.0
+                hx = max(vrect.left() + 6.0, min(vrect.right() - hud_w - 6.0, bg_rect.center().x() - hud_w * 0.5))
+                hy = bg_rect.top() - hud_h - 8.0
+                if hy < vrect.top() + 6.0:
+                    hy = min(vrect.bottom() - hud_h - 6.0, bg_rect.bottom() + 8.0)
+                hr = QRectF(hx, hy, hud_w, hud_h)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(16, 16, 22, 232))
+                painter.drawRoundedRect(hr, 5.0, 5.0)
+                painter.setPen(QColor("#FDE68A"))
+                painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, self._hud_text)
+
         painter.restore()
+        self._sync_sub_floating_toolbar()
 
     def set_selected_layer(self, layer_id: str) -> None:
         self._selected_id = layer_id
@@ -420,6 +592,7 @@ class VideoPreviewCanvas(QWidget):
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
         self._sync_mask_floating_toolbar()
+        self._sync_sub_floating_toolbar()
 
     def set_mask_draw_mode(self, enabled: bool) -> None:
         self._mask_draw_mode = bool(enabled)
@@ -716,11 +889,40 @@ class VideoPreviewCanvas(QWidget):
     # Mouse & Keyboard Interaction
     # ------------------------------------------------------------------
 
+    def eventFilter(self, obj, event) -> bool:  # type: ignore[override]
+        if obj is self._inline_editor and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            mods = event.modifiers()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (mods & Qt.KeyboardModifier.ShiftModifier):
+                self._commit_inline_edit()
+                return True
+            if key == Qt.Key.Key_Escape:
+                self._inline_editor.hide()
+                self._inline_layer_id = ""
+                self._inline_sub_cue_id = ""
+                self._sync_sub_floating_toolbar()
+                self.update()
+                return True
+        return super().eventFilter(obj, event)
+
     def _commit_inline_edit(self) -> None:
         if not self._inline_editor.isVisible():
             return
         new_text = self._inline_editor.toPlainText()
         self._inline_editor.hide()
+        if self._inline_sub_cue_id:
+            cid = self._inline_sub_cue_id
+            self._inline_sub_cue_id = ""
+            clean = new_text.strip()
+            for c in self._subtitle_cues:
+                if str(getattr(c, "cue_id", "")) == cid:
+                    if hasattr(c, "translated_text"):
+                        c.translated_text = clean
+                    break
+            self.subtitle_text_edited.emit(cid, clean)
+            self._sync_sub_floating_toolbar()
+            self.update()
+            return
         for ly in self._layers:
             if ly.layer_id == self._inline_layer_id:
                 if ly.text != new_text:
@@ -731,23 +933,31 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position()
         sel = self._selected_layer()
-        if sel is None or sel.locked:
+        if sel is not None and not sel.locked:
+            vrect = self._video_rect()
+            box = self.renderer.compute_layer_rect(
+                sel, self._time_ms, max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
+            ).translated(vrect.topLeft())
+            if box.adjusted(-12, -12, 12, 12).contains(pos):
+                self._inline_sub_cue_id = ""
+                self._inline_layer_id = sel.layer_id
+                self._inline_editor.setPlainText(sel.text)
+                ed_w = max(220, int(box.width() + 24))
+                ed_h = max(64, int(box.height() + 24))
+                ex = max(6, min(self.width() - ed_w - 6, int(box.center().x() - ed_w / 2)))
+                ey = max(6, min(self.height() - ed_h - 6, int(box.center().y() - ed_h / 2)))
+                self._inline_editor.setGeometry(ex, ey, ed_w, ed_h)
+                self._inline_editor.show()
+                self._inline_editor.setFocus()
+                return
+
+        # Nhấp đúp trực tiếp vào khung phụ đề để sửa lời thoại ngay trên Video Preview
+        if self._last_sub_rect is not None and self._last_sub_cue_id and self._last_sub_rect.adjusted(-10, -10, 10, 10).contains(pos):
+            self._sub_selected = True
+            self._open_subtitle_inline_editor()
             return
-        vrect = self._video_rect()
-        box = self.renderer.compute_layer_rect(
-            sel, self._time_ms, max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
-        ).translated(vrect.topLeft())
-        if box.adjusted(-12, -12, 12, 12).contains(event.position()):
-            self._inline_layer_id = sel.layer_id
-            self._inline_editor.setPlainText(sel.text)
-            ed_w = max(220, int(box.width() + 24))
-            ed_h = max(64, int(box.height() + 24))
-            ex = max(6, min(self.width() - ed_w - 6, int(box.center().x() - ed_w / 2)))
-            ey = max(6, min(self.height() - ed_h - 6, int(box.center().y() - ed_h / 2)))
-            self._inline_editor.setGeometry(ex, ey, ed_w, ed_h)
-            self._inline_editor.show()
-            self._inline_editor.setFocus()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if self._inline_editor.isVisible():
@@ -871,6 +1081,22 @@ class VideoPreviewCanvas(QWidget):
                 self.update()
                 return
 
+        # 3. Hit-test khung phụ đề dịch trực tiếp trên Video Preview (chọn + kéo lên/xuống)
+        if self._last_sub_rect is not None and self._last_sub_cue_id and self._last_sub_rect.adjusted(-10, -8, 10, 8).contains(pos):
+            self._selected_id = ""
+            self.layer_selected.emit("")
+            self._sub_selected = True
+            self._drag_mode = "subtitle_move"
+            self._drag_start_pos = pos
+            self._orig_state = {"bottom_margin_pct": float(self._subtitle_style.get("bottom_margin_pct", 8))}
+            self._sub_toolbar.hide()
+            self.subtitle_cue_clicked.emit(self._last_sub_cue_id)
+            self.update()
+            return
+
+        if self._sub_selected:
+            self._sub_selected = False
+            self._sub_toolbar.hide()
         self._selected_id = ""
         self.layer_selected.emit("")
         self.update()
@@ -1021,7 +1247,37 @@ class VideoPreviewCanvas(QWidget):
                 self.update()
             return
 
+        if self._drag_mode == "subtitle_move":
+            vrect = self._video_rect()
+            dy_pct = -((pos.y() - self._drag_start_pos.y()) / max(1.0, vrect.height())) * 100.0
+            new_pct = max(2.0, min(85.0, float(self._orig_state.get("bottom_margin_pct", 8.0)) + dy_pct))
+            self._snap_h = None
+            alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            if not alt_held:
+                for snap_target in (8.0, 50.0, 80.0):
+                    if abs(new_pct - snap_target) <= 1.2:
+                        new_pct = snap_target
+                        self._snap_h = vrect.bottom() - vrect.height() * (snap_target / 100.0)
+                        break
+            new_pct = round(new_pct, 1)
+            self._subtitle_style["bottom_margin_pct"] = new_pct
+            self._hud_text = f"↕ Cách đáy: {new_pct:.0f}%"
+            self.subtitle_position_changed.emit(new_pct)
+            self.update()
+            return
+
         if not self._drag_mode:
+            # Hover vào khung phụ đề -> đổi con trỏ kéo lên/xuống & hiện khung hướng dẫn
+            if not self._eyedropper_active and not self._mask_draw_mode:
+                over_sub = bool(
+                    self._last_sub_rect is not None
+                    and self._last_sub_cue_id
+                    and self._last_sub_rect.adjusted(-10, -8, 10, 8).contains(pos)
+                )
+                if over_sub != self._sub_hover:
+                    self._sub_hover = over_sub
+                    self.setCursor(Qt.CursorShape.SizeVerCursor if over_sub else Qt.CursorShape.ArrowCursor)
+                    self.update()
             return
         sel = self._selected_layer()
         if sel is None or sel.locked:
@@ -1123,12 +1379,15 @@ class VideoPreviewCanvas(QWidget):
             return
         if self._drag_mode:
             was_mask = self._drag_mode.startswith("mask_")
+            was_sub = self._drag_mode == "subtitle_move"
             self._drag_mode = ""
             self._snap_v = None
             self._snap_h = None
             self._hud_text = ""
             if was_mask:
                 self._sync_mask_floating_toolbar()
+            if was_sub:
+                self._sync_sub_floating_toolbar()
             self.update()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
@@ -1177,6 +1436,25 @@ class VideoPreviewCanvas(QWidget):
                 return
             if key == Qt.Key.Key_D and self._selected_id:
                 self.layer_duplicate_requested.emit(self._selected_id)
+                return
+
+        # Phím tắt khi đang chọn khung phụ đề trên Preview (↑/↓ đẩy lên xuống, Enter/F2 sửa lời, Esc bỏ chọn)
+        if self._sub_selected and self._last_sub_cue_id and not self._inline_editor.isVisible():
+            if key == Qt.Key.Key_Up:
+                step = 5.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
+                self._nudge_subtitle_margin(step)
+                return
+            if key == Qt.Key.Key_Down:
+                step = 5.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
+                self._nudge_subtitle_margin(-step)
+                return
+            if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F2}:
+                self._open_subtitle_inline_editor()
+                return
+            if key == Qt.Key.Key_Escape:
+                self._sub_selected = False
+                self._sub_toolbar.hide()
+                self.update()
                 return
 
         sel = self._selected_layer()

@@ -5,6 +5,7 @@ from core.sub_mask.detector import (
     SubtitleDetectResult,
     detect_subtitle_regions_in_video,
     get_ocr_model_status,
+    register_cuda_dll_dirs,
 )
 from core.sub_mask.engine import (
     SubMaskEngine,
@@ -21,6 +22,7 @@ from core.sub_mask.models import (
     SubMaskRegion,
     build_builtin_mask_presets,
 )
+from core.sub_mask.vsr_cuda import VSRSTTNInpainter, get_sttn_model_status
 
 __all__ = [
     "AI_QUALITY_MODES",
@@ -33,9 +35,12 @@ __all__ = [
     "SubMaskPresetLibrary",
     "SubMaskRegion",
     "SubtitleDetectResult",
+    "VSRSTTNInpainter",
     "build_builtin_mask_presets",
     "detect_subtitle_regions_in_video",
     "export_video_with_sub_masks",
     "get_inpaint_model_status",
     "get_ocr_model_status",
+    "get_sttn_model_status",
+    "register_cuda_dll_dirs",
 ]

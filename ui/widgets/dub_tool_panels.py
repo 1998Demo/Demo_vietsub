@@ -438,7 +438,7 @@ class SubtitleStudioPanel(QWidget):
         self.sp_bg_op.valueChanged.connect(self._emit_style)
 
         self.sp_margin = QSpinBox()
-        self.sp_margin.setRange(0, 40)
+        self.sp_margin.setRange(0, 85)
         self.sp_margin.setValue(8)
         self.sp_margin.setSuffix("%")
         self.sp_margin.valueChanged.connect(self._emit_style)
@@ -483,6 +483,14 @@ class SubtitleStudioPanel(QWidget):
         lay.addWidget(btn_save_p)
         lay.addStretch()
         root.addWidget(_scroll_wrap(inner), 1)
+
+    def set_margin_bottom_pct(self, pct: float) -> None:
+        """Đồng bộ vị trí lên/xuống từ thao tác kéo trực tiếp trên Video Preview mà không gây lặp tín hiệu."""
+        val = max(0, min(85, int(round(float(pct)))))
+        self._cfg.bottom_margin_pct = val
+        self.sp_margin.blockSignals(True)
+        self.sp_margin.setValue(val)
+        self.sp_margin.blockSignals(False)
 
     def _emit_style(self) -> None:
         self._cfg.enabled = self.chk_enabled.isChecked()

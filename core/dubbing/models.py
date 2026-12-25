@@ -133,6 +133,8 @@ class DubExportOptions:
     export_srt_sidecar: bool = False
     export_ass_sidecar: bool = False
     hardsub_style: Any = None
+    sub_masks: list[Any] = field(default_factory=list)
+    prefer_gpu: bool = True
 
 
 @dataclass

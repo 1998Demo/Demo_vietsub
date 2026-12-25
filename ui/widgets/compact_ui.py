@@ -498,3 +498,58 @@ def make_compact_scroll(inner: QWidget) -> QScrollArea:
     sc.setFrameShape(QFrame.Shape.NoFrame)
     sc.setWidget(inner)
     return sc
+
+
+class HorizontalScrollStrip(QScrollArea):
+    """Bọc thanh công cụ ngang để không ép cửa sổ chính tràn quá chiều rộng màn hình Windows nhỏ."""
+
+    def __init__(self, inner: QWidget, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._inner = inner
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
+        self.setStyleSheet("HorizontalScrollStrip { background: transparent; border: none; }")
+        self.horizontalScrollBar().setStyleSheet(
+            "QScrollBar:horizontal { background: transparent; height: 5px; margin: 0px; }"
+            "QScrollBar::handle:horizontal { background: #3f3f46; border-radius: 2px; min-width: 24px; }"
+            "QScrollBar::handle:horizontal:hover { background: #71717a; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,"
+            "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; width: 0px; }"
+        )
+        self.setWidget(inner)
+        self.horizontalScrollBar().rangeChanged.connect(self._sync_height)
+        self._sync_height(0, 0)
+
+    def _base_height(self) -> int:
+        if self._inner.maximumHeight() == self._inner.minimumHeight() and self._inner.minimumHeight() > 0:
+            return self._inner.minimumHeight()
+        return max(self._inner.minimumSizeHint().height(), self._inner.sizeHint().height(), 28)
+
+    def _sync_height(self, _min: int, max_val: int) -> None:
+        extra = 6 if max_val > 0 else 0
+        self.setFixedHeight(self._base_height() + extra)
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
+        return QSize(0, self.height() if self.height() > 0 else self._base_height())
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]
+        return QSize(0, self.height() if self.height() > 0 else self._base_height())
+
+    def wheelEvent(self, event) -> None:  # type: ignore[override]
+        hbar = self.horizontalScrollBar()
+        if hbar.maximum() > 0:
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if delta:
+                hbar.setValue(hbar.value() - int(delta * 0.5))
+                event.accept()
+                return
+        super().wheelEvent(event)
+
+
+def make_horizontal_scroll_strip(inner: QWidget) -> HorizontalScrollStrip:
+    return HorizontalScrollStrip(inner)

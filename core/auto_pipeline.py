@@ -63,8 +63,15 @@ class AutoPipelineJob:
     translate_model_id: str = ""
     render_video: bool = False
     hardsub_enabled: bool = True
+    hardsub_style: HardSubStyle = field(default_factory=HardSubStyle)
+    sub_masks: list[Any] = field(default_factory=list)
+    auto_erase_sub: bool = False
+    auto_erase_model: str = "sttn_cuda"
+    output_dir: Path | None = None
     clone_consent_confirmed: bool = False
     voice_offset_ms: int = 0
+    pause_before_tts: bool = False
+    paused_for_srt_edit: bool = False
 
     # Kết quả trung gian & thành phẩm
     video_info: MergeClipItem | None = None
@@ -748,6 +755,31 @@ class AutoPipelineOrchestrator:
         job.checkpoint_path = cp
         return cp
 
+    @staticmethod
+    def _normalize_subtitle_sync(segments: list[Segment], video_duration_ms: int = 0) -> None:
+        """Chuẩn hóa mốc thời gian phụ đề khớp 1-1 với giọng lồng tiếng, chống chồng lấn và chống vượt thời lượng video."""
+        if not segments:
+            return
+        for i, seg in enumerate(segments):
+            seg.start_ms = max(0, int(seg.start_ms))
+            end_ms = max(seg.start_ms + 250, int(seg.end_ms))
+            if seg.tts_duration_ms and seg.tts_duration_ms > 0:
+                voice_end = seg.start_ms + int(seg.tts_duration_ms)
+                if voice_end > end_ms:
+                    end_ms = voice_end
+            if i + 1 < len(segments):
+                next_start = max(seg.start_ms + 200, int(segments[i + 1].start_ms))
+                if end_ms > next_start - 20:
+                    end_ms = max(seg.start_ms + 180, next_start - 20)
+            if video_duration_ms > 0:
+                if seg.start_ms >= video_duration_ms - 100:
+                    seg.start_ms = max(0, video_duration_ms - 250)
+                if end_ms > video_duration_ms:
+                    end_ms = video_duration_ms
+                if end_ms <= seg.start_ms:
+                    end_ms = min(video_duration_ms, seg.start_ms + 180)
+            seg.end_ms = end_ms
+
     def ensure_subtitles(
         self,
         job: AutoPipelineJob,
@@ -756,6 +788,8 @@ class AutoPipelineOrchestrator:
         on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Path:
         assert job.workspace is not None
+        vid_dur_ms = int(round(job.video_info.duration_sec * 1000.0)) if (job.video_info and job.video_info.duration_sec > 0) else 0
+        self._normalize_subtitle_sync(job.segments, vid_dur_ms)
         stem = job.video_path.stem if job.video_path else f"session_{job.job_id[:8]}"
         out_srt = job.workspace.subtitle_dir / f"{stem}_vi.srt"
         doc = SubtitleDocument(format="srt", source_path=str(out_srt), segments=job.segments)
@@ -776,6 +810,63 @@ class AutoPipelineOrchestrator:
             on_progress,
         )
         return out_srt
+
+    def ensure_auto_sub_mask(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> list[Any]:
+        """Tự động dò vùng phụ đề cứng bằng RapidOCR PP-OCRv4 DBNet và tạo vùng xóa nền AI nếu bật tự động xóa sub."""
+        if not job.auto_erase_sub or not job.has_valid_video():
+            return job.sub_masks
+        if job.sub_masks:
+            return job.sub_masks
+        assert job.video_path is not None
+        from core.sub_mask import detect_subtitle_regions_in_video, get_ocr_model_status
+
+        ok_ocr, _ = get_ocr_model_status()
+        if not ok_ocr:
+            self._log(job, "Bỏ qua tự động xóa sub vì chưa có model RapidOCR.")
+            return job.sub_masks
+
+        m = (job.auto_erase_model or "sttn_cuda").strip().lower()
+        if m == "fast_blur":
+            mode_code, ai_qual = "gaussian_blur", "migan"
+        elif m == "fast_clone":
+            mode_code, ai_qual = "clone_neighbor", "migan"
+        elif m == "sttn_cuda":
+            mode_code, ai_qual = "video_inpaint", "sttn_cuda"
+        elif m == "lama":
+            mode_code, ai_qual = "ai_inpaint", "lama"
+        else:
+            mode_code, ai_qual = "ai_inpaint", "migan"
+
+        if on_progress is not None:
+            on_progress(49, 100, f"Đang tự động dò phụ đề cứng (RapidOCR + {ai_qual})...")
+
+        cfg = getattr(self.provider_registry, "config", None)
+        root_dir = getattr(cfg, "root_dir", None) if cfg is not None else None
+        cache_dir = (getattr(cfg, "data_root", Path(".")) / "data" / "cache" / "sub_ocr") if cfg is not None else None
+
+        res = detect_subtitle_regions_in_video(
+            video_path=job.video_path,
+            scan_mode="standard",
+            roi_y_min=0.56,
+            roi_y_max=0.99,
+            project_root=root_dir,
+            cache_root=cache_dir,
+            audio_engine=self.audio_engine,
+            default_mode=mode_code,
+            ai_quality=ai_qual,
+            on_progress=(lambda pct, msg: on_progress(49, 100, msg)) if on_progress is not None else None,
+        )
+        if res.regions:
+            job.sub_masks = list(res.regions)
+            self._log(job, f"Tự động xóa Sub: {res.message}")
+        else:
+            self._log(job, f"Tự động xóa Sub: {res.message}")
+        return job.sub_masks
 
     def ensure_render(
         self,
@@ -808,7 +899,8 @@ class AutoPipelineOrchestrator:
             hardsub_enabled=job.hardsub_enabled,
             subtitle_mode="vi",
             export_srt_sidecar=True,
-            hardsub_style=HardSubStyle(),
+            hardsub_style=job.hardsub_style,
+            sub_masks=list(job.sub_masks or []),
         )
         exporter.export(
             job.mixed_audio_path,
@@ -821,13 +913,24 @@ class AutoPipelineOrchestrator:
         try:
             import shutil
 
-            cfg = getattr(self.provider_registry, "config", None)
-            raw_final_dir = str(cfg.get("final_video_dir", "") or "").strip() if cfg is not None else ""
-            if raw_final_dir:
-                final_dir = Path(raw_final_dir)
-                final_dir.mkdir(parents=True, exist_ok=True)
-                dest_mp4 = final_dir / out_mp4.name
-                shutil.copy2(out_mp4, dest_mp4)
+            target_dir: Path | None = None
+            if job.output_dir is not None and str(job.output_dir).strip():
+                target_dir = Path(job.output_dir)
+            else:
+                cfg = getattr(self.provider_registry, "config", None)
+                raw_final_dir = str(cfg.get("final_video_dir", "") or "").strip() if cfg is not None else ""
+                if raw_final_dir:
+                    target_dir = Path(raw_final_dir)
+            if target_dir is not None:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                dest_mp4 = target_dir / out_mp4.name
+                if dest_mp4.resolve() != out_mp4.resolve():
+                    shutil.copy2(out_mp4, dest_mp4)
+                srt_side = out_mp4.with_suffix(".srt")
+                if srt_side.is_file():
+                    dest_srt = target_dir / srt_side.name
+                    if dest_srt.resolve() != srt_side.resolve():
+                        shutil.copy2(srt_side, dest_srt)
                 final_out = dest_mp4
         except Exception:
             pass
@@ -913,6 +1016,26 @@ class AutoPipelineOrchestrator:
             on_progress=on_progress,
             on_stage_data=on_stage_data,
         )
+        self.ensure_auto_sub_mask(job, on_progress=on_progress)
+        if job.pause_before_tts:
+            # Lưu sẵn SRT bản dịch & checkpoint để người dùng chỉnh sửa thoải mái trước khi tạo giọng
+            self.ensure_subtitles(job, on_stage_update=None, on_progress=None)
+            job.paused_for_srt_edit = True
+            self._emit_stage(
+                job,
+                2,
+                "pending",
+                50,
+                "Đã dừng sau khi dịch SRT — Hãy chỉnh sửa lời thoại/thời gian rồi bấm 'Tiếp tục tạo giọng'.",
+                on_stage_update,
+                on_progress,
+            )
+            return {
+                "job_id": job.job_id,
+                "paused_for_srt_edit": True,
+                "segments_count": len(job.segments),
+                "output_srt": str(job.output_srt_path or ""),
+            }
         self.ensure_tts_audio(
             job,
             control=control,
