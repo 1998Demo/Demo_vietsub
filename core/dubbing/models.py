@@ -134,6 +134,8 @@ class DubExportOptions:
     export_ass_sidecar: bool = False
     hardsub_style: Any = None
     sub_masks: list[Any] = field(default_factory=list)
+    text_layers: list[Any] = field(default_factory=list)
+    text_renderer: Any = None
     prefer_gpu: bool = True
 
 

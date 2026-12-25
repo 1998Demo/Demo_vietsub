@@ -22,7 +22,77 @@ from PySide6.QtGui import (
 
 from core.text_engine.animation import EvaluatedTextState, evaluate_layer_at
 from core.text_engine.font_manager import FontLibraryManager
-from core.text_engine.models import BackgroundSpec, MarqueeSpec, ShadowSpec, StrokeSpec, TextLayer
+from core.text_engine.models import BackgroundSpec, GlowSpec, MarqueeSpec, ShadowSpec, StrokeSpec, TextLayer
+
+
+def default_subtitle_style_dict(track_kind: str = "S2") -> dict[str, Any]:
+    """Trả về từ điển kiểu mặc định độc lập cho phụ đề dịch (S2) hoặc phụ đề gốc (S1)."""
+    is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG", "ORIGINAL_SUBTITLE")
+    base = TextLayer(
+        name="Phụ đề gốc (S1)" if is_orig else "Phụ đề dịch (S2)",
+        text="",
+        font_family="Be Vietnam Pro",
+        font_size=36.0 if is_orig else 48.0,
+        font_weight=600 if is_orig else 700,
+        bold=not is_orig,
+        color1="#E2E8F0" if is_orig else "#FFFFFF",
+        pos_x=0.5,
+        pos_y=0.78 if is_orig else 0.88,
+        box_w=0.88,
+        box_h=0.18,
+        strokes=[StrokeSpec(enabled=True, color="#000000", width=2.5 if is_orig else 3.5)],
+        shadow=ShadowSpec(enabled=True, color="#000000", distance=3.0, blur=5.0, opacity=0.72),
+        glow=GlowSpec(enabled=False, color="#FF1744", radius=12.0, intensity=0.7),
+        background=BackgroundSpec(enabled=True, style="block", color="#000000", radius=8.0, opacity=0.42, pad_top=6.0, pad_bottom=6.0, pad_left=14.0, pad_right=14.0),
+    )
+    return base.extract_style_dict()
+
+
+def build_subtitle_layer_from_cue(
+    cue: Any,
+    track_kind: str = "S2",
+    default_style: dict[str, Any] | None = None,
+) -> TextLayer | None:
+    """Chuyển đổi 1 AutoTrackCue/Segment thành TextLayer đầy đủ thuộc tính cho Preview & Render (100% thống nhất)."""
+    is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG", "ORIGINAL_SUBTITLE")
+    if is_orig:
+        if hasattr(cue, "s1_visible") and not getattr(cue, "s1_visible", True):
+            return None
+        txt = str(getattr(cue, "source_text", "") or "").strip()
+        cue_override = getattr(cue, "s1_style", None) or {}
+    else:
+        if hasattr(cue, "s2_visible") and not getattr(cue, "s2_visible", True):
+            return None
+        txt = str(getattr(cue, "translated_text", "") or "").strip()
+        if not txt:
+            txt = str(getattr(cue, "source_text", "") or "").strip()
+        cue_override = getattr(cue, "s2_style", None) or {}
+
+    if not txt:
+        return None
+
+    s_ms = int(getattr(cue, "sub_start_ms", getattr(cue, "start_ms", 0)) or 0)
+    e_ms = int(getattr(cue, "sub_end_ms", getattr(cue, "end_ms", s_ms + 1000)) or (s_ms + 1000))
+    cid = str(getattr(cue, "cue_id", "") or getattr(cue, "index", "1"))
+
+    layer = TextLayer(
+        layer_id=f"{'s1' if is_orig else 's2'}_{cid}",
+        name=f"{'S1' if is_orig else 'S2'} #{getattr(cue, 'index', '')}",
+        text=txt,
+        start_ms=s_ms,
+        end_ms=max(s_ms + 100, e_ms),
+        track_id="S1" if is_orig else "S2",
+        layer_type="original_subtitle" if is_orig else "translated_subtitle",
+        z_index=90 if is_orig else 100,
+    )
+    layer.apply_style_dict(default_subtitle_style_dict("S1" if is_orig else "S2"))
+    if isinstance(default_style, dict) and default_style:
+        layer.apply_style_dict(default_style)
+    if isinstance(cue_override, dict) and cue_override:
+        layer.apply_style_dict(cue_override)
+    layer.style_overridden = bool(cue_override)
+    layer.revision = int(getattr(cue, "revision", 1) or 1)
+    return layer
 
 
 def _qcolor(hex_str: str, alpha: float = 1.0) -> QColor:
@@ -523,6 +593,21 @@ class TextRenderer:
             g.setColorAt(1.0, QColor("#0284c7"))
             return QBrush(g)
 
+        if eff == "cinematic":
+            g = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
+            g.setColorAt(0.0, QColor("#FFFBEB"))
+            g.setColorAt(0.55, QColor("#FDE68A"))
+            g.setColorAt(1.0, QColor("#D97706"))
+            return QBrush(g)
+        if eff == "highlight":
+            return QBrush(QColor("#111827"))
+        if eff == "glass":
+            g = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
+            g.setColorAt(0.0, QColor(255, 255, 255, 245))
+            g.setColorAt(0.5, QColor(226, 232, 240, 215))
+            g.setColorAt(1.0, QColor(255, 255, 255, 240))
+            return QBrush(g)
+
         c1 = _shift_hue(_qcolor(layer.color1), state.hue_shift_deg)
         c2 = _shift_hue(_qcolor(layer.color2), state.hue_shift_deg)
         c3 = _shift_hue(_qcolor(layer.color3), state.hue_shift_deg)
@@ -601,7 +686,28 @@ class TextRenderer:
             painter.drawPath(path)
             painter.restore()
 
-        # C. Bóng chữ (Shadow)
+        # C. Bóng chữ (Shadow) & Phát sáng (Glow)
+        if layer.glow.enabled and layer.glow.radius > 0.1 and layer.glow.intensity > 0.01:
+            g_rad = max(2.0, float(layer.glow.radius) * scale_unit)
+            g_op = max(0.05, min(1.0, float(layer.glow.opacity) * float(layer.glow.intensity)))
+            painter.save()
+            for step_i, mult in enumerate((1.8, 1.25, 0.75)):
+                gc = _qcolor(layer.glow.color, g_op * (0.22 if step_i == 0 else (0.36 if step_i == 1 else 0.52)))
+                pen = QPen(gc, g_rad * mult, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+            painter.restore()
+
+        if eff == "double_stroke":
+            painter.save()
+            outer_w = max(4.0, (layer.strokes[0].width if layer.strokes else 4.0) * 2.2) * scale_unit
+            pen_out = QPen(_qcolor(layer.color2 or "#FF1744", 0.95), outer_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen_out)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            painter.restore()
+
         if layer.shadow.enabled:
             self._draw_shadow(painter, path, layer.shadow, scale_unit)
 

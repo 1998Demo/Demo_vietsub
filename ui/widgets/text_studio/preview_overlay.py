@@ -22,7 +22,7 @@ from core.color_grade.models import ColorGradeStack
 from core.sub_mask.engine import SubMaskEngine
 from core.sub_mask.models import SubMaskRegion
 from core.text_engine.models import TextLayer
-from core.text_engine.renderer import TextRenderer
+from core.text_engine.renderer import TextRenderer, build_subtitle_layer_from_cue, default_subtitle_style_dict
 
 
 class VideoPreviewCanvas(QWidget):
@@ -57,6 +57,7 @@ class VideoPreviewCanvas(QWidget):
     subtitle_cue_clicked = Signal(str)           # cue_id
     subtitle_text_edited = Signal(str, str)      # (cue_id, new_text)
     subtitle_position_changed = Signal(float)    # bottom_margin_pct (2..85)
+    subtitle_transform_changed = Signal(str, float, float)  # (cue_id, pos_x, pos_y)
     subtitle_regen_requested = Signal(str)       # cue_id
     subtitle_export_requested = Signal()
 
@@ -100,26 +101,32 @@ class VideoPreviewCanvas(QWidget):
         self._overlay_items: list[Any] = []
         self._overlay_img_cache: dict[str, QImage] = {}
         self._subtitle_style: dict[str, Any] = {
+            **default_subtitle_style_dict("S2"),
             "enabled": True,
             "bilingual": False,
+            "show_s1": False,
             "auto_wrap": True,
             "max_chars_per_line": 42,
             "max_lines": 2,
             "font_family": "Be Vietnam Pro",
-            "font_size": 24,
+            "font_size": 48,
             "bold": True,
             "italic": False,
             "underline": False,
             "text_color": "#FFFFFF",
             "outline_color": "#000000",
-            "outline_width": 2,
+            "outline_width": 3,
             "shadow": True,
             "bg_color": "#000000",
-            "bg_opacity_pct": 45,
-            "corner_radius": 6,
+            "bg_opacity_pct": 42,
+            "corner_radius": 8,
             "align": "center",
             "bottom_margin_pct": 8,
             "safe_zone": True,
+        }
+        self._s1_subtitle_style: dict[str, Any] = {
+            **default_subtitle_style_dict("S1"),
+            "enabled": False,
         }
         self._mask_regions: list[SubMaskRegion] = []
         self._selected_mask_id: str = ""
@@ -260,7 +267,7 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def set_subtitle_style(self, style: Any) -> None:
-        """Cập nhật cấu hình hiển thị phụ đề (chỉ cập nhật trường có mặt, không ghi đè mất tùy chỉnh)."""
+        """Cập nhật cấu hình hiển thị phụ đề dịch S2 (hỗ trợ cả full TextLayer style & legacy dict)."""
         if style is None:
             return
         if isinstance(style, dict):
@@ -270,6 +277,38 @@ class VideoPreviewCanvas(QWidget):
                 if hasattr(style, k):
                     self._subtitle_style[k] = getattr(style, k)
         self.update()
+
+    def set_s1_subtitle_style(self, style: Any) -> None:
+        """Cập nhật cấu hình hiển thị độc lập cho phụ đề gốc S1 (không tác động S2)."""
+        if style is None:
+            return
+        if isinstance(style, dict):
+            self._s1_subtitle_style.update(style)
+        self.update()
+
+    def build_export_text_layers(self, *, include_s2: bool = True, include_s1: bool | None = None) -> list[TextLayer]:
+        """Hợp nhất toàn bộ T1 (Text) + S2 (Phụ đề dịch) + S1 (Phụ đề gốc) thành danh sách TextLayer thống nhất
+        để Preview và Export (720p/1080p/2K/4K) render qua ĐÚNG MỘT TextRenderer."""
+        out: list[TextLayer] = []
+        show_s1 = (
+            bool(include_s1)
+            if include_s1 is not None
+            else bool(self._subtitle_style.get("bilingual", False) or self._s1_subtitle_style.get("enabled", False))
+        )
+        if show_s1:
+            for c in self._subtitle_cues:
+                ly1 = build_subtitle_layer_from_cue(c, "S1", self._s1_subtitle_style)
+                if ly1 is not None:
+                    out.append(ly1)
+        if include_s2 and self._subtitle_style.get("enabled", True):
+            for c in self._subtitle_cues:
+                ly2 = build_subtitle_layer_from_cue(c, "S2", self._subtitle_style)
+                if ly2 is not None:
+                    out.append(ly2)
+        for ly in self._layers:
+            if ly.visible:
+                out.append(ly)
+        return out
 
     def set_watermarks(self, enabled: bool, items: list[Any]) -> None:
         """Cập nhật danh sách Watermark (ảnh/chữ) để hiển thị trực tiếp trên Video Preview."""
@@ -440,7 +479,15 @@ class VideoPreviewCanvas(QWidget):
     def _nudge_subtitle_margin(self, delta_pct: float) -> None:
         cur = float(self._subtitle_style.get("bottom_margin_pct", 8))
         new_pct = round(max(2.0, min(85.0, cur + float(delta_pct))), 1)
+        new_py = round(max(0.06, min(0.95, 1.0 - (new_pct / 100.0) - 0.04)), 4)
         self._subtitle_style["bottom_margin_pct"] = new_pct
+        self._subtitle_style["pos_y"] = new_py
+        idx = self.active_subtitle_index_at(self._time_ms)
+        if 0 <= idx < len(self._subtitle_cues):
+            c = self._subtitle_cues[idx]
+            if hasattr(c, "s2_style") and isinstance(c.s2_style, dict) and c.s2_style:
+                c.s2_style["pos_y"] = new_py
+                c.s2_style["bottom_margin_pct"] = new_pct
         self._sub_selected = True
         self.subtitle_position_changed.emit(new_pct)
         self.update()
@@ -517,44 +564,22 @@ class VideoPreviewCanvas(QWidget):
             self._sub_toolbar.raise_()
 
     def _paint_active_subtitle(self, painter: QPainter, vrect: QRectF) -> None:
-        """Vẽ phụ đề Unicode tiếng Việt độc lập (hỗ trợ kéo lên/xuống 2..85% & sửa trực tiếp trên Preview)."""
+        """Vẽ phụ đề S1 (gốc) & S2 (dịch) độc lập qua chính TextRenderer (khớp 100% Preview ↔ Export)."""
         st = self._subtitle_style
-        if not st.get("enabled", True):
-            self._last_sub_rect = None
-            self._last_sub_cue_id = ""
-            if self._sub_toolbar.isVisible():
-                self._schedule_sub_floating_toolbar_sync()
-            return
-        active_cid, _ = self.active_subtitle_cue_at(self._time_ms)
-        raw_text = self.active_subtitle_text_at(self._time_ms)
-        if not raw_text:
-            self._last_sub_rect = None
-            self._last_sub_cue_id = ""
-            if self._sub_toolbar.isVisible():
-                self._schedule_sub_floating_toolbar_sync()
-            return
+        vw = max(2, int(round(vrect.width())))
+        vh = max(2, int(round(vrect.height())))
 
-        # Tự xuống dòng + giới hạn tối đa max_lines (mặc định 2 dòng)
-        max_chars = max(12, int(st.get("max_chars_per_line", 42)))
-        max_lines = max(1, int(st.get("max_lines", 2)))
-        wrapped: list[str] = []
-        for para in raw_text.splitlines():
-            words = para.split()
-            if not words:
-                continue
-            if not st.get("auto_wrap", True):
-                wrapped.append(para)
-                continue
-            cur = words[0]
-            for w in words[1:]:
-                if len(cur) + 1 + len(w) <= max_chars:
-                    cur = f"{cur} {w}"
-                else:
-                    wrapped.append(cur)
-                    cur = w
-            wrapped.append(cur)
-        display_text = "\n".join(wrapped[:max_lines])
-        if not display_text:
+        # Tìm các câu đang hiển thị tại mốc _time_ms
+        active_cues: list[Any] = []
+        for c in self._subtitle_cues:
+            s_ms = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)) or 0)
+            e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)) or 0)
+            if s_ms <= self._time_ms <= e_ms:
+                active_cues.append(c)
+
+        show_s1 = bool(st.get("bilingual", False) or self._s1_subtitle_style.get("enabled", False))
+        show_s2 = bool(st.get("enabled", True))
+        if not active_cues or (not show_s1 and not show_s2):
             self._last_sub_rect = None
             self._last_sub_cue_id = ""
             if self._sub_toolbar.isVisible():
@@ -564,77 +589,54 @@ class VideoPreviewCanvas(QWidget):
         painter.save()
         painter.setClipRect(vrect)
 
-        scale = max(0.45, vrect.height() / 540.0)
-        px_size = max(11, int(round(int(st.get("font_size", 24)) * scale)))
-        font = QFont(str(st.get("font_family") or "Be Vietnam Pro"))
-        font.setFamilies([str(st.get("font_family") or "Be Vietnam Pro"), "Arial", "Segoe UI"])
-        font.setPixelSize(px_size)
-        font.setBold(bool(st.get("bold", True)))
-        font.setItalic(bool(st.get("italic", False)))
-        font.setUnderline(bool(st.get("underline", False)))
-        lsp = float(st.get("letter_spacing", 0.0) or 0.0)
-        if abs(lsp) > 0.05:
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, lsp)
-        painter.setFont(font)
-        op_pct = max(5, min(100, int(st.get("opacity_pct", 100))))
-        if op_pct < 100:
-            painter.setOpacity(op_pct / 100.0)
+        primary_rect: QRectF | None = None
+        primary_cid: str = ""
 
-        safe_pad_x = vrect.width() * (0.08 if st.get("safe_zone", True) else 0.03)
-        bottom_pct_val = max(2.0, min(85.0, float(st.get("bottom_margin_pct", 8))))
-        bottom_pct = bottom_pct_val / 100.0
-        max_box_w = max(80.0, vrect.width() - safe_pad_x * 2.0)
+        # 1. Vẽ S1 (Phụ đề gốc) độc lập nếu bật song ngữ / hiện S1
+        if show_s1:
+            for c in active_cues:
+                ly1 = build_subtitle_layer_from_cue(c, "S1", self._s1_subtitle_style)
+                if ly1 is not None:
+                    painter.save()
+                    painter.translate(vrect.topLeft())
+                    self.renderer.render_single_layer(painter, ly1, self._time_ms, vw, vh)
+                    painter.restore()
+                    if not show_s2 and primary_rect is None:
+                        primary_rect = self.renderer.compute_layer_rect(ly1, self._time_ms, vw, vh).translated(vrect.topLeft())
+                        primary_cid = str(getattr(c, "cue_id", "") or getattr(c, "index", "1"))
 
-        align_str = str(st.get("align", "center")).lower()
-        h_flag = (
-            Qt.AlignmentFlag.AlignLeft
-            if align_str == "left"
-            else (Qt.AlignmentFlag.AlignRight if align_str == "right" else Qt.AlignmentFlag.AlignHCenter)
+        # 2. Vẽ S2 (Phụ đề dịch) độc lập với đầy đủ hiệu ứng, font, màu, viền, bóng, phát sáng, animation
+        if show_s2:
+            for c in active_cues:
+                ly2 = build_subtitle_layer_from_cue(c, "S2", self._subtitle_style)
+                if ly2 is not None:
+                    painter.save()
+                    painter.translate(vrect.topLeft())
+                    self.renderer.render_single_layer(painter, ly2, self._time_ms, vw, vh)
+                    painter.restore()
+                    r2 = self.renderer.compute_layer_rect(ly2, self._time_ms, vw, vh).translated(vrect.topLeft())
+                    if primary_rect is None:
+                        primary_rect = r2
+                        primary_cid = str(getattr(c, "cue_id", "") or getattr(c, "index", "1"))
+
+        if primary_rect is None:
+            self._last_sub_rect = None
+            self._last_sub_cue_id = ""
+            painter.restore()
+            if self._sub_toolbar.isVisible():
+                self._schedule_sub_floating_toolbar_sync()
+            return
+
+        bg_rect = QRectF(
+            max(vrect.left() + 4.0, primary_rect.left()),
+            max(vrect.top() + 4.0, primary_rect.top()),
+            min(vrect.width() - 8.0, max(40.0, primary_rect.width())),
+            min(vrect.height() - 8.0, max(24.0, primary_rect.height())),
         )
-        flags = int(h_flag | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap)
-        fm = painter.fontMetrics()
-        br = fm.boundingRect(0, 0, int(max_box_w), int(vrect.height() * 0.4), flags, display_text)
-
-        pad_x = max(8.0, 10.0 * scale)
-        pad_y = max(4.0, 5.0 * scale)
-        box_w = min(max_box_w, float(br.width()) + pad_x * 2.0)
-        box_h = float(br.height()) + pad_y * 2.0
-        box_x = vrect.left() + (vrect.width() - box_w) * (0.08 if align_str == "left" else (0.92 - box_w / max(1.0, vrect.width()) if align_str == "right" else 0.5))
-        box_x = max(vrect.left() + safe_pad_x, min(vrect.right() - safe_pad_x - box_w, box_x))
-        box_y = max(vrect.top() + 8.0, min(vrect.bottom() - box_h - 6.0, vrect.bottom() - vrect.height() * bottom_pct - box_h))
-        bg_rect = QRectF(box_x, box_y, box_w, box_h)
         self._last_sub_rect = QRectF(bg_rect)
-        self._last_sub_cue_id = active_cid
+        self._last_sub_cue_id = primary_cid
 
-        # Nền phụ đề bán trong suốt
-        bg_op = max(0, min(100, int(st.get("bg_opacity_pct", 45))))
-        if bg_op > 0:
-            bg_c = QColor(str(st.get("bg_color", "#000000")))
-            bg_c.setAlpha(int(round(255 * bg_op / 100.0)))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(bg_c)
-            rad = float(st.get("corner_radius", 6))
-            painter.drawRoundedRect(bg_rect, rad, rad)
-
-        text_rect = bg_rect.adjusted(pad_x * 0.5, pad_y * 0.5, -pad_x * 0.5, -pad_y * 0.5)
-
-        # Bóng đổ & Viền đen 8 hướng sắc nét
-        out_w = max(0, min(8, int(st.get("outline_width", 2))))
-        if st.get("shadow", True):
-            sh_c = QColor(str(st.get("shadow_color", "#000000")))
-            sh_c.setAlpha(185)
-            painter.setPen(sh_c)
-            painter.drawText(text_rect.translated(1.5, 1.5), flags, display_text)
-        if out_w > 0:
-            out_c = QColor(str(st.get("outline_color", "#000000")))
-            painter.setPen(out_c)
-            for dx, dy in ((-out_w, 0), (out_w, 0), (0, -out_w), (0, out_w), (-out_w, -out_w), (out_w, -out_w), (-out_w, out_w), (out_w, out_w)):
-                painter.drawText(text_rect.translated(float(dx), float(dy)), flags, display_text)
-
-        painter.setPen(QColor(str(st.get("text_color", "#FFFFFF"))))
-        painter.drawText(text_rect, flags, display_text)
-
-        # Khung tương tác (chỉ hiển thị trên Preview khi hover/chọn/kéo, KHÔNG xuất vào video)
+        # 3. Khung tương tác (chỉ hiển thị trên Preview khi hover/chọn/kéo, KHÔNG xuất vào video)
         if self._drag_mode == "subtitle_move" or self._sub_selected or self._sub_hover:
             is_act = self._drag_mode == "subtitle_move" or self._sub_selected
             pen_col = QColor("#FF1744") if is_act else QColor(56, 189, 248, 200)
@@ -642,7 +644,6 @@ class VideoPreviewCanvas(QWidget):
             painter.setPen(QPen(pen_col, 1.6 if is_act else 1.2, pen_style))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(bg_rect.adjusted(-2.0, -2.0, 2.0, 2.0), 6.0, 6.0)
-            # Nắm kéo lên/xuống ở giữa mép trên & dưới
             if is_act:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#FF1744"))
@@ -650,7 +651,7 @@ class VideoPreviewCanvas(QWidget):
                 painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.top() - 4.0, 28.0, 4.0), 2.0, 2.0)
                 painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.bottom(), 28.0, 4.0), 2.0, 2.0)
             if self._drag_mode == "subtitle_move" and self._hud_text:
-                hud_w, hud_h = 160.0, 22.0
+                hud_w, hud_h = 178.0, 22.0
                 hx = max(vrect.left() + 6.0, min(vrect.right() - hud_w - 6.0, bg_rect.center().x() - hud_w * 0.5))
                 hy = bg_rect.top() - hud_h - 8.0
                 if hy < vrect.top() + 6.0:
@@ -1315,7 +1316,20 @@ class VideoPreviewCanvas(QWidget):
             self._sub_selected = True
             self._drag_mode = "subtitle_move"
             self._drag_start_pos = pos
-            self._orig_state = {"bottom_margin_pct": float(self._subtitle_style.get("bottom_margin_pct", 8))}
+            cur_px = float(self._subtitle_style.get("pos_x", 0.5))
+            cur_py = float(self._subtitle_style.get("pos_y", 0.88))
+            idx = self.active_subtitle_index_at(self._time_ms)
+            if 0 <= idx < len(self._subtitle_cues):
+                c_ov = getattr(self._subtitle_cues[idx], "s2_style", None) or {}
+                if "pos_x" in c_ov:
+                    cur_px = float(c_ov["pos_x"])
+                if "pos_y" in c_ov:
+                    cur_py = float(c_ov["pos_y"])
+            self._orig_state = {
+                "bottom_margin_pct": float(self._subtitle_style.get("bottom_margin_pct", 8)),
+                "pos_x": cur_px,
+                "pos_y": cur_py,
+            }
             self._sub_toolbar.hide()
             self.subtitle_cue_clicked.emit(self._last_sub_cue_id)
             self.update()
@@ -1476,20 +1490,39 @@ class VideoPreviewCanvas(QWidget):
 
         if self._drag_mode == "subtitle_move":
             vrect = self._video_rect()
-            dy_pct = -((pos.y() - self._drag_start_pos.y()) / max(1.0, vrect.height())) * 100.0
-            new_pct = max(2.0, min(85.0, float(self._orig_state.get("bottom_margin_pct", 8.0)) + dy_pct))
+            dx_n = (pos.x() - self._drag_start_pos.x()) / max(1.0, vrect.width())
+            dy_n = (pos.y() - self._drag_start_pos.y()) / max(1.0, vrect.height())
+            new_px = max(0.05, min(0.95, float(self._orig_state.get("pos_x", 0.5)) + dx_n))
+            new_py = max(0.06, min(0.95, float(self._orig_state.get("pos_y", 0.88)) + dy_n))
+            self._snap_v = None
             self._snap_h = None
             alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
             if not alt_held:
-                for snap_target in (8.0, 50.0, 80.0):
-                    if abs(new_pct - snap_target) <= 1.2:
-                        new_pct = snap_target
-                        self._snap_h = vrect.bottom() - vrect.height() * (snap_target / 100.0)
+                if abs(new_px - 0.5) <= 0.02:
+                    new_px = 0.5
+                    self._snap_v = vrect.left() + vrect.width() * 0.5
+                for snap_y in (0.15, 0.50, 0.88):
+                    if abs(new_py - snap_y) <= 0.02:
+                        new_py = snap_y
+                        self._snap_h = vrect.top() + vrect.height() * snap_y
                         break
-            new_pct = round(new_pct, 1)
+            new_px = round(new_px, 4)
+            new_py = round(new_py, 4)
+            new_pct = round(max(2.0, min(85.0, (1.0 - new_py - 0.04) * 100.0)), 1)
+            self._subtitle_style["pos_x"] = new_px
+            self._subtitle_style["pos_y"] = new_py
             self._subtitle_style["bottom_margin_pct"] = new_pct
-            self._hud_text = f"↕ Cách đáy: {new_pct:.0f}%"
+            idx = self.active_subtitle_index_at(self._time_ms)
+            if 0 <= idx < len(self._subtitle_cues):
+                c = self._subtitle_cues[idx]
+                if hasattr(c, "s2_style") and isinstance(c.s2_style, dict) and c.s2_style:
+                    c.s2_style["pos_x"] = new_px
+                    c.s2_style["pos_y"] = new_py
+                    c.s2_style["bottom_margin_pct"] = new_pct
+            self._hud_text = f"X: {new_px*100:.0f}% · Y: {new_py*100:.0f}%"
             self.subtitle_position_changed.emit(new_pct)
+            if self._last_sub_cue_id:
+                self.subtitle_transform_changed.emit(self._last_sub_cue_id, new_px, new_py)
             self.update()
             return
 

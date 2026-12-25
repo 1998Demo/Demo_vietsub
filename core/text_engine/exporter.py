@@ -22,6 +22,7 @@ class TextExportOptions:
     fps: int = 30  # 24 | 25 | 30 | 50 | 60
     aspect_ratio: str = "source"  # source | 16:9 | 9:16 | 1:1 | 4:5
     bgm_path: Path | None = None
+    audio_path: Path | None = None
     bgm_volume: float = 0.30
     voice_volume: float = 1.0
     speed: float = 1.0
@@ -192,7 +193,14 @@ def export_video_with_text_layers(
             "pipe:0",
         ]
 
+        has_custom_audio = options.audio_path is not None and Path(options.audio_path).is_file()
         has_bgm = options.bgm_path is not None and options.bgm_path.exists()
+        audio_input_idx = 2
+        if has_custom_audio:
+            cmd.extend(["-i", str(Path(options.audio_path))])
+            bgm_input_idx = 3
+        else:
+            bgm_input_idx = 2
         if has_bgm:
             cmd.extend(["-stream_loop", "-1", "-i", str(options.bgm_path)])
 
@@ -200,11 +208,14 @@ def export_video_with_text_layers(
         if has_bgm:
             vol_v = max(0.0, min(2.5, options.voice_volume))
             vol_b = max(0.0, min(1.5, options.bgm_volume))
-            filter_complex += f";[0:a]volume={vol_v:.2f}[a0];[2:a]volume={vol_b:.2f}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+            src_a_ref = f"[{audio_input_idx}:a]" if has_custom_audio else "[0:a]"
+            filter_complex += f";{src_a_ref}volume={vol_v:.2f}[a0];[{bgm_input_idx}:a]volume={vol_b:.2f}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
 
         cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]"])
         if has_bgm:
             cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
+        elif has_custom_audio:
+            cmd.extend(["-map", f"{audio_input_idx}:a:0", "-c:a", "aac", "-b:a", "192k"])
         else:
             cmd.extend(["-map", "0:a?", "-c:a", "aac", "-b:a", "192k"])
 

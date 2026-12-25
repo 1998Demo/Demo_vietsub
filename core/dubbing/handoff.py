@@ -24,6 +24,9 @@ class DubbingHandoffSession:
     dub_vol_pct: int = 100
     bgm_vol_pct: int = 15
     listen_mode: str = "combined"
+    text_layers: list[Any] = field(default_factory=list)
+    s2_default_style: dict[str, Any] = field(default_factory=dict)
+    s1_default_style: dict[str, Any] = field(default_factory=dict)
     is_partial_retry: bool = False
     cancelled: bool = False
 

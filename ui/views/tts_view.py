@@ -1394,8 +1394,15 @@ class TTSView(QWidget):
             tp.apply_clicked.connect(_on_tp_apply)
         if hasattr(tp, "subtitle_style_changed"):
             tp.subtitle_style_changed.connect(canvas.set_subtitle_style)
+        if hasattr(tp, "subtitle_style_scoped"):
+            tp.subtitle_style_scoped.connect(self._on_subtitle_style_scoped)
         if hasattr(tp, "subtitle_text_changed"):
             tp.subtitle_text_changed.connect(lambda cid, txt: self._on_canvas_subtitle_text_edited(cid, txt, live=True))
+        if hasattr(tp, "source_subtitle_text_changed"):
+            tp.source_subtitle_text_changed.connect(self._on_source_subtitle_text_edited)
+        if hasattr(tp, "cue_locks_changed"):
+            tp.cue_locks_changed.connect(self._on_cue_locks_changed)
+        tp.layers_changed.connect(self._persist_text_layers_to_store)
 
         canvas.layer_selected.connect(tp.select_layer)
         canvas.layer_changed.connect(lambda _lid: (tp._sync_ui_from_selected(), tracks.load_text_layers(tp.layers())))
@@ -1452,6 +1459,8 @@ class TTSView(QWidget):
             canvas.subtitle_regen_requested.connect(self._on_canvas_subtitle_regen)
         if hasattr(canvas, "subtitle_position_changed") and hasattr(self.subtitle_panel, "set_bottom_margin_pct"):
             canvas.subtitle_position_changed.connect(self.subtitle_panel.set_bottom_margin_pct)
+        if hasattr(canvas, "subtitle_transform_changed"):
+            canvas.subtitle_transform_changed.connect(self._on_canvas_subtitle_transform_changed)
 
         # 5. Watermark <-> Canvas
         self.watermark_panel.watermarks_changed.connect(canvas.set_watermarks)
@@ -1469,6 +1478,76 @@ class TTSView(QWidget):
                 if cid:
                     tp.sync_active_subtitle(cid, txt)
         self.video_player.time_updated.connect(_sync_ctx)
+
+    def _persist_text_layers_to_store(self) -> None:
+        if not self._current_video_id:
+            return
+        try:
+            serialized = [ly.to_dict() for ly in self.text_studio_panel.layers()]
+            self.tracks_bridge.store.set_text_layers(self._current_video_id, serialized, auto_save=False)
+        except Exception:
+            pass
+
+    def _on_subtitle_style_scoped(self, scope: str, track_kind: str, style_dict: dict) -> None:
+        """Áp dụng trực tiếp kiểu chữ (S2 hoặc S1) theo phạm vi chọn, lưu vào store & cập nhật Preview ngay lập tức."""
+        canvas = self.video_player.video_canvas
+        is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG")
+        if is_orig:
+            canvas.set_s1_subtitle_style({**style_dict, "enabled": True})
+        elif scope == "all_s2":
+            canvas.set_subtitle_style(style_dict)
+
+        selected_ids = [
+            cid.replace("sub_", "").replace("orig_", "")
+            for cid in self.video_player.tracks_widget.canvas.selected_clip_ids
+            if cid.startswith(("sub_", "orig_"))
+        ]
+        active_cid = self._selected_cue_id or (canvas.active_subtitle_cue_at(canvas._time_ms)[0] if hasattr(canvas, "active_subtitle_cue_at") else "")
+        cue_obj = self.tracks_bridge.store.get_cue(self._current_video_id, active_cid) if active_cid else None
+        spk = cue_obj.speaker_id if cue_obj is not None else ""
+
+        if self._current_video_id:
+            self.tracks_bridge.apply_style_scope(
+                self._current_video_id,
+                scope,
+                "S1" if is_orig else "S2",
+                style_dict,
+                cue_id=active_cid,
+                selected_cue_ids=selected_ids,
+                speaker_id=spk,
+                auto_save=True,
+            )
+            cues = self.tracks_bridge.store.get_cues(self._current_video_id)
+            canvas.set_subtitle_cues(cues)
+        canvas.update()
+
+    def _on_source_subtitle_text_edited(self, cue_id: str, new_src: str) -> None:
+        clean = (new_src or "").strip()
+        if self._current_video_id:
+            self.tracks_bridge.update_cue_source_text(self._current_video_id, cue_id, clean)
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            self._segments[row].source_text = clean
+        self.video_player.video_canvas.update()
+
+    def _on_cue_locks_changed(self, cue_id: str, content_locked: bool, style_locked: bool, timing_locked: bool) -> None:
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is not None:
+            cue.content_locked = bool(content_locked)
+            cue.style_locked = bool(style_locked)
+            cue.timing_locked = bool(timing_locked)
+            self.tracks_bridge.store.upsert_cue(cue, auto_save=True)
+
+    def _on_canvas_subtitle_transform_changed(self, cue_id: str, pos_x: float, pos_y: float) -> None:
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is not None and not cue.style_locked:
+            st = dict(cue.s2_style or {})
+            st["pos_x"] = pos_x
+            st["pos_y"] = pos_y
+            st["bottom_margin_pct"] = round(max(2.0, min(85.0, (1.0 - pos_y - 0.04) * 100.0)), 1)
+            cue.s2_style = st
+            cue.style_overridden = True
+            self.tracks_bridge.store.upsert_cue(cue, auto_save=False)
 
     def _on_canvas_subtitle_text_edited(self, cue_id: str, new_text: str, *, live: bool = False) -> None:
         clean = (new_text or "").strip()
@@ -2328,6 +2407,27 @@ class TTSView(QWidget):
         voice_txt = cue.voice_id or "Mặc định"
         warn_txt = f"  |  ⚠ {cue.warnings[0]}" if cue.warnings else ""
         self.lbl_cue_compare.setText(f"[{cue.speaker_id} · #{cue.index} · {voice_txt}]  Việt: {vi}  |  Gốc: {orig}{warn_txt}")
+        # Đồng bộ 1-chạm câu đang chọn vào Text Inspector (giữ nguyên style riêng của từng câu)
+        if hasattr(self, "text_studio_panel") and hasattr(self.text_studio_panel, "sync_active_subtitle"):
+            canvas = self.video_player.video_canvas
+            merged_s2 = {**dict(getattr(canvas, "_subtitle_style", {})), **dict(cue.s2_style or {})}
+            merged_s1 = {**dict(getattr(canvas, "_s1_subtitle_style", {})), **dict(cue.s1_style or {})}
+            self.text_studio_panel.sync_active_subtitle(
+                cue.cue_id,
+                cue.translated_text or cue.source_text or "",
+                style=merged_s2,
+                track_kind="S2",
+                speaker_id=cue.speaker_id,
+                locks=(cue.content_locked, cue.style_locked, cue.timing_locked),
+            )
+            self.text_studio_panel.sync_active_subtitle(
+                cue.cue_id,
+                cue.source_text or "",
+                style=merged_s1,
+                track_kind="S1",
+                speaker_id=cue.speaker_id,
+                locks=(cue.content_locked, cue.style_locked, cue.timing_locked),
+            )
 
     # --- Handlers tương tác trực tiếp trên Timeline ---
     def _on_timeline_cue_selected(self, cue_id: str, kind: str) -> None:
@@ -2617,6 +2717,17 @@ class TTSView(QWidget):
         self.video_changed.emit(path)
         # Chỉ khôi phục Timeline độc lập khi khớp ĐÚNG video_id (đã gắn Source Fingerprint SHA-256)
         cues = self.tracks_bridge.store.load_video_state(self._current_video_id)
+        # Khôi phục kiểu S2 / S1 & các lớp Text T1 đã lưu của đúng video này
+        s2_def = self.tracks_bridge.store.get_default_sub_style(self._current_video_id, "S2")
+        if s2_def:
+            self.video_player.video_canvas.set_subtitle_style(s2_def)
+        s1_def = self.tracks_bridge.store.get_default_sub_style(self._current_video_id, "S1")
+        if s1_def:
+            self.video_player.video_canvas.set_s1_subtitle_style(s1_def)
+        saved_tl = self.tracks_bridge.store.get_text_layers(self._current_video_id)
+        if saved_tl and hasattr(self, "text_studio_panel"):
+            from core.text_engine.models import TextLayer as _TL
+            self.text_studio_panel.set_layers([_TL.from_dict(d) for d in saved_tl if isinstance(d, dict)])
         if cues:
             self._populate_timeline_from_cues(cues)
             self._refresh_solo_speakers(cues)

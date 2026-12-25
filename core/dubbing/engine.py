@@ -1009,6 +1009,37 @@ class DubExporter:
                 if erased_tmp_video.is_file() and erased_tmp_video.stat().st_size > 1024:
                     src_video_for_mux = erased_tmp_video
 
+            # Nếu có các lớp Text / Phụ đề S1 / S2 đã chỉnh kiểu trực tiếp -> dùng TextRenderer RGBA hợp nhất
+            # để Preview và Render khớp 100% font, kích thước, màu sắc, viền, bóng, glow, neon, gradient, 3D, animation!
+            custom_text_layers = [ly for ly in (options.text_layers or []) if getattr(ly, "visible", True)]
+            if custom_text_layers:
+                from core.text_engine.exporter import TextExportOptions, export_video_with_text_layers
+
+                res_key = options.resolution if options.resolution in {"720p", "1080p", "2K", "2k", "1440p", "4K", "4k", "2160p"} else (
+                    "720p" if min(vw, vh) <= 720 else ("4K" if min(vw, vh) >= 2160 else ("2K" if min(vw, vh) >= 1440 else "1080p"))
+                )
+                txt_opts = TextExportOptions(
+                    resolution=res_key,
+                    fps=int(round(v_info.fps)) if (options.keep_fps and v_info.fps in (24, 25, 30, 50, 60)) else 30,
+                    aspect_ratio="source",
+                    audio_path=Path(mixed_wav),
+                    prefer_gpu=bool(options.prefer_gpu),
+                )
+                export_video_with_text_layers(
+                    video_path=src_video_for_mux,
+                    layers=custom_text_layers,
+                    output_mp4=out,
+                    options=txt_opts,
+                    audio_engine=self.audio_engine,
+                    renderer=options.text_renderer,
+                )
+                if erased_tmp_video is not None:
+                    try:
+                        erased_tmp_video.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                return out
+
             cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_video_for_mux), "-i", str(mixed_wav)]
             soft_sub_srt: Path | None = None
             if options.embed_softsub and segments:

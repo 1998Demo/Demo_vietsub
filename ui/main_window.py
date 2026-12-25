@@ -1790,6 +1790,9 @@ class HVSubMainWindow(QMainWindow):
                 dub_vol_pct=int(self.tts_view.sl_bar_dub.value()),
                 bgm_vol_pct=int(self.tts_view.sl_bar_bgm.value()),
                 listen_mode=str(self.tts_view.cmb_listen_mode.currentData() or "combined"),
+                text_layers=list(self.tts_view.text_studio_panel.layers()) if hasattr(self.tts_view, "text_studio_panel") else [],
+                s2_default_style=dict(getattr(self.tts_view.video_player.video_canvas, "_subtitle_style", {})),
+                s1_default_style=dict(getattr(self.tts_view.video_player.video_canvas, "_s1_subtitle_style", {})),
                 is_partial_retry=False,
                 cancelled=False,
             )
@@ -2132,6 +2135,11 @@ class HVSubMainWindow(QMainWindow):
                     srt_path,
                 )
                 export_opts.subtitle_srt_path = str(srt_path)
+            # Truyền toàn bộ T1 (Text) + S1/S2 (Phụ đề đã chỉnh kiểu/font/hiệu ứng) sang DubExporter để Render = Preview 100%!
+            if export_opts.export_format in {"mp4", "mp4_dub", "mp4_with_sub"} and hasattr(self.tts_view.video_player.video_canvas, "build_export_text_layers"):
+                want_s2 = export_opts.export_format == "mp4_with_sub" or bool(export_opts.hardsub_enabled)
+                export_opts.text_layers = self.tts_view.video_player.video_canvas.build_export_text_layers(include_s2=want_s2)
+                export_opts.text_renderer = self.tts_view.video_player.video_canvas.renderer
             res = exporter.export(
                 mixed_wav=final_audio,
                 output_path=out_path,

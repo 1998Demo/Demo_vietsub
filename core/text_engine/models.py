@@ -37,6 +37,16 @@ class ShadowSpec:
 
 
 @dataclass
+class GlowSpec:
+    enabled: bool = False
+    color: str = "#ff1744"
+    radius: float = 12.0
+    intensity: float = 0.7
+    spread: float = 0.5
+    opacity: float = 0.85
+
+
+@dataclass
 class BackgroundSpec:
     enabled: bool = False
     style: str = "block"  # block | line | pill | glass | highlight
@@ -114,6 +124,14 @@ class TextLayer:
     track_id: str = "T1"
     locked: bool = False
     visible: bool = True
+    editable: bool = True
+    content_locked: bool = False
+    style_locked: bool = False
+    timing_locked: bool = False
+    manually_edited: bool = False
+    style_overridden: bool = False
+    layer_type: str = "text"  # text | translated_subtitle | original_subtitle
+    revision: int = 1
     group_id: str = ""
     z_index: int = 0
 
@@ -157,9 +175,10 @@ class TextLayer:
     color3: str = "#8b5cf6"
     gradient_angle: float = 90.0
 
-    # Viền, Bóng, Nền, Hiệu ứng nghệ thuật
+    # Viền, Bóng, Phát sáng, Nền, Hiệu ứng nghệ thuật
     strokes: list[StrokeSpec] = field(default_factory=lambda: [StrokeSpec(enabled=True, color="#000000", width=4.0)])
     shadow: ShadowSpec = field(default_factory=ShadowSpec)
+    glow: GlowSpec = field(default_factory=GlowSpec)
     background: BackgroundSpec = field(default_factory=BackgroundSpec)
     art_effect: str = "none"
     # none | 3d_extrude | gold | silver | chrome | neon | led | fire | ice
@@ -180,6 +199,66 @@ class TextLayer:
     # Keyframes: {"pos_x": [...], "pos_y": [...], "scale": [...], "rotation": [...], "opacity": [...], ...}
     keyframes: dict[str, list[TextKeyframe]] = field(default_factory=dict)
 
+    def extract_style_dict(self) -> dict[str, Any]:
+        """Trích xuất chỉ thuộc tính trình bày (font, cỡ, màu, viền, bóng, phát sáng, nền, hiệu ứng, vị trí, animation).
+        KHÔNG bao gồm nội dung chữ, ID hay timestamp để an toàn khi áp dụng sang các câu khác hoặc lưu Preset."""
+        full = self.to_dict()
+        skip = {
+            "layer_id", "name", "text", "start_ms", "end_ms", "track_id",
+            "locked", "visible", "editable", "content_locked", "style_locked",
+            "timing_locked", "manually_edited", "style_overridden", "layer_type",
+            "revision", "group_id", "z_index",
+        }
+        return {k: copy.deepcopy(v) for k, v in full.items() if k not in skip}
+
+    def apply_style_dict(self, style: dict[str, Any], *, include_transform: bool = True) -> None:
+        """Áp dụng từ điển thuộc tính trình bày vào lớp hiện tại mà KHÔNG làm đổi nội dung chữ hay timestamp."""
+        if not style or self.style_locked:
+            return
+        d = copy.deepcopy(style)
+        # Chuyển đổi tương thích ngược từ định dạng legacy _subtitle_style (nếu có)
+        if "text_color" in d and "color1" not in d:
+            d["color1"] = d["text_color"]
+        if "align" in d and "align_h" not in d:
+            d["align_h"] = d["align"]
+        if "opacity_pct" in d and "opacity" not in d:
+            d["opacity"] = float(d["opacity_pct"])
+        if "bottom_margin_pct" in d and "pos_y" not in d and include_transform:
+            bm = max(2.0, min(85.0, float(d["bottom_margin_pct"])))
+            d["pos_y"] = round(max(0.06, min(0.95, 1.0 - (bm / 100.0) - 0.04)), 4)
+        if "outline_width" in d and "strokes" not in d:
+            ow = float(d.get("outline_width", 2.0))
+            oc = str(d.get("outline_color", "#000000") or "#000000")
+            d["strokes"] = [{"enabled": ow > 0.05, "color": oc, "width": ow, "opacity": 1.0, "blur": 0.0, "offset_x": 0.0, "offset_y": 0.0}]
+        if "bg_opacity_pct" in d and "background" not in d:
+            bop = max(0.0, min(100.0, float(d.get("bg_opacity_pct", 0.0))))
+            d["background"] = {
+                "enabled": bop > 0.5,
+                "style": "block",
+                "color": str(d.get("bg_color", "#000000") or "#000000"),
+                "radius": float(d.get("corner_radius", 6.0)),
+                "opacity": bop / 100.0,
+            }
+        if isinstance(d.get("shadow"), bool):
+            d["shadow"] = {"enabled": bool(d["shadow"]), "color": str(d.get("shadow_color", "#000000") or "#000000"), "blur": 6.0 if d["shadow"] else 0.0}
+
+        if not include_transform:
+            for tk in ("pos_x", "pos_y", "box_w", "box_h", "anchor_x", "anchor_y", "rotation", "scale_x", "scale_y", "flip_h", "flip_v"):
+                d.pop(tk, None)
+
+        skip = {
+            "layer_id", "name", "text", "start_ms", "end_ms", "track_id",
+            "locked", "visible", "editable", "content_locked", "style_locked",
+            "timing_locked", "manually_edited", "layer_type", "group_id", "z_index",
+        }
+        tmp = TextLayer.from_dict({**self.to_dict(), **{k: v for k, v in d.items() if k not in skip}})
+        for fname in self.__dataclass_fields__:
+            if fname in skip or fname == "revision":
+                continue
+            setattr(self, fname, getattr(tmp, fname))
+        self.style_overridden = True
+        self.revision += 1
+
     def clone(self, new_name: str | None = None) -> TextLayer:
         dup = copy.deepcopy(self)
         dup.layer_id = f"txt_{uuid.uuid4().hex[:8]}"
@@ -194,9 +273,14 @@ class TextLayer:
         d = dict(data)
         d["strokes"] = [StrokeSpec(**s) if isinstance(s, dict) else s for s in d.get("strokes", [])]
         if isinstance(d.get("shadow"), dict):
-            d["shadow"] = ShadowSpec(**d["shadow"])
+            sd = {k: v for k, v in d["shadow"].items() if k in ShadowSpec.__dataclass_fields__}
+            d["shadow"] = ShadowSpec(**sd)
+        if isinstance(d.get("glow"), dict):
+            gd = {k: v for k, v in d["glow"].items() if k in GlowSpec.__dataclass_fields__}
+            d["glow"] = GlowSpec(**gd)
         if isinstance(d.get("background"), dict):
-            d["background"] = BackgroundSpec(**d["background"])
+            bd = {k: v for k, v in d["background"].items() if k in BackgroundSpec.__dataclass_fields__}
+            d["background"] = BackgroundSpec(**bd)
         for ak in ("anim_in", "anim_loop", "anim_out"):
             if isinstance(d.get(ak), dict):
                 ad = dict(d[ak])

@@ -108,6 +108,15 @@ class AutoTrackCue:
     dirty_tts: bool = False
     manual_audio_pos: bool = False
     manual_text_edited: bool = False
+    content_locked: bool = False
+    style_locked: bool = False
+    timing_locked: bool = False
+    style_overridden: bool = False
+    s2_visible: bool = True
+    s1_visible: bool = True
+    s2_style: dict[str, Any] = field(default_factory=dict)
+    s1_style: dict[str, Any] = field(default_factory=dict)
+    revision: int = 1
 
     warnings: list[str] = field(default_factory=list)
 
@@ -325,7 +334,32 @@ class AutoTrackProjectStore:
         self._mem: dict[str, dict[str, AutoTrackCue]] = {}
         self._deleted: dict[str, set[str]] = {}
         self._video_durations: dict[str, int] = {}
+        self._s2_default_styles: dict[str, dict[str, Any]] = {}
+        self._s1_default_styles: dict[str, dict[str, Any]] = {}
+        self._text_layers_by_video: dict[str, list[dict[str, Any]]] = {}
         self._lock = threading.RLock()
+
+    def get_default_sub_style(self, video_id: str, track_kind: str = "S2") -> dict[str, Any]:
+        with self._lock:
+            store = self._s1_default_styles if str(track_kind).upper() in ("S1", "SUB_ORIG") else self._s2_default_styles
+            return dict(store.get(video_id) or {})
+
+    def set_default_sub_style(self, video_id: str, style: dict[str, Any], track_kind: str = "S2", auto_save: bool = True) -> None:
+        with self._lock:
+            store = self._s1_default_styles if str(track_kind).upper() in ("S1", "SUB_ORIG") else self._s2_default_styles
+            store[video_id] = dict(style or {})
+            if auto_save:
+                self.save_video_state(video_id)
+
+    def get_text_layers(self, video_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._text_layers_by_video.get(video_id) or [])
+
+    def set_text_layers(self, video_id: str, layers: list[dict[str, Any]], auto_save: bool = True) -> None:
+        with self._lock:
+            self._text_layers_by_video[video_id] = list(layers or [])
+            if auto_save:
+                self.save_video_state(video_id)
 
     def _file_for(self, video_id: str) -> Path:
         safe = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in video_id) or "default"
@@ -387,10 +421,13 @@ class AutoTrackProjectStore:
             path = self._file_for(video_id)
             cues = self.get_cues(video_id)
             payload = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "video_id": video_id,
                 "video_duration_ms": self._video_durations.get(video_id, 0),
                 "deleted_cue_ids": sorted(self._deleted.get(video_id, set())),
+                "s2_default_style": dict(self._s2_default_styles.get(video_id) or {}),
+                "s1_default_style": dict(self._s1_default_styles.get(video_id) or {}),
+                "text_layers": list(self._text_layers_by_video.get(video_id) or []),
                 "cues": [c.to_dict() for c in cues],
             }
             tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
@@ -414,6 +451,12 @@ class AutoTrackProjectStore:
                     raw = json.loads(path.read_text(encoding="utf-8"))
                     self._video_durations[video_id] = int(raw.get("video_duration_ms", 0) or 0)
                     deleted = {str(x) for x in raw.get("deleted_cue_ids", [])}
+                    if isinstance(raw.get("s2_default_style"), dict):
+                        self._s2_default_styles[video_id] = dict(raw["s2_default_style"])
+                    if isinstance(raw.get("s1_default_style"), dict):
+                        self._s1_default_styles[video_id] = dict(raw["s1_default_style"])
+                    if isinstance(raw.get("text_layers"), list):
+                        self._text_layers_by_video[video_id] = list(raw["text_layers"])
                     for item in raw.get("cues", []):
                         cue = AutoTrackCue.from_dict(item)
                         cue.video_id = video_id
@@ -457,7 +500,7 @@ class AutoTrackProjectStore:
                     existing.orig_start_ms = seg.start_ms
                     existing.orig_end_ms = seg.end_ms
                     existing.source_text = seg.source_text or existing.source_text
-                    if (seg.translated_text or "").strip() and not existing.manual_text_edited:
+                    if (seg.translated_text or "").strip() and not existing.manual_text_edited and not existing.content_locked:
                         existing.translated_text = seg.translated_text
                     if seg.tts_audio_path and Path(seg.tts_audio_path).is_file():
                         existing.audio_path = seg.tts_audio_path

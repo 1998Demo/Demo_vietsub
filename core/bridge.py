@@ -48,10 +48,13 @@ class AutoTracksBridge(QObject):
             old_text = (cue.translated_text or "").strip()
             new_text = (seg.translated_text or "").strip()
             cue.source_text = seg.source_text or cue.source_text
-            cue.translated_text = seg.translated_text or ""
+            if not cue.content_locked and not cue.manual_text_edited:
+                cue.translated_text = seg.translated_text or ""
             cue.speaker_id = seg.speaker_id or cue.speaker_id
-            cue.orig_start_ms = seg.start_ms
-            cue.orig_end_ms = seg.end_ms
+            if not cue.timing_locked:
+                cue.orig_start_ms = seg.start_ms
+                cue.orig_end_ms = seg.end_ms
+            # KHÔNG BAO GIỜ ghi đè s2_style / s1_style / style_overridden khi AI dịch lại!
             if old_text and new_text and old_text != new_text and cue.has_valid_audio():
                 cue.dirty_tts = True
         self.store.upsert_cue(cue, auto_save=auto_save)
@@ -79,7 +82,7 @@ class AutoTracksBridge(QObject):
         else:
             cue.speaker_id = seg.speaker_id or cue.speaker_id
             cue.source_text = seg.source_text or cue.source_text
-            if (seg.translated_text or "").strip():
+            if (seg.translated_text or "").strip() and not cue.content_locked and not cue.manual_text_edited:
                 cue.translated_text = seg.translated_text
             cue.audio_path = seg.tts_audio_path or cue.audio_path
             if seg.tts_duration_ms > 0:
@@ -111,6 +114,7 @@ class AutoTracksBridge(QObject):
             return None
         cue.translated_text = new_text
         cue.manual_text_edited = True
+        cue.revision += 1
         if cue.has_valid_audio():
             cue.dirty_tts = True
         self.store.upsert_cue(cue, auto_save=True)
@@ -118,6 +122,92 @@ class AutoTracksBridge(QObject):
         self.cue_updated.emit(video_id, cue)
         self.sync_issues_updated.emit(video_id, issues)
         return cue
+
+    def update_cue_source_text(self, video_id: str, cue_id: str, new_text: str) -> AutoTrackCue | None:
+        """Cập nhật nội dung phụ đề gốc (S1) độc lập, không ảnh hưởng bản dịch S2 hay giọng đọc."""
+        cue = self.store.get_cue(video_id, cue_id)
+        if cue is None:
+            return None
+        cue.source_text = new_text
+        cue.revision += 1
+        self.store.upsert_cue(cue, auto_save=True)
+        self.cue_updated.emit(video_id, cue)
+        return cue
+
+    def update_cue_style(
+        self,
+        video_id: str,
+        cue_id: str,
+        track_kind: str,
+        style_dict: dict[str, Any],
+        *,
+        auto_save: bool = True,
+    ) -> AutoTrackCue | None:
+        """Cập nhật style độc lập cho đúng 1 câu (S2 hoặc S1) mà không chạm vào track còn lại."""
+        cue = self.store.get_cue(video_id, cue_id)
+        if cue is None or cue.style_locked:
+            return None
+        is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG", "ORIGINAL_SUBTITLE")
+        if is_orig:
+            cue.s1_style = dict(style_dict)
+        else:
+            cue.s2_style = dict(style_dict)
+        cue.style_overridden = True
+        cue.revision += 1
+        self.store.upsert_cue(cue, auto_save=auto_save)
+        self.cue_updated.emit(video_id, cue)
+        return cue
+
+    def apply_style_scope(
+        self,
+        video_id: str,
+        scope: str,
+        track_kind: str,
+        style_dict: dict[str, Any],
+        *,
+        cue_id: str = "",
+        selected_cue_ids: list[str] | None = None,
+        speaker_id: str = "",
+        auto_save: bool = True,
+    ) -> list[AutoTrackCue]:
+        """Áp dụng style theo phạm vi: current | selected | all_s2 | all_s1 | same_speaker.
+        CHỈ thay đổi thuộc tính trình bày, KHÔNG bao giờ đổi nội dung, timestamp hay giọng đọc."""
+        cues = self.store.get_cues(video_id)
+        is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG", "ORIGINAL_SUBTITLE") or scope == "all_s1"
+        updated: list[AutoTrackCue] = []
+        sel_set = set(selected_cue_ids or [])
+        if cue_id:
+            sel_set.add(cue_id)
+
+        if scope in ("all_s2", "all_s1"):
+            self.store.set_default_sub_style(video_id, style_dict, track_kind="S1" if is_orig else "S2", auto_save=False)
+
+        for c in cues:
+            if c.style_locked:
+                continue
+            hit = False
+            if scope == "current" and c.cue_id == cue_id:
+                hit = True
+            elif scope == "selected" and c.cue_id in sel_set:
+                hit = True
+            elif scope in ("all_s2", "all_s1"):
+                hit = True
+            elif scope == "same_speaker" and speaker_id and c.speaker_id == speaker_id:
+                hit = True
+            if hit:
+                if is_orig:
+                    c.s1_style = dict(style_dict)
+                else:
+                    c.s2_style = dict(style_dict)
+                c.style_overridden = True
+                c.revision += 1
+                updated.append(c)
+
+        if auto_save:
+            self.store.save_video_state(video_id)
+        for c in updated:
+            self.cue_updated.emit(video_id, c)
+        return updated
 
     def update_cue_timing(
         self,

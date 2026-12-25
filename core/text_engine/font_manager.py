@@ -57,7 +57,7 @@ class FontLibraryManager:
             self._load_directory(self.custom_fonts_dir)
 
     def _load_directory(self, folder: Path) -> None:
-        for ext in ("*.ttf", "*.otf", "*.woff", "*.woff2"):
+        for ext in ("*.ttf", "*.otf", "*.ttc", "*.woff", "*.woff2"):
             for p in folder.glob(ext):
                 self.import_font_file(p)
 

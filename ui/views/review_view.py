@@ -1096,6 +1096,20 @@ class ReviewView(QWidget):
                         self._suppress_queue_switch = False
 
         tw = self.video_player.tracks_widget
+        canvas = self.video_player.video_canvas
+        if session.s2_default_style:
+            canvas.set_subtitle_style(session.s2_default_style)
+        if session.s1_default_style:
+            canvas.set_s1_subtitle_style(session.s1_default_style)
+        if session.text_layers and hasattr(self, "text_studio_panel"):
+            from core.text_engine.models import TextLayer as _TL
+            restored_layers = [
+                ly if isinstance(ly, _TL) else _TL.from_dict(ly)
+                for ly in session.text_layers
+                if isinstance(ly, (_TL, dict))
+            ]
+            if restored_layers:
+                self.text_studio_panel.set_layers(restored_layers)
         cues = list(session.cues or [])
         for c in cues:
             if hasattr(c, "align_subtitle_to_audio_tail"):
@@ -1150,6 +1164,20 @@ class ReviewView(QWidget):
         """Cập nhật tại chỗ khi chạy lại 1 câu hoặc nhóm câu — giữ nguyên playhead, mức zoom, hai lớp phụ đề và bố cục."""
         self._dub_session = session
         tw = self.video_player.tracks_widget
+        canvas = self.video_player.video_canvas
+        if session.s2_default_style:
+            canvas.set_subtitle_style(session.s2_default_style)
+        if session.s1_default_style:
+            canvas.set_s1_subtitle_style(session.s1_default_style)
+        if session.text_layers and hasattr(self, "text_studio_panel"):
+            from core.text_engine.models import TextLayer as _TL
+            restored_layers = [
+                ly if isinstance(ly, _TL) else _TL.from_dict(ly)
+                for ly in session.text_layers
+                if isinstance(ly, (_TL, dict))
+            ]
+            if restored_layers:
+                self.text_studio_panel.set_layers(restored_layers)
         cues = list(session.cues or [])
         for c in cues:
             if hasattr(c, "align_subtitle_to_audio_tail"):
@@ -1220,6 +1248,34 @@ class ReviewView(QWidget):
         cue_id, old_text, old_s, old_e, new_text, new_s, new_e = self._sub_redo_stack.pop()
         self._sub_undo_stack.append((cue_id, old_text, old_s, old_e, new_text, new_s, new_e))
         return self._apply_s2_cue_edit(cue_id, new_text, new_s, new_e, record_undo=False)
+
+    def _on_review_subtitle_style_scoped(self, scope: str, track_kind: str, style_dict: dict) -> None:
+        canvas = self.video_player.video_canvas
+        is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG")
+        if is_orig:
+            canvas.set_s1_subtitle_style({**style_dict, "enabled": True})
+        elif scope == "all_s2":
+            canvas.set_subtitle_style(style_dict)
+        if self._dub_session is not None:
+            active_cid = canvas.active_subtitle_cue_at(canvas._time_ms)[0] if hasattr(canvas, "active_subtitle_cue_at") else ""
+            for c in self._dub_session.cues:
+                if getattr(c, "style_locked", False):
+                    continue
+                if scope in ("all_s2", "all_s1") or (scope == "current" and getattr(c, "cue_id", "") == active_cid):
+                    if is_orig and hasattr(c, "s1_style"):
+                        c.s1_style = dict(style_dict)
+                    elif not is_orig and hasattr(c, "s2_style"):
+                        c.s2_style = dict(style_dict)
+                    if hasattr(c, "style_overridden"):
+                        c.style_overridden = True
+            canvas.set_subtitle_cues(list(self._dub_session.cues))
+        canvas.update()
+
+    def _on_review_source_subtitle_edited(self, cue_id: str, new_src: str) -> None:
+        cue = self._find_session_cue_by_id(cue_id)
+        if cue is not None:
+            cue.source_text = (new_src or "").strip()
+            self.video_player.video_canvas.update()
 
     def _on_review_canvas_subtitle_text_edited(self, cue_id: str, new_text: str) -> None:
         cue = self._find_session_cue_by_id(cue_id)
@@ -1448,8 +1504,12 @@ class ReviewView(QWidget):
         panel.layers_changed.connect(_sync_all)
         if hasattr(panel, "subtitle_style_changed"):
             panel.subtitle_style_changed.connect(canvas.set_subtitle_style)
+        if hasattr(panel, "subtitle_style_scoped"):
+            panel.subtitle_style_scoped.connect(self._on_review_subtitle_style_scoped)
         if hasattr(panel, "subtitle_text_changed"):
             panel.subtitle_text_changed.connect(self._on_review_canvas_subtitle_text_edited)
+        if hasattr(panel, "source_subtitle_text_changed"):
+            panel.source_subtitle_text_changed.connect(self._on_review_source_subtitle_edited)
         panel.selection_changed.connect(canvas.set_selected_layer)
         panel.close_requested.connect(self._close_text_studio)
         panel.apply_clicked.connect(self._apply_text_studio)
