@@ -399,18 +399,8 @@ class TTSView(QWidget):
         self._drawer_stack = QStackedWidget()
         self._drawer_indices: dict[str, int] = {}
 
-        self.dm_text_quick_panel = DMTextEffectQuickPanel(self.text_studio_panel)
-        self.dm_text_quick_panel.effect_applied.connect(self._on_dm_text_effect_applied)
-
-        # Đặt các panel thật vào drawer (tái sử dụng 100% logic đã có, không tạo dữ liệu giả)
-        for key, widget in (
-            ("filter", self.color_filter_panel),
-            ("text", self.dm_text_quick_panel),
-            ("sub_mask", self.sub_mask_panel),
-            ("overlay", self.overlay_panel),
-            ("options", self.left_panel),
-        ):
-            self._drawer_indices[key] = self._drawer_stack.addWidget(widget)
+        # Chỉ đặt bảng Tùy chọn/Hàng đợi vào drawer trái; KHÔNG đánh cắp các panel Text/Bộ lọc/Che sub/Lớp phủ khỏi right_tool_stack!
+        self._drawer_indices["options"] = self._drawer_stack.addWidget(self.left_panel)
 
         dl.addWidget(self._drawer_stack, 1)
         return drawer
@@ -1244,8 +1234,10 @@ class TTSView(QWidget):
         dl.setContentsMargins(6, 6, 6, 6)
         dl.setSpacing(6)
 
-        # Header bảng đang mở + nút đóng X
-        hdr = QHBoxLayout()
+        # Header bảng đang mở + nút đóng X (ẩn khi panel con như TextStudioPanel đã có sẵn header/footer riêng)
+        self._right_dock_header = QWidget()
+        self._right_dock_header.setStyleSheet("background: transparent;")
+        hdr = QHBoxLayout(self._right_dock_header)
         hdr.setContentsMargins(4, 0, 2, 0)
         self.lbl_panel_title = QLabel("<b>Công cụ chỉnh sửa</b>")
         self.lbl_panel_title.setStyleSheet("font-size: 13px; color: #F5F5F5;")
@@ -1256,7 +1248,7 @@ class TTSView(QWidget):
         btn_close.clicked.connect(self.close_tool_panel)
         hdr.addWidget(self.lbl_panel_title, 1)
         hdr.addWidget(btn_close)
-        dl.addLayout(hdr)
+        dl.addWidget(self._right_dock_header)
 
         # Stack 8 công cụ thực tế (tái sử dụng tối đa module của Video Editor & Review AI)
         self.right_tool_stack = QStackedWidget()
@@ -1299,14 +1291,17 @@ class TTSView(QWidget):
             ("voiceRole", "Giọng_Vai — Phân vai Lồng tiếng AI", self.voice_role_widget),
         ]
         self._panel_titles: dict[str, str] = {}
+        self._panel_widgets: dict[str, QWidget] = {}
         for idx, (pid, title, widget) in enumerate(ordered_panels):
             self._panel_indices[pid] = idx
             self._panel_titles[pid] = title
+            self._panel_widgets[pid] = widget
             self.right_tool_stack.addWidget(widget)
         dl.addWidget(self.right_tool_stack, 1)
 
         # Footer cố định cuối Panel: Phạm vi + [ Đặt lại ] [ Hủy ] [ Áp dụng ]
         ft = QFrame()
+        self._right_dock_footer = ft
         ft.setStyleSheet("QFrame { border-top: 1px solid #303236; padding-top: 6px; }")
         ftl = QVBoxLayout(ft)
         ftl.setContentsMargins(2, 4, 2, 2)
@@ -1364,8 +1359,18 @@ class TTSView(QWidget):
             self.close_tool_panel()
             return
         self.active_panel = panel_id
-        self.right_tool_stack.setCurrentIndex(self._panel_indices[panel_id])
+        target_w = self._panel_widgets.get(panel_id)
+        if target_w is not None:
+            self.right_tool_stack.setCurrentWidget(target_w)
+        else:
+            self.right_tool_stack.setCurrentIndex(self._panel_indices[panel_id])
         self.lbl_panel_title.setText(f"<b>{self._panel_titles.get(panel_id, panel_id)}</b>")
+        # Các Studio tự chứa sẵn Header + Footer chuẩn (Text, Bộ lọc, Che sub) -> ẩn khung bọc thừa để giống mẫu 100%
+        has_own_chrome = panel_id in ("text", "filter", "coverSub")
+        if hasattr(self, "_right_dock_header"):
+            self._right_dock_header.setVisible(not has_own_chrome)
+        if hasattr(self, "_right_dock_footer"):
+            self._right_dock_footer.setVisible(not has_own_chrome)
         self.right_panel.setVisible(True)
         self._sync_top_tool_buttons()
 
