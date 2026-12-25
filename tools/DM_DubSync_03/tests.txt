@@ -1,0 +1,30 @@
+test_audio (test_engine.Tests.test_audio) ... ok
+test_invalid (test_engine.Tests.test_invalid) ... ok
+test_translation (test_engine.Tests.test_translation) ... ok
+test_lost_negation (test_quality.Quality.test_lost_negation) ... ok
+test_missing_voice (test_quality.Quality.test_missing_voice) ... ok
+test_negation_number_and_speaker (test_quality.Quality.test_negation_number_and_speaker) ... ok
+test_protected (test_quality.Quality.test_protected) ... ok
+test_session (test_quality.Quality.test_session) ... ok
+test_terms (test_quality.Quality.test_terms) ... ok
+test_atomic (test_review.ReviewTests.test_atomic) ... ok
+test_guard (test_review.ReviewTests.test_guard) ... ok
+test_measured_rewrite (test_review.ReviewTests.test_measured_rewrite) ... ok
+test_video (test_review.ReviewTests.test_video) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 1.902s
+
+OK
+Câu 1 · 00:00:00,300
+Câu 2 · 00:00:02,200
+Câu 1 · 00:00:00,000
+Câu 1 · 00:00:00,000
+Lượt 1 · Dịch theo bối cảnh
+Lượt 2 · Soát câu [1, 2]
+Câu 1 · 00:00:00,300
+Câu 1 · 00:00:00,300
+Lượt 1 · Dịch theo bối cảnh
+Lượt 2 · Soát câu [1, 2]
+Câu 1 · 00:00:00,300
+Câu 2 · 00:00:02,200
