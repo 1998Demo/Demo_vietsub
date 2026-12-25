@@ -845,19 +845,10 @@ class TTSView(QWidget):
         self.center_stack.addWidget(self._build_dialogue_table_page())
         lay.addWidget(self.center_stack, 1)
 
-        # --- HAI HÀNG SỬA THỦ CÔNG TÁCH RIÊNG: CHỮ GỐC & BẢN DỊCH ---
-        self.dual_sub_bar = DualSubtitleInlineBar()
-        self.dual_sub_bar.source_edited.connect(self._on_dual_source_edited)
-        self.dual_sub_bar.translation_edited.connect(self._on_dual_translation_edited)
-        self.dual_sub_bar.preview_voice_requested.connect(self.on_preview_row)
-        self.dual_sub_bar.regen_voice_requested.connect(self._on_inspector_regen_cue)
-        self.dual_sub_bar.visibility_changed.connect(self._on_dual_sub_visibility_changed)
-        lay.addWidget(self.dual_sub_bar)
-
-        # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS ---
+        # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS (THU GỌN 1 DÒNG) ---
         lay.addWidget(self._build_auto_tracks_preview_bar())
 
-        # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (ÂM THANH GỐC 20% · GIỌNG LỒNG 100% · NHẠC NỀN 15%) ---
+        # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (THU GỌN) ---
         lay.addWidget(self._build_audio_mixer_bar())
         return w
 
@@ -1016,15 +1007,17 @@ class TTSView(QWidget):
         return page
 
     def _build_auto_tracks_preview_bar(self) -> QFrame:
-        """Thanh nghe thử & đối chiếu Auto-Tracks: Solo NV, chế độ nghe Gốc/Lồng/Kết hợp, Lặp câu, Trước/Sau, Phụ đề gốc & Cảnh báo đồng bộ."""
+        """Thanh nghe thử & đối chiếu Auto-Tracks thu gọn 1 hàng để ưu tiên diện tích Video Preview."""
         bar = QFrame()
-        bar.setStyleSheet("QFrame { background-color: #13141a; border: 1px solid #2b2d38; border-radius: 8px; }")
-        vl = QVBoxLayout(bar)
-        vl.setContentsMargins(8, 4, 8, 4)
-        vl.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setSpacing(6)
+        bar.setFixedHeight(28)
+        bar.setStyleSheet(
+            "QFrame { background-color: #13141a; border: 1px solid #2b2d38; border-radius: 6px; }"
+            "QComboBox, QPushButton { font-size: 11px; padding: 1px 6px; min-height: 20px; max-height: 22px; }"
+            "QCheckBox { font-size: 11px; spacing: 4px; }"
+        )
+        top = QHBoxLayout(bar)
+        top.setContentsMargins(6, 2, 6, 2)
+        top.setSpacing(5)
 
         self.cmb_listen_mode = QComboBox()
         self.cmb_listen_mode.addItem("Nghe: Kết hợp", "combined")
@@ -1046,8 +1039,8 @@ class TTSView(QWidget):
         btn_prev_cue.setToolTip("Chuyển đến câu thoại trước")
         btn_prev_cue.clicked.connect(lambda: self._step_cue(-1))
 
-        self.btn_loop_cue = QPushButton(" Phát lặp câu")
-        self.btn_loop_cue.setIcon(make_svg_icon("repeat", "#D4D4DC", 13))
+        self.btn_loop_cue = QPushButton(" Lặp câu")
+        self.btn_loop_cue.setIcon(make_svg_icon("repeat", "#D4D4DC", 11))
         self.btn_loop_cue.setCheckable(True)
         self.btn_loop_cue.setToolTip("Phát lặp lại riêng câu thoại đang chọn")
         self.btn_loop_cue.toggled.connect(self._on_toggle_cue_loop)
@@ -1058,7 +1051,7 @@ class TTSView(QWidget):
 
         self.chk_show_orig_track = QCheckBox("Phụ đề gốc")
         self.chk_show_orig_track.setChecked(True)
-        self.chk_show_orig_track.setToolTip("Bật/tắt Track Chữ gốc tách riêng trên Timeline để đối chiếu & sửa thủ công")
+        self.chk_show_orig_track.setToolTip("Bật/tắt Track Chữ gốc tách riêng trên Timeline")
         self.chk_show_orig_track.toggled.connect(
             lambda on: self.video_player.tracks_widget.set_show_original_subtitle_track(
                 on, self.tracks_bridge.store.get_cues(self._current_video_id)
@@ -1067,32 +1060,32 @@ class TTSView(QWidget):
 
         self.btn_sync_issues = QPushButton("● 0 cảnh báo")
         self.btn_sync_issues.setToolTip("Nhấp để nhảy tới câu bị lỗi đồng bộ (quá dài, chồng lấn, thiếu file...)")
-        self.btn_sync_issues.setStyleSheet("QPushButton { color: #22C55E; border: 1px solid #2b2d38; border-radius: 5px; padding: 2px 8px; }")
+        self.btn_sync_issues.setStyleSheet("QPushButton { color: #22C55E; border: 1px solid #2b2d38; border-radius: 5px; padding: 1px 6px; font-size: 11px; }")
         self.btn_sync_issues.clicked.connect(self._jump_next_sync_issue)
 
-        self.btn_regen_dirty = QPushButton(" Tạo lại giọng câu sửa (0)")
-        self.btn_regen_dirty.setIcon(make_svg_icon("refresh_cw", "#F59E0B", 13))
+        self.btn_regen_dirty = QPushButton(" Tạo lại câu sửa (0)")
+        self.btn_regen_dirty.setIcon(make_svg_icon("refresh_cw", "#F59E0B", 11))
         self.btn_regen_dirty.setVisible(False)
         self.btn_regen_dirty.setToolTip("Chỉ tạo lại TTS cho các câu vừa chỉnh sửa bản dịch, giữ nguyên câu khác")
         self.btn_regen_dirty.clicked.connect(self._regen_dirty_cues)
 
         for w in (btn_prev_cue, self.btn_loop_cue, btn_next_cue, self.chk_show_orig_track, self.btn_sync_issues, self.btn_regen_dirty):
             top.addWidget(w)
-        top.addStretch()
-        vl.addLayout(top)
 
-        self.lbl_cue_compare = QLabel("Chọn một Clip phụ đề hoặc giọng lồng trên Timeline để đối chiếu lời gốc · bản dịch · giọng đọc.")
-        self.lbl_cue_compare.setStyleSheet("color: #A1A1AA; font-size: 11px; border: none; background: transparent;")
-        vl.addWidget(self.lbl_cue_compare)
+        self.lbl_cue_compare = QLabel("")
+        self.lbl_cue_compare.setStyleSheet("color: #A1A1AA; font-size: 10px; border: none; background: transparent;")
+        self.lbl_cue_compare.setMaximumWidth(360)
+        top.addStretch()
+        top.addWidget(self.lbl_cue_compare)
         return bar
 
     def _build_audio_mixer_bar(self) -> QFrame:
         bar = QFrame()
-        bar.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 10px; }")
-        bar.setFixedHeight(46)
+        bar.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 7px; }")
+        bar.setFixedHeight(32)
         hl = QHBoxLayout(bar)
-        hl.setContentsMargins(12, 4, 12, 4)
-        hl.setSpacing(14)
+        hl.setContentsMargins(8, 2, 8, 2)
+        hl.setSpacing(8)
 
         def _make_channel(
             icon_name: str,
@@ -1103,21 +1096,21 @@ class TTSView(QWidget):
             on_mute: Callable[[bool], None],
         ) -> tuple[QPushButton, QSlider, QSpinBox]:
             box = QHBoxLayout()
-            box.setSpacing(6)
+            box.setSpacing(4)
             btn_m = QPushButton("")
-            btn_m.setIcon(make_svg_icon(icon_name, "#D4D4DC", 16))
-            btn_m.setFixedSize(26, 26)
+            btn_m.setIcon(make_svg_icon(icon_name, "#D4D4DC", 13))
+            btn_m.setFixedSize(21, 21)
             btn_m.setCheckable(True)
             btn_m.setToolTip(f"Bật / tắt {label}")
             btn_m.toggled.connect(on_mute)
 
             lbl = QLabel(label)
-            lbl.setStyleSheet("border: none; background: transparent; font-size: 12px; font-weight: 600;")
+            lbl.setStyleSheet("border: none; background: transparent; font-size: 11px; font-weight: 600;")
 
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(0, max_val)
             sl.setValue(default_val)
-            sl.setFixedWidth(115)
+            sl.setFixedWidth(82)
             sl.setToolTip(f"{label} (0–{max_val}% · Nhấp đúp để đặt lại {default_val}%)")
             sl.mouseDoubleClickEvent = lambda _e, s=sl, d=default_val: s.setValue(d)  # type: ignore[assignment]
 
@@ -1127,11 +1120,11 @@ class TTSView(QWidget):
             sp.setSuffix("%")
             sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            sp.setFixedWidth(54)
+            sp.setFixedSize(44, 21)
             sp.setStyleSheet(
-                "QSpinBox { padding: 0 4px; background-color: #101116; "
-                "border: 1px solid #2A2C34; border-radius: 6px; color: #F5F5F7; "
-                "font-size: 12px; font-weight: 600; }"
+                "QSpinBox { padding: 0 2px; background-color: #101116; "
+                "border: 1px solid #2A2C34; border-radius: 5px; color: #F5F5F7; "
+                "font-size: 11px; font-weight: 600; }"
                 "QSpinBox:focus { border-color: #FF0033; }"
                 "QSpinBox::up-button, QSpinBox::down-button { width: 0px; border: none; }"
             )
@@ -1155,23 +1148,27 @@ class TTSView(QWidget):
         self.btn_mix_bgm_mute, self.sl_bar_bgm, self.sp_bar_bgm, self.vu_bgm = _make_channel(
             "music", "Nhạc nền", 200, 15, self._on_bar_bgm_changed, self._on_bar_bgm_muted
         )
+        compact_btn_qss = "QPushButton { font-size: 11px; padding: 1px 7px; }"
         self.btn_solo_ai = QPushButton(" Chỉ nghe giọng AI")
         self.btn_solo_ai.setCheckable(True)
-        self.btn_solo_ai.setFixedHeight(26)
-        self.btn_solo_ai.setIcon(make_svg_icon("headphones", "#E4E4E7", 14))
+        self.btn_solo_ai.setFixedHeight(22)
+        self.btn_solo_ai.setStyleSheet(compact_btn_qss)
+        self.btn_solo_ai.setIcon(make_svg_icon("headphones", "#E4E4E7", 12))
         self.btn_solo_ai.setToolTip("Tắt tạm thời âm thanh gốc và nhạc nền để kiểm tra riêng giọng lồng AI")
         self.btn_solo_ai.toggled.connect(self._toggle_solo_ai_voice)
 
         self.btn_check_audio = QPushButton(" Kiểm tra âm thanh")
-        self.btn_check_audio.setFixedHeight(26)
-        self.btn_check_audio.setIcon(make_svg_icon("audio_waveform", "#E4E4E7", 14))
+        self.btn_check_audio.setFixedHeight(22)
+        self.btn_check_audio.setStyleSheet(compact_btn_qss)
+        self.btn_check_audio.setIcon(make_svg_icon("audio_waveform", "#E4E4E7", 12))
         self.btn_check_audio.setToolTip("Kiểm định tín hiệu RMS/Peak của toàn bộ file giọng lồng AI hiện tại")
         self.btn_check_audio.clicked.connect(self._run_audio_health_check)
 
         self.btn_auto_pipeline = QPushButton(" Dịch & Lồng tiếng tự động")
         self.btn_auto_pipeline.setProperty("primary", True)
-        self.btn_auto_pipeline.setFixedHeight(26)
-        self.btn_auto_pipeline.setIcon(make_svg_icon("sparkles", "#FFFFFF", 14))
+        self.btn_auto_pipeline.setFixedHeight(22)
+        self.btn_auto_pipeline.setStyleSheet(compact_btn_qss)
+        self.btn_auto_pipeline.setIcon(make_svg_icon("sparkles", "#FFFFFF", 12))
         self.btn_auto_pipeline.setToolTip("Tự động tách thoại, nhận diện nhân vật, dịch, tạo giọng AI và xuất MP4 có phụ đề Việt")
         self.btn_auto_pipeline.clicked.connect(self._trigger_auto_pipeline)
 
@@ -1183,11 +1180,14 @@ class TTSView(QWidget):
 
     def _build_footer(self) -> QFrame:
         ft = QFrame()
-        ft.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 10px; }")
-        ft.setFixedHeight(44)
+        ft.setStyleSheet(
+            "QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 7px; }"
+            "QComboBox, QPushButton { font-size: 11px; padding: 1px 6px; min-height: 22px; max-height: 24px; }"
+        )
+        ft.setFixedHeight(32)
         fl = QHBoxLayout(ft)
-        fl.setContentsMargins(12, 4, 12, 4)
-        fl.setSpacing(8)
+        fl.setContentsMargins(8, 2, 8, 2)
+        fl.setSpacing(6)
 
         self.lbl_footer_status = QLabel("● Sẵn sàng")
         self.lbl_footer_status.setStyleSheet("color: #22C55E; font-size: 12px; font-weight: 600; border: none; background: transparent;")
