@@ -1406,8 +1406,21 @@ class ReviewView(QWidget):
         if self.right_tool_stack.currentWidget() is not target_widget:
             self.right_tool_stack.setCurrentWidget(target_widget)
 
-        if panel == "text" and not self.text_studio_panel.layers():
-            self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+        if panel == "text":
+            has_subs = bool(self._dub_session and (self._dub_session.cues or self._dub_session.segments))
+            if has_subs and hasattr(self.text_studio_panel, "set_target_mode"):
+                canvas = self.video_player.video_canvas
+                self.text_studio_panel.set_target_mode("subtitle")
+                cid, txt = canvas.active_subtitle_cue_at(canvas._time_ms) if hasattr(canvas, "active_subtitle_cue_at") else ("", "")
+                if not cid and self._dub_session.cues:
+                    c0 = self._dub_session.cues[0]
+                    cid = str(getattr(c0, "cue_id", "") or getattr(c0, "index", 1))
+                    txt = str(getattr(c0, "translated_text", "") or getattr(c0, "source_text", "") or "").strip()
+                self.text_studio_panel.sync_active_subtitle(cid, txt, style=getattr(canvas, "_subtitle_style", None))
+            elif not self.text_studio_panel.layers():
+                if hasattr(self.text_studio_panel, "set_target_mode"):
+                    self.text_studio_panel.set_target_mode("layer")
+                self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
         elif panel == "coverSub" and not self.sub_mask_panel.all_regions():
             self.sub_mask_panel.add_region()
 
@@ -1433,6 +1446,10 @@ class ReviewView(QWidget):
             tracks.load_text_layers(layers)
 
         panel.layers_changed.connect(_sync_all)
+        if hasattr(panel, "subtitle_style_changed"):
+            panel.subtitle_style_changed.connect(canvas.set_subtitle_style)
+        if hasattr(panel, "subtitle_text_changed"):
+            panel.subtitle_text_changed.connect(self._on_review_canvas_subtitle_text_edited)
         panel.selection_changed.connect(canvas.set_selected_layer)
         panel.close_requested.connect(self._close_text_studio)
         panel.apply_clicked.connect(self._apply_text_studio)

@@ -342,6 +342,25 @@ def test_translated_subtitle_editable_on_preview_table_and_protected_from_overwr
     assert cue2.manual_text_edited is True
     assert view._segments[1].translated_text == "Mau rời khỏi đây ngay!"
 
+    # 4. Mở bảng Text -> mặc định chọn chế độ 'Phụ đề dịch', KHÔNG tạo hộp Text giả đè lên video
+    view.toggle_tool_panel("text")
+    qapp.processEvents()
+    tp = view.text_studio_panel
+    assert tp.target_mode() == "subtitle"
+    assert len(tp.layers()) == 0
+    assert tp.text_edit.toPlainText() == "Đứng yên đó, đừng cử động!"
+
+    # Chỉnh phông/cỡ chữ/màu/nội dung trong bảng Text -> áp thẳng vào Phụ đề dịch trên Preview
+    tp.sp_font_size.setValue(34)
+    tp.btn_color1.setColor("#FFE600")
+    tp.btn_color1.colorChanged.emit("#FFE600")
+    tp.text_edit.setPlainText("Tôi nói thật đấy chứ!")
+    qapp.processEvents()
+    assert canvas._subtitle_style["font_size"] == 34
+    assert canvas._subtitle_style["text_color"].upper() == "#FFE600"
+    cue1_sub = view.tracks_bridge.store.get_cue(view.current_video_id(), make_cue_id(1))
+    assert cue1_sub is not None and cue1_sub.translated_text == "Tôi nói thật đấy chứ!"
+
     view.close()
 
 

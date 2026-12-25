@@ -126,8 +126,10 @@ def test_review_ai_handoff_25_cues_a1_s2_edit_undo_redo_and_1366x768(qapp, tmp_p
     assert rv.redo_s2_edit()
     assert rv.video_player.video_canvas.active_subtitle_text_at(29000) == "Câu tiếng Việt đã sửa tại giây 29!"
 
-    # 3. Bộ lọc, Text, Che sub kết hợp cùng lúc trên Preview
+    # 3. Bộ lọc, Text (chỉnh Phụ đề dịch + thêm lớp Text), Che sub kết hợp cùng lúc trên Preview
     rv.set_active_panel("text")
+    assert rv.text_studio_panel.target_mode() == "subtitle"
+    rv.text_studio_panel.add_layer("Tiêu đề kiểm thử")
     rv.set_active_panel("coverSub")
     rv.set_active_panel("filter")
     qapp.processEvents()

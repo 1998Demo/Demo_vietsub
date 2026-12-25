@@ -1385,7 +1385,17 @@ class TTSView(QWidget):
         if hasattr(tp, "seek_requested"):
             tp.seek_requested.connect(self.video_player.seek_ms)
         if hasattr(tp, "apply_clicked"):
-            tp.apply_clicked.connect(lambda: show_toast(self, f"Đã áp dụng {len(tp.layers())} lớp Text lên video.", "success"))
+            def _on_tp_apply() -> None:
+                if hasattr(tp, "target_mode") and tp.target_mode() == "subtitle":
+                    canvas.set_subtitle_style(tp.export_subtitle_style())
+                    show_toast(self, "Đã áp dụng định dạng Text cho Phụ đề dịch.", "success")
+                else:
+                    show_toast(self, f"Đã áp dụng {len(tp.layers())} lớp Text lên video.", "success")
+            tp.apply_clicked.connect(_on_tp_apply)
+        if hasattr(tp, "subtitle_style_changed"):
+            tp.subtitle_style_changed.connect(canvas.set_subtitle_style)
+        if hasattr(tp, "subtitle_text_changed"):
+            tp.subtitle_text_changed.connect(self._on_canvas_subtitle_text_edited)
 
         canvas.layer_selected.connect(tp.select_layer)
         canvas.layer_changed.connect(lambda _lid: (tp._sync_ui_from_selected(), tracks.load_text_layers(tp.layers())))
@@ -1449,11 +1459,15 @@ class TTSView(QWidget):
         # 6. Lớp phủ (Overlay) <-> Canvas
         self.overlay_panel.overlays_changed.connect(canvas.set_overlays)
 
-        # 7. Đồng bộ thời gian phát cho các studio
+        # 7. Đồng bộ thời gian phát cho các studio (kể cả câu phụ đề dịch vào bảng Text)
         def _sync_ctx(pos_ms: int, dur_ms: int) -> None:
             for p in (tp, mp, fp):
                 if hasattr(p, "set_playback_context"):
                     p.set_playback_context(pos_ms, dur_ms)
+            if hasattr(tp, "target_mode") and tp.target_mode() == "subtitle" and hasattr(canvas, "active_subtitle_cue_at"):
+                cid, txt = canvas.active_subtitle_cue_at(pos_ms)
+                if cid:
+                    tp.sync_active_subtitle(cid, txt)
         self.video_player.time_updated.connect(_sync_ctx)
 
     def _on_canvas_subtitle_text_edited(self, cue_id: str, new_text: str) -> None:
@@ -1693,8 +1707,20 @@ class TTSView(QWidget):
 
         # Kích hoạt chế độ tương tác trực tiếp trên Video Preview Canvas
         canvas.set_mask_edit_active(panel_id == "coverSub")
-        if panel_id == "text" and hasattr(self.text_studio_panel, "layers") and not self.text_studio_panel.layers():
-            self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+        if panel_id == "text":
+            has_subs = bool(self._segments or self.tracks_bridge.store.get_cues(self._current_video_id))
+            if has_subs and hasattr(self.text_studio_panel, "set_target_mode"):
+                self.text_studio_panel.set_target_mode("subtitle")
+                cid, txt = canvas.active_subtitle_cue_at(canvas._time_ms) if hasattr(canvas, "active_subtitle_cue_at") else ("", "")
+                if not cid and self._segments:
+                    s0 = self._segments[0]
+                    cid = make_cue_id(s0.index, getattr(s0, "id", None))
+                    txt = (s0.translated_text or s0.source_text or "").strip()
+                self.text_studio_panel.sync_active_subtitle(cid, txt, style=getattr(canvas, "_subtitle_style", None))
+            elif hasattr(self.text_studio_panel, "layers") and not self.text_studio_panel.layers():
+                if hasattr(self.text_studio_panel, "set_target_mode"):
+                    self.text_studio_panel.set_target_mode("layer")
+                self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
         elif panel_id == "coverSub" and hasattr(self.sub_mask_panel, "all_regions") and not self.sub_mask_panel.all_regions():
             self.sub_mask_panel.add_region()
         self._sync_top_tool_buttons()

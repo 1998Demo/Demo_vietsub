@@ -32,7 +32,7 @@ from core.text_engine.animation import (
     OUT_ANIMATIONS,
 )
 from core.text_engine.font_manager import FontLibraryManager
-from core.text_engine.models import StrokeSpec, TextKeyframe, TextLayer
+from core.text_engine.models import BackgroundSpec, ShadowSpec, StrokeSpec, TextKeyframe, TextLayer
 from core.text_engine.presets import PresetLibrary
 from core.text_engine.renderer import TextRenderer
 from ui.widgets.compact_ui import (
@@ -138,6 +138,8 @@ class TextStudioPanel(QWidget):
     safe_area_toggled = Signal(bool)
     seek_requested = Signal(int)
     convert_subtitles_requested = Signal()
+    subtitle_style_changed = Signal(dict)
+    subtitle_text_changed = Signal(str, str)
 
     def __init__(
         self,
@@ -159,6 +161,20 @@ class TextStudioPanel(QWidget):
 
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
+        self._target_mode: str = "subtitle"  # "subtitle" (Phụ đề dịch) | "layer" (Text chèn thêm)
+        self._active_sub_cue_id: str = ""
+        self._sub_style_base: dict[str, Any] = {}
+        self._sub_style_layer: TextLayer = TextLayer(
+            name="Phụ đề dịch",
+            text="",
+            font_family="Be Vietnam Pro",
+            font_size=24.0,
+            bold=True,
+            color1="#FFFFFF",
+            strokes=[StrokeSpec(enabled=True, width=2.0, color="#000000")],
+            shadow=ShadowSpec(enabled=True, color="#000000", blur=6.0),
+            background=BackgroundSpec(enabled=True, color="#000000", radius=6.0, opacity=0.45),
+        )
         self._current_time_ms: int = 0
         self._video_duration_ms: int = 30_000
         self._undo_stack: list[list[dict[str, Any]]] = []
@@ -192,6 +208,23 @@ class TextStudioPanel(QWidget):
         lay.setContentsMargins(12, 8, 12, 8)
         lay.setSpacing(10)
 
+        # Bộ chọn nhanh đối tượng chỉnh sửa: [Phụ đề dịch] | [Text chèn thêm]
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(4)
+        self.btn_target_sub = QPushButton("Phụ đề dịch")
+        self.btn_target_layer = QPushButton("Text chèn thêm")
+        for b, m in ((self.btn_target_sub, "subtitle"), (self.btn_target_layer, "layer")):
+            b.setCheckable(True)
+            b.setFixedHeight(26)
+            b.setStyleSheet(
+                "QPushButton { background: #18181D; border: 1px solid #2C2C35; border-radius: 6px; color: #A1A1AA; font-weight: 600; font-size: 11px; }"
+                "QPushButton:checked { background: rgba(255, 23, 68, 0.22); border-color: #FF1744; color: #FFFFFF; }"
+            )
+            b.clicked.connect(lambda _=False, mode=m: self.set_target_mode(mode))
+            mode_row.addWidget(b, 1)
+        self.btn_target_sub.setChecked(True)
+        lay.addLayout(mode_row)
+
         # Phần trên cùng: [+ Thêm Text] + Dropdown Layer + Nhân bản / Ẩn / Khóa / Xóa
         top_r1 = QHBoxLayout()
         top_r1.setSpacing(4)
@@ -201,7 +234,7 @@ class TextStudioPanel(QWidget):
             "QPushButton { background-color: #FF1744; border: none; border-radius: 6px; color: #FFFFFF; font-weight: 700; padding: 0 10px; }"
             "QPushButton:hover { background-color: #FF405F; }"
         )
-        btn_add.clicked.connect(lambda: self.add_layer())
+        btn_add.clicked.connect(lambda: (self.set_target_mode("layer"), self.add_layer()))
 
         self.layer_combo = QComboBox()
         self.layer_combo.setFixedHeight(28)
@@ -524,6 +557,89 @@ class TextStudioPanel(QWidget):
         self._suppress = False
         self._sync_ui_from_selected()
 
+    def target_mode(self) -> str:
+        return self._target_mode
+
+    def set_target_mode(self, mode: str) -> None:
+        m = "subtitle" if mode == "subtitle" else "layer"
+        self._target_mode = m
+        self.btn_target_sub.blockSignals(True)
+        self.btn_target_layer.blockSignals(True)
+        self.btn_target_sub.setChecked(m == "subtitle")
+        self.btn_target_layer.setChecked(m == "layer")
+        self.btn_target_sub.blockSignals(False)
+        self.btn_target_layer.blockSignals(False)
+        self.layer_combo.setEnabled(m == "layer")
+        self.text_edit.setPlaceholderText(
+            "Sửa trực tiếp lời phụ đề dịch tại vị trí phát..." if m == "subtitle" else "Nhập văn bản tiếng Việt đầy đủ dấu..."
+        )
+        self._sync_ui_from_selected()
+
+    def sync_active_subtitle(self, cue_id: str, text: str, style: dict[str, Any] | None = None) -> None:
+        """Đồng bộ câu phụ đề dịch & kiểu chữ hiện hành vào bảng Text (không làm gián đoạn khi đang gõ)."""
+        cue_changed = cue_id != self._active_sub_cue_id
+        self._active_sub_cue_id = cue_id or ""
+        ly = self._sub_style_layer
+        if style:
+            self._sub_style_base = dict(style)
+            ly.font_family = str(style.get("font_family") or ly.font_family or "Be Vietnam Pro")
+            ly.font_size = float(max(10, int(style.get("font_size", ly.font_size or 24))))
+            ly.bold = bool(style.get("bold", True))
+            ly.italic = bool(style.get("italic", False))
+            ly.underline = bool(style.get("underline", False))
+            ly.align_h = str(style.get("align", "center") or "center")
+            ly.color1 = str(style.get("text_color") or "#FFFFFF")
+            ly.background.color = str(style.get("bg_color") or "#000000")
+            bg_op_pct = max(0, min(100, int(style.get("bg_opacity_pct", 45))))
+            ly.background.enabled = bg_op_pct > 0
+            ly.background.opacity = bg_op_pct / 100.0
+            ly.background.radius = float(style.get("corner_radius", 6))
+            ly.opacity = float(style.get("opacity_pct", 100))
+            ly.letter_spacing = float(style.get("letter_spacing", 0.0))
+            ly.shadow.enabled = bool(style.get("shadow", True))
+            ly.shadow.blur = 6.0 if ly.shadow.enabled else 0.0
+            if style.get("shadow_color"):
+                ly.shadow.color = str(style["shadow_color"])
+            if not ly.strokes:
+                ly.strokes.append(StrokeSpec())
+            ly.strokes[0].width = float(style.get("outline_width", 2))
+            ly.strokes[0].enabled = ly.strokes[0].width > 0.0
+            ly.strokes[0].color = str(style.get("outline_color") or "#000000")
+        if cue_changed or not self.text_edit.hasFocus():
+            ly.text = text or ""
+            if self._target_mode == "subtitle":
+                self._sync_ui_from_selected()
+
+    def export_subtitle_style(self) -> dict[str, Any]:
+        ly = self._sub_style_layer
+        st = dict(self._sub_style_base)
+        bg_op_pct = max(0, min(100, int(round((ly.background.opacity if ly.background.enabled else 0.0) * 100.0))))
+        st.update({
+            "enabled": True,
+            "font_family": ly.font_family or "Be Vietnam Pro",
+            "font_size": max(10, int(round(ly.font_size))),
+            "bold": bool(ly.bold),
+            "italic": bool(ly.italic),
+            "underline": bool(ly.underline),
+            "align": str(ly.align_h or "center"),
+            "text_color": str(ly.color1 or "#FFFFFF"),
+            "outline_color": str(ly.strokes[0].color if ly.strokes else "#000000"),
+            "outline_width": max(0, min(8, int(round(ly.strokes[0].width if (ly.strokes and ly.strokes[0].enabled) else 0)))),
+            "shadow": bool(ly.shadow.enabled and float(ly.shadow.blur) > 0.2),
+            "shadow_color": str(ly.shadow.color or "#000000"),
+            "bg_color": str(ly.background.color or "#000000"),
+            "bg_opacity_pct": bg_op_pct,
+            "corner_radius": max(0, min(40, int(round(ly.background.radius)))),
+            "opacity_pct": max(5, min(100, int(round(ly.opacity)))),
+            "letter_spacing": round(float(ly.letter_spacing), 1),
+        })
+        return st
+
+    def _active_editable_layer(self) -> TextLayer | None:
+        if self._target_mode == "subtitle":
+            return self._sub_style_layer
+        return self.selected_layer()
+
     def selected_layer(self) -> TextLayer | None:
         for ly in self._layers:
             if ly.layer_id == self._selected_id:
@@ -622,6 +738,10 @@ class TextStudioPanel(QWidget):
     def _mutate(self, fn: Any) -> None:
         if self._suppress:
             return
+        if self._target_mode == "subtitle":
+            fn(self._sub_style_layer)
+            self.subtitle_style_changed.emit(self.export_subtitle_style())
+            return
         ly = self.selected_layer()
         if not ly or ly.locked:
             return
@@ -648,7 +768,7 @@ class TextStudioPanel(QWidget):
         self._suppress = False
 
     def _sync_ui_from_selected(self) -> None:
-        ly = self.selected_layer()
+        ly = self._active_editable_layer()
         self._suppress = True
         if ly is None:
             self.text_edit.setPlainText("")
@@ -713,6 +833,11 @@ class TextStudioPanel(QWidget):
         if self.text_edit.height() != target_h:
             self.text_edit.setFixedHeight(target_h)
         if not self._suppress:
+            if self._target_mode == "subtitle":
+                self._sub_style_layer.text = txt
+                if self._active_sub_cue_id:
+                    self.subtitle_text_changed.emit(self._active_sub_cue_id, txt)
+                return
             self._mutate(lambda ly: setattr(ly, "text", txt))
 
     def _on_font_selected(self) -> None:
@@ -736,6 +861,11 @@ class TextStudioPanel(QWidget):
         pid = str(self.preset_combo.currentData() or "")
         preset = next((p for p in self.preset_library.all_presets() if p.preset_id == pid), None)
         if not preset:
+            return
+        if self._target_mode == "subtitle":
+            preset.apply_to(self._sub_style_layer)
+            self._sync_ui_from_selected()
+            self.subtitle_style_changed.emit(self.export_subtitle_style())
             return
         if not self._layers:
             self.add_layer(preset_id=pid)
@@ -793,6 +923,21 @@ class TextStudioPanel(QWidget):
         self._mutate(lambda ly: (setattr(ly, "start_ms", 0), setattr(ly, "end_ms", self._video_duration_ms)))
 
     def _reset_selected_defaults(self) -> None:
+        if self._target_mode == "subtitle":
+            self._sub_style_layer = TextLayer(
+                name="Phụ đề dịch",
+                text=self._sub_style_layer.text,
+                font_family="Be Vietnam Pro",
+                font_size=24.0,
+                bold=True,
+                color1="#FFFFFF",
+                strokes=[StrokeSpec(enabled=True, width=2.0, color="#000000")],
+                shadow=ShadowSpec(enabled=True, color="#000000", blur=6.0),
+                background=BackgroundSpec(enabled=True, color="#000000", radius=6.0, opacity=0.45),
+            )
+            self._sync_ui_from_selected()
+            self.subtitle_style_changed.emit(self.export_subtitle_style())
+            return
         ly = self.selected_layer()
         if not ly:
             return

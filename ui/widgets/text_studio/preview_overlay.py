@@ -548,7 +548,13 @@ class VideoPreviewCanvas(QWidget):
         font.setBold(bool(st.get("bold", True)))
         font.setItalic(bool(st.get("italic", False)))
         font.setUnderline(bool(st.get("underline", False)))
+        lsp = float(st.get("letter_spacing", 0.0) or 0.0)
+        if abs(lsp) > 0.05:
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, lsp)
         painter.setFont(font)
+        op_pct = max(5, min(100, int(st.get("opacity_pct", 100))))
+        if op_pct < 100:
+            painter.setOpacity(op_pct / 100.0)
 
         safe_pad_x = vrect.width() * (0.08 if st.get("safe_zone", True) else 0.03)
         bottom_pct_val = max(2.0, min(85.0, float(st.get("bottom_margin_pct", 8))))
@@ -589,9 +595,11 @@ class VideoPreviewCanvas(QWidget):
         text_rect = bg_rect.adjusted(pad_x * 0.5, pad_y * 0.5, -pad_x * 0.5, -pad_y * 0.5)
 
         # Bóng đổ & Viền đen 8 hướng sắc nét
-        out_w = max(0, min(6, int(st.get("outline_width", 2))))
+        out_w = max(0, min(8, int(st.get("outline_width", 2))))
         if st.get("shadow", True):
-            painter.setPen(QColor(0, 0, 0, 175))
+            sh_c = QColor(str(st.get("shadow_color", "#000000")))
+            sh_c.setAlpha(185)
+            painter.setPen(sh_c)
             painter.drawText(text_rect.translated(1.5, 1.5), flags, display_text)
         if out_w > 0:
             out_c = QColor(str(st.get("outline_color", "#000000")))
