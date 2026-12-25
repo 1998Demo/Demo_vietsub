@@ -484,26 +484,31 @@ class SmartDubbingEngine:
 
         raw_dur_ms = self.audio_engine.get_duration_ms(work_src)
         target_ms = segment.target_duration_ms
-        # Tính khoảng trống an toàn đến câu kế tiếp (chừa 30ms đệm để tuyệt đối không chồng lấn)
+        # Tính khoảng trống an toàn đến câu kế tiếp (chừa 35ms đệm để tuyệt đối không chồng lấn)
+        # và giới hạn mượn khoảng lặng tối đa 350ms để giọng bám chặt cảnh & phụ đề
         available_ms = target_ms
+        hard_limit_ms: int | None = None
         if next_start_ms is not None and next_start_ms > segment.start_ms:
-            hard_limit_ms = max(180, (next_start_ms - segment.start_ms) - 30)
+            hard_limit_ms = max(180, (next_start_ms - segment.start_ms) - 35)
             if next_start_ms > segment.end_ms:
                 gap_ms = next_start_ms - segment.end_ms
                 if params.sync_mode == "auto_fit":
-                    available_ms = min(hard_limit_ms, target_ms + int(gap_ms * 0.85))
+                    borrow_ms = min(350, int(gap_ms * 0.45))
+                    available_ms = min(hard_limit_ms, target_ms + borrow_ms)
                 elif params.sync_mode == "natural_voice":
-                    available_ms = min(hard_limit_ms, target_ms + int(gap_ms * 0.90))
+                    borrow_ms = min(600, int(gap_ms * 0.65))
+                    available_ms = min(hard_limit_ms, target_ms + borrow_ms)
             else:
                 available_ms = min(target_ms, hard_limit_ms) if target_ms > 0 else hard_limit_ms
         elif target_ms > 0:
-            available_ms = max(180, target_ms - 20)
+            available_ms = max(180, target_ms - 25)
         if video_duration_ms > 0 and segment.start_ms < video_duration_ms:
             rem_vid_ms = max(180, (video_duration_ms - segment.start_ms) - 40)
             available_ms = min(available_ms, rem_vid_ms) if available_ms > 0 else rem_vid_ms
+            hard_limit_ms = min(hard_limit_ms, rem_vid_ms) if hard_limit_ms is not None else rem_vid_ms
 
-        # Cho phép tự động co tốc độ giữ nguyên cao độ (atempo) mượt tới 1.95x ở chế độ auto_fit / keep_timing để triệt để chồng lấn
-        effective_max_speed = max(self.speed_max, 1.95) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
+        # Cho phép tự động co tốc độ giữ nguyên cao độ (atempo) mượt tới 1.85x ở chế độ auto_fit / keep_timing
+        effective_max_speed = max(self.speed_max, 1.85) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
         applied_speed = 1.0
         warning = ""
         if params.sync_mode == "keep_timing" and target_ms > 0 and raw_dur_ms > max(180, target_ms - 25):
@@ -557,6 +562,15 @@ class SmartDubbingEngine:
                 trimmed_tmp.unlink()
             except Exception:
                 pass
+
+        # Khóa đồng bộ Phụ đề <-> Giọng đọc: nếu giọng hơi dài hơn end_ms ban đầu trong vùng khoảng trống an toàn,
+        # kéo mốc kết thúc phụ đề khớp đúng thời điểm giọng đọc kết thúc (không chồng sang câu kế tiếp)
+        if final_dur_ms > 0 and params.sync_mode != "keep_timing":
+            voice_end_ms = segment.start_ms + final_dur_ms
+            if voice_end_ms > segment.end_ms:
+                max_safe_end = (segment.start_ms + hard_limit_ms) if hard_limit_ms is not None else voice_end_ms
+                segment.end_ms = max(segment.end_ms, min(voice_end_ms, max_safe_end))
+
         segment.tts_audio_path = str(out_wav)
         segment.tts_duration_ms = final_dur_ms
         segment.tts_speed_applied = round(applied_speed * params.speed, 2)
@@ -969,7 +983,33 @@ class DubExporter:
             elif options.subtitle_ass_path and Path(options.subtitle_ass_path).is_file():
                 ass_file = Path(options.subtitle_ass_path)
 
-            cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path), "-i", str(mixed_wav)]
+            # Bước tiền xử lý Che / Xóa phụ đề gốc AI (RapidOCR + MI-GAN / LaMa / VSR STTN CUDA) trước khi ghi phụ đề Việt
+            active_masks = [r for r in (options.sub_masks or []) if getattr(r, "enabled", True) and getattr(r, "visible", True)]
+            erased_tmp_video: Path | None = None
+            src_video_for_mux = Path(video_path)
+            if active_masks:
+                from core.sub_mask import SubMaskEngine, export_video_with_sub_masks
+                from core.text_engine.exporter import TextExportOptions
+
+                erased_tmp_video = out.parent / f".{out.stem}_sub_erased.mp4"
+                mask_opts = TextExportOptions(
+                    resolution=options.resolution if options.resolution in {"720p", "1080p", "2k", "4k"} else "source",
+                    fps=0 if options.keep_fps else 30,
+                    aspect_ratio="source",
+                    prefer_gpu=bool(options.prefer_gpu),
+                )
+                export_video_with_sub_masks(
+                    video_path=Path(video_path),
+                    regions=active_masks,
+                    output_mp4=erased_tmp_video,
+                    options=mask_opts,
+                    audio_engine=self.audio_engine,
+                    mask_engine=SubMaskEngine(prefer_gpu=bool(options.prefer_gpu)),
+                )
+                if erased_tmp_video.is_file() and erased_tmp_video.stat().st_size > 1024:
+                    src_video_for_mux = erased_tmp_video
+
+            cmd = [str(ffmpeg), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_video_for_mux), "-i", str(mixed_wav)]
             soft_sub_srt: Path | None = None
             if options.embed_softsub and segments:
                 soft_sub_srt = out.parent / f".{out.stem}_soft.srt"
@@ -977,7 +1017,7 @@ class DubExporter:
                 cmd.extend(["-i", str(soft_sub_srt)])
 
             vf_parts: list[str] = []
-            if options.resolution in self._RES_MAP:
+            if options.resolution in self._RES_MAP and erased_tmp_video is None:
                 vf_parts.append(self._RES_MAP[options.resolution])
             if want_hardsub:
                 if ass_file and ass_file.is_file():
@@ -1011,6 +1051,18 @@ class DubExporter:
             if v_dur > 0:
                 cmd.extend(["-af", f"apad,atrim=0:{v_dur:.6f}"])
             cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window_kwargs())
+            finally:
+                if erased_tmp_video is not None and erased_tmp_video.is_file():
+                    try:
+                        erased_tmp_video.unlink()
+                    except OSError:
+                        pass
+            if res.returncode != 0 or not out.exists():
+                raise RuntimeError(f"Xuất {fmt} thất bại: {res.stderr.strip()[:350]}")
+            return out
 
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window_kwargs())
         if res.returncode != 0 or not out.exists():

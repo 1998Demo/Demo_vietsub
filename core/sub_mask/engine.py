@@ -14,7 +14,9 @@ from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPai
 
 from core.audio_engine import AudioEngine
 from core.subprocess_utils import no_window_kwargs
+from core.sub_mask.detector import register_cuda_dll_dirs
 from core.sub_mask.models import SubMaskRegion
+from core.sub_mask.vsr_cuda import VSRSTTNInpainter, find_sttn_model, get_sttn_model_status
 from core.task_queue import TaskControl
 from core.text_engine.exporter import TextExportOptions, _has_nvenc, _resolve_ffmpeg_path, probe_video_info, resolve_target_dimensions
 from core.text_engine.models import TextLayer
@@ -30,9 +32,11 @@ def get_inpaint_model_status(project_root: Path | None = None) -> dict[str, tupl
     root = Path(project_root) if project_root else Path(__file__).resolve().parent.parent.parent
     migan = root / _MIGAN_REL
     lama = root / _LAMA_REL
+    sttn_ok, sttn_msg = get_sttn_model_status(root)
     return {
         "migan": (migan.is_file(), f"MI-GAN ONNX ({migan.name})" if migan.is_file() else "Chưa cài ai-mask-migan (tải trong Kho Model)"),
-        "lama": (lama.is_file(), f"LaMa ONNX ({lama.name})" if lama.is_file() else "Chưa cài ai-mask-lama (tải trong Kho Model)"),
+        "lama": (lama.is_file(), f"LaMa FP32 ONNX ({lama.name})" if lama.is_file() else "Chưa cài ai-mask-lama (tải trong Kho Model)"),
+        "sttn_cuda": (sttn_ok, sttn_msg),
     }
 
 
@@ -149,6 +153,63 @@ def _qimage_to_rgb(img: QImage) -> np.ndarray:
     return arr[:, : w * 3].reshape((h, w, 3)).copy()
 
 
+def _resize_rgb_hq(arr: np.ndarray, w: int, h: int) -> np.ndarray:
+    """Resize chất lượng cao (Bicubic/Lanczos) thay vì Nearest-Neighbor giúp nền AI phục hồi sắc nét và tự nhiên."""
+    try:
+        from PIL import Image
+
+        return np.asarray(Image.fromarray(arr).resize((max(1, int(w)), max(1, int(h))), Image.Resampling.BICUBIC), dtype=np.uint8)
+    except Exception:
+        return _qimage_to_rgb(
+            _rgb_to_qimage(arr).scaled(
+                max(1, int(w)),
+                max(1, int(h)),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+
+def _resize_mask_nn(msk: np.ndarray, w: int, h: int) -> np.ndarray:
+    try:
+        from PIL import Image
+
+        return np.asarray(Image.fromarray(msk).resize((max(1, int(w)), max(1, int(h))), Image.Resampling.NEAREST), dtype=np.uint8)
+    except Exception:
+        mh, mw = msk.shape[:2]
+        q = QImage(msk.data, mw, mh, mw, QImage.Format.Format_Grayscale8).copy().scaled(max(1, int(w)), max(1, int(h)))
+        return _qimage_to_rgb(q)[:, :, 0]
+
+
+def _match_patch_seam(full_rgb: np.ndarray, patch: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
+    """Cân chỉnh nhẹ tông sáng & màu mép vùng phục hồi khớp nền thật xung quanh để không lộ đường viền ghép."""
+    H, W, _ = full_rgb.shape
+    ring_samples: list[np.ndarray] = []
+    b = 4
+    if y0 >= b:
+        ring_samples.append(full_rgb[y0 - b : y0, x0:x1].reshape(-1, 3))
+    if y1 + b <= H:
+        ring_samples.append(full_rgb[y1 : y1 + b, x0:x1].reshape(-1, 3))
+    if x0 >= b:
+        ring_samples.append(full_rgb[y0:y1, x0 - b : x0].reshape(-1, 3))
+    if x1 + b <= W:
+        ring_samples.append(full_rgb[y0:y1, x1 : x1 + b].reshape(-1, 3))
+    if not ring_samples:
+        return patch
+    border_ref = np.concatenate(ring_samples, axis=0).astype(np.float32).mean(axis=0)
+    ph, pw = patch.shape[:2]
+    pb = max(1, min(4, ph // 4, pw // 4))
+    p_samples = [
+        patch[:pb, :, :].reshape(-1, 3),
+        patch[-pb:, :, :].reshape(-1, 3),
+        patch[:, :pb, :].reshape(-1, 3),
+        patch[:, -pb:, :].reshape(-1, 3),
+    ]
+    patch_edge = np.concatenate(p_samples, axis=0).astype(np.float32).mean(axis=0)
+    delta = np.clip((border_ref - patch_edge) * 0.65, -14.0, 14.0)
+    return np.clip(patch.astype(np.float32) + delta[None, None, :], 0, 255).astype(np.uint8)
+
+
 def _rgb_to_qimage(arr: np.ndarray) -> QImage:
     h, w, _ = arr.shape
     contiguous = np.ascontiguousarray(arr, dtype=np.uint8)
@@ -167,14 +228,18 @@ class SubMaskEngine:
         self.prefer_gpu = prefer_gpu
         self._migan_sess = None
         self._lama_sess = None
+        self._sttn_engine: VSRSTTNInpainter | None = None
         self._png_cache: dict[str, np.ndarray] = {}
         self._temporal_prev: dict[str, np.ndarray] = {}
 
     def clear_cache(self) -> None:
         self._png_cache.clear()
         self._temporal_prev.clear()
+        if self._sttn_engine is not None:
+            self._sttn_engine.clear_history()
 
     def _get_ort_providers(self) -> list[str]:
+        register_cuda_dll_dirs()
         import onnxruntime as ort
 
         avail = set(ort.get_available_providers())
@@ -182,13 +247,32 @@ class SubMaskEngine:
             return ["CUDAExecutionProvider", "CPUExecutionProvider"]
         return ["CPUExecutionProvider"]
 
+    def _get_sttn(self) -> VSRSTTNInpainter | None:
+        if self._sttn_engine is None:
+            p = find_sttn_model(self.project_root)
+            if p is not None:
+                self._sttn_engine = VSRSTTNInpainter(model_path=p)
+        return self._sttn_engine
+
+    def _normalize_ai_quality(self, quality: str) -> str:
+        q = (quality or "migan").strip().lower()
+        if q in {"sttn", "sttn_cuda", "vsr_sttn"}:
+            return "sttn_cuda"
+        if q in {"lama", "high"}:
+            return "lama"
+        return "migan"
+
     def _run_onnx_inpaint(self, full_rgb: np.ndarray, x0: int, y0: int, x1: int, y1: int, quality: str) -> np.ndarray:
-        """Chạy AI Inpainting thật trên vùng cắt ngữ cảnh quanh hộp phụ đề (MI-GAN 512 / LaMa 512)."""
+        """Chạy 1 trong 3 model AI tái tạo nền thật với ngữ cảnh rộng, giãn mask khử viền chữ & khớp màu mép:
+        - sttn_cuda: VSR STTN Auto (CUDA) liên khung
+        - lama: LaMa FP32 ONNX 512x512 (kỹ, rất mịn)
+        - migan: MI-GAN ONNX 512x512 (nhẹ, nhanh CPU/GPU)
+        """
         H, W, _ = full_rgb.shape
         rw, rh = x1 - x0, y1 - y0
-        # Lấy thêm ngữ cảnh nền xung quanh vùng chữ để AI phục hồi tự nhiên
-        pad_x = max(24, int(rw * 0.25))
-        pad_y = max(32, int(rh * 0.90))
+        # Lấy ngữ cảnh nền rộng xung quanh vùng chữ để AI đọc rõ kết cấu nền (áo, bàn, tường, sàn)
+        pad_x = max(48, int(rw * 0.42))
+        pad_y = max(56, int(rh * 1.85))
         cx0 = max(0, x0 - pad_x)
         cy0 = max(0, y0 - pad_y)
         cx1 = min(W, x1 + pad_x)
@@ -196,24 +280,41 @@ class SubMaskEngine:
         ctx = full_rgb[cy0:cy1, cx0:cx1]
         ch, cw = ctx.shape[:2]
 
-        # Tạo mask nhị phân của vùng chữ trong khung ngữ cảnh
+        # Giãn mask lỗ AI thêm vài pixel quanh biên chữ để AI không hút nhầm viền đen/bóng đổ phụ đề
+        m_pad_x = max(5, int(rw * 0.035))
+        m_pad_y = max(5, int(rh * 0.16))
+        mx0 = max(0, (x0 - cx0) - m_pad_x)
+        my0 = max(0, (y0 - cy0) - m_pad_y)
+        mx1 = min(cw, (x1 - cx0) + m_pad_x)
+        my1 = min(ch, (y1 - cy0) + m_pad_y)
         mask_local = np.zeros((ch, cw), dtype=np.uint8)
-        mask_local[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0] = 255
+        mask_local[my0:my1, mx0:mx1] = 255
 
-        use_lama = quality == "high"
+        q_norm = self._normalize_ai_quality(quality)
+
+        # 1. VSR STTN Auto (CUDA) — ưu tiên khi người dùng chọn sttn_cuda và máy có NVIDIA CUDA
+        if q_norm == "sttn_cuda" and self.prefer_gpu:
+            sttn = self._get_sttn()
+            if sttn is not None:
+                try:
+                    restored_ctx = sttn.inpaint_crop_single(ctx, mask_local)
+                    patch = restored_ctx[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+                    return _match_patch_seam(full_rgb, patch, x0, y0, x1, y1)
+                except Exception as exc:
+                    logger.warning("VSR STTN CUDA fallback sang MI-GAN ONNX: %s", exc)
+
         lama_path = self.project_root / _LAMA_REL
         migan_path = self.project_root / _MIGAN_REL
 
+        register_cuda_dll_dirs()
         import onnxruntime as ort
 
-        # Chọn model thật có sẵn trên đĩa (không giả lập nếu thiếu model -> báo lỗi rõ)
-        if use_lama and lama_path.is_file():
+        # 2. LaMa FP32 ONNX (Xóa nền AI · Kỹ · Resize Bicubic sắc nét)
+        if q_norm == "lama" and lama_path.is_file():
             if self._lama_sess is None:
                 self._lama_sess = ort.InferenceSession(str(lama_path), providers=self._get_ort_providers())
-            q_ctx = _rgb_to_qimage(ctx).scaled(512, 512)
-            q_msk = QImage(mask_local.data, cw, ch, cw, QImage.Format.Format_Grayscale8).copy().scaled(512, 512)
-            ctx_512 = _qimage_to_rgb(q_ctx).astype(np.float32) / 255.0
-            msk_512 = (_qimage_to_rgb(q_msk)[:, :, 0] > 127).astype(np.float32)
+            ctx_512 = _resize_rgb_hq(ctx, 512, 512).astype(np.float32) / 255.0
+            msk_512 = (_resize_mask_nn(mask_local, 512, 512) > 127).astype(np.float32)
             inp_img = np.transpose(ctx_512, (2, 0, 1))[None, :, :, :]
             inp_msk = msk_512[None, None, :, :]
             out = self._lama_sess.run(None, {"image": inp_img, "mask": inp_msk})[0][0]
@@ -221,27 +322,127 @@ class SubMaskEngine:
             if out_hwc.max() <= 1.5:
                 out_hwc = out_hwc * 255.0
             out_u8 = np.clip(out_hwc, 0, 255).astype(np.uint8)
-            restored_ctx = _qimage_to_rgb(_rgb_to_qimage(out_u8).scaled(cw, ch))
-            return restored_ctx[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+            restored_ctx = _resize_rgb_hq(out_u8, cw, ch)
+            patch = restored_ctx[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+            return _match_patch_seam(full_rgb, patch, x0, y0, x1, y1)
 
+        # 3. MI-GAN ONNX (Xóa nền AI · Nhẹ · Resize Bicubic sắc nét)
         if migan_path.is_file():
             if self._migan_sess is None:
                 self._migan_sess = ort.InferenceSession(str(migan_path), providers=self._get_ort_providers())
             sz = 512
-            q_ctx = _rgb_to_qimage(ctx).scaled(sz, sz)
-            q_msk = QImage(mask_local.data, cw, ch, cw, QImage.Format.Format_Grayscale8).copy().scaled(sz, sz)
-            ctx_512 = _qimage_to_rgb(q_ctx)
+            ctx_512 = _resize_rgb_hq(ctx, sz, sz)
             # MI-GAN quy ước: 255 = vùng giữ nguyên, 0 = vùng cần AI xóa/vẽ lại
-            msk_512 = np.where(_qimage_to_rgb(q_msk)[:, :, 0] > 127, 0, 255).astype(np.uint8)
+            msk_512 = np.where(_resize_mask_nn(mask_local, sz, sz) > 127, 0, 255).astype(np.uint8)
             inp_img = np.transpose(ctx_512, (2, 0, 1))[None, :, :, :]
             inp_msk = msk_512[None, None, :, :]
             out = self._migan_sess.run(None, {"image": inp_img, "mask": inp_msk})[0][0]
             out_hwc = np.transpose(out, (1, 2, 0)).astype(np.uint8)
-            restored_ctx = _qimage_to_rgb(_rgb_to_qimage(out_hwc).scaled(cw, ch))
-            return restored_ctx[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+            restored_ctx = _resize_rgb_hq(out_hwc, cw, ch)
+            patch = restored_ctx[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+            return _match_patch_seam(full_rgb, patch, x0, y0, x1, y1)
 
         # Nếu chưa cài bất kỳ model AI nào: trả về bản sao vùng nền lân cận an toàn (không crash)
         return self._clone_neighbor_patch(full_rgb, x0, y0, x1, y1)
+
+    def apply_sttn_batch_to_rgb_frames(
+        self,
+        frames_rgb: list[np.ndarray],
+        times_ms: list[int],
+        regions: list[SubMaskRegion],
+    ) -> list[np.ndarray]:
+        """Xử lý chuỗi khung hình đồng thời bằng VSR STTN Auto CUDA để tận dụng ngữ cảnh liên khung, sau đó áp các vùng còn lại."""
+        sttn_regs = [
+            r
+            for r in regions
+            if r.enabled and r.visible and r.mode in {"ai_inpaint", "video_inpaint"} and self._normalize_ai_quality(r.ai_quality) == "sttn_cuda"
+        ]
+        other_regs = [r for r in regions if r not in sttn_regs]
+        sttn = self._get_sttn() if (sttn_regs and self.prefer_gpu) else None
+        if not sttn_regs or sttn is None:
+            return [self.apply_masks_to_rgb(f, regions, t) for f, t in zip(frames_rgb, times_ms)]
+
+        out_frames = [f.copy() for f in frames_rgb]
+        H, W, _ = out_frames[0].shape
+        scale_unit = H / 1080.0
+
+        # Chạy STTN theo chuỗi cho từng vùng STTN đang hoạt động trong cửa sổ khung hình
+        for r in sttn_regs:
+            active_idx: list[int] = []
+            boxes_px: list[tuple[int, int, int, int, float]] = []
+            for fi, t_ms in enumerate(times_ms):
+                if not r.is_active_at(t_ms):
+                    continue
+                ex, ey, ew, eh, op = r.evaluated_rect_and_opacity(t_ms)
+                if op <= 0.005:
+                    continue
+                pad = int(round(r.padding * scale_unit))
+                x0 = max(0, int(round(ex * W)) - pad)
+                y0 = max(0, int(round(ey * H)) - pad)
+                x1 = min(W, int(round((ex + ew) * W)) + pad)
+                y1 = min(H, int(round((ey + eh) * H)) + pad)
+                if (x1 - x0) >= 4 and (y1 - y0) >= 4:
+                    active_idx.append(fi)
+                    boxes_px.append((x0, y0, x1, y1, op))
+
+            if not active_idx:
+                continue
+
+            # Gom khung ngữ cảnh rộng chung của batch để STTN đọc đủ nền sạch và khớp tọa độ liên khung
+            ux0 = min(b[0] for b in boxes_px)
+            uy0 = min(b[1] for b in boxes_px)
+            ux1 = max(b[2] for b in boxes_px)
+            uy1 = max(b[3] for b in boxes_px)
+            pad_x = max(48, int((ux1 - ux0) * 0.42))
+            pad_y = max(56, int((uy1 - uy0) * 1.85))
+            cx0 = max(0, ux0 - pad_x)
+            cy0 = max(0, uy0 - pad_y)
+            cx1 = min(W, ux1 + pad_x)
+            cy1 = min(H, uy1 + pad_y)
+            ch, cw = cy1 - cy0, cx1 - cx0
+
+            crops: list[np.ndarray] = []
+            masks: list[np.ndarray] = []
+            for fi, (x0, y0, x1, y1, _op) in zip(active_idx, boxes_px):
+                crops.append(out_frames[fi][cy0:cy1, cx0:cx1])
+                ml = np.zeros((ch, cw), dtype=np.uint8)
+                m_px = max(5, int((x1 - x0) * 0.035))
+                m_py = max(5, int((y1 - y0) * 0.16))
+                ml[max(0, (y0 - cy0) - m_py) : min(ch, (y1 - cy0) + m_py), max(0, (x0 - cx0) - m_px) : min(cw, (x1 - cx0) + m_px)] = 255
+                masks.append(ml)
+
+            try:
+                restored_crops = sttn.inpaint_frames_batch(crops, masks, window_size=len(crops))
+            except Exception as exc:
+                logger.warning("STTN batch lỗi (%s), dự phòng MI-GAN ONNX", exc)
+                for fi, t_ms in zip(active_idx, [times_ms[i] for i in active_idx]):
+                    out_frames[fi] = self.apply_masks_to_rgb(out_frames[fi], [r], t_ms)
+                continue
+
+            for fi, (x0, y0, x1, y1, op), r_crop in zip(active_idx, boxes_px, restored_crops):
+                rw, rh = x1 - x0, y1 - y0
+                patch = r_crop[y0 - cy0 : y1 - cy0, x0 - cx0 : x1 - cx0]
+                patch = _match_patch_seam(out_frames[fi], patch, x0, y0, x1, y1)
+                patch = _adjust_bcs(patch, r.brightness, r.contrast, r.saturation)
+                alpha = _build_shape_alpha(
+                    rh,
+                    rw,
+                    r.shape,
+                    r.corner_radius * max(0.5, scale_unit),
+                    r.feather_top * max(0.5, scale_unit),
+                    r.feather_bottom * max(0.5, scale_unit),
+                    r.feather_left * max(0.5, scale_unit),
+                    r.feather_right * max(0.5, scale_unit),
+                )
+                a3 = (alpha * op)[:, :, None]
+                roi = out_frames[fi][y0:y1, x0:x1]
+                out_frames[fi][y0:y1, x0:x1] = np.clip(
+                    roi.astype(np.float32) * (1.0 - a3) + patch.astype(np.float32) * a3, 0, 255
+                ).astype(np.uint8)
+
+        if other_regs:
+            out_frames = [self.apply_masks_to_rgb(f, other_regs, t) for f, t in zip(out_frames, times_ms)]
+        return out_frames
 
     @staticmethod
     def _clone_neighbor_patch(full_rgb: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
@@ -508,40 +709,84 @@ def export_video_with_sub_masks(
     t_err.start()
 
     frame_bytes_len = out_w * out_h * 3
+    use_sttn_batch = any(
+        r.enabled and r.visible and r.mode in {"ai_inpaint", "video_inpaint"} and m_engine._normalize_ai_quality(r.ai_quality) == "sttn_cuda"
+        for r in regions
+    )
+    batch_sz = 10 if use_sttn_batch else 1
     f_idx = 0
+
+    def _write_processed_rgb(out_rgb_arr: np.ndarray, t_ms_cur: int) -> bool:
+        if text_layers or any(r.mode == "mask_and_vietsub" and r.vietsub_text.strip() for r in regions):
+            qimg_out = _rgb_to_qimage(out_rgb_arr)
+            if text_layers:
+                active_txt = [ly for ly in text_layers if ly.visible and ly.start_ms <= t_ms_cur <= ly.end_ms]
+                if active_txt:
+                    p = QPainter(qimg_out)
+                    try:
+                        t_renderer.render_layers(p, active_txt, t_ms_cur, out_w, out_h)
+                    finally:
+                        p.end()
+            out_rgb_arr = _qimage_to_rgb(qimg_out)
+        try:
+            enc.stdin.write(np.ascontiguousarray(out_rgb_arr, dtype=np.uint8).tobytes())
+            return True
+        except BrokenPipeError:
+            return False
+
     try:
         while True:
             if control:
                 control.check_point()
-            raw = dec.stdout.read(frame_bytes_len)
-            if len(raw) < frame_bytes_len:
-                break
-            t_ms = int(round((start_s + (f_idx / fps)) * 1000.0))
-
-            # Lớp 1 (Video gốc) -> Lớp 2 & 3 (Vùng che / AI Inpaint + Vietsub liên kết)
-            qimg = QImage(raw, out_w, out_h, out_w * 3, QImage.Format.Format_RGB888).copy()
-            qimg = m_engine.apply_masks_to_qimage(qimg, regions, t_ms)
-
-            # Lớp 4 & 5: Text Studio & Watermark vẽ ĐÈ LÊN TRÊN vùng che (không bị làm mờ!)
-            if text_layers:
-                active_txt = [ly for ly in text_layers if ly.visible and ly.start_ms <= t_ms <= ly.end_ms]
-                if active_txt:
-                    p = QPainter(qimg)
-                    try:
-                        t_renderer.render_layers(p, active_txt, t_ms, out_w, out_h)
-                    finally:
-                        p.end()
-
-            out_rgb = _qimage_to_rgb(qimg)
-            try:
-                enc.stdin.write(out_rgb.tobytes())
-            except BrokenPipeError:
-                break
-
-            f_idx += 1
-            if on_progress and (f_idx % max(1, fps // 2) == 0 or f_idx == total_frames):
-                pct = 10 + int(min(1.0, f_idx / total_frames) * 86)
-                on_progress(min(96, pct), f"Đang xuất khung {f_idx}/{total_frames}...")
+            if batch_sz > 1:
+                batch_rgb: list[np.ndarray] = []
+                batch_tms: list[int] = []
+                for _ in range(batch_sz):
+                    raw = dec.stdout.read(frame_bytes_len)
+                    if len(raw) < frame_bytes_len:
+                        break
+                    arr = np.frombuffer(raw, dtype=np.uint8).reshape((out_h, out_w, 3)).copy()
+                    t_ms = int(round((start_s + ((f_idx + len(batch_rgb)) / fps)) * 1000.0))
+                    batch_rgb.append(arr)
+                    batch_tms.append(t_ms)
+                if not batch_rgb:
+                    break
+                processed_list = m_engine.apply_sttn_batch_to_rgb_frames(batch_rgb, batch_tms, regions)
+                broken = False
+                for out_rgb_f, t_ms_f in zip(processed_list, batch_tms):
+                    if not _write_processed_rgb(out_rgb_f, t_ms_f):
+                        broken = True
+                        break
+                    f_idx += 1
+                if broken:
+                    break
+                if on_progress:
+                    pct = 10 + int(min(1.0, f_idx / total_frames) * 86)
+                    on_progress(min(96, pct), f"Đang xóa Sub STTN CUDA khung {f_idx}/{total_frames}...")
+            else:
+                raw = dec.stdout.read(frame_bytes_len)
+                if len(raw) < frame_bytes_len:
+                    break
+                t_ms = int(round((start_s + (f_idx / fps)) * 1000.0))
+                qimg = QImage(raw, out_w, out_h, out_w * 3, QImage.Format.Format_RGB888).copy()
+                qimg = m_engine.apply_masks_to_qimage(qimg, regions, t_ms)
+                if text_layers:
+                    active_txt = [ly for ly in text_layers if ly.visible and ly.start_ms <= t_ms <= ly.end_ms]
+                    if active_txt:
+                        p = QPainter(qimg)
+                        try:
+                            t_renderer.render_layers(p, active_txt, t_ms, out_w, out_h)
+                        finally:
+                            p.end()
+                out_rgb = _qimage_to_rgb(qimg)
+                try:
+                    enc.stdin.write(out_rgb.tobytes())
+                except BrokenPipeError:
+                    break
+                f_idx += 1
+                if on_progress and (f_idx % max(1, fps // 2) == 0 or f_idx == total_frames):
+                    pct = 10 + int(min(1.0, f_idx / total_frames) * 86)
+                    on_progress(min(96, pct), f"Đang xóa Sub khung {f_idx}/{total_frames}...")
     finally:
         try:
             dec.stdout.close()

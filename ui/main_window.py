@@ -99,6 +99,20 @@ from ui.views.video_download_view import VideoDownloadView
 from ui.views.video_merge_view import VideoMergeView
 
 
+class _CompactStackedWidget(QStackedWidget):
+    """Ngăn các trang ẩn kéo giãn minimumSizeHint của cửa sổ chính trên màn hình Windows nhỏ."""
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
+        return QSize(640, 420)
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]
+        cur = self.currentWidget()
+        if cur is not None:
+            sh = cur.sizeHint()
+            return QSize(min(sh.width(), 1100), min(sh.height(), 680))
+        return QSize(960, 600)
+
+
 class HVSubMainWindow(QMainWindow):
     """Cửa sổ chính của HVSub — Dịch thuật & Lồng tiếng TTS."""
 
@@ -112,7 +126,8 @@ class HVSubMainWindow(QMainWindow):
         brand = get_branding()
         self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
         self.setWindowIcon(get_app_icon())
-        self.resize(1240, 780)
+        self.setMinimumSize(900, 560)
+        self._fit_initial_window_geometry()
 
         # Khởi tạo lớp core & registry
         self.config = ConfigManager(root_dir)
@@ -166,6 +181,21 @@ class HVSubMainWindow(QMainWindow):
         self._refresh_projects()
         # Chỉ dùng Gemini Web nếu người dùng chủ động chọn gemini_web; không tự ghi đè khi đang dùng Gemini API / Offline.
 
+    def _fit_initial_window_geometry(self) -> None:
+        """Tự co kích thước cửa sổ gọn vừa vặn với mọi màn hình Windows (kể cả 1280x720 / 1366x768 / 125% DPI)."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1180, 700)
+            return
+        avail = screen.availableGeometry()
+        w = min(1320, max(920, avail.width() - 28))
+        h = min(760, max(560, avail.height() - 48))
+        self.resize(w, h)
+        self.move(
+            avail.x() + max(0, (avail.width() - w) // 2),
+            avail.y() + max(0, (avail.height() - h) // 2),
+        )
+
     def _build_ui(self) -> None:
         brand = get_branding()
         self._bg_root = DynamicGradientBackground()
@@ -174,31 +204,38 @@ class HVSubMainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # ===== THANH TIÊU ĐỀ STUDIO TRÊN CÙNG (DM Tool Crimson-Dark) =====
-        top_header = QFrame()
-        top_header.setObjectName("TopHeader")
-        top_header.setFixedHeight(44)
-        top_header.setStyleSheet(
+        # ===== THANH TIÊU ĐỀ STUDIO TRÊN CÙNG (GIỮA CUỘN NGANG, NÚT XUẤT VIDEO LUÔN GHIM BÊN PHẢI) =====
+        top_header_shell = QFrame()
+        top_header_shell.setObjectName("TopHeader")
+        top_header_shell.setFixedHeight(40)
+        top_header_shell.setStyleSheet(
             "QFrame#TopHeader { background-color: #0A0A0D; border-bottom: 1px solid #1E1E24; }"
         )
+        shell_lay = QHBoxLayout(top_header_shell)
+        shell_lay.setContentsMargins(10, 3, 10, 3)
+        shell_lay.setSpacing(6)
+
+        top_header = QWidget()
+        top_header.setStyleSheet("background: transparent;")
         th_layout = QHBoxLayout(top_header)
-        th_layout.setContentsMargins(14, 4, 12, 4)
-        th_layout.setSpacing(8)
+        th_layout.setContentsMargins(0, 0, 0, 0)
+        th_layout.setSpacing(6)
 
         self.lbl_header_mode = QLabel(
-            f"<b style='font-size:15px; font-style:italic; color:#FFFFFF;'>DM</b>"
-            f"<b style='font-size:14px; color:#F43F5E;'> Tool</b>"
+            f"<b style='font-size:14px; font-style:italic; color:#FFFFFF;'>DM</b>"
+            f"<b style='font-size:13px; color:#F43F5E;'> Tool</b>"
         )
         hdr_div = QLabel("|")
-        hdr_div.setStyleSheet("color: #2E2E36; font-size: 13px;")
+        hdr_div.setStyleSheet("color: #2E2E36; font-size: 12px;")
         self.lbl_active_project = QLabel("Chưa mở video")
-        self.lbl_active_project.setStyleSheet("color: #D4D4D8; font-size: 12px; font-weight: 500;")
+        self.lbl_active_project.setMaximumWidth(175)
+        self.lbl_active_project.setStyleSheet("color: #D4D4D8; font-size: 11.5px; font-weight: 500;")
         hdr_div2 = QLabel("|")
-        hdr_div2.setStyleSheet("color: #2E2E36; font-size: 13px;")
+        hdr_div2.setStyleSheet("color: #2E2E36; font-size: 12px;")
         self.lbl_ai_status_pill = QLabel("● Sẵn sàng")
         self.lbl_ai_status_pill.setStyleSheet(
-            "color: #10B981; font-size: 11.5px; font-weight: 600; padding: 2px 8px; "
-            "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 10px;"
+            "color: #10B981; font-size: 11px; font-weight: 600; padding: 2px 7px; "
+            "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 9px;"
         )
         th_layout.addWidget(self.lbl_header_mode)
         th_layout.addWidget(hdr_div)
@@ -324,12 +361,15 @@ class HVSubMainWindow(QMainWindow):
             self.btn_hdr_notifications,
             btn_hdr_gemini_web,
             btn_hdr_web_studio,
-            self.cmb_hdr_res,
-            self.cmb_hdr_fps,
-            btn_hdr_export,
         ):
             th_layout.addWidget(hb)
-        outer.addWidget(top_header)
+        from ui.widgets.compact_ui import make_horizontal_scroll_strip
+
+        shell_lay.addWidget(make_horizontal_scroll_strip(top_header), 1)
+        shell_lay.addWidget(self.cmb_hdr_res)
+        shell_lay.addWidget(self.cmb_hdr_fps)
+        shell_lay.addWidget(btn_hdr_export)
+        outer.addWidget(top_header_shell)
 
         # ===== BỐ CỤC CHÍNH: SIDEBAR HVSUB STUDIO (240px / 64px, kéo 200-300px) + VÙNG NỘI DUNG =====
         self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -355,8 +395,8 @@ class HVSubMainWindow(QMainWindow):
             (self._sidebar._main_buttons["general_settings"], "settings", "Cài đặt chung", ("#FF1744", "#FF4565")),
         ]
 
-        # Vùng nội dung chính
-        self.stack = QStackedWidget()
+        # Vùng nội dung chính (không để 15 trang ẩn ép chiều rộng tối thiểu cửa sổ)
+        self.stack = _CompactStackedWidget()
         self.projects_view = ProjectsView(
             on_import_file=self.import_subtitle_file,
             on_extract_video_srt=self.open_video_extract_srt_dialog,
@@ -384,6 +424,9 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.import_srt_requested.connect(self.import_subtitle_for_dubbing)
         self.tts_view.sync_from_translate_requested.connect(self.sync_translate_to_dubbing)
         self.tts_view.segment_text_edited.connect(self.on_dub_segment_text_edited)
+        self.tts_view.segment_source_edited.connect(self.on_dub_segment_source_edited)
+        self.tts_view.segment_timing_edited.connect(self.on_dub_segment_timing_edited)
+        self.tts_view.continue_tts_after_srt_edit_requested.connect(self.continue_dub_after_srt_edit)
         self.tts_view.voice_map_updated.connect(self.on_dub_voice_map_updated)
         self.tts_view.dub_selected_requested.connect(self.start_dub_selected)
         self.tts_view.dub_all_requested.connect(self.start_dub_all)
@@ -394,6 +437,9 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.retranslate_cue_requested.connect(lambda row: self.start_translation(indices=[row]))
         self.tts_view.video_changed.connect(self.on_dub_video_loaded)
         self.tts_view.auto_pipeline_requested.connect(self.start_auto_dub_pipeline)
+        self.tts_view.auto_erase_sub_requested.connect(self.start_dub_auto_erase_sub)
+        self.tts_view.preview_sub_mask_requested.connect(self.start_dub_sub_mask_3s_preview)
+        self.tts_view.download_sub_models_requested.connect(self.start_download_missing_sub_models)
         self.tts_view.ai_separate_requested.connect(self.start_ai_audio_separation)
         self.tts_view.play_audio_file_requested.connect(self.play_audio_file)
         self._active_project_token: str = ""
@@ -415,6 +461,9 @@ class HVSubMainWindow(QMainWindow):
             on_preview_sub_mask=self.start_sub_mask_3s_preview,
             config=self.config,
         )
+        if hasattr(self.review_view, "sub_mask_panel"):
+            self.review_view.sub_mask_panel.auto_erase_requested.connect(self._on_review_auto_erase_sub)
+            self.review_view.sub_mask_panel.download_ai_models_requested.connect(self.start_download_missing_sub_models)
         self.connections_view = ConnectionsView(
             registry=self.registry,
             session_manager=self.session_manager,
@@ -510,30 +559,38 @@ class HVSubMainWindow(QMainWindow):
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
         self._main_splitter.setStretchFactor(1, 1)
-        saved_sb_w = int(self.config.get("sidebar_width", 240))
-        init_w = 64 if self._sidebar.is_collapsed() else max(200, min(300, saved_sb_w))
-        self._main_splitter.setSizes([init_w, 1000])
+        saved_sb_w = int(self.config.get("sidebar_width", 196))
+        init_w = 60 if self._sidebar.is_collapsed() else max(180, min(230, saved_sb_w))
+        self._main_splitter.setSizes([init_w, 1080])
         self._main_splitter.splitterMoved.connect(self._on_sidebar_resized)
 
-        # Thanh tác vụ nền (tiến độ, Tạm dừng, Chạy tiếp, Hủy)
+        # Thanh tác vụ nền gọn 28px (luôn hiển thị trọn vẹn, không bao giờ bị cắt sát đáy màn hình)
         task_bar = QFrame()
         self._global_task_bar = task_bar
+        task_bar.setFixedHeight(28)
         task_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        task_bar.setStyleSheet(
+            "QFrame { background-color: #0D0E13; border-top: 1px solid #22242E; }"
+            "QPushButton { font-size: 11px; padding: 1px 8px; min-height: 20px; max-height: 22px; border-radius: 5px; }"
+            "QProgressBar { max-height: 16px; font-size: 10px; border-radius: 4px; }"
+        )
         tb_layout = QHBoxLayout(task_bar)
-        tb_layout.setContentsMargins(12, 6, 12, 6)
+        tb_layout.setContentsMargins(10, 2, 10, 2)
+        tb_layout.setSpacing(6)
 
         self.lbl_task_status = QLabel("Sẵn sàng.")
+        self.lbl_task_status.setStyleSheet("font-size: 11px; color: #D4D4DC; border: none; background: transparent;")
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFixedWidth(240)
+        self.progress_bar.setFixedWidth(180)
 
         self.btn_pause = QPushButton(" Tạm dừng")
-        self.btn_pause.setIcon(make_svg_icon("pause", "#c8c0da", 15))
+        self.btn_pause.setIcon(make_svg_icon("pause", "#c8c0da", 13))
         self.btn_resume = QPushButton(" Chạy tiếp")
-        self.btn_resume.setIcon(make_svg_icon("play", "#c8c0da", 15))
+        self.btn_resume.setIcon(make_svg_icon("play", "#c8c0da", 13))
         self.btn_cancel = QPushButton(" Hủy")
-        self.btn_cancel.setIcon(make_svg_icon("stop", "#fecdd3", 15))
+        self.btn_cancel.setIcon(make_svg_icon("stop", "#fecdd3", 13))
         self.btn_cancel.setProperty("danger", True)
 
         self.btn_pause.setEnabled(False)
@@ -883,6 +940,9 @@ class HVSubMainWindow(QMainWindow):
         )
 
     def _open_pro_export_dialog(self) -> None:
+        if self.stack.currentWidget() is self.tts_view and (self.tts_view._video_path or self.current_segments):
+            self.tts_view._open_export_dialog()
+            return
         dlg = ExportVideoDialog(default_out_dir=self.config.root_dir / "exports", parent=self)
         dlg.exec()
 
@@ -1468,8 +1528,44 @@ class HVSubMainWindow(QMainWindow):
         if 0 <= row < len(self.current_segments):
             seg = self.current_segments[row]
             seg.translated_text = text
-            self.db.update_segment(seg)
+            # Xóa đường dẫn audio cũ để khi bấm 'Tiếp tục tạo giọng' sẽ đọc lại đúng nội dung mới sửa
+            seg.tts_audio_path = ""
+            seg.tts_duration_ms = 0
+            if seg.id is not None:
+                try:
+                    self.db.update_segment(seg)
+                except Exception:
+                    pass
             self.translate_view.set_segments(self.current_segments)
+
+    def on_dub_segment_source_edited(self, row: int, text: str) -> None:
+        if 0 <= row < len(self.current_segments):
+            seg = self.current_segments[row]
+            seg.source_text = text
+            if seg.id is not None:
+                try:
+                    self.db.update_segment(seg)
+                except Exception:
+                    pass
+            self.translate_view.set_segments(self.current_segments)
+
+    def on_dub_segment_timing_edited(self, row: int, start_ms: int, end_ms: int) -> None:
+        if 0 <= row < len(self.current_segments):
+            seg = self.current_segments[row]
+            seg.start_ms = int(start_ms)
+            seg.end_ms = int(end_ms)
+            if seg.id is not None:
+                try:
+                    self.db.update_segment(seg)
+                except Exception:
+                    pass
+            self.translate_view.set_segments(self.current_segments)
+
+    def continue_dub_after_srt_edit(self) -> None:
+        """Tiếp tục tạo giọng AI (TTS) sau khi người dùng đã duyệt & chỉnh sửa SRT."""
+        vid = getattr(self.tts_view, "_video_path", None)
+        vid_p = Path(vid) if (vid and Path(vid).is_file()) else None
+        self.start_auto_dub_pipeline(video_path=vid_p, render_video=False, force_continue_tts=True)
 
     def on_dub_voice_map_updated(self, voice_map: dict[str, CharacterVoiceConfig]) -> None:
         self.current_voice_map = dict(voice_map)
@@ -1573,8 +1669,14 @@ class HVSubMainWindow(QMainWindow):
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
 
-    def start_auto_dub_pipeline(self, video_path: Path | None = None, *, render_video: bool = False) -> None:
-        """Quy trình AI 3 bước (Tách phụ đề -> Dịch -> Lồng tiếng) trả thẳng kết quả về Preview chính.
+    def start_auto_dub_pipeline(
+        self,
+        video_path: Path | None = None,
+        *,
+        render_video: bool = False,
+        force_continue_tts: bool = False,
+    ) -> None:
+        """Quy trình AI 3 bước (Tách phụ đề -> Dịch -> [Tạm dừng sửa SRT] -> Lồng tiếng) trả thẳng kết quả về Preview chính.
         KHÔNG bắt buộc tạo/lưu dự án, KHÔNG yêu cầu SRT trước, và KHÔNG tự chạy Render sau TTS."""
         from core.auto_pipeline import AutoPipelineJob, AutoPipelineOrchestrator
         from core.project_isolation import ProjectWorkspace, new_job_id
@@ -1600,6 +1702,26 @@ class HVSubMainWindow(QMainWindow):
         ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, vid, job_id=job_token)
 
         tr_pid, tr_mid = self.translate_view.current_provider_and_model()
+        pause_before_tts = (
+            (not force_continue_tts)
+            and hasattr(self.tts_view, "is_pause_before_tts_enabled")
+            and self.tts_view.is_pause_before_tts_enabled()
+        )
+        auto_erase_sub = bool(hasattr(self.tts_view, "ai_card") and self.tts_view.ai_card.is_auto_erase_enabled())
+        auto_erase_model = (
+            self.tts_view.ai_card.selected_erase_model()
+            if hasattr(self.tts_view, "ai_card")
+            else "sttn_cuda"
+        )
+        auto_export = bool(hasattr(self.tts_view, "ai_card") and self.tts_view.ai_card.is_auto_export_enabled())
+        out_dir = self.tts_view.ai_card.output_dir_path() if hasattr(self.tts_view, "ai_card") else None
+        if out_dir is not None:
+            try:
+                self.config.set("final_video_dir", str(out_dir), save=True)
+            except Exception:
+                pass
+        if hasattr(self.tts_view, "hide_srt_edit_banner"):
+            self.tts_view.hide_srt_edit_banner()
         job = AutoPipelineJob(
             project_id=pid,
             job_id=job_token,
@@ -1614,9 +1736,15 @@ class HVSubMainWindow(QMainWindow):
             source_language="auto",
             translate_provider_id=tr_pid,
             translate_model_id=tr_mid,
-            render_video=bool(render_video and vid is not None),
+            render_video=bool((render_video or auto_export) and vid is not None),
             hardsub_enabled=True,
+            hardsub_style=self.tts_view.build_hardsub_style(),
+            sub_masks=self.tts_view.sub_mask_regions(),
+            auto_erase_sub=auto_erase_sub,
+            auto_erase_model=auto_erase_model,
+            output_dir=out_dir,
             clone_consent_confirmed=self.clone_consent_confirmed,
+            pause_before_tts=pause_before_tts,
         )
 
         orchestrator = AutoPipelineOrchestrator(
@@ -1692,6 +1820,8 @@ class HVSubMainWindow(QMainWindow):
             self.current_segments = list(done_job.segments)
             self.current_voice_map = dict(done_job.voice_map)
             self.translate_view.set_segments(self.current_segments)
+            if done_job.sub_masks and hasattr(self.tts_view, "sub_mask_panel"):
+                self.tts_view.sub_mask_panel.set_regions(done_job.sub_masks)
             if done_job.output_video_path is not None and Path(done_job.output_video_path).is_file():
                 out_v = Path(done_job.output_video_path)
                 self.tts_view.dub_syncer.set_baked_video_mode(True)
@@ -1699,13 +1829,22 @@ class HVSubMainWindow(QMainWindow):
                 self.tts_view.video_player.audio_output.setMuted(False)
                 self.tts_view.video_player.audio_output.setVolume(0.90)
                 self.tts_view.set_merged_output(out_v)
+                self.tts_view.lbl_footer_status.setText(f"● Đã tự xóa sub & xuất MP4: {out_v}")
+                self.lbl_task_status.setText(f"Đã xuất thành công vào: {out_v}")
             elif done_job.dubbed_audio_path is not None:
                 self.tts_view.dub_syncer.set_baked_video_mode(False)
                 self.tts_view.set_merged_output(done_job.dubbed_audio_path)
             self.tts_view.set_data(self.current_segments, self.current_voice_map)
+            if done_job.paused_for_srt_edit:
+                self.tts_view.open_srt_editor_for_review(total_cues=len(done_job.segments))
+                sub_note = " (đã tự dò vùng xóa sub AI)" if done_job.sub_masks else ""
+                self.lbl_task_status.setText(
+                    f"Đã dừng sau bước Dịch ({len(done_job.segments)} câu){sub_note} — Hãy chỉnh sửa SRT rồi bấm 'Tiếp tục tạo giọng'."
+                )
+                return
             if hasattr(self.tts_view, "ai_card"):
                 if done_job.render_video and done_job.output_video_path:
-                    self.tts_view.ai_card.finish_pipeline(ok=True, detail=f"Hoàn tất Render: {done_job.output_video_path.name}")
+                    self.tts_view.ai_card.finish_pipeline(ok=True, detail=f"Đã lưu: {done_job.output_video_path}")
                 else:
                     self.tts_view.ai_card.mark_ready_for_editing(total_cues=len(done_job.segments))
             if dlg is not None:
@@ -1752,7 +1891,7 @@ class HVSubMainWindow(QMainWindow):
                 self.start_auto_dub_pipeline(Path(vid))
                 return
 
-        if not self.current_project or not self.current_segments:
+        if not self.current_segments:
             if has_vid:
                 self.start_auto_dub_pipeline(Path(vid))
                 return
@@ -1765,7 +1904,7 @@ class HVSubMainWindow(QMainWindow):
 
         from core.project_isolation import ProjectWorkspace, new_job_id
 
-        pid = int(self.current_project.id or 0)
+        pid = int(self.current_project.id) if (self.current_project is not None and self.current_project.id is not None) else 0
         job_id = new_job_id()
         captured_token = self._active_project_token
         ws = ProjectWorkspace.create(
@@ -1850,13 +1989,19 @@ class HVSubMainWindow(QMainWindow):
 
         def _done(result):
             stats, out_merged = result
-            for s in self.current_segments:
-                self.db.update_segment(s)
+            if self.current_project is not None:
+                for s in self.current_segments:
+                    if s.id is not None:
+                        try:
+                            self.db.update_segment(s)
+                        except Exception:
+                            pass
             if self._active_project_token != captured_token:
                 return  # Tác vụ thuộc video cũ -> không ghi đè UI dự án mới!
             self.tts_view.set_data(self.current_segments, self.current_voice_map)
             if out_merged is not None:
                 self.tts_view.set_merged_output(out_merged)
+            self.tts_view._refresh_preview_subtitles_and_audio()
             if stats.failed > 0:
                 QMessageBox.warning(
                     self,
@@ -2042,6 +2187,8 @@ class HVSubMainWindow(QMainWindow):
                 final_audio = Path(final_dub_wav) if final_dub_wav else export_root / "empty.wav"
 
             progress(75, 100, f"Đang xuất định dạng {export_opts.export_format}...")
+            if export_opts.hardsub_style is None:
+                export_opts.hardsub_style = self.tts_view.build_hardsub_style()
             if export_opts.export_format == "mp4_with_sub" and self.current_segments:
                 srt_path = export_root / f"{proj_name}_burn.srt"
                 export_subtitle(
@@ -2360,7 +2507,162 @@ class HVSubMainWindow(QMainWindow):
         except RuntimeError as exc:
             QMessageBox.warning(self, "Đang bận", str(exc))
 
-    # --- Che Sub Pro (Auto OCR Detect + Preview 3–5s) ---
+    # --- Che / Tự động xóa Sub AI (2 lớp: RapidOCR DBNet + MI-GAN / LaMa / VSR STTN CUDA) ---
+    @staticmethod
+    def _resolve_erase_mode_and_quality(ai_model: str) -> tuple[str, str]:
+        m = (ai_model or "migan").strip().lower()
+        if m == "fast_blur":
+            return "gaussian_blur", "migan"
+        if m == "fast_clone":
+            return "clone_neighbor", "migan"
+        if m == "sttn_cuda":
+            return "video_inpaint", "sttn_cuda"
+        if m == "lama":
+            return "ai_inpaint", "lama"
+        return "ai_inpaint", "migan"
+
+    def start_dub_auto_erase_sub(
+        self,
+        video_path: Path,
+        scan_mode: str,
+        ai_model: str,
+        roi_min: float,
+        roi_max: float,
+    ) -> None:
+        mode_code, ai_qual = self._resolve_erase_mode_and_quality(ai_model)
+
+        def _job(_control, progress):
+            return detect_subtitle_regions_in_video(
+                video_path=video_path,
+                scan_mode=scan_mode,
+                roi_y_min=roi_min,
+                roi_y_max=roi_max,
+                project_root=self.config.root_dir,
+                cache_root=self.config.data_root / "data" / "cache" / "sub_ocr",
+                audio_engine=self.audio_engine,
+                default_mode=mode_code,
+                ai_quality=ai_qual,
+                on_progress=lambda pct, msg: progress(pct, 100, msg),
+            )
+
+        def _finished(res):
+            if res.regions:
+                self.tts_view.sub_mask_panel.set_regions(res.regions)
+                self.tts_view.lbl_footer_status.setText(f"● {res.message}")
+            else:
+                QMessageBox.information(self, "Tự động xóa Sub AI", res.message)
+
+        try:
+            self.task_manager.submit("Tự động dò & xóa phụ đề gốc (RapidOCR + AI)", _job, on_finished=_finished)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def _on_review_auto_erase_sub(self, scan_mode: str, ai_model: str, roi_min: float, roi_max: float) -> None:
+        vp = getattr(self.review_view, "_video_path", None)
+        if not vp or not Path(vp).is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video trước khi tự động xóa phụ đề.")
+            return
+        mode_code, ai_qual = self._resolve_erase_mode_and_quality(ai_model)
+
+        def _job(_control, progress):
+            return detect_subtitle_regions_in_video(
+                video_path=Path(vp),
+                scan_mode=scan_mode,
+                roi_y_min=roi_min,
+                roi_y_max=roi_max,
+                project_root=self.config.root_dir,
+                cache_root=self.config.data_root / "data" / "cache" / "sub_ocr",
+                audio_engine=self.audio_engine,
+                default_mode=mode_code,
+                ai_quality=ai_qual,
+                on_progress=lambda pct, msg: progress(pct, 100, msg),
+            )
+
+        def _finished(res):
+            if res.regions:
+                self.review_view.sub_mask_panel.set_regions(res.regions)
+            QMessageBox.information(self, "Tự động xóa Sub AI", res.message)
+
+        try:
+            self.task_manager.submit("Tự động dò & xóa phụ đề gốc (RapidOCR + AI)", _job, on_finished=_finished)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def start_dub_sub_mask_3s_preview(self, video_path: Path, regions: list[SubMaskRegion], start_sec: float) -> None:
+        export_opts = TextExportOptions(
+            resolution="720p",
+            fps=24,
+            aspect_ratio="source",
+            prefer_gpu=str(self.config.get("compute_mode", "gpu")) != "cpu",
+        )
+        out_prev = self.config.data_root / "data" / "cache" / "dub_sub_mask_preview_4s.mp4"
+
+        def _job(control, progress):
+            return export_video_with_sub_masks(
+                video_path=video_path,
+                regions=regions,
+                output_mp4=out_prev,
+                options=export_opts,
+                audio_engine=self.audio_engine,
+                mask_engine=self.tts_view.video_player.video_canvas.mask_engine,
+                preview_start_sec=start_sec,
+                preview_duration_sec=4.0,
+                control=control,
+                on_progress=lambda pct, msg: progress(pct, 100, msg),
+            )
+
+        def _done(saved: Path):
+            QMessageBox.information(self, "Xem thử xóa Sub AI (4 giây)", f"Đã tạo đoạn xem thử tại:\n{saved}")
+
+        try:
+            self.task_manager.submit("Xuất xem thử xóa Sub AI (4 giây)", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
+    def start_download_missing_sub_models(self) -> None:
+        wanted = ["rapidocr-zh", "ai-mask-migan", "ai-mask-lama", "vsr-sttn-auto-cuda"]
+        missing = []
+        for mid in wanted:
+            try:
+                asset = self.model_hub.get_asset(mid)
+                if not self.model_hub.is_installed(asset):
+                    missing.append(asset)
+            except KeyError:
+                pass
+        if not missing:
+            if hasattr(self.tts_view, "sub_mask_panel"):
+                self.tts_view.sub_mask_panel.refresh_model_status()
+            if hasattr(self.review_view, "sub_mask_panel"):
+                self.review_view.sub_mask_panel.refresh_model_status()
+            QMessageBox.information(self, "Model xóa Sub AI", "Tất cả 4 model AI xóa phụ đề (RapidOCR, MI-GAN, LaMa, STTN CUDA) đã sẵn sàng!")
+            return
+
+        def _job(control, progress):
+            done_names: list[str] = []
+            for idx, asset in enumerate(missing, start=1):
+                self.model_hub.download_and_extract(
+                    asset,
+                    control=control,
+                    on_progress=lambda cur, tot, msg, i=idx, n=len(missing): progress(
+                        int(((i - 1) + (cur / max(1, tot))) / n * 100), 100, f"[{i}/{n}] {msg}"
+                    ),
+                )
+                done_names.append(asset.name)
+            return done_names
+
+        def _done(names: list[str]):
+            self.models_view.refresh_table()
+            if hasattr(self.tts_view, "sub_mask_panel"):
+                self.tts_view.sub_mask_panel.refresh_model_status()
+            if hasattr(self.review_view, "sub_mask_panel"):
+                self.review_view.sub_mask_panel.refresh_model_status()
+            QMessageBox.information(self, "Đã tải xong model AI", "Đã cài đặt thành công:\n• " + "\n• ".join(names))
+
+        try:
+            self.task_manager.submit("Tải bộ model xóa Sub AI (RapidOCR + MI-GAN + LaMa + STTN)", _job, on_finished=_done)
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Đang bận", str(exc))
+
     def start_subtitle_region_detection(self, video_path: Path, scan_mode: str, roi_min: float, roi_max: float, on_done_cb) -> None:
         def _job(_control, progress):
             return detect_subtitle_regions_in_video(

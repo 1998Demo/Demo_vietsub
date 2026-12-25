@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.resizable_panels import CornerResizeHandle, ProSplitter
 from ui.widgets.text_studio.preview_overlay import VideoPreviewCanvas
 from ui.widgets.tracks_timeline import TracksTimelineWidget
@@ -86,9 +87,9 @@ class VideoTimelinePlayer(QWidget):
     corner_resized = Signal(int, int)  # (dx, dy) khi kéo góc panel
 
     MIN_VIDEO_RATIO = 0.30
-    MAX_VIDEO_RATIO = 0.90
-    DEFAULT_VIDEO_RATIO = 0.70
-    MIN_TIMELINE_H = 100
+    MAX_VIDEO_RATIO = 0.85
+    DEFAULT_VIDEO_RATIO = 0.62
+    MIN_TIMELINE_H = 175
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -148,25 +149,25 @@ class VideoTimelinePlayer(QWidget):
 
         transport_bar = QFrame()
         transport_bar.setObjectName("VideoTransportBar")
-        transport_bar.setFixedHeight(44)
+        transport_bar.setFixedHeight(38)
         transport_bar.setStyleSheet("QFrame#VideoTransportBar { background: transparent; border: none; }")
         t_grid = QGridLayout(transport_bar)
-        t_grid.setContentsMargins(4, 2, 4, 2)
-        t_grid.setHorizontalSpacing(6)
+        t_grid.setContentsMargins(4, 1, 4, 1)
+        t_grid.setHorizontalSpacing(4)
         t_grid.setColumnStretch(0, 1)
         t_grid.setColumnStretch(1, 0)
         t_grid.setColumnStretch(2, 1)
 
-        def _icon_btn(icon_name: str, tip: str, size: int = 18, checkable: bool = False) -> QPushButton:
+        def _icon_btn(icon_name: str, tip: str, size: int = 16, checkable: bool = False) -> QPushButton:
             b = QPushButton("")
-            b.setFixedSize(30, 30)
+            b.setFixedSize(26, 26)
             b.setIcon(make_svg_icon(icon_name, "#D4D4DC", size))
             b.setIconSize(QSize(size, size))
             b.setToolTip(tip)
             b.setCheckable(checkable)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
-                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 0; }"
+                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; }"
                 "QPushButton:hover { background-color: rgba(255, 255, 255, 0.08); }"
                 "QPushButton:checked { background-color: rgba(255, 133, 0, 0.18); border-color: rgba(255, 133, 0, 0.55); }"
             )
@@ -177,24 +178,24 @@ class VideoTimelinePlayer(QWidget):
         left_w.setStyleSheet("background: transparent;")
         left_l = QHBoxLayout(left_w)
         left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(6)
+        left_l.setSpacing(4)
         self.lbl_time = QLabel("00:00:00 / 00:00:00")
-        self.lbl_time.setStyleSheet("color: #E4E4EC; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600;")
+        self.lbl_time.setStyleSheet("color: #E4E4EC; font-family: Consolas, monospace; font-size: 11px; font-weight: 600;")
         left_l.addWidget(self.lbl_time)
 
-        compact_trim_qss = "QPushButton { padding: 1px 6px; font-size: 10px; min-height: 22px; max-height: 24px; border-radius: 5px; }"
-        btn_set_in = QPushButton("[ In")
+        compact_trim_qss = "QPushButton { padding: 1px 5px; font-size: 10px; min-height: 20px; max-height: 22px; border-radius: 5px; }"
+        btn_set_in = QPushButton("[In")
         btn_set_in.setStyleSheet(compact_trim_qss)
         btn_set_in.setToolTip("Đặt mốc bắt đầu (In) tại vị trí đang xem")
         btn_set_in.clicked.connect(self.mark_in_at_current)
 
-        btn_set_out = QPushButton("Out ]")
+        btn_set_out = QPushButton("Out]")
         btn_set_out.setStyleSheet(compact_trim_qss)
         btn_set_out.setToolTip("Đặt mốc kết thúc (Out) tại vị trí đang xem")
         btn_set_out.clicked.connect(self.mark_out_at_current)
 
-        btn_reset_trim = _icon_btn("rotate_ccw", "Đặt lại đoạn chọn toàn bộ video", size=14)
-        btn_reset_trim.setFixedSize(24, 24)
+        btn_reset_trim = _icon_btn("rotate_ccw", "Đặt lại đoạn chọn toàn bộ video", size=13)
+        btn_reset_trim.setFixedSize(22, 22)
         btn_reset_trim.clicked.connect(self.reset_trim)
 
         self.lbl_trim = QLabel("")
@@ -211,34 +212,34 @@ class VideoTimelinePlayer(QWidget):
         self._center_transport.setStyleSheet("background: transparent;")
         center_l = QHBoxLayout(self._center_transport)
         center_l.setContentsMargins(0, 0, 0, 0)
-        center_l.setSpacing(8)
+        center_l.setSpacing(4)
 
-        self.btn_to_start = _icon_btn("skip_back", "Về đầu video", size=18)
+        self.btn_to_start = _icon_btn("skip_back", "Về đầu video", size=16)
         self.btn_to_start.clicked.connect(lambda: self.seek_ms(0))
 
-        self.btn_back5 = _icon_btn("rotate_ccw_5", "Lùi 5 giây", size=18)
+        self.btn_back5 = _icon_btn("rotate_ccw_5", "Lùi 5 giây", size=16)
         self.btn_back5.clicked.connect(lambda: self.seek_relative(-5000))
 
-        self.btn_step_back = _icon_btn("step_back", "Lùi 1 khung hình", size=18)
+        self.btn_step_back = _icon_btn("step_back", "Lùi 1 khung hình", size=16)
         self.btn_step_back.clicked.connect(lambda: self.seek_relative(-33))
 
         self.btn_play = QPushButton("")
-        self.btn_play.setFixedSize(38, 38)
-        self.btn_play.setIconSize(QSize(19, 19))
+        self.btn_play.setFixedSize(32, 32)
+        self.btn_play.setIconSize(QSize(16, 16))
         self.btn_play.setToolTip("Phát / Tạm dừng (Space)")
         self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_play.clicked.connect(self.toggle_play)
 
-        self.btn_step_fwd = _icon_btn("step_forward", "Tiến 1 khung hình", size=18)
+        self.btn_step_fwd = _icon_btn("step_forward", "Tiến 1 khung hình", size=16)
         self.btn_step_fwd.clicked.connect(lambda: self.seek_relative(33))
 
-        self.btn_fwd5 = _icon_btn("rotate_cw_5", "Tiến 5 giây", size=18)
+        self.btn_fwd5 = _icon_btn("rotate_cw_5", "Tiến 5 giây", size=16)
         self.btn_fwd5.clicked.connect(lambda: self.seek_relative(5000))
 
-        self.btn_to_end = _icon_btn("skip_forward", "Đến cuối video", size=18)
+        self.btn_to_end = _icon_btn("skip_forward", "Đến cuối video", size=16)
         self.btn_to_end.clicked.connect(lambda: self.seek_ms(max(0, self._duration_ms - 100)))
 
-        self.btn_repeat = _icon_btn("repeat", "Phát lặp lại", size=18, checkable=True)
+        self.btn_repeat = _icon_btn("repeat", "Phát lặp lại", size=16, checkable=True)
         self.btn_repeat.toggled.connect(lambda c: setattr(self, "_loop_enabled", bool(c)))
 
         for w in (
@@ -258,23 +259,23 @@ class VideoTimelinePlayer(QWidget):
         right_w.setStyleSheet("background: transparent;")
         right_l = QHBoxLayout(right_w)
         right_l.setContentsMargins(0, 0, 0, 0)
-        right_l.setSpacing(6)
+        right_l.setSpacing(4)
         right_l.addStretch()
 
-        self.btn_mute = _icon_btn("volume_2", "Bật / tắt âm thanh Preview (không ảnh hưởng âm lượng xuất)", size=18, checkable=True)
+        self.btn_mute = _icon_btn("volume_2", "Bật / tắt âm thanh Preview (không ảnh hưởng âm lượng xuất)", size=16, checkable=True)
         self.btn_mute.toggled.connect(self._on_mute_toggled)
 
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(85)
-        self.vol_slider.setFixedWidth(74)
+        self.vol_slider.setFixedWidth(56)
         self.vol_slider.setToolTip("Âm lượng nghe thử Preview trên máy (không đổi âm lượng video xuất)")
         self.vol_slider.valueChanged.connect(self._on_preview_vol_changed)
 
-        self.btn_fit_frame = _icon_btn("scan", "Vừa khung hình Preview (khôi phục tỷ lệ 80/20)", size=17)
+        self.btn_fit_frame = _icon_btn("scan", "Vừa khung hình Preview (khôi phục tỷ lệ 80/20)", size=15)
         self.btn_fit_frame.clicked.connect(self.reset_split_ratio)
 
-        self.btn_fullscreen = _icon_btn("maximize", "Phóng lớn / Thu nhỏ khung Preview", size=17, checkable=True)
+        self.btn_fullscreen = _icon_btn("maximize", "Phóng lớn / Thu nhỏ khung Preview", size=15, checkable=True)
         self.btn_fullscreen.toggled.connect(self._toggle_preview_maximize)
 
         self.corner_handle = CornerResizeHandle(
@@ -289,7 +290,7 @@ class VideoTimelinePlayer(QWidget):
         t_grid.addWidget(left_w, 0, 0)
         t_grid.addWidget(self._center_transport, 0, 1, alignment=Qt.AlignmentFlag.AlignCenter)
         t_grid.addWidget(right_w, 0, 2)
-        dock_layout.addWidget(transport_bar)
+        dock_layout.addWidget(make_horizontal_scroll_strip(transport_bar))
 
         self._style_play_button()
         get_theme_manager().theme_changed.connect(lambda _t: self._style_play_button())

@@ -54,6 +54,7 @@ from ui.widgets.resizable_panels import ProSplitter
 from ui.widgets.sub_mask_panel import SubMaskPanel
 from ui.widgets.text_studio import TextStudioPanel
 from ui.widgets.video_player import VideoTimelinePlayer, format_hms
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.video_queue_panel import VideoQueuePanel
 
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"}
@@ -561,6 +562,8 @@ class ReviewView(QWidget):
 
         # Trang 1: Trình phát Video + Timeline điều chỉnh
         self.video_player = VideoTimelinePlayer()
+        if hasattr(self.video_player.tracks_widget, "set_bottom_bar_visible"):
+            self.video_player.tracks_widget.set_bottom_bar_visible(False)
         self.video_player.time_updated.connect(self._on_player_time_updated)
 
         # Trang 2: Kịch bản phân cảnh Review AI
@@ -667,8 +670,12 @@ class ReviewView(QWidget):
         f_layout.setContentsMargins(4, 2, 4, 2)
         f_layout.setSpacing(4)
 
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(5)
+        ctrl_wrap = QWidget()
+        ctrl_wrap.setStyleSheet("background: transparent;")
+        ctrl_wrap.setFixedHeight(30)
+        ctrl_row = QHBoxLayout(ctrl_wrap)
+        ctrl_row.setContentsMargins(0, 0, 0, 0)
+        ctrl_row.setSpacing(6)
         self.lbl_timecode = QLabel("00:00:00 - 00:00:00")
         self.lbl_timecode.setStyleSheet("color: #beb4d6; font-family: Consolas, monospace; font-size: 11px;")
         ctrl_row.addWidget(self.lbl_timecode)
@@ -855,7 +862,7 @@ class ReviewView(QWidget):
         ctrl_row.addWidget(self.res_combo)
         ctrl_row.addWidget(self.fps_combo)
         ctrl_row.addWidget(btn_apply)
-        f_layout.addLayout(ctrl_row)
+        f_layout.addWidget(make_horizontal_scroll_strip(ctrl_wrap))
 
         # Hàng nút cuối siêu gọn
         bottom_row = QHBoxLayout()

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -131,22 +132,27 @@ class _ModeThumbCard(QFrame):
         self._selected = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"{title} — {subtitle}")
-        self.setFixedHeight(76)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(66)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(2)
 
         self.lbl_img = QLabel()
-        self.lbl_img.setFixedHeight(40)
+        self.lbl_img.setFixedHeight(36)
+        self.lbl_img.setMinimumWidth(0)
+        self.lbl_img.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.lbl_img.setScaledContents(True)
         self.lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_img.setStyleSheet("border-radius: 5px; background: #101012;")
         lay.addWidget(self.lbl_img)
 
         self.lbl_title = QLabel(title)
+        self.lbl_title.setMinimumWidth(0)
         self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_title.setStyleSheet("font-size: 10px; font-weight: 600; color: #F5F5F5;")
+        self.lbl_title.setStyleSheet("font-size: 9.5px; font-weight: 600; color: #F5F5F5;")
         lay.addWidget(self.lbl_title)
 
         # Dấu tích nhỏ góc trên phải khi được chọn
@@ -196,6 +202,8 @@ class SubMaskPanel(QWidget):
     selection_changed = Signal(str)
     draw_mode_toggled = Signal(bool)
     auto_detect_requested = Signal(str, float, float)
+    auto_erase_requested = Signal(str, str, float, float)  # (scan_mode, ai_model, roi_min, roi_max)
+    download_ai_models_requested = Signal()
     preview_3s_requested = Signal()
     apply_all_videos_requested = Signal()
     center_vietsub_requested = Signal(object)
@@ -207,8 +215,8 @@ class SubMaskPanel(QWidget):
         self.setObjectName("CompactPanelRoot")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(CHESUB_MODERN_QSS)
-        self.setMinimumWidth(300)
-        self.setMaximumWidth(450)
+        self.setMinimumWidth(272)
+        self.setMaximumWidth(360)
 
         self.preset_lib = SubMaskPresetLibrary(storage_path=preset_storage)
         self._thumb_engine = SubMaskEngine()
@@ -250,24 +258,75 @@ class SubMaskPanel(QWidget):
         # ---- Nội dung cuộn mảnh ----
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(10)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(8)
 
-        # Hai nút chức năng chính: [ + Thêm vùng che ] [ Vẽ thủ công ]
-        top_r1 = QHBoxLayout()
-        top_r1.setSpacing(6)
-        btn_add = QPushButton("+ Thêm vùng che")
-        btn_add.setFixedHeight(32)
-        btn_add.setToolTip("Tạo ngay vùng Gaussian Blur 85%×12% phía dưới video")
-        btn_add.setStyleSheet(
-            "QPushButton { background-color: #FF1744; border: none; border-radius: 8px; color: #FFFFFF; font-weight: 700; }"
+        # ---- Khối TỰ ĐỘNG XÓA SUB AI (2 LỚP: RapidOCR DBNet + MI-GAN / LaMa / VSR STTN CUDA) ----
+        auto_box = QFrame()
+        auto_box.setStyleSheet(
+            "QFrame { background-color: rgba(255, 23, 68, 0.08); border: 1px solid rgba(255, 23, 68, 0.42); border-radius: 10px; }"
+        )
+        ab_lay = QVBoxLayout(auto_box)
+        ab_lay.setContentsMargins(8, 7, 8, 7)
+        ab_lay.setSpacing(6)
+
+        lbl_ab = QLabel("<b>✨ Tự động xóa Sub gốc (AI)</b>")
+        lbl_ab.setWordWrap(True)
+        lbl_ab.setStyleSheet("color: #FFFFFF; font-size: 11.5px; border: none; background: transparent;")
+        ab_lay.addWidget(lbl_ab)
+
+        self.cmb_auto_ai_model = QComboBox()
+        self.cmb_auto_ai_model.setFixedHeight(26)
+        self.cmb_auto_ai_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_auto_ai_model.setMinimumContentsLength(10)
+        self.cmb_auto_ai_model.addItem("VSR STTN CUDA · Liên khung mượt", "sttn_cuda")
+        self.cmb_auto_ai_model.addItem("LaMa FP32 AI · Xóa kỹ rất mịn", "lama")
+        self.cmb_auto_ai_model.addItem("MI-GAN ONNX · Xóa nền nhẹ", "migan")
+        self.cmb_auto_ai_model.addItem("Blur mờ · Siêu nhanh", "fast_blur")
+        self.cmb_auto_ai_model.addItem("Lấp nền lân cận · Nhanh", "fast_clone")
+        ab_lay.addWidget(self.cmb_auto_ai_model)
+
+        ab_btns = QHBoxLayout()
+        ab_btns.setSpacing(5)
+        self.btn_auto_erase = QPushButton("✨ Tự động xóa Sub")
+        self.btn_auto_erase.setMinimumWidth(0)
+        self.btn_auto_erase.setFixedHeight(30)
+        self.btn_auto_erase.setToolTip(
+            "Tự dò vùng phụ đề cứng theo từng câu bằng RapidOCR PP-OCRv4 DBNet và xóa nền tự động bằng model đã chọn"
+        )
+        self.btn_auto_erase.setStyleSheet(
+            "QPushButton { background-color: #FF1744; border: none; border-radius: 8px; color: #FFFFFF; font-weight: 700; font-size: 12px; }"
             "QPushButton:hover { background-color: #FF405F; }"
         )
+        self.btn_auto_erase.clicked.connect(self._emit_auto_erase)
+
+        self.btn_dl_ai_models = QPushButton("⬇ Tải AI")
+        self.btn_dl_ai_models.setFixedHeight(32)
+        self.btn_dl_ai_models.setToolTip("Tải tự động các model xóa sub AI còn thiếu (RapidOCR, MI-GAN, LaMa, VSR STTN CUDA)")
+        self.btn_dl_ai_models.clicked.connect(self.download_ai_models_requested.emit)
+        ab_btns.addWidget(self.btn_auto_erase, 1)
+        ab_btns.addWidget(self.btn_dl_ai_models)
+        ab_lay.addLayout(ab_btns)
+
+        self.lbl_ai_models_badge = QLabel("")
+        self.lbl_ai_models_badge.setWordWrap(True)
+        self.lbl_ai_models_badge.setStyleSheet("font-size: 10px; color: #A1A1AA; border: none; background: transparent;")
+        ab_lay.addWidget(self.lbl_ai_models_badge)
+        lay.addWidget(auto_box)
+
+        # Hai nút chức năng thủ công: [ + Thêm vùng ] [ ✏ Vẽ tay ]
+        top_r1 = QHBoxLayout()
+        top_r1.setSpacing(5)
+        btn_add = QPushButton("+ Thêm vùng")
+        btn_add.setMinimumWidth(0)
+        btn_add.setFixedHeight(28)
+        btn_add.setToolTip("Tạo ngay vùng Gaussian Blur 85%×12% phía dưới video")
         btn_add.clicked.connect(lambda: self.add_region())
 
-        self.btn_draw = QPushButton("✏ Vẽ thủ công")
+        self.btn_draw = QPushButton("✏ Vẽ tay")
+        self.btn_draw.setMinimumWidth(0)
         self.btn_draw.setCheckable(True)
-        self.btn_draw.setFixedHeight(32)
+        self.btn_draw.setFixedHeight(28)
         self.btn_draw.setToolTip("Dùng chuột kéo vẽ trực tiếp vùng che trên video (nhấn ESC để hủy)")
         self.btn_draw.toggled.connect(self.draw_mode_toggled.emit)
 
@@ -345,19 +404,21 @@ class SubMaskPanel(QWidget):
         sec_mode.content_layout.addWidget(self.w_png)
 
         self.w_ai = QWidget()
-        al = QHBoxLayout(self.w_ai)
+        al = QVBoxLayout(self.w_ai)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(4)
         self.ai_qual_combo = QComboBox()
+        self.ai_qual_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.ai_qual_combo.setMinimumContentsLength(10)
         for code, lbl in AI_QUALITY_MODES:
             self.ai_qual_combo.addItem(lbl, code)
-        self.ai_qual_combo.setCurrentIndex(1)
+        self.ai_qual_combo.setCurrentIndex(0)
         self.ai_qual_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "ai_quality", str(self.ai_qual_combo.currentData()))))
-        inp_stat = get_inpaint_model_status()
-        lbl_ai = QLabel(f"MI-GAN:{'✓' if inp_stat['migan'][0] else '✗'} LaMa:{'✓' if inp_stat['lama'][0] else '✗'}")
-        lbl_ai.setStyleSheet("font-size: 10px; color: #4ade80;")
-        al.addWidget(self.ai_qual_combo, 1)
-        al.addWidget(lbl_ai)
+        self.lbl_ai_stat = QLabel("")
+        self.lbl_ai_stat.setWordWrap(True)
+        self.lbl_ai_stat.setStyleSheet("font-size: 10px; color: #4ade80;")
+        al.addWidget(self.ai_qual_combo)
+        al.addWidget(self.lbl_ai_stat)
         sec_mode.content_layout.addWidget(self.w_ai)
 
         self.w_vietsub = QWidget()
@@ -367,7 +428,8 @@ class SubMaskPanel(QWidget):
         self.vietsub_edit = QLineEdit()
         self.vietsub_edit.setPlaceholderText("Nhập phụ đề Việt chèn giữa vùng che...")
         self.vietsub_edit.textChanged.connect(lambda t: self._mutate(lambda r: setattr(r, "vietsub_text", t)))
-        btn_center = QPushButton("Căn phụ đề Việt vào giữa vùng che")
+        btn_center = QPushButton("Căn sub Việt vào giữa")
+        btn_center.setMinimumWidth(0)
         btn_center.clicked.connect(self._emit_center_vietsub)
         vl.addWidget(self.vietsub_edit)
         vl.addWidget(btn_center)
@@ -428,7 +490,7 @@ class SubMaskPanel(QWidget):
 
         # 6 nút căn chỉnh: Trái · Giữa ngang · Phải · Trên · Giữa dọc · Dưới
         align_row = QHBoxLayout()
-        align_row.setSpacing(4)
+        align_row.setSpacing(3)
         for txt, tip, fn in (
             ("⇤", "Căn trái", lambda: self._align_mask("left")),
             ("↔", "Căn giữa ngang", lambda: self._align_mask("hcenter")),
@@ -438,7 +500,9 @@ class SubMaskPanel(QWidget):
             ("⤓", "Căn dưới", lambda: self._align_mask("bottom")),
         ):
             b = QPushButton(txt)
+            b.setMinimumWidth(0)
             b.setFixedHeight(24)
+            b.setStyleSheet("QPushButton { padding: 0px 2px; min-width: 0px; }")
             b.setToolTip(tip)
             b.clicked.connect(fn)
             align_row.addWidget(b, 1)
@@ -464,6 +528,8 @@ class SubMaskPanel(QWidget):
         pre_custom_row.setSpacing(5)
         self.preset_combo = QComboBox()
         self.preset_combo.setFixedHeight(26)
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(8)
         self._refresh_preset_combo()
         btn_apply_pre = QPushButton("Áp dụng")
         btn_apply_pre.setFixedHeight(26)
@@ -487,27 +553,31 @@ class SubMaskPanel(QWidget):
         t_row = QHBoxLayout()
         t_row.setSpacing(4)
         self.sp_start = QSpinBox()
+        self.sp_start.setMinimumWidth(0)
         self.sp_start.setRange(0, 3_600_000)
         self.sp_start.setSuffix("ms")
-        self.sp_start.setPrefix("Từ: ")
+        self.sp_start.setPrefix("Từ:")
         self.sp_start.setFixedHeight(26)
         self.sp_start.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "start_ms", int(v))))
 
         btn_ph_start = QPushButton("⌖")
-        btn_ph_start.setFixedSize(26, 26)
+        btn_ph_start.setFixedSize(24, 26)
+        btn_ph_start.setStyleSheet("QPushButton { padding: 0px; min-width: 0px; }")
         btn_ph_start.setToolTip("Lấy thời điểm bắt đầu tại Playhead hiện tại")
         btn_ph_start.clicked.connect(self._set_start_from_playhead)
 
         self.sp_end = QSpinBox()
+        self.sp_end.setMinimumWidth(0)
         self.sp_end.setRange(100, 3_600_000)
         self.sp_end.setValue(30_000)
         self.sp_end.setSuffix("ms")
-        self.sp_end.setPrefix("Đến: ")
+        self.sp_end.setPrefix("Đến:")
         self.sp_end.setFixedHeight(26)
         self.sp_end.valueChanged.connect(lambda v: self._mutate(lambda r: setattr(r, "end_ms", int(v))))
 
         btn_ph_end = QPushButton("⌖")
-        btn_ph_end.setFixedSize(26, 26)
+        btn_ph_end.setFixedSize(24, 26)
+        btn_ph_end.setStyleSheet("QPushButton { padding: 0px; min-width: 0px; }")
         btn_ph_end.setToolTip("Lấy thời điểm kết thúc tại Playhead hiện tại")
         btn_ph_end.clicked.connect(self._set_end_from_playhead)
 
@@ -546,6 +616,8 @@ class SubMaskPanel(QWidget):
         shape_row = QHBoxLayout()
         shape_row.addWidget(QLabel("Hình dạng:"))
         self.shape_combo = QComboBox()
+        self.shape_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.shape_combo.setMinimumContentsLength(8)
         for code, lbl in MASK_SHAPES:
             self.shape_combo.addItem(lbl, code)
         self.shape_combo.currentIndexChanged.connect(lambda: self._mutate(lambda r: setattr(r, "shape", str(self.shape_combo.currentData()))))
@@ -572,6 +644,8 @@ class SubMaskPanel(QWidget):
         ok_ocr, ocr_msg = get_ocr_model_status()
         ocr_r = QHBoxLayout()
         self.scan_combo = QComboBox()
+        self.scan_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.scan_combo.setMinimumContentsLength(8)
         for item in SCAN_MODES:
             self.scan_combo.addItem(item[1], item[0])
         self.scan_combo.setCurrentIndex(1)
@@ -583,7 +657,7 @@ class SubMaskPanel(QWidget):
         ocr_r.addWidget(self.btn_detect)
         sec_adv.content_layout.addLayout(ocr_r)
 
-        self.chk_only_detected = QCheckBox("Chỉ che khi phát hiện có phụ đề")
+        self.chk_only_detected = QCheckBox("Chỉ che khi có phụ đề")
         self.chk_only_detected.toggled.connect(lambda v: self._mutate(lambda r: setattr(r, "only_when_detected", v)))
         sec_adv.content_layout.addWidget(self.chk_only_detected)
 
@@ -608,16 +682,19 @@ class SubMaskPanel(QWidget):
         lay.addStretch()
         root.addWidget(make_compact_scroll(inner), 1)
 
-        # ---- 9. Footer cố định phía dưới (cao 52px, nút 34px) ----
+        # ---- 9. Footer cố định phía dưới (gọn vừa 270px) ----
         footer = CompactPanelFooter()
-        footer.setFixedHeight(52)
-        footer.btn_reset.setFixedHeight(34)
-        footer.btn_apply.setFixedHeight(34)
-        btn_all_q = QPushButton("Toàn hàng đợi")
-        btn_all_q.setFixedHeight(34)
+        footer.setFixedHeight(44)
+        footer.btn_reset.setMinimumWidth(0)
+        footer.btn_reset.setFixedHeight(30)
+        footer.btn_apply.setMinimumWidth(0)
+        footer.btn_apply.setFixedHeight(30)
+        btn_all_q = QPushButton("Cả hàng")
+        btn_all_q.setMinimumWidth(0)
+        btn_all_q.setFixedHeight(30)
         btn_all_q.setToolTip("Áp dụng cấu hình Che Sub cho toàn bộ video trong Hàng đợi")
         btn_all_q.setStyleSheet(
-            "QPushButton { background-color: #242428; border: 1px solid #343438; border-radius: 7px; color: #F5F5F5; font-size: 11px; padding: 0 8px; }"
+            "QPushButton { background-color: #242428; border: 1px solid #343438; border-radius: 7px; color: #F5F5F5; font-size: 11px; padding: 0 6px; }"
             "QPushButton:hover { background-color: #29292D; border-color: #FF405F; }"
         )
         btn_all_q.clicked.connect(self.apply_all_videos_requested.emit)
@@ -628,9 +705,42 @@ class SubMaskPanel(QWidget):
 
         self._rebuild_mode_thumbnails()
         self._update_contextual_fields("gaussian_blur")
+        self.refresh_model_status()
+
+    def refresh_model_status(self) -> None:
+        ok_ocr, ocr_msg = get_ocr_model_status()
+        inp = get_inpaint_model_status()
+        ok_m = inp.get("migan", (False, ""))[0]
+        ok_l = inp.get("lama", (False, ""))[0]
+        ok_s = inp.get("sttn_cuda", (False, ""))[0]
+        all_ok = ok_ocr and ok_m and ok_l and ok_s
+        badge = (
+            f"RapidOCR:{'✓' if ok_ocr else '✗'} · "
+            f"MI-GAN:{'✓' if ok_m else '✗'} · "
+            f"LaMa:{'✓' if ok_l else '✗'} · "
+            f"STTN CUDA:{'✓' if ok_s else '✗'}"
+        )
+        self.lbl_ai_models_badge.setText(badge)
+        self.lbl_ai_models_badge.setStyleSheet(
+            f"font-size: 10px; color: {'#4ADE80' if all_ok else '#FBBF24'}; border: none; background: transparent;"
+        )
+        self.lbl_ai_stat.setText(badge)
+        self.btn_dl_ai_models.setVisible(not all_ok)
+        self.btn_detect.setEnabled(ok_ocr)
+        self.btn_detect.setToolTip(ocr_msg)
+        self.lbl_ocr_status.setText(ocr_msg)
+
+    def selected_region_id(self) -> str:
+        return self._selected_id
+
+    def _emit_auto_erase(self) -> None:
+        scan_mode = str(self.scan_combo.currentData() or "standard")
+        ai_model = str(self.cmb_auto_ai_model.currentData() or "migan")
+        self.auto_erase_requested.emit(scan_mode, ai_model, 0.55, 1.0)
 
     def _mini_spin(self, prefix: str, mn: float, mx: float, suf: str, slot) -> QDoubleSpinBox:
         sp = QDoubleSpinBox()
+        sp.setMinimumWidth(0)
         sp.setRange(mn, mx)
         sp.setDecimals(1)
         sp.setSingleStep(1.0)
@@ -1066,26 +1176,31 @@ class SubMaskPanel(QWidget):
             "solid_color": "Màu",
             "glassmorphism": "Kính",
             "clone_neighbor": "Nền",
+            "ai_inpaint": "AI",
+            "video_inpaint": "STTN",
         }
         sel_row = -1
         for i, r in enumerate(self._regions):
             self.region_combo.addItem(r.name, r.region_id)
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, r.region_id)
-            item.setSizeHint(QSize(260, 28))
+            item.setSizeHint(QSize(0, 28))
             self.layer_list.addItem(item)
 
             row_w = QWidget()
             rl = QHBoxLayout(row_w)
-            rl.setContentsMargins(6, 2, 4, 2)
-            rl.setSpacing(4)
+            rl.setContentsMargins(4, 2, 2, 2)
+            rl.setSpacing(3)
 
             tag = QLabel(mode_short.get(r.mode, "FX"))
-            tag.setFixedWidth(36)
+            tag.setFixedWidth(30)
             tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
             tag.setStyleSheet("background: #242428; color: #FF405F; border-radius: 4px; font-size: 9px; font-weight: 700; padding: 1px 2px;")
-            lbl = QLabel(r.name)
-            lbl.setStyleSheet("color: #FFFFFF; font-size: 11px; font-weight: 600;" if r.region_id == self._selected_id else "color: #D4D4D8; font-size: 11px;")
+            short_name = r.name if len(r.name) <= 17 else (r.name[:16] + "…")
+            lbl = QLabel(short_name)
+            lbl.setToolTip(r.name)
+            lbl.setMinimumWidth(0)
+            lbl.setStyleSheet("color: #FFFFFF; font-size: 10.5px; font-weight: 600;" if r.region_id == self._selected_id else "color: #D4D4D8; font-size: 10.5px;")
             rl.addWidget(tag)
             rl.addWidget(lbl, 1)
 
@@ -1128,6 +1243,14 @@ class SubMaskPanel(QWidget):
         mi = self.mode_combo.findData(r.mode)
         if mi >= 0:
             self.mode_combo.setCurrentIndex(mi)
+        aq = r.ai_quality
+        if aq in {"fast", "balanced"}:
+            aq = "migan"
+        elif aq == "high":
+            aq = "lama"
+        qi = self.ai_qual_combo.findData(aq)
+        if qi >= 0:
+            self.ai_qual_combo.setCurrentIndex(qi)
         self._update_contextual_fields(r.mode)
         si = self.shape_combo.findData(r.shape)
         if si >= 0:

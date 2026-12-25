@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
     QCheckBox,
@@ -57,13 +59,13 @@ from core.dubbing import (
     get_diarization_model_status,
 )
 from core.hv_tracks import AutoTrackCue, SyncIssue, make_cue_id, make_video_id
-from core.models import CharacterVoiceConfig, Segment
-from core.subtitle_io import ms_to_srt_time
+from core.models import CharacterVoiceConfig, Segment, SubtitleDocument
+from core.subtitle_io import export_subtitle, ms_to_srt_time
 from ui.icons import get_icon_manager, make_svg_icon
 from ui.theme import get_theme_manager
 from ui.widgets.ai_processing_card import AIProcessingCard
 from ui.widgets.color_grade import ColorFilterPanel
-from ui.widgets.compact_ui import CompactSliderRow
+from ui.widgets.compact_ui import CompactSliderRow, make_horizontal_scroll_strip
 from ui.widgets.cue_inspector_card import CueInspectorCard
 from ui.widgets.dual_subtitle_bar import DualSubtitleInlineBar
 from ui.widgets.dub_tool_panels import (
@@ -135,6 +137,9 @@ class TTSView(QWidget):
     import_srt_requested = Signal(Path)
     sync_from_translate_requested = Signal()
     segment_text_edited = Signal(int, str)
+    segment_source_edited = Signal(int, str)
+    segment_timing_edited = Signal(int, int, int)  # (row_idx, start_ms, end_ms)
+    continue_tts_after_srt_edit_requested = Signal()
     voice_map_updated = Signal(dict)
     dub_selected_requested = Signal(list, object)          # (row_indices, DubAudioParams)
     dub_all_requested = Signal(object)                     # DubAudioParams
@@ -145,6 +150,9 @@ class TTSView(QWidget):
     retranslate_cue_requested = Signal(int)  # row index for single-line re-translation
     video_changed = Signal(Path)  # phát khi nạp video mới để MainWindow cô lập Project/Video ID
     auto_pipeline_requested = Signal(Path)  # nút "Dịch & Lồng tiếng tự động"
+    auto_erase_sub_requested = Signal(Path, str, str, float, float)  # (video_path, scan_mode, ai_model, roi_min, roi_max)
+    preview_sub_mask_requested = Signal(Path, list, float)  # (video_path, regions, start_sec)
+    download_sub_models_requested = Signal()
     diarize_requested = Signal(Path)  # phân vai nhân vật theo âm thanh gốc
     ai_separate_requested = Signal(Path, object)  # (video_path, SeparationOptions)
     play_audio_file_requested = Signal(Path)
@@ -206,13 +214,13 @@ class TTSView(QWidget):
         self._cue_player.mediaStatusChanged.connect(self._on_cue_player_status)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 4, 4)
-        root.setSpacing(6)
+        root.setContentsMargins(3, 3, 3, 3)
+        root.setSpacing(4)
 
-        # ===== BỐ CỤC CHÍNH DM TOOL: VIDEO GỐC TRÁI (18-20%) | DRAWER | PREVIEW + TIMELINE | CỘT PHẢI (XỬ LÝ AI / TRỢ LÝ AI) =====
+        # ===== BỐ CỤC CHÍNH DM TOOL: VIDEO GỐC (ẨN MẶC ĐỊNH, MỞ 1 CLICK) | PREVIEW + TIMELINE | 1 CỘT PHẢI THỐNG NHẤT =====
         studio_row = QHBoxLayout()
         studio_row.setContentsMargins(0, 0, 0, 0)
-        studio_row.setSpacing(6)
+        studio_row.setSpacing(4)
 
         # Giữ thuộc tính tool_rail ở trạng thái ẩn để tương thích ngược; các công cụ chỉnh sửa nằm ở hàng ngang phía trên Timeline
         self.tool_rail = StudioToolRail()
@@ -226,6 +234,8 @@ class TTSView(QWidget):
         self.source_video_panel.source_seek_requested.connect(self._on_source_seek_requested)
         self.source_video_panel.source_play_toggled.connect(self._on_source_play_toggled)
         self.source_video_panel.source_audio_activated.connect(self._on_source_audio_activated)
+        # Ẩn mặc định khung Video gốc để tối đa diện tích Video Preview & Timeline (mở lại 1 click bằng nút "Video gốc")
+        self.source_video_panel.setVisible(False)
 
         self.main_splitter = ProSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
@@ -243,7 +253,19 @@ class TTSView(QWidget):
         self._cue_versions: dict[int, int] = {}
         self._dirty_cue_rows: set[int] = set()
         self.ai_card = AIProcessingCard()
+        _cfg_init = getattr(self.registry, "config", None) if self.registry is not None else None
+        _def_out = ""
+        if _cfg_init is not None:
+            _def_out = str(_cfg_init.get("final_video_dir", "") or "").strip()
+            if not _def_out:
+                _def_out = str(Path(_cfg_init.root_dir) / "exports")
+        else:
+            _def_out = str(Path.cwd() / "exports")
+        self.ai_card.set_output_dir(_def_out)
+        self.ai_card.output_dir_changed.connect(self._on_ai_output_dir_changed)
         self.ai_card.run_requested.connect(self._trigger_auto_pipeline)
+        self.ai_card.continue_tts_requested.connect(self._on_continue_tts_clicked)
+        self.ai_card.edit_srt_requested.connect(lambda: self._switch_center_mode(2))
         self.ai_card.pause_toggled.connect(self.ai_pause_toggled.emit)
         self.ai_card.stop_requested.connect(self.ai_stop_requested.emit)
 
@@ -268,8 +290,8 @@ class TTSView(QWidget):
 
         self.right_column_wrap = QFrame()
         self.right_column_wrap.setObjectName("DM_RightTabbedColumn")
-        self.right_column_wrap.setMinimumWidth(290)
-        self.right_column_wrap.setMaximumWidth(420)
+        self.right_column_wrap.setMinimumWidth(260)
+        self.right_column_wrap.setMaximumWidth(350)
         self.right_column_wrap.setStyleSheet(
             "QFrame#DM_RightTabbedColumn { background-color: #101117; border: 1px solid #252734; border-radius: 12px; }"
         )
@@ -314,7 +336,7 @@ class TTSView(QWidget):
         self.main_splitter.setStretchFactor(2, 1)
         self.main_splitter.setStretchFactor(3, 0)
         self.main_splitter.setStretchFactor(4, 0)
-        self.main_splitter.setSizes([250, 0, 820, 0, 320])
+        self.main_splitter.setSizes([0, 0, 920, 0, 285])
         studio_row.addWidget(self.main_splitter, 1)
         root.addLayout(studio_row, 1)
 
@@ -444,10 +466,16 @@ class TTSView(QWidget):
         self.btn_right_tab_assistant.setStyleSheet(act_qss if is_assist else idle_qss)
 
     def show_right_ai_panel(self) -> None:
+        if self.active_panel is not None:
+            self.close_tool_panel()
+        self.right_column_wrap.setVisible(True)
         self.right_context_stack.setCurrentIndex(0)
         self._refresh_right_tab_styles()
 
     def show_right_assistant_panel(self) -> None:
+        if self.active_panel is not None:
+            self.close_tool_panel()
+        self.right_column_wrap.setVisible(True)
         self.right_context_stack.setCurrentIndex(2)
         self._refresh_right_tab_styles()
 
@@ -524,15 +552,130 @@ class TTSView(QWidget):
     def _on_inspector_text_edited(self, row_idx: int, new_text: str, version: int, sync_subtitle: bool) -> None:
         if not (0 <= row_idx < len(self._segments)):
             return
-        self._cue_versions[row_idx] = version
+        self._cue_versions[row_idx] = int(version)
         self._dirty_cue_rows.add(row_idx)
         seg = self._segments[row_idx]
         seg.translated_text = new_text
+        # Đồng bộ lại ô bảng SRT
+        if 0 <= row_idx < self.table.rowCount():
+            it = self.table.item(row_idx, 4)
+            if it is not None and it.text() != new_text:
+                self._suppress_edit = True
+                it.setText(new_text)
+                self._suppress_edit = False
+        # Đồng bộ tức thì lên Timeline & Preview Canvas
         if sync_subtitle:
+            cid = make_cue_id(seg.index, seg.id)
+            self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_text)
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+            if cue is not None:
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+                self._refresh_preview_subtitles_and_audio()
             self.segment_text_edited.emit(row_idx, new_text)
+
+    def is_pause_before_tts_enabled(self) -> bool:
+        return bool(hasattr(self, "ai_card") and self.ai_card.chk_pause_before_tts.isChecked())
+
+    def _on_ai_output_dir_changed(self, folder: str) -> None:
+        clean = (folder or "").strip()
+        if not clean:
+            return
+        cfg = getattr(self.registry, "config", None) if self.registry is not None else None
+        if cfg is not None:
+            try:
+                cfg.set("final_video_dir", clean, save=True)
+            except Exception:
+                pass
+        if hasattr(self, "lbl_footer_status"):
+            self.lbl_footer_status.setText(f"● Thư mục lưu xuất: {clean}")
+
+    def open_srt_editor_for_review(self, total_cues: int = 0) -> None:
+        """Mở thẳng bảng chỉnh sửa SRT sau khi dịch xong để người dùng duyệt trước khi tạo giọng."""
+        if hasattr(self, "ai_card"):
+            self.ai_card.mark_paused_for_srt_edit(total_cues=total_cues or len(self._segments))
+        if hasattr(self, "srt_edit_banner"):
+            self.srt_edit_banner.setVisible(True)
+        self._switch_center_mode(2)
+        if self.table.rowCount() > 0:
+            self.table.setCurrentCell(0, 4)
+            self.table.setFocus()
+
+    def hide_srt_edit_banner(self) -> None:
+        if hasattr(self, "srt_edit_banner"):
+            self.srt_edit_banner.setVisible(False)
+
+    def _on_continue_tts_clicked(self) -> None:
+        self.hide_srt_edit_banner()
+        self._switch_center_mode(1 if self._video_path else 2)
+        self.continue_tts_after_srt_edit_requested.emit()
 
     def is_cue_version_current(self, row_idx: int, version: int) -> bool:
         return self._cue_versions.get(row_idx, 1) == int(version)
+
+    def _on_preview_subtitle_clicked(self, cue_id: str) -> None:
+        self._selected_cue_id = cue_id
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is not None:
+            self._update_cue_compare_bar(cue)
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            if 0 <= row < self.table.rowCount():
+                self.table.blockSignals(True)
+                self.table.selectRow(row)
+                self.table.blockSignals(False)
+            self.show_right_cue_panel(row)
+
+    def _on_preview_subtitle_edited(self, cue_id: str, new_text: str) -> None:
+        clean = (new_text or "").strip()
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            self._on_inspector_text_edited(row, clean, self._cue_versions.get(row, 1) + 1, True)
+            self.show_right_cue_panel(row)
+            self.lbl_footer_status.setText(
+                f"● Đã sửa câu #{self._segments[row].index} — bấm '↻ Tạo lại giọng' để cập nhật giọng đọc."
+            )
+            return
+        self.tracks_bridge.mark_translation_edited(self._current_video_id, cue_id, clean)
+        self._refresh_preview_subtitles_and_audio()
+
+    def _on_preview_subtitle_position_changed(self, bottom_margin_pct: float) -> None:
+        pct = round(max(2.0, min(85.0, float(bottom_margin_pct))), 1)
+        if hasattr(self, "subtitle_panel") and hasattr(self.subtitle_panel, "set_margin_bottom_pct"):
+            self.subtitle_panel.set_margin_bottom_pct(pct)
+        self.lbl_footer_status.setText(f"● Vị trí phụ đề: cách đáy {pct:.0f}% (áp dụng khi Xuất MP4)")
+
+    def _on_preview_subtitle_regen(self, cue_id: str) -> None:
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            self._dirty_cue_rows.discard(row)
+            self.dub_selected_requested.emit([row], self.current_audio_params())
+            self.lbl_footer_status.setText(f"● Đang tạo lại giọng AI cho câu #{self._segments[row].index}...")
+
+    def build_hardsub_style(self):
+        """Tổng hợp HardSubStyle đồng bộ 100% với vị trí kéo lên/xuống & kiểu chữ trên Video Preview."""
+        from core.hardsub_ass import HardSubStyle
+
+        st = getattr(self.video_player.video_canvas, "_subtitle_style", {}) or {}
+        preview_fs = int(st.get("font_size", 24) or 24)
+        # Quy đổi cỡ chữ Preview (chuẩn khung 540px) sang cỡ chữ ASS (chuẩn 1080p)
+        ass_fs = max(22, min(80, int(round(preview_fs * 1.75))))
+        bg_op = max(0, min(100, int(st.get("bg_opacity_pct", 45))))
+        margin_pct = max(2.0, min(85.0, float(st.get("bottom_margin_pct", 8.0))))
+        return HardSubStyle(
+            font_name=str(st.get("font_family") or "Be Vietnam Pro SemiBold"),
+            font_size=ass_fs,
+            text_color=str(st.get("text_color") or "#FFFFFF"),
+            outline_color=str(st.get("outline_color") or "#000000"),
+            outline_width=float(st.get("outline_width", 2.4)),
+            shadow_depth=1.6 if st.get("shadow", True) else 0.0,
+            bg_box_enabled=(bg_op > 0),
+            bg_color=str(st.get("bg_color") or "#000000"),
+            bg_opacity_pct=bg_op,
+            position="bottom",
+            margin_bottom_pct=margin_pct,
+            max_lines=max(1, int(st.get("max_lines", 2))),
+            bold=bool(st.get("bold", True)),
+        )
 
     def _on_inspector_regen_cue(self, row_idx: int, text: str, version: int, speed: float, volume_pct: int) -> None:
         if not (0 <= row_idx < len(self._segments)):
@@ -749,55 +892,58 @@ class TTSView(QWidget):
     def _build_center_studio(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(4, 0, 4, 0)
-        lay.setSpacing(6)
+        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setSpacing(4)
 
-        # --- THANH CÔNG CỤ VIDEO PHÍA TRÊN (ĐÚNG THỨ TỰ 8 CÔNG CỤ · 38px) ---
+        # --- THANH CÔNG CỤ VIDEO PHÍA TRÊN (CUỘN NGANG MƯỢT, KHÔNG BAO GIỜ BÓP CHỮ) ---
         tb = QFrame()
-        tb.setFixedHeight(38)
-        tb.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 8px; }")
+        tb.setFixedHeight(34)
+        tb.setStyleSheet("QFrame { background-color: #151619; border: 1px solid #303236; border-radius: 7px; }")
         tbl = QHBoxLayout(tb)
-        tbl.setContentsMargins(10, 2, 10, 2)
-        tbl.setSpacing(8)
+        tbl.setContentsMargins(6, 2, 6, 2)
+        tbl.setSpacing(5)
 
         self.btn_open_source_video = QPushButton(" Video gốc")
-        self.btn_open_source_video.setIcon(make_svg_icon("file_video", "#FF1744", 15))
+        self.btn_open_source_video.setIcon(make_svg_icon("file_video", "#FF1744", 14))
         self.btn_open_source_video.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_open_source_video.setToolTip("Mở lại khung đối chiếu Video gốc bên trái")
-        self.btn_open_source_video.setVisible(False)
+        self.btn_open_source_video.setToolTip("Mở / ẩn khung đối chiếu Video gốc bên trái")
+        self.btn_open_source_video.setVisible(True)
         self.btn_open_source_video.setStyleSheet(
             "QPushButton { background-color: rgba(255,23,68,0.14); color: #FFFFFF; border: 1px solid #FF1744; "
-            "border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 700; }"
+            "border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 700; }"
             "QPushButton:hover { background-color: rgba(255,23,68,0.26); }"
         )
         self.btn_open_source_video.clicked.connect(self._expand_source_video_panel)
         tbl.addWidget(self.btn_open_source_video)
 
-        self.lbl_video_status = QLabel("Chưa chọn video · Sẵn sàng")
-        self.lbl_video_status.setStyleSheet("color: #A1A1AA; font-size: 12px; border: none; background: transparent;")
+        self.lbl_video_status = QLabel("Chưa chọn video")
+        self.lbl_video_status.setMaximumWidth(135)
+        self.lbl_video_status.setStyleSheet("color: #A1A1AA; font-size: 11px; border: none; background: transparent;")
         tbl.addWidget(self.lbl_video_status)
 
         self.btn_mode_preview = QPushButton(" Preview")
-        self.btn_mode_preview.setIcon(make_svg_icon("monitor_play", "#D4D4DC", 16))
+        self.btn_mode_preview.setIcon(make_svg_icon("monitor_play", "#D4D4DC", 14))
         self.btn_mode_preview.setCheckable(True)
         self.btn_mode_preview.setChecked(True)
+        self.btn_mode_preview.setStyleSheet("QPushButton { padding: 2px 7px; font-size: 11.5px; }")
         self.btn_mode_preview.clicked.connect(lambda: self._switch_center_mode(1 if self._video_path else 0))
 
         self.btn_mode_table = QPushButton(" Lời thoại (0)")
-        self.btn_mode_table.setIcon(make_svg_icon("captions", "#D4D4DC", 16))
+        self.btn_mode_table.setIcon(make_svg_icon("captions", "#D4D4DC", 14))
         self.btn_mode_table.setCheckable(True)
+        self.btn_mode_table.setStyleSheet("QPushButton { padding: 2px 7px; font-size: 11.5px; }")
         self.btn_mode_table.clicked.connect(lambda: self._switch_center_mode(2))
 
         tbl.addWidget(self.btn_mode_preview)
         tbl.addWidget(self.btn_mode_table)
-        tbl.addStretch()
 
         def _vsep() -> QFrame:
             s = QFrame()
-            s.setFixedSize(1, 18)
+            s.setFixedSize(1, 16)
             s.setStyleSheet("background-color: #303236; border: none;")
             return s
 
+        tbl.addWidget(_vsep())
         self._top_tool_buttons: dict[str, QPushButton] = {}
         top_tools = [
             ("thumbnail", "Thumbnail", "image", "Tạo & xuất ảnh bìa video (PNG/JPG)"),
@@ -806,43 +952,47 @@ class TTSView(QWidget):
             ("text", "Text", "type", "Chèn nhiều lớp văn bản Unicode, hiệu ứng IN/LOOP/OUT & Chữ chạy"),
             ("watermark", "Watermark", "stamp", "Chèn logo thương hiệu / chữ, lưới 9 vị trí (mặc định tắt)"),
             ("overlay", "Lớp phủ", "layers", "Chèn ảnh/video/GIF lớp phủ, PIP, Chroma Key & 5 Blend Mode"),
-            ("coverSub", "Che Sub", "blend", "Che phụ đề gốc (Gaussian · Mosaic · Pixelate · Kính mờ · AI Inpaint)"),
+            ("coverSub", "Che Sub", "blend", "Che / Tự động xóa phụ đề gốc AI (RapidOCR + MI-GAN / LaMa / STTN CUDA)"),
             ("voiceRole", "Giọng_Vai", "mic", "Phân vai nhân vật NV1/NV2..., chọn giọng Offline/Online & Preset"),
         ]
         for idx, (pid, lbl, icon_name, tip) in enumerate(top_tools):
             if idx > 0:
                 tbl.addWidget(_vsep())
             b = QPushButton(f" {lbl}")
-            b.setIcon(make_svg_icon(icon_name, "#D4D4DC", 18))
-            b.setIconSize(QSize(18, 18))
+            b.setIcon(make_svg_icon(icon_name, "#D4D4DC", 15))
+            b.setIconSize(QSize(15, 15))
             b.setCheckable(True)
             b.setToolTip(tip)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
-                "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 4px 7px; font-size: 12px; }"
+                "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 2px 6px; font-size: 11.5px; }"
                 "QPushButton:hover { background-color: rgba(255,255,255,0.06); color: #FFFFFF; }"
             )
             b.clicked.connect(lambda _=False, key=pid: self.toggle_tool_panel(key))
             self._top_tool_buttons[pid] = b
             tbl.addWidget(b)
+        tbl.addStretch()
 
         self.btn_toggle_voice_panel = self._top_tool_buttons["voiceRole"]
-        lay.addWidget(tb)
+        lay.addWidget(make_horizontal_scroll_strip(tb))
 
-        # --- VÙNG HIỂN THỊ TRUNG TÂM (0=Kéo-thả | 1=Video Preview + Timeline | 2=Bảng lời thoại 11 cột) ---
+        # --- VÙNG HIỂN THỊ TRUNG TÂM (0=Kéo-thả | 1=Video Preview + Timeline | 2=Bảng lời thoại 12 cột) ---
         self.center_stack = QStackedWidget()
         self.center_stack.addWidget(self._build_drop_zone())
 
         self.video_player = VideoTimelinePlayer()
+        # Ẩn thanh âm lượng/định dạng lặp lại trong TracksTimelineWidget vì TTSView đã có Audio Mixer 3 kênh + Footer riêng
+        if hasattr(self.video_player.tracks_widget, "set_bottom_bar_visible"):
+            self.video_player.tracks_widget.set_bottom_bar_visible(False)
         self.center_stack.addWidget(self.video_player)
         self.center_stack.addWidget(self._build_dialogue_table_page())
         lay.addWidget(self.center_stack, 1)
 
-        # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS (THU GỌN 1 DÒNG) ---
-        lay.addWidget(self._build_auto_tracks_preview_bar())
+        # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS (CUỘN NGANG MƯỢT, KHÔNG BÓP CHỮ) ---
+        lay.addWidget(make_horizontal_scroll_strip(self._build_auto_tracks_preview_bar()))
 
-        # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (THU GỌN) ---
-        lay.addWidget(self._build_audio_mixer_bar())
+        # --- THANH PHỐI ÂM AUDIO MIXER 3 KÊNH (CUỘN NGANG MƯỢT, KHÔNG BÓP CHỮ) ---
+        lay.addWidget(make_horizontal_scroll_strip(self._build_audio_mixer_bar()))
         return w
 
     def _build_drop_zone(self) -> QWidget:
@@ -958,7 +1108,48 @@ class TTSView(QWidget):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(6)
 
+        # Banner nổi khi tạm dừng sau bước Dịch để chỉnh sửa SRT trước khi tạo giọng
+        self.srt_edit_banner = QFrame()
+        self.srt_edit_banner.setStyleSheet(
+            "QFrame { background-color: rgba(245, 158, 11, 0.14); border: 1px solid #F59E0B; border-radius: 8px; }"
+        )
+        bl = QHBoxLayout(self.srt_edit_banner)
+        bl.setContentsMargins(10, 6, 10, 6)
+        bl.setSpacing(8)
+        lbl_b = QLabel(
+            "<b>Đã tạm dừng để chỉnh sửa SRT trước khi tạo giọng:</b> Nhấp vào ô <b>Bản dịch SRT</b>, <b>Lời gốc</b>, "
+            "<b>Nhân vật</b> hoặc <b>Thời gian</b> để sửa trực tiếp, xong bấm <b>Tiếp tục tạo giọng</b>."
+        )
+        lbl_b.setWordWrap(True)
+        lbl_b.setStyleSheet("color: #FDE68A; font-size: 12px; border: none; background: transparent;")
+        btn_cont_banner = QPushButton(" ▶  Tiếp tục tạo giọng")
+        btn_cont_banner.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cont_banner.setFixedHeight(30)
+        btn_cont_banner.setStyleSheet(
+            "QPushButton { background-color: #16A34A; border: 1px solid #22C55E; border-radius: 7px; "
+            "color: #FFFFFF; font-size: 12px; font-weight: 700; padding: 0 14px; }"
+            "QPushButton:hover { background-color: #22C55E; }"
+        )
+        btn_cont_banner.clicked.connect(self._on_continue_tts_clicked)
+        bl.addWidget(lbl_b, 1)
+        bl.addWidget(btn_cont_banner)
+        self.srt_edit_banner.setVisible(False)
+        pl.addWidget(self.srt_edit_banner)
+
         bar = QHBoxLayout()
+        bar.setSpacing(6)
+        btn_back_prev = QPushButton(" ◀ Preview")
+        btn_back_prev.clicked.connect(lambda: self._switch_center_mode(1 if self._video_path else 0))
+        btn_cont = QPushButton(" ▶ Tiếp tục tạo giọng")
+        btn_cont.setStyleSheet(
+            "QPushButton { background-color: #16A34A; border: 1px solid #22C55E; border-radius: 6px; "
+            "color: #FFFFFF; font-weight: 700; padding: 4px 10px; }"
+            "QPushButton:hover { background-color: #22C55E; }"
+        )
+        btn_cont.clicked.connect(self._on_continue_tts_clicked)
+        btn_save_srt = QPushButton(" Lưu file SRT...")
+        btn_save_srt.setIcon(make_svg_icon("download", "#D4D4DC", 14))
+        btn_save_srt.clicked.connect(self._save_edited_srt_file)
         btn_sel = QPushButton(" Tạo giọng dòng chọn")
         btn_sel.setIcon(make_svg_icon("mic", "#D4D4DC", 15))
         btn_sel.clicked.connect(self._trigger_dub_selected)
@@ -968,36 +1159,71 @@ class TTSView(QWidget):
         btn_cast = QPushButton(" Phân vai AI")
         btn_cast.setIcon(make_svg_icon("audio_waveform", "#D4D4DC", 15))
         btn_cast.clicked.connect(self.on_open_voice_by_id)
-        btn_exp = QPushButton(" Xuất đa định dạng")
-        btn_exp.setIcon(make_svg_icon("download", "#D4D4DC", 15))
-        btn_exp.clicked.connect(self._open_export_dialog)
-        for b in (btn_sel, btn_retry, btn_cast, btn_exp):
+        for b in (btn_back_prev, btn_cont, btn_save_srt, btn_sel, btn_retry, btn_cast):
             bar.addWidget(b)
         bar.addStretch()
         pl.addLayout(bar)
 
-        self.table = QTableWidget(0, 11)
+        self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels([
-            "✓", "STT", "Thời gian", "Nhân vật", "Nội dung lời thoại (sửa trực tiếp)",
-            "Giọng đọc", "Tốc độ", "Thời lượng", "Trạng thái", "Nghe", "Tạo lại",
+            "✓", "STT", "Thời gian (sửa được)", "Nhân vật", "Bản dịch SRT (nhấp để sửa)",
+            "Lời gốc (sửa được)", "Giọng đọc", "Tốc độ", "Thời lượng", "Trạng thái", "Nghe", "Tạo lại",
         ])
         self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.SelectedClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+            | QAbstractItemView.EditTrigger.AnyKeyPressed
+        )
+        self.table.setStyleSheet(
+            "QTableWidget QLineEdit { background-color: #1F202B; color: #FFFFFF; "
+            "border: 1px solid #FF1744; padding: 2px 4px; selection-background-color: #FF1744; }"
+        )
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.setColumnWidth(0, 32)
         self.table.setColumnWidth(1, 40)
-        self.table.setColumnWidth(2, 145)
-        self.table.setColumnWidth(3, 72)
-        self.table.setColumnWidth(4, 240)
-        self.table.setColumnWidth(5, 130)
-        self.table.setColumnWidth(6, 58)
-        self.table.setColumnWidth(7, 70)
-        self.table.setColumnWidth(8, 95)
-        self.table.setColumnWidth(9, 44)
-        self.table.setColumnWidth(10, 52)
+        self.table.setColumnWidth(2, 165)
+        self.table.setColumnWidth(3, 66)
+        self.table.setColumnWidth(4, 280)
+        self.table.setColumnWidth(5, 200)
+        self.table.setColumnWidth(6, 120)
+        self.table.setColumnWidth(7, 56)
+        self.table.setColumnWidth(8, 66)
+        self.table.setColumnWidth(9, 86)
+        self.table.setColumnWidth(10, 44)
+        self.table.setColumnWidth(11, 52)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.currentCellChanged.connect(self._on_table_row_selected)
         pl.addWidget(self.table, 1)
         return page
+
+    @staticmethod
+    def _parse_srt_time_range(raw: str) -> tuple[int, int] | None:
+        m = re.findall(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})", raw or "")
+        if len(m) < 2:
+            return None
+
+        def _to_ms(g: tuple[str, str, str, str]) -> int:
+            hh, mm, ss, ms = int(g[0]), int(g[1]), int(g[2]), int(g[3].ljust(3, "0")[:3])
+            return ((hh * 3600) + (mm * 60) + ss) * 1000 + ms
+
+        st, en = _to_ms(m[0]), _to_ms(m[1])
+        if en <= st:
+            en = st + 200
+        return st, en
+
+    def _save_edited_srt_file(self) -> None:
+        if not self._segments:
+            QMessageBox.information(self, "Chưa có SRT", "Chưa có dòng phụ đề nào để lưu.")
+            return
+        default_name = f"{self._video_path.stem}_vi.srt" if self._video_path else "edited_vi.srt"
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu tệp phụ đề SRT đã chỉnh sửa", default_name, "SubRip (*.srt)")
+        if not out:
+            return
+        doc = SubtitleDocument(format="srt", source_path=out, segments=list(self._segments))
+        export_subtitle(doc, Path(out), use_translated=True)
+        self.lbl_footer_status.setText(f"● Đã lưu SRT: {Path(out).name}")
 
     def _build_auto_tracks_preview_bar(self) -> QFrame:
         """Thanh nghe thử & đối chiếu Auto-Tracks thu gọn 1 hàng để ưu tiên diện tích Video Preview."""
@@ -1221,8 +1447,8 @@ class TTSView(QWidget):
     def _build_right_tool_dock(self) -> QFrame:
         dock = QFrame()
         dock.setObjectName("CompactPanelRoot")
-        dock.setMinimumWidth(300)
-        dock.setMaximumWidth(480)
+        dock.setMinimumWidth(275)
+        dock.setMaximumWidth(365)
         dl = QVBoxLayout(dock)
         dl.setContentsMargins(6, 6, 6, 6)
         dl.setSpacing(6)
@@ -1268,6 +1494,12 @@ class TTSView(QWidget):
 
         self.sub_mask_panel = SubMaskPanel()
         self.sub_mask_panel.regions_changed.connect(self._on_dub_mask_regions_changed)
+        self.sub_mask_panel.selection_changed.connect(self.video_player.video_canvas.set_selected_mask)
+        self.sub_mask_panel.draw_mode_toggled.connect(self.video_player.video_canvas.set_mask_draw_mode)
+        self.sub_mask_panel.auto_erase_requested.connect(self._on_dub_auto_erase_sub)
+        self.sub_mask_panel.auto_detect_requested.connect(self._on_dub_auto_detect_sub)
+        self.sub_mask_panel.preview_3s_requested.connect(self._on_dub_preview_sub_mask_3s)
+        self.sub_mask_panel.download_ai_models_requested.connect(self.download_sub_models_requested.emit)
         if hasattr(self.sub_mask_panel, "close_requested"):
             self.sub_mask_panel.close_requested.connect(self.close_tool_panel)
 
@@ -1454,6 +1686,37 @@ class TTSView(QWidget):
         sizes[2] = max(360, sizes[2] - delta)
         self.main_splitter.setSizes(sizes)
 
+    def _on_dub_canvas_mask_changed(self, _rid: str) -> None:
+        self.sub_mask_panel._sync_ui_from_selected()
+
+    def _on_dub_canvas_mask_drawn(self, x: float, y: float, w: float, h: float) -> None:
+        self.sub_mask_panel.btn_draw.setChecked(False)
+        self.sub_mask_panel.add_region(x=x, y=y, w=w, h=h)
+
+    def _on_dub_auto_erase_sub(self, scan_mode: str, ai_model: str, roi_min: float, roi_max: float) -> None:
+        if self._video_path is None or not self._video_path.is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video nguồn trước khi tự động xóa phụ đề.")
+            return
+        self.auto_erase_sub_requested.emit(self._video_path, scan_mode, ai_model, roi_min, roi_max)
+
+    def _on_dub_auto_detect_sub(self, scan_mode: str, roi_min: float, roi_max: float) -> None:
+        ai_model = str(self.sub_mask_panel.cmb_auto_ai_model.currentData() or "migan")
+        self._on_dub_auto_erase_sub(scan_mode, ai_model, roi_min, roi_max)
+
+    def _on_dub_preview_sub_mask_3s(self) -> None:
+        if self._video_path is None or not self._video_path.is_file():
+            QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video trước khi xem thử xóa sub.")
+            return
+        regs = self.sub_mask_regions()
+        if not regs:
+            QMessageBox.information(self, "Chưa có vùng xóa sub", "Hãy bấm 'Tự động xóa Sub AI' hoặc '+ Thêm vùng che' trước.")
+            return
+        start_s = max(0.0, self.video_player.current_position_ms() / 1000.0)
+        self.preview_sub_mask_requested.emit(self._video_path, regs, start_s)
+
+    def sub_mask_regions(self) -> list[Any]:
+        return self.sub_mask_panel.regions() if hasattr(self, "sub_mask_panel") else []
+
     def toggle_tool_panel(self, panel_id: str) -> None:
         """Trạng thái activePanel duy nhất: bấm cùng nút để đóng, bấm nút khác để chuyển mượt không gián đoạn video."""
         if panel_id not in self._panel_indices:
@@ -1504,6 +1767,8 @@ class TTSView(QWidget):
         self.active_panel = None
         self._set_right_tool_dock_width(0)
         self.right_panel.setVisible(False)
+        self.right_column_wrap.setVisible(True)
+        self.video_player.video_canvas.set_mask_edit_active(False)
         self._sync_top_tool_buttons()
 
     def _sync_top_tool_buttons(self) -> None:
@@ -1516,11 +1781,11 @@ class TTSView(QWidget):
             if is_act:
                 btn.setStyleSheet(
                     f"QPushButton {{ border: 1px solid rgba({tok.accent_rgb}, 0.50); border-radius: 6px; "
-                    f"background-color: rgba({tok.accent_rgb}, 0.14); color: {tok.accent_hover}; padding: 4px 7px; font-size: 12px; font-weight: 700; }}"
+                    f"background-color: rgba({tok.accent_rgb}, 0.14); color: {tok.accent_hover}; padding: 2px 6px; font-size: 11.5px; font-weight: 700; }}"
                 )
             else:
                 btn.setStyleSheet(
-                    "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 4px 7px; font-size: 12px; color: #D4D4DC; }"
+                    "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 2px 6px; font-size: 11.5px; color: #D4D4DC; }"
                     "QPushButton:hover { background-color: rgba(255,255,255,0.06); color: #FFFFFF; }"
                 )
 
@@ -1774,51 +2039,54 @@ class TTSView(QWidget):
             self.table.setItem(r, 1, it_idx)
 
             it_time = QTableWidgetItem(f"{ms_to_srt_time(seg.start_ms)} → {ms_to_srt_time(seg.end_ms)}")
-            it_time.setFlags(it_time.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(r, 2, it_time)
 
             self.table.setItem(r, 3, QTableWidgetItem(seg.speaker_id))
             self.table.setItem(r, 4, QTableWidgetItem((seg.translated_text or seg.source_text).strip()))
+            self.table.setItem(r, 5, QTableWidgetItem((seg.source_text or "").strip()))
 
             vcfg = self._voice_map.get(seg.speaker_id)
             v_str = f"{vcfg.provider_id} / {vcfg.voice_id}" if vcfg else "Mặc định"
             it_v = QTableWidgetItem(v_str)
             it_v.setFlags(it_v.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(r, 5, it_v)
+            self.table.setItem(r, 6, it_v)
 
             it_spd = QTableWidgetItem(f"{seg.tts_speed_applied:.2f}x")
             it_spd.setFlags(it_spd.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(r, 6, it_spd)
+            self.table.setItem(r, 7, it_spd)
 
             it_dur = QTableWidgetItem(f"{seg.tts_duration_ms / 1000.0:.2f}s" if seg.tts_duration_ms else "—")
             it_dur.setFlags(it_dur.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(r, 7, it_dur)
+            self.table.setItem(r, 8, it_dur)
 
             has_wav = bool(seg.tts_audio_path and Path(seg.tts_audio_path).is_file())
             st = "Lỗi" if (seg.duration_warning or "").startswith("LỖI") else ("Hoàn thành" if has_wav else "Chờ tạo")
             it_st = QTableWidgetItem(st)
             it_st.setFlags(it_st.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(r, 8, it_st)
+            self.table.setItem(r, 9, it_st)
 
             btn_play = QPushButton("")
             btn_play.setIcon(make_svg_icon("play", "#D4D4DC", 13))
             btn_play.setToolTip("Nghe thử câu này")
             btn_play.clicked.connect(lambda _=False, row=r: self.on_preview_row(row))
-            self.table.setCellWidget(r, 9, btn_play)
+            self.table.setCellWidget(r, 10, btn_play)
 
             btn_reg = QPushButton("")
             btn_reg.setIcon(make_svg_icon("refresh_cw", "#D4D4DC", 13))
             btn_reg.setToolTip("Tạo lại giọng câu này")
             btn_reg.clicked.connect(lambda _=False, row=r: self.dub_selected_requested.emit([row], self.current_audio_params()))
-            self.table.setCellWidget(r, 10, btn_reg)
+            self.table.setCellWidget(r, 11, btn_reg)
         self._suppress_edit = False
-        # Đồng bộ & khôi phục Auto-Tracks cho video hiện tại (giữ nguyên chỉnh sửa thủ công)
+        # Đồng bộ & khôi phục Auto-Tracks cho video hiện tại (lọc bỏ cue mồ côi từ phiên cũ để tránh chồng phụ đề)
         cues = self.tracks_bridge.load_video_timeline(
             self._current_video_id,
             segments,
             voice_map=self._voice_map,
             video_duration_ms=self.video_player.duration_ms(),
         )
+        if segments:
+            valid_cids = {make_cue_id(s.index, s.id) for s in segments}
+            cues = [c for c in cues if c.cue_id in valid_cids]
         self._populate_timeline_from_cues(cues)
         self._refresh_solo_speakers(cues)
         self._refresh_dirty_badge()
@@ -1872,7 +2140,7 @@ class TTSView(QWidget):
         """Sửa thủ công Bản dịch: cập nhật Preview, Timeline và đánh dấu cần tạo lại giọng."""
         if not (0 <= row_idx < len(self._segments)):
             return
-        self._on_inspector_text_edited(row_idx, new_tr, True, self._cue_versions.get(row_idx, 1))
+        self._on_inspector_text_edited(row_idx, new_tr, self._cue_versions.get(row_idx, 1) + 1, True)
 
     def _on_dual_sub_visibility_changed(self, show_orig: bool, show_tr: bool) -> None:
         tl = self.video_player.tracks_widget
@@ -1890,6 +2158,9 @@ class TTSView(QWidget):
     def _refresh_preview_subtitles_and_audio(self, cues: list[AutoTrackCue] | None = None) -> None:
         """Đồng bộ tức thì Phụ đề lên VideoPreviewCanvas và Audio Clip vào bộ phát giọng lồng."""
         all_cues = cues if cues is not None else self.tracks_bridge.store.get_cues(self._current_video_id)
+        if self._segments:
+            valid_cids = {make_cue_id(s.index, s.id) for s in self._segments}
+            all_cues = [c for c in all_cues if c.cue_id in valid_cids]
         self.video_player.video_canvas.set_subtitle_cues(all_cues)
         self.dub_syncer.set_cues(all_cues)
 
@@ -2049,6 +2320,15 @@ class TTSView(QWidget):
         for r, seg in enumerate(self._segments):
             if make_cue_id(seg.index, seg.id) == cue_id:
                 return r
+        cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+        if cue is not None:
+            for r, seg in enumerate(self._segments):
+                if seg.index == cue.index:
+                    return r
+            mid = (int(cue.sub_start_ms) + int(cue.sub_end_ms)) // 2
+            for r, seg in enumerate(self._segments):
+                if seg.start_ms <= mid <= seg.end_ms:
+                    return r
         return -1
 
     def _update_cue_compare_bar(self, cue: AutoTrackCue) -> None:
@@ -2097,8 +2377,17 @@ class TTSView(QWidget):
         self.tracks_bridge.mark_translation_edited(self._current_video_id, cue_id, new_txt.strip())
         row = self._find_segment_row_by_cue(cue_id)
         if 0 <= row < len(self._segments):
-            self._segments[row].translated_text = new_txt.strip()
-            self.segment_text_edited.emit(row, new_txt.strip())
+            clean_txt = new_txt.strip()
+            self._segments[row].translated_text = clean_txt
+            if 0 <= row < self.table.rowCount() and self.table.item(row, 4) is not None:
+                self._suppress_edit = True
+                self.table.item(row, 4).setText(clean_txt)
+                self._suppress_edit = False
+            cue_after = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+            if cue_after is not None:
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue_after)
+                self._refresh_preview_subtitles_and_audio()
+            self.segment_text_edited.emit(row, clean_txt)
 
     def _play_single_cue(self, cue_id: str, loop: bool = False) -> None:
         cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
@@ -2542,14 +2831,63 @@ class TTSView(QWidget):
         if self._suppress_edit:
             return
         row = item.row()
-        if item.column() == 3:
-            self.on_speaker_edited(row, item.text().strip() or "NV1")
-        elif item.column() == 4:
-            self.segment_text_edited.emit(row, item.text())
+        if not (0 <= row < len(self._segments)):
+            return
+        seg = self._segments[row]
+        col = item.column()
+        if col == 2:
+            parsed = self._parse_srt_time_range(item.text())
+            if parsed is None:
+                self._suppress_edit = True
+                item.setText(f"{ms_to_srt_time(seg.start_ms)} → {ms_to_srt_time(seg.end_ms)}")
+                self._suppress_edit = False
+                return
+            st_ms, en_ms = parsed
+            seg.start_ms = st_ms
+            seg.end_ms = en_ms
+            self._suppress_edit = True
+            item.setText(f"{ms_to_srt_time(st_ms)} → {ms_to_srt_time(en_ms)}")
+            self._suppress_edit = False
+            cid = make_cue_id(seg.index, seg.id)
+            self.tracks_bridge.update_cue_timing(self._current_video_id, cid, False, st_ms, en_ms)
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+            if cue is not None:
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+                self._refresh_preview_subtitles_and_audio()
+            self.segment_timing_edited.emit(row, st_ms, en_ms)
+        elif col == 3:
+            spk = item.text().strip() or "NV1"
+            seg.speaker_id = spk
+            self.on_speaker_edited(row, spk)
+        elif col == 4:
+            new_txt = item.text().strip()
+            seg.translated_text = new_txt
+            self._dirty_cue_rows.add(row)
+            cid = make_cue_id(seg.index, seg.id)
+            self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_txt)
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+            if cue is not None:
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+                self._refresh_preview_subtitles_and_audio()
+            if self.cue_inspector._row_idx == row:
+                self.show_right_cue_panel(row)
+            self.segment_text_edited.emit(row, new_txt)
+        elif col == 5:
+            new_src = item.text().strip()
+            seg.source_text = new_src
+            cid = make_cue_id(seg.index, seg.id)
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+            if cue is not None:
+                cue.source_text = new_src
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+                self._refresh_preview_subtitles_and_audio()
+            self.segment_source_edited.emit(row, new_src)
 
     def _on_table_row_selected(self, row: int, _col: int, _prev_r: int, _prev_c: int) -> None:
         if 0 <= row < len(self._segments):
             self.video_player.seek_ms(self._segments[row].start_ms)
+            if self.right_context_stack.currentIndex() == 1:
+                self.show_right_cue_panel(row)
 
     def _trigger_dub_selected(self) -> None:
         rows = [r for r in range(self.table.rowCount()) if self.table.item(r, 0) and self.table.item(r, 0).checkState() == Qt.CheckState.Checked]
@@ -2730,21 +3068,35 @@ class TTSView(QWidget):
         for cb in (chk_vi_hard, chk_orig, chk_biling, chk_srt, chk_ass, chk_soft, chk_nosub):
             lay.addWidget(cb)
 
+        cur_style = self.build_hardsub_style()
         cmb_font = QComboBox()
-        for fn in ("Be Vietnam Pro SemiBold", "Segoe UI", "Arial", "Roboto", "Tahoma"):
+        for fn in ("Be Vietnam Pro SemiBold", "Be Vietnam Pro", "Segoe UI", "Arial", "Roboto", "Tahoma"):
             cmb_font.addItem(fn)
+        idx_fn = cmb_font.findText(cur_style.font_name)
+        if idx_fn >= 0:
+            cmb_font.setCurrentIndex(idx_fn)
         sp_size = QSpinBox()
         sp_size.setRange(20, 80)
-        sp_size.setValue(44)
+        sp_size.setValue(int(cur_style.font_size))
         sp_margin = QSpinBox()
-        sp_margin.setRange(2, 25)
-        sp_margin.setValue(8)
+        sp_margin.setRange(2, 85)
+        sp_margin.setValue(int(round(cur_style.margin_bottom_pct)))
         sp_margin.setSuffix("%")
         cmb_pos = QComboBox()
-        cmb_pos.addItem("Căn giữa phía dưới (Mặc định)", "bottom")
+        cmb_pos.addItem("Theo vị trí kéo trên Preview (tính từ đáy)", "bottom")
         cmb_pos.addItem("Giữa khung hình", "middle")
         cmb_pos.addItem("Phía trên", "top")
         chk_bg = QCheckBox("Bật nền đen bán trong suốt sau phụ đề")
+        chk_bg.setChecked(bool(cur_style.bg_box_enabled))
+
+        active_masks = self.sub_mask_regions()
+        chk_apply_mask = QCheckBox(
+            f"Áp dụng Xóa / Che phụ đề gốc trước khi ghi phụ đề Việt ({len(active_masks)} vùng đang bật)"
+            if active_masks
+            else "Áp dụng Xóa / Che phụ đề gốc (chưa bật vùng nào trong tab Che Sub)"
+        )
+        chk_apply_mask.setChecked(bool(active_masks))
+        chk_apply_mask.setEnabled(bool(active_masks))
 
         form.addRow("Font tiếng Việt:", cmb_font)
         form.addRow("Kích thước chữ:", sp_size)
@@ -2752,6 +3104,7 @@ class TTSView(QWidget):
         form.addRow("Khoảng cách mép dưới:", sp_margin)
         lay.addLayout(form)
         lay.addWidget(chk_bg)
+        lay.addWidget(chk_apply_mask)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         btns.accepted.connect(dlg.accept)
@@ -2772,16 +3125,25 @@ class TTSView(QWidget):
             "srt": "SRT (*.srt)",
         }
         default_stem = f"{self._video_path.stem}_vietsub" if self._video_path else "dubbed_output"
+        saved_dir = self.ai_card.output_dir_path() if hasattr(self, "ai_card") else None
+        if saved_dir is not None:
+            try:
+                saved_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                saved_dir = None
         if fmt_code == "lines_folder":
-            folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục xuất từng câu thoại")
+            folder = QFileDialog.getExistingDirectory(
+                self, "Chọn thư mục xuất từng câu thoại", str(saved_dir or "")
+            )
             if not folder:
                 return
             out_p = Path(folder)
         else:
+            default_file = str((saved_dir / f"{default_stem}.{fmt_code.split('_')[0]}") if saved_dir else f"{default_stem}.{fmt_code.split('_')[0]}")
             path, _ = QFileDialog.getSaveFileName(
                 self,
                 "Lưu file thành phẩm",
-                f"{default_stem}.{fmt_code.split('_')[0]}",
+                default_file,
                 ext_map.get(fmt_code, "*.*"),
             )
             if not path:
@@ -2809,9 +3171,17 @@ class TTSView(QWidget):
         style = HardSubStyle(
             font_name=cmb_font.currentText(),
             font_size=int(sp_size.value()),
+            text_color=cur_style.text_color,
+            outline_color=cur_style.outline_color,
+            outline_width=cur_style.outline_width,
+            shadow_depth=cur_style.shadow_depth,
             position=str(cmb_pos.currentData() or "bottom"),
             margin_bottom_pct=float(sp_margin.value()),
             bg_box_enabled=chk_bg.isChecked(),
+            bg_color=cur_style.bg_color,
+            bg_opacity_pct=cur_style.bg_opacity_pct,
+            max_lines=cur_style.max_lines,
+            bold=cur_style.bold,
         )
         opts = DubExportOptions(
             export_format=fmt_code,
@@ -2824,5 +3194,6 @@ class TTSView(QWidget):
             export_srt_sidecar=chk_srt.isChecked(),
             export_ass_sidecar=chk_ass.isChecked(),
             hardsub_style=style,
+            sub_masks=(active_masks if chk_apply_mask.isChecked() else []),
         )
         self.export_dub_requested.emit(self._video_path, self.current_mix_config(), opts, out_p)

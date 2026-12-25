@@ -14,7 +14,9 @@ def build_translation_system_prompt(context: TranslateContext, glossary: list[Gl
         "1. Trả về DUY NHẤT một JSON object có dạng: {\"translations\": [\"...\", \"...\"]}.",
         "2. Mảng 'translations' PHẢI có số phần tử BẰNG ĐÚNG số câu đầu vào và đúng thứ tự 1-1.",
         "3. Không gộp dòng, không tách dòng, không thêm lời giải thích ngoài JSON.",
-        "4. KHỚP THỜI LƯỢNG LỒNG TIẾNG: Mỗi câu có trường 'duration_sec' và 'max_words' (số từ tiếng Việt tối đa để đọc vừa khớp khung hình ~4.8 từ/giây). Hãy dịch tự nhiên, súc tích, không lê thê vượt quá 'max_words' để giọng lồng tiếng khớp chặt với thời lượng video.",
+        "4. PHÂN TÍCH NHÂN VẬT & XƯNG HÔ: Đọc toàn bộ ngữ cảnh để xác định vai vế/mối quan hệ nhân vật (vợ chồng, bạn thân, ông cháu, cấp trên/cấp dưới...) và giữ cách xưng hô tiếng Việt thật nhất quán, sát nghĩa.",
+        "5. KHỚP THỜI LƯỢNG LỒNG TIẾNG: Mỗi câu có trường 'duration_sec' và 'max_words' (số từ tiếng Việt tối đa để đọc tự nhiên ~3.9 từ/giây vừa khớp khung phụ đề). Dịch súc tích, không lê thê vượt quá 'max_words' để giọng đọc và phụ đề khớp chặt thời gian.",
+        "6. Nếu phát hiện lỗi nhận dạng âm thanh (ASR sai chữ đồng âm tên riêng/từ lóng), hãy tự hiệu đính theo đúng ngữ cảnh trước khi dịch.",
     ]
     if glossary:
         lines.append("\nTỪ ĐIỂN KHÓA (bắt buộc giữ đúng bản dịch):")
@@ -43,7 +45,7 @@ def build_translation_user_prompt(segments: list[Segment], context: TranslateCon
                 "index": s.index,
                 "speaker": s.speaker_id,
                 "duration_sec": round(max(0.3, (s.end_ms - s.start_ms) / 1000.0), 2),
-                "max_words": max(3, int(round(max(0.4, (s.end_ms - s.start_ms) / 1000.0) * 4.8))),
+                "max_words": max(2, int(round(max(0.4, (s.end_ms - s.start_ms) / 1000.0) * 3.9))),
                 "text": s.source_text,
             }
             for s in segments

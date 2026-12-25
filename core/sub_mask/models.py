@@ -31,9 +31,9 @@ MASK_SHAPES: list[tuple[str, str]] = [
 ]
 
 AI_QUALITY_MODES: list[tuple[str, str]] = [
-    ("fast", "Nhanh (MI-GAN / Nhanh)"),
-    ("balanced", "Cân bằng (MI-GAN 512)"),
-    ("high", "Chất lượng cao (LaMa 512)"),
+    ("migan", "MI-GAN (ONNX) — Xóa nền AI · Nhẹ (CPU/GPU)"),
+    ("lama", "LaMa FP32 (ONNX) — Xóa nền AI · Kỹ (Rất mịn)"),
+    ("sttn_cuda", "VSR STTN Auto (CUDA) — Xóa sub video liên khung (NVIDIA)"),
 ]
 
 
@@ -83,7 +83,7 @@ class SubMaskRegion:
     contrast: float = 0.0  # -100..100
     saturation: float = 0.0  # -100..100
     png_path: str = ""
-    ai_quality: str = "balanced"  # fast | balanced | high
+    ai_quality: str = "migan"  # migan | lama | sttn_cuda (legacy: fast/balanced/high)
 
     # Thời gian áp dụng & Fade In/Out
     start_ms: int = 0
@@ -93,6 +93,7 @@ class SubMaskRegion:
     fade_out_ms: int = 0
     only_when_detected: bool = False
     detected_intervals: list[list[int]] = field(default_factory=list)  # [[s_ms, e_ms], ...]
+    detected_boxes: list[list[float]] = field(default_factory=list)  # [[s_ms, e_ms, x, y, w, h], ...] bám theo từng câu
 
     # Liên kết phụ đề tiếng Việt
     link_vietsub: bool = True
@@ -134,11 +135,17 @@ class SubMaskRegion:
         return default
 
     def evaluated_rect_and_opacity(self, time_ms: int) -> tuple[float, float, float, float, float]:
-        """Trả về (x, y, w, h, opacity_0_1) sau khi nội suy Keyframe & Fade In/Out tại time_ms."""
-        ex = max(0.0, min(0.98, self._interp("x", time_ms, self.x)))
-        ey = max(0.0, min(0.98, self._interp("y", time_ms, self.y)))
-        ew = max(0.02, min(1.0 - ex, self._interp("w", time_ms, self.w)))
-        eh = max(0.02, min(1.0 - ey, self._interp("h", time_ms, self.h)))
+        """Trả về (x, y, w, h, opacity_0_1) sau khi nội suy Keyframe, bám biên OCR từng câu & Fade In/Out."""
+        bx, by, bw, bh = self.x, self.y, self.w, self.h
+        if self.only_when_detected and self.detected_boxes and not any(self.keyframes.get(k) for k in ("x", "y", "w", "h")):
+            for box in self.detected_boxes:
+                if len(box) >= 6 and int(box[0]) <= time_ms <= int(box[1]):
+                    bx, by, bw, bh = float(box[2]), float(box[3]), float(box[4]), float(box[5])
+                    break
+        ex = max(0.0, min(0.98, self._interp("x", time_ms, bx)))
+        ey = max(0.0, min(0.98, self._interp("y", time_ms, by)))
+        ew = max(0.02, min(1.0 - ex, self._interp("w", time_ms, bw)))
+        eh = max(0.02, min(1.0 - ey, self._interp("h", time_ms, bh)))
         op = max(0.0, min(1.0, self._interp("opacity", time_ms, self.opacity) / 100.0))
         if not self.apply_full_video:
             if self.fade_in_ms > 0 and time_ms < self.start_ms + self.fade_in_ms:

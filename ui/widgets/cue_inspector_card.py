@@ -38,8 +38,8 @@ class CueInspectorCard(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DM_CueInspectorCard")
-        self.setMinimumWidth(300)
-        self.setMaximumWidth(410)
+        self.setMinimumWidth(240)
+        self.setMaximumWidth(360)
         self._row_idx: int = -1
         self._total_rows: int = 0
         self._cue_id: str = ""
@@ -57,8 +57,8 @@ class CueInspectorCard(QFrame):
         )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(7)
 
         # Header
         hdr = QHBoxLayout()
@@ -87,19 +87,19 @@ class CueInspectorCard(QFrame):
         nav_row.setSpacing(6)
         nav_qss = (
             "QPushButton { background-color: #1B1D26; border: 1px solid #292B34; border-radius: 7px; "
-            "color: #F5F6FA; font-size: 11.5px; font-weight: 600; padding: 4px 10px; }"
+            "color: #F5F6FA; font-size: 11px; font-weight: 600; padding: 3px 7px; }"
             "QPushButton:hover { border-color: #FF1744; }"
             "QPushButton:disabled { color: #525563; }"
         )
-        self.btn_prev = QPushButton("◀ Câu trước")
+        self.btn_prev = QPushButton("◀ Trước")
         self.btn_prev.setStyleSheet(nav_qss)
         self.btn_prev.clicked.connect(self.prev_cue_requested.emit)
 
-        self.lbl_index = QLabel("Chưa chọn câu")
+        self.lbl_index = QLabel("Chưa chọn")
         self.lbl_index.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_index.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;")
+        self.lbl_index.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 11px; font-weight: 700;")
 
-        self.btn_next = QPushButton("Câu sau ▶")
+        self.btn_next = QPushButton("Sau ▶")
         self.btn_next.setStyleSheet(nav_qss)
         self.btn_next.clicked.connect(self.next_cue_requested.emit)
 
@@ -108,17 +108,13 @@ class CueInspectorCard(QFrame):
         nav_row.addWidget(self.btn_next)
         root.addLayout(nav_row)
 
-        # Timecodes + Status badge
-        time_row = QHBoxLayout()
-        time_row.setSpacing(6)
+        # Timecodes + Status badge (xếp gọn 2 dòng nhỏ để không bao giờ bị cắt chữ bên phải)
         self.lbl_timecode = QLabel("00:00:00,000 → 00:00:00,000")
-        self.lbl_timecode.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 11px;")
+        self.lbl_timecode.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 10.5px;")
         self.lbl_dirty_badge = QLabel("")
         self.lbl_dirty_badge.setStyleSheet("color: #FFB84D; font-size: 10.5px; font-weight: 700;")
-        time_row.addWidget(self.lbl_timecode)
-        time_row.addStretch()
-        time_row.addWidget(self.lbl_dirty_badge)
-        root.addLayout(time_row)
+        root.addWidget(self.lbl_timecode)
+        root.addWidget(self.lbl_dirty_badge)
 
         # Editable speech text
         self.txt_speech = QPlainTextEdit()
@@ -143,6 +139,8 @@ class CueInspectorCard(QFrame):
         voice_row = QHBoxLayout()
         voice_row.addWidget(QLabel("Giọng đọc:"))
         self.cmb_voice = QComboBox()
+        self.cmb_voice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_voice.setMinimumContentsLength(8)
         self.cmb_voice.setStyleSheet(
             "QComboBox { background-color: #090A0E; border: 1px solid #292B34; border-radius: 7px; "
             "color: #F5F6FA; padding: 3px 8px; font-size: 11.5px; }"
@@ -151,22 +149,22 @@ class CueInspectorCard(QFrame):
         root.addLayout(voice_row)
 
         tune_row = QHBoxLayout()
-        tune_row.setSpacing(8)
+        tune_row.setSpacing(5)
         tune_row.addWidget(QLabel("Tốc độ:"))
         self.sp_speed = QDoubleSpinBox()
         self.sp_speed.setRange(0.7, 1.6)
         self.sp_speed.setSingleStep(0.05)
         self.sp_speed.setValue(1.0)
         self.sp_speed.setSuffix("x")
-        self.sp_speed.setFixedWidth(74)
+        self.sp_speed.setFixedWidth(62)
         tune_row.addWidget(self.sp_speed)
 
-        tune_row.addWidget(QLabel("Âm lượng:"))
+        tune_row.addWidget(QLabel("Âm:"))
         self.sl_vol = QSlider(Qt.Orientation.Horizontal)
         self.sl_vol.setRange(0, 200)
         self.sl_vol.setValue(100)
         self.lbl_vol = QLabel("100%")
-        self.lbl_vol.setFixedWidth(38)
+        self.lbl_vol.setFixedWidth(34)
         self.sl_vol.valueChanged.connect(lambda v: self.lbl_vol.setText(f"{v}%"))
         tune_row.addWidget(self.sl_vol, 1)
         tune_row.addWidget(self.lbl_vol)

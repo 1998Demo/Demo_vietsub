@@ -226,12 +226,12 @@ class GeminiWebTranslateProvider(TranslateProvider):
         target_lang = getattr(context, "target_lang", "vi") or "vi"
         lang_label = "Tiếng Việt" if target_lang.lower().startswith("vi") else target_lang
         lines: list[str] = [
-            f"Bạn là biên dịch viên phụ đề phim chuyên nghiệp. Hãy dịch {len(segments)} dòng thoại sau sang {lang_label}.",
-            "YÊU CẦU CHẤT LƯỢNG BẮT BUỘC:\n"
-            "1. Đọc toàn bộ ngữ cảnh các dòng thoại để PHÂN TÍCH NHÂN VẬT và XÁC ĐỊNH VAI VẾ, mối quan hệ (bạn thân, vợ chồng, ông cháu, cấp trên/cấp dưới, người lớn/trẻ nhỏ...) trước khi dịch.\n"
-            "2. Chọn cách XƯNG HÔ tiếng Việt thật đúng vai vế và nhất quán xuyên suốt (vd: cậu–tớ / mày–tao / anh–em / ông–cháu / cô–cháu / tôi–cô...), tuyệt đối không đổi xưng hô lung tung giữa các câu của cùng cặp nhân vật.\n"
-            "3. Dịch SÁT NGHĨA, giữ đúng sắc thái cảm xúc, khẩu ngữ phim tự nhiên, ngắn gọn vừa nhịp lồng tiếng.\n"
-            "4. Nếu nhận diện thấy lỗi nhận dạng âm thanh (ASR sai chữ đồng âm tiếng Trung như tên riêng, họ tộc, từ lóng), hãy tự hiệu đính theo đúng ngữ cảnh câu chuyện trước khi dịch.",
+            f"Bạn là biên dịch viên phụ đề & lồng tiếng phim chuyên nghiệp. Hãy dịch {len(segments)} dòng thoại sau sang {lang_label}.",
+            "YÊU CẦU CHẤT LƯỢNG & KHỚP THỜI LƯỢNG BẮT BUỘC:\n"
+            "1. PHÂN TÍCH NHÂN VẬT & VAI VẾ: Đọc toàn bộ các dòng thoại để xác định mối quan hệ nhân vật (bạn thân, vợ chồng, ông cháu, cấp trên/cấp dưới, người lớn/trẻ nhỏ...) và chọn cách XƯNG HÔ tiếng Việt chuẩn xác, nhất quán xuyên suốt.\n"
+            "2. KHỚP THỜI LƯỢNG LỒNG TIẾNG & PHỤ ĐỀ: Mỗi dòng có thẻ thời lượng & giới hạn từ dạng `[1.2s · ≤5 từ]`. PHẢI dịch súc tích, khẩu ngữ tự nhiên, số từ tiếng Việt ≤ giới hạn từ của dòng đó để giọng lồng tiếng tốc độ 1.0x khớp chặt khung hình & phụ đề, không bị nói vội hay tràn sang câu sau.\n"
+            "3. SÁT NGHĨA & TỰ HIỆU ĐÍNH ASR: Giữ đúng ý gốc, sắc thái cảm xúc; nếu nhận diện thấy lỗi ASR sai chữ đồng âm (tên riêng, họ tộc, từ lóng), tự hiệu đính theo đúng ngữ cảnh câu chuyện.\n"
+            "4. TUYỆT ĐỐI KHÔNG chép lại thẻ `[...s · ≤... từ]` vào bản dịch.",
             f"QUY TẮC ĐỊNH DẠNG BẮT BUỘC: Chỉ trả về ĐÚNG {len(segments)} dòng theo định dạng `1| <bản dịch>`, `2| <bản dịch>`, ..., `{len(segments)}| <bản dịch>`. KHÔNG in phần phân tích, KHÔNG gộp dòng, KHÔNG thêm lời mở đầu/kết thúc, KHÔNG bọc markdown.",
         ]
         if glossary:
@@ -250,8 +250,17 @@ class GeminiWebTranslateProvider(TranslateProvider):
             after_txt = "\n".join(s.source_text for s in context.after_segments[:3])
             lines.append("Ngữ cảnh sau (chỉ tham khảo, KHÔNG dịch lại):\n" + after_txt)
 
-        numbered_src = "\n".join(f"{i}| {s.source_text.replace(chr(10), ' ')}" for i, s in enumerate(segments, start=1))
-        lines.append("Danh sách cần dịch:\n" + numbered_src)
+        numbered_rows: list[str] = []
+        for i, s in enumerate(segments, start=1):
+            dur_s = max(0.3, (s.end_ms - s.start_ms) / 1000.0) if s.end_ms > s.start_ms else 1.8
+            next_gap_s = 0.0
+            if i < len(segments) and segments[i].start_ms > s.end_ms:
+                next_gap_s = min(0.30, ((segments[i].start_ms - s.end_ms) / 1000.0) * 0.4)
+            budget_s = dur_s + next_gap_s
+            max_words = max(2, int(round(budget_s * 3.9)))
+            src_clean = s.source_text.replace("\n", " ").strip()
+            numbered_rows.append(f"{i}| [{dur_s:.1f}s · ≤{max_words} từ] {src_clean}")
+        lines.append("Danh sách cần dịch:\n" + "\n".join(numbered_rows))
         return "\n\n".join(lines)
 
     @staticmethod
@@ -272,7 +281,9 @@ class GeminiWebTranslateProvider(TranslateProvider):
             if m:
                 idx = int(m.group(1))
                 if 1 <= idx <= expected:
-                    by_num[idx] = m.group(2).strip().strip("`")
+                    val = m.group(2).strip().strip("`")
+                    val = re.sub(r"^\[\s*[\d.]+s\s*[·•-]\s*≤?\d+\s*từ\s*\]\s*", "", val, flags=re.IGNORECASE).strip()
+                    by_num[idx] = val
         if len(by_num) == expected:
             return [by_num[i] for i in range(1, expected + 1)]
 

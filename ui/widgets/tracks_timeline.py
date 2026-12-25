@@ -46,6 +46,7 @@ from core.timeline_sync import bounds as sync_bounds
 from core.timeline_sync import voice_range as sync_voice_range
 from ui.icons import make_svg_icon
 from ui.theme import get_theme_manager
+from ui.widgets.compact_ui import make_horizontal_scroll_strip
 from ui.widgets.resizable_panels import ProSplitter
 
 
@@ -1437,7 +1438,7 @@ class TracksTimelineWidget(QWidget):
         )
         tb.addWidget(self.lbl_zoom_val)
 
-        root.addWidget(tb_frame)
+        root.addWidget(make_horizontal_scroll_strip(tb_frame))
 
         # =====================================================================
         # KHU VỰC D, E, F, G: TRACK HEADERS (TRÁI) + RULER, TRACKS, PLAYHEAD (PHẢI)
@@ -1692,11 +1693,17 @@ class TracksTimelineWidget(QWidget):
         self.btn_apply_format.clicked.connect(self._apply_project_format)
         bl.addWidget(self.btn_apply_format)
 
-        root.addWidget(bottom_bar)
+        self._bottom_bar = bottom_bar
+        self._bottom_bar_wrap = make_horizontal_scroll_strip(bottom_bar)
+        root.addWidget(self._bottom_bar_wrap)
 
         self._rebuild_headers()
         self._update_timecode_label()
         self.canvas.sync_size()
+
+    def set_bottom_bar_visible(self, visible: bool) -> None:
+        if hasattr(self, "_bottom_bar_wrap"):
+            self._bottom_bar_wrap.setVisible(bool(visible))
 
     # ------------------------------------------------------------------
     # Điều khiển Khu vực A, C, H, I & Đồng bộ TimelineController
