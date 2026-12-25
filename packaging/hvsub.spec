@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 ROOT = Path(SPECPATH).resolve().parent
 
@@ -8,7 +8,7 @@ extra_datas = [
     (str(ROOT / "branding.json"), "."),
     (str(ROOT / "config"), "config"),
     (str(ROOT / "assets"), "assets"),
-] + collect_data_files("faster_whisper") + collect_data_files("piper_tts")
+] + collect_data_files("faster_whisper") + collect_data_files("piper_tts") + copy_metadata("keyring")
 
 hidden_imports = [
     "keyring.backends.Windows",
