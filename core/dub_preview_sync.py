@@ -73,6 +73,7 @@ class TimelineDubAudioSyncer(QObject):
 
     active_cue_changed = Signal(str)  # cue_id đang phát ("" nếu không có)
     vu_levels_updated = Signal(float, float, float)  # (orig_level, dub_level, bgm_level)
+    player_error = Signal(str)  # thông báo lỗi khi bộ phát âm thanh gặp sự cố
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -84,7 +85,10 @@ class TimelineDubAudioSyncer(QObject):
         self._last_pos_ms: int = 0
         self._baked_video_mode: bool = False
         self._merged_dub_path: str = ""
+        self._merged_dub_mtime: float = 0.0
+        self._playback_rate: float = 1.0
         self._pending_seek_ms: int | None = None
+        self._last_player_error: str = ""
 
         # Trạng thái mixer
         self._listen_mode: str = "combined"  # combined | orig_only | dub_only
@@ -99,9 +103,11 @@ class TimelineDubAudioSyncer(QObject):
 
         # Bộ phát riêng cho giọng lồng AI
         self.dub_audio_out = QAudioOutput(self)
+        self.dub_audio_out.setMuted(False)
         self.dub_player = QMediaPlayer(self)
         self.dub_player.setAudioOutput(self.dub_audio_out)
         self.dub_player.mediaStatusChanged.connect(self._on_dub_status)
+        self.dub_player.errorOccurred.connect(self._on_dub_error)
 
         # Bộ phát riêng cho nhạc nền (BGM)
         self.bgm_audio_out = QAudioOutput(self)
@@ -117,13 +123,59 @@ class TimelineDubAudioSyncer(QObject):
         if self._baked_video_mode:
             self.stop_dub_audio()
 
+    def _on_dub_error(self, _err, err_str: str) -> None:
+        msg = (err_str or "Lỗi bộ phát âm thanh giọng AI").strip()
+        self._last_player_error = msg
+        self.player_error.emit(msg)
+
+    def reset_player(self) -> None:
+        """Khởi tạo lại bộ phát giọng AI khi Preview bị lỗi mà không cần gọi lại AI."""
+        self.stop_dub_audio()
+        self._last_player_error = ""
+        self.dub_player.setSource(QUrl())
+        self.dub_audio_out.setMuted(False)
+        self._apply_volumes()
+        if self._merged_dub_path and Path(self._merged_dub_path).is_file():
+            self.dub_player.setSource(QUrl.fromLocalFile(self._merged_dub_path))
+
+    def set_playback_rate(self, rate: float) -> None:
+        self._playback_rate = max(0.5, min(2.0, float(rate)))
+        if self._active_source == self._merged_dub_path:
+            self.dub_player.setPlaybackRate(self._playback_rate)
+
+    def is_preview_audio_ready(self) -> tuple[bool, str]:
+        """Xác nhận thực tế rằng Preview đã nhận nguồn giọng lồng hợp lệ trước khi báo Sẵn sàng."""
+        if self._last_player_error:
+            return False, f"Lỗi Preview: {self._last_player_error}"
+        if self._baked_video_mode:
+            return True, "Video đã trộn giọng lồng"
+        if self._merged_dub_path:
+            p = Path(self._merged_dub_path)
+            if p.is_file() and p.stat().st_size > 44:
+                return True, f"Đã nạp track lồng tiếng ({p.name})"
+        valid_cues = sum(1 for c in self._cues if c.has_valid_audio())
+        if valid_cues > 0:
+            return True, f"Đã nạp {valid_cues} clip giọng AI trên Timeline"
+        return False, "Chưa có tệp giọng lồng hợp lệ được nạp vào Preview"
+
     def set_merged_dub_audio(self, path: str | Path | None) -> None:
-        """Gán file WAV lồng tiếng đã ghép liền mạch cả Timeline để nghe thử không khựng ở ranh giới từng câu."""
-        p = str(Path(path).resolve()) if (path and Path(path).is_file()) else ""
-        if p != self._merged_dub_path:
+        """Gán file WAV lồng tiếng đã ghép liền mạch cả Timeline; tự phát hiện file mới ghi đè để tránh cache cũ."""
+        p_obj = Path(path).resolve() if (path and Path(path).is_file()) else None
+        p = str(p_obj) if p_obj else ""
+        mtime = float(p_obj.stat().st_mtime) if p_obj else 0.0
+        changed = (p != self._merged_dub_path) or (p and abs(mtime - self._merged_dub_mtime) > 1e-6)
+        if changed:
             self._merged_dub_path = p
-            if not p and self._active_source and self._active_cue_id == "__merged__":
-                self.stop_dub_audio()
+            self._merged_dub_mtime = mtime
+            self._last_player_error = ""
+            # Dừng & nạp lại nguồn mới ngay để không bao giờ phát nhầm bản WAV cũ
+            self.stop_dub_audio()
+            if p:
+                self.dub_audio_out.setMuted(False)
+                self._apply_volumes()
+                self.dub_player.setSource(QUrl.fromLocalFile(p))
+            else:
+                self.dub_player.setSource(QUrl())
 
     def set_cues(self, cues: list[AutoTrackCue]) -> None:
         self._cues = list(cues)
@@ -204,8 +256,12 @@ class TimelineDubAudioSyncer(QObject):
             if c.cue_id == self._active_cue_id:
                 clip_v = c.volume
                 break
-        self.dub_audio_out.setVolume(self.effective_dub_volume(clip_v))
-        self.bgm_audio_out.setVolume(self.effective_bgm_volume())
+        dv = self.effective_dub_volume(clip_v)
+        self.dub_audio_out.setMuted(dv <= 0.0)
+        self.dub_audio_out.setVolume(dv)
+        bv = self.effective_bgm_volume()
+        self.bgm_audio_out.setMuted(bv <= 0.0)
+        self.bgm_audio_out.setVolume(bv)
 
     def stop_dub_audio(self) -> None:
         self._pending_seek_ms = None
@@ -292,13 +348,16 @@ class TimelineDubAudioSyncer(QObject):
             and Path(self._merged_dub_path).is_file()
         ):
             vol = self.effective_dub_volume(1.0)
+            self.dub_audio_out.setMuted(False)
             self.dub_audio_out.setVolume(vol)
             if self._active_source != self._merged_dub_path:
                 self._active_source = self._merged_dub_path
                 self._active_cue_id = cue.cue_id if cue is not None else "__merged__"
                 self._pending_seek_ms = max(0, pos_ms)
-                self.dub_player.setPlaybackRate(1.0)
-                self.dub_player.setSource(QUrl.fromLocalFile(self._merged_dub_path))
+                self.dub_player.setPlaybackRate(self._playback_rate)
+                cur_src = self.dub_player.source().toLocalFile()
+                if not cur_src or Path(cur_src).resolve() != Path(self._merged_dub_path).resolve():
+                    self.dub_player.setSource(QUrl.fromLocalFile(self._merged_dub_path))
                 self.dub_player.setPosition(max(0, pos_ms))
                 self.dub_player.play()
             else:
