@@ -4,7 +4,9 @@ import array
 import hashlib
 import json
 import math
+import os
 import subprocess
+import threading
 import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -323,6 +325,7 @@ class AutoTrackProjectStore:
         self._mem: dict[str, dict[str, AutoTrackCue]] = {}
         self._deleted: dict[str, set[str]] = {}
         self._video_durations: dict[str, int] = {}
+        self._lock = threading.RLock()
 
     def _file_for(self, video_id: str) -> Path:
         safe = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in video_id) or "default"
@@ -335,79 +338,93 @@ class AutoTrackProjectStore:
         return self._video_durations.get(video_id, 0)
 
     def get_cues(self, video_id: str) -> list[AutoTrackCue]:
-        bucket = self._mem.get(video_id)
-        if bucket is None:
-            self.load_video_state(video_id)
-            bucket = self._mem.get(video_id, {})
-        return sorted(bucket.values(), key=lambda c: (c.index, c.sub_start_ms))
+        with self._lock:
+            bucket = self._mem.get(video_id)
+            if bucket is None:
+                self.load_video_state(video_id)
+                bucket = self._mem.get(video_id, {})
+            return sorted(list(bucket.values()), key=lambda c: (c.index, c.sub_start_ms))
 
     def get_cue(self, video_id: str, cue_id: str) -> AutoTrackCue | None:
-        bucket = self._mem.get(video_id)
-        if bucket is None:
-            self.load_video_state(video_id)
-            bucket = self._mem.get(video_id, {})
-        return bucket.get(cue_id)
+        with self._lock:
+            bucket = self._mem.get(video_id)
+            if bucket is None:
+                self.load_video_state(video_id)
+                bucket = self._mem.get(video_id, {})
+            return bucket.get(cue_id)
 
     def upsert_cue(self, cue: AutoTrackCue, auto_save: bool = True) -> AutoTrackCue:
-        bucket = self._mem.setdefault(cue.video_id, {})
-        bucket[cue.cue_id] = cue
-        if auto_save:
-            self.save_video_state(cue.video_id)
-        return cue
+        with self._lock:
+            bucket = self._mem.setdefault(cue.video_id, {})
+            bucket[cue.cue_id] = cue
+            if auto_save:
+                self.save_video_state(cue.video_id)
+            return cue
 
     def is_deleted(self, video_id: str, cue_id: str) -> bool:
-        return cue_id in self._deleted.get(video_id, set())
+        with self._lock:
+            return cue_id in self._deleted.get(video_id, set())
 
     def restore_deleted(self, video_id: str, cue_id: str) -> None:
-        self._deleted.get(video_id, set()).discard(cue_id)
+        with self._lock:
+            self._deleted.get(video_id, set()).discard(cue_id)
 
     def remove_cue(self, video_id: str, cue_id: str, auto_save: bool = True, mark_deleted: bool = True) -> bool:
-        bucket = self._mem.get(video_id, {})
-        removed = False
-        if cue_id in bucket:
-            del bucket[cue_id]
-            removed = True
-        if mark_deleted:
-            self._deleted.setdefault(video_id, set()).add(cue_id)
-        if auto_save and (removed or mark_deleted):
-            self.save_video_state(video_id)
-        return removed
+        with self._lock:
+            bucket = self._mem.get(video_id, {})
+            removed = False
+            if cue_id in bucket:
+                del bucket[cue_id]
+                removed = True
+            if mark_deleted:
+                self._deleted.setdefault(video_id, set()).add(cue_id)
+            if auto_save and (removed or mark_deleted):
+                self.save_video_state(video_id)
+            return removed
 
     def save_video_state(self, video_id: str) -> Path:
-        path = self._file_for(video_id)
-        cues = self.get_cues(video_id)
-        payload = {
-            "schema_version": 2,
-            "video_id": video_id,
-            "video_duration_ms": self._video_durations.get(video_id, 0),
-            "deleted_cue_ids": sorted(self._deleted.get(video_id, set())),
-            "cues": [c.to_dict() for c in cues],
-        }
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-        return path
+        with self._lock:
+            path = self._file_for(video_id)
+            cues = self.get_cues(video_id)
+            payload = {
+                "schema_version": 2,
+                "video_id": video_id,
+                "video_duration_ms": self._video_durations.get(video_id, 0),
+                "deleted_cue_ids": sorted(self._deleted.get(video_id, set())),
+                "cues": [c.to_dict() for c in cues],
+            }
+            tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            return path
 
     def load_video_state(self, video_id: str) -> list[AutoTrackCue]:
-        path = self._file_for(video_id)
-        bucket: dict[str, AutoTrackCue] = {}
-        deleted: set[str] = set()
-        if path.is_file():
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                self._video_durations[video_id] = int(raw.get("video_duration_ms", 0) or 0)
-                deleted = {str(x) for x in raw.get("deleted_cue_ids", [])}
-                for item in raw.get("cues", []):
-                    cue = AutoTrackCue.from_dict(item)
-                    cue.video_id = video_id
-                    cue.align_subtitle_to_audio_tail()
-                    if cue.cue_id not in deleted:
-                        bucket[cue.cue_id] = cue
-            except Exception:
-                pass
-        self._mem[video_id] = bucket
-        self._deleted[video_id] = deleted
-        return self.get_cues(video_id)
+        with self._lock:
+            path = self._file_for(video_id)
+            bucket: dict[str, AutoTrackCue] = {}
+            deleted: set[str] = set()
+            if path.is_file():
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    self._video_durations[video_id] = int(raw.get("video_duration_ms", 0) or 0)
+                    deleted = {str(x) for x in raw.get("deleted_cue_ids", [])}
+                    for item in raw.get("cues", []):
+                        cue = AutoTrackCue.from_dict(item)
+                        cue.video_id = video_id
+                        cue.align_subtitle_to_audio_tail()
+                        if cue.cue_id not in deleted:
+                            bucket[cue.cue_id] = cue
+                except Exception:
+                    pass
+            self._mem[video_id] = bucket
+            self._deleted[video_id] = deleted
+            return self.get_cues(video_id)
 
     def sync_with_segments(
         self,
@@ -417,45 +434,46 @@ class AutoTrackProjectStore:
         video_duration_ms: int = 0,
     ) -> list[AutoTrackCue]:
         """Khôi phục trạng thái đã lưu của video, gộp với danh sách Segment mới mà KHÔNG làm mất vị trí đã chỉnh thủ công."""
-        self.load_video_state(video_id)
-        if video_duration_ms > 0:
-            self._video_durations[video_id] = video_duration_ms
-        bucket = self._mem.setdefault(video_id, {})
-        vmap = voice_map or {}
+        with self._lock:
+            self.load_video_state(video_id)
+            if video_duration_ms > 0:
+                self._video_durations[video_id] = video_duration_ms
+            bucket = self._mem.setdefault(video_id, {})
+            vmap = voice_map or {}
 
-        for seg in segments:
-            cid = make_cue_id(seg.index, seg.id)
-            if self.is_deleted(video_id, cid):
-                continue  # KHÔNG tự khôi phục Clip người dùng đã chủ động xóa!
-            vcfg = vmap.get(seg.speaker_id)
-            vid = getattr(vcfg, "voice_id", "") if vcfg else ""
-            pid = getattr(vcfg, "provider_id", "") if vcfg else ""
-            existing = bucket.get(cid)
-            if existing is None:
-                bucket[cid] = AutoTrackCue.from_segment(video_id, seg, voice_id=vid, provider_id=pid)
-            else:
-                existing.index = seg.index
-                existing.speaker_id = seg.speaker_id or existing.speaker_id
-                existing.orig_start_ms = seg.start_ms
-                existing.orig_end_ms = seg.end_ms
-                existing.source_text = seg.source_text or existing.source_text
-                if (seg.translated_text or "").strip() and not existing.manual_text_edited:
-                    existing.translated_text = seg.translated_text
-                if seg.tts_audio_path and Path(seg.tts_audio_path).is_file():
-                    existing.audio_path = seg.tts_audio_path
-                    if seg.tts_duration_ms > 0:
-                        existing.audio_duration_ms = seg.tts_duration_ms
-                        existing.audio_end_ms = existing.audio_start_ms + seg.tts_duration_ms
-                        existing.align_subtitle_to_audio_tail()
-                if vid:
-                    existing.voice_id = vid
-                if pid:
-                    existing.provider_id = pid
+            for seg in segments:
+                cid = make_cue_id(seg.index, seg.id)
+                if self.is_deleted(video_id, cid):
+                    continue  # KHÔNG tự khôi phục Clip người dùng đã chủ động xóa!
+                vcfg = vmap.get(seg.speaker_id)
+                vid = getattr(vcfg, "voice_id", "") if vcfg else ""
+                pid = getattr(vcfg, "provider_id", "") if vcfg else ""
+                existing = bucket.get(cid)
+                if existing is None:
+                    bucket[cid] = AutoTrackCue.from_segment(video_id, seg, voice_id=vid, provider_id=pid)
+                else:
+                    existing.index = seg.index
+                    existing.speaker_id = seg.speaker_id or existing.speaker_id
+                    existing.orig_start_ms = seg.start_ms
+                    existing.orig_end_ms = seg.end_ms
+                    existing.source_text = seg.source_text or existing.source_text
+                    if (seg.translated_text or "").strip() and not existing.manual_text_edited:
+                        existing.translated_text = seg.translated_text
+                    if seg.tts_audio_path and Path(seg.tts_audio_path).is_file():
+                        existing.audio_path = seg.tts_audio_path
+                        if seg.tts_duration_ms > 0:
+                            existing.audio_duration_ms = seg.tts_duration_ms
+                            existing.audio_end_ms = existing.audio_start_ms + seg.tts_duration_ms
+                            existing.align_subtitle_to_audio_tail()
+                    if vid:
+                        existing.voice_id = vid
+                    if pid:
+                        existing.provider_id = pid
 
-        cues = self.get_cues(video_id)
-        detect_sync_issues(cues, self._video_durations.get(video_id, 0))
-        self.save_video_state(video_id)
-        return cues
+            cues = self.get_cues(video_id)
+            detect_sync_issues(cues, self._video_durations.get(video_id, 0))
+            self.save_video_state(video_id)
+            return cues
 
     def build_export_audio_clips(self, video_id: str) -> list[tuple[int, Path, int]]:
         """Trả về danh sách (start_ms, audio_path, index) đúng theo vị trí Timeline để Preview & Export dùng chung 1 nguồn dữ liệu."""

@@ -1679,17 +1679,8 @@ class HVSubMainWindow(QMainWindow):
 
         thumb_cached = ""
         dur_txt = ""
-        if vid is not None and vid.is_file() and hasattr(self, "home_view"):
-            try:
-                _t, _m = self.home_view.thumb_service.get_or_create_video_thumbnail(vid)
-                if _t is not None and _t.is_file():
-                    thumb_cached = str(_t)
-                if _m.duration_sec > 0:
-                    from core.home_dashboard_service import format_duration_hms
-
-                    dur_txt = format_duration_hms(_m.duration_sec)
-            except Exception:
-                pass
+        # Không chạy FFmpeg tạo thumbnail đồng bộ trên UI Thread (gây đơ cửa sổ khi bấm Chạy xử lý AI!)
+        _thumb_box: dict[str, str] = {"thumb": "", "dur": ""}
 
         # Hiển thị tiến độ trực tiếp trên thẻ Xử lý AI nổi bên phải Preview (không mở dialog che vùng làm việc)
         self._active_pipeline_dialog = None
@@ -1710,7 +1701,7 @@ class HVSubMainWindow(QMainWindow):
                     seg,
                     voice_id=vcfg.voice_id,
                     provider_id=vcfg.provider_id,
-                    auto_save=True,
+                    auto_save=False,
                 )
             except Exception:
                 pass
@@ -1720,6 +1711,17 @@ class HVSubMainWindow(QMainWindow):
                 dlg.stage_signal.emit(idx, st, pct, msg)
 
         def _job(control, progress):
+            if vid is not None and vid.is_file() and hasattr(self, "home_view"):
+                try:
+                    _t, _m = self.home_view.thumb_service.get_or_create_video_thumbnail(vid)
+                    if _t is not None and _t.is_file():
+                        _thumb_box["thumb"] = str(_t)
+                    if _m.duration_sec > 0:
+                        from core.home_dashboard_service import format_duration_hms
+
+                        _thumb_box["dur"] = format_duration_hms(_m.duration_sec)
+                except Exception:
+                    pass
             report = orchestrator.run_auto_pipeline(
                 job,
                 control=control,

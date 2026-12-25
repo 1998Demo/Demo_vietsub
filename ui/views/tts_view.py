@@ -1395,7 +1395,7 @@ class TTSView(QWidget):
         if hasattr(tp, "subtitle_style_changed"):
             tp.subtitle_style_changed.connect(canvas.set_subtitle_style)
         if hasattr(tp, "subtitle_text_changed"):
-            tp.subtitle_text_changed.connect(self._on_canvas_subtitle_text_edited)
+            tp.subtitle_text_changed.connect(lambda cid, txt: self._on_canvas_subtitle_text_edited(cid, txt, live=True))
 
         canvas.layer_selected.connect(tp.select_layer)
         canvas.layer_changed.connect(lambda _lid: (tp._sync_ui_from_selected(), tracks.load_text_layers(tp.layers())))
@@ -1470,8 +1470,30 @@ class TTSView(QWidget):
                     tp.sync_active_subtitle(cid, txt)
         self.video_player.time_updated.connect(_sync_ctx)
 
-    def _on_canvas_subtitle_text_edited(self, cue_id: str, new_text: str) -> None:
+    def _on_canvas_subtitle_text_edited(self, cue_id: str, new_text: str, *, live: bool = False) -> None:
         clean = (new_text or "").strip()
+        if live:
+            # Cập nhật tức thì trên bộ nhớ + Preview + Timeline (0ms, không ghi đĩa/DB hay bắn toast trên từng phím gõ!)
+            cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
+            if cue is not None:
+                cue.translated_text = clean
+                cue.manual_text_edited = True
+                if cue.has_valid_audio():
+                    cue.dirty_tts = True
+                self.video_player.tracks_widget.upsert_subtitle_cue(cue)
+            row = self._find_segment_row_by_cue(cue_id)
+            if row < 0 and cue is not None:
+                row = max(0, int(cue.index) - 1) if (1 <= int(cue.index) <= len(self._segments)) else -1
+            if 0 <= row < len(self._segments):
+                self._segments[row].translated_text = clean
+            self.video_player.video_canvas.update()
+            self._pending_live_sub_edit = (cue_id, row, clean)
+            if not hasattr(self, "_live_sub_save_timer"):
+                self._live_sub_save_timer = QTimer(self)
+                self._live_sub_save_timer.setSingleShot(True)
+                self._live_sub_save_timer.timeout.connect(self._flush_live_subtitle_edit)
+            self._live_sub_save_timer.start(350)
+            return
         cue = self.tracks_bridge.mark_translation_edited(self._current_video_id, cue_id, clean)
         row = self._find_segment_row_by_cue(cue_id)
         if row < 0 and cue is not None:
@@ -1487,6 +1509,23 @@ class TTSView(QWidget):
             self.segment_text_edited.emit(row, clean)
         self._refresh_preview_subtitles_and_audio()
         show_toast(self, f"Đã lưu bản dịch câu #{(row + 1) if row >= 0 else cue_id}.", "success")
+
+    def _flush_live_subtitle_edit(self) -> None:
+        pending = getattr(self, "_pending_live_sub_edit", None)
+        if not pending:
+            return
+        self._pending_live_sub_edit = None
+        cue_id, row, clean = pending
+        self.tracks_bridge.store.save_video_state(self._current_video_id)
+        if 0 <= row < len(self._segments):
+            if hasattr(self, "table") and row < self.table.rowCount():
+                it = self.table.item(row, 4)
+                if it is not None:
+                    self._suppress_edit = True
+                    it.setText(clean)
+                    self._suppress_edit = False
+            self.segment_text_edited.emit(row, clean)
+        self._refresh_dirty_badge()
 
     def _on_canvas_subtitle_regen(self, cue_id: str) -> None:
         row = self._find_segment_row_by_cue(cue_id)

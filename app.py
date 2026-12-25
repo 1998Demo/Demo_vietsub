@@ -8,6 +8,22 @@ import time
 import traceback
 from pathlib import Path
 
+# Giới hạn số luồng OpenMP/MKL/CTranslate2/ONNX + chế độ ngủ thụ động (PASSIVE)
+# để AI chạy nền KHÔNG làm nghẽn CPU / treo vòng lặp giao diện Windows (Not Responding)
+_AI_THREADS = str(max(2, min(4, (os.cpu_count() or 4) // 2)))
+for _k, _v in (
+    ("OMP_NUM_THREADS", _AI_THREADS),
+    ("MKL_NUM_THREADS", _AI_THREADS),
+    ("OPENBLAS_NUM_THREADS", _AI_THREADS),
+    ("NUMEXPR_NUM_THREADS", _AI_THREADS),
+    ("CT2_INTER_THREADS", "1"),
+    ("CT2_INTRA_THREADS", _AI_THREADS),
+    ("OMP_WAIT_POLICY", "PASSIVE"),
+    ("KMP_BLOCKTIME", "0"),
+    ("KMP_DUPLICATE_LIB_OK", "TRUE"),
+):
+    os.environ.setdefault(_k, _v)
+
 ROOT_DIR = Path(__file__).resolve().parent
 STARTUP_LOG = ROOT_DIR / "logs" / "startup_error.log"
 
