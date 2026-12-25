@@ -187,12 +187,18 @@ def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> 
             c.warnings.append(msg)
             issues.append(SyncIssue(c.cue_id, c.index, "missing_tts", "warning", msg))
 
-        # 3. Giọng đọc dài hơn thời lượng phụ đề
+        # 3. Giọng đọc dài hơn khung thời gian khả dụng (tôn trọng khoảng lặng tự nhiên trước câu kế tiếp)
         if c.has_valid_audio() and c.audio_duration_ms > 0:
-            eff_dur = c.effective_audio_end_ms - c.effective_audio_start_ms
-            if eff_dur > c.sub_duration_ms + 80:
-                over_ms = eff_dur - c.sub_duration_ms
-                msg = f"Câu #{c.index}: Giọng đọc dài hơn phụ đề +{over_ms}ms"
+            nxt_cue = ordered[i + 1] if (i + 1 < len(ordered)) else None
+            allowed_end_ms = c.sub_end_ms
+            if nxt_cue is not None and nxt_cue.effective_audio_start_ms > c.sub_end_ms:
+                allowed_end_ms = max(c.sub_end_ms, nxt_cue.effective_audio_start_ms - 20)
+            elif nxt_cue is None and video_duration_ms > c.sub_end_ms:
+                allowed_end_ms = min(video_duration_ms, c.sub_end_ms + 800)
+
+            if c.effective_audio_end_ms > allowed_end_ms + 80:
+                over_ms = c.effective_audio_end_ms - allowed_end_ms
+                msg = f"Câu #{c.index}: Giọng đọc vượt khung khả dụng +{over_ms}ms"
                 c.warnings.append(msg)
                 issues.append(SyncIssue(c.cue_id, c.index, "tts_longer_than_sub", "warning", msg))
 
@@ -202,12 +208,11 @@ def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> 
                 c.warnings.append(msg)
                 issues.append(SyncIssue(c.cue_id, c.index, "exceeds_video", "error", msg))
 
-            # 5. Hai câu thoại bị chồng lấn
-            if i + 1 < len(ordered):
-                nxt = ordered[i + 1]
-                if nxt.has_valid_audio() and c.effective_audio_end_ms > nxt.effective_audio_start_ms + 30:
-                    ov = c.effective_audio_end_ms - nxt.effective_audio_start_ms
-                    msg = f"Câu #{c.index} chồng lấn với câu #{nxt.index} ({ov}ms)"
+            # 5. Hai câu thoại bị chồng lấn thực sự (> 35ms)
+            if nxt_cue is not None:
+                if nxt_cue.has_valid_audio() and c.effective_audio_end_ms > nxt_cue.effective_audio_start_ms + 35:
+                    ov = c.effective_audio_end_ms - nxt_cue.effective_audio_start_ms
+                    msg = f"Câu #{c.index} chồng lấn với câu #{nxt_cue.index} ({ov}ms)"
                     c.warnings.append(msg)
                     issues.append(SyncIssue(c.cue_id, c.index, "overlap", "error", msg))
 

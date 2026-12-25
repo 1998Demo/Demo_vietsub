@@ -483,24 +483,31 @@ class SmartDubbingEngine:
 
         raw_dur_ms = self.audio_engine.get_duration_ms(work_src)
         target_ms = segment.target_duration_ms
-        # Tính khoảng trống an toàn đến câu kế tiếp (tránh chồng lấn)
+        # Tính khoảng trống an toàn đến câu kế tiếp (chừa 30ms đệm để tuyệt đối không chồng lấn)
         available_ms = target_ms
-        if next_start_ms is not None and next_start_ms > segment.end_ms:
-            gap_ms = next_start_ms - segment.end_ms
-            if params.sync_mode == "auto_fit":
-                available_ms = target_ms + int(gap_ms * 0.80)
-            elif params.sync_mode == "natural_voice":
-                available_ms = target_ms + int(gap_ms * 0.90)
+        if next_start_ms is not None and next_start_ms > segment.start_ms:
+            hard_limit_ms = max(180, (next_start_ms - segment.start_ms) - 30)
+            if next_start_ms > segment.end_ms:
+                gap_ms = next_start_ms - segment.end_ms
+                if params.sync_mode == "auto_fit":
+                    available_ms = min(hard_limit_ms, target_ms + int(gap_ms * 0.85))
+                elif params.sync_mode == "natural_voice":
+                    available_ms = min(hard_limit_ms, target_ms + int(gap_ms * 0.90))
+            else:
+                available_ms = min(target_ms, hard_limit_ms) if target_ms > 0 else hard_limit_ms
+        elif target_ms > 0:
+            available_ms = max(180, target_ms - 20)
 
-        # Cho phép tự động co tốc độ mượt tối đa 1.35x ở chế độ auto_fit để không tràn/chồng lên câu kế tiếp
-        effective_max_speed = max(self.speed_max, 1.35) if params.sync_mode == "auto_fit" else self.speed_max
+        # Cho phép tự động co tốc độ giữ nguyên cao độ (atempo) mượt tới 1.95x ở chế độ auto_fit / keep_timing để triệt để chồng lấn
+        effective_max_speed = max(self.speed_max, 1.95) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
         applied_speed = 1.0
         warning = ""
-        if params.sync_mode == "keep_timing" and target_ms > 0 and raw_dur_ms > target_ms:
-            needed = raw_dur_ms / target_ms
+        if params.sync_mode == "keep_timing" and target_ms > 0 and raw_dur_ms > max(180, target_ms - 25):
+            safe_target = max(180, target_ms - 25)
+            needed = raw_dur_ms / safe_target
             applied_speed = min(effective_max_speed, max(self.speed_min, needed))
             if needed > effective_max_speed:
-                warning = f"Quá dài ({raw_dur_ms}ms > {target_ms}ms), đã tăng tối đa {effective_max_speed:.2f}x"
+                warning = f"Quá dài ({raw_dur_ms}ms > {target_ms}ms), đã nén tối đa {effective_max_speed:.2f}x"
         elif params.sync_mode == "auto_fit" and available_ms > 0 and raw_dur_ms > available_ms:
             needed = raw_dur_ms / available_ms
             applied_speed = min(effective_max_speed, max(1.0, needed))
@@ -516,16 +523,38 @@ class SmartDubbingEngine:
             speed=applied_speed,
             volume_pct=params.volume_pct,
             pitch_semitones=params.pitch_semitones,
-            fade_in_ms=max(15, int(params.fade_in_ms)),
-            fade_out_ms=max(25, int(params.fade_out_ms)),
+            fade_in_ms=max(10, int(params.fade_in_ms)),
+            fade_out_ms=max(15, int(params.fade_out_ms)),
         )
+        # Hậu kiểm sai số làm tròn khung FFmpeg atempo: nếu vẫn lố > 15ms so với khoảng trống thì tinh chỉnh lại 1 lượt
+        final_dur_ms = self.audio_engine.get_duration_ms(out_wav)
+        if (
+            params.sync_mode in ("auto_fit", "keep_timing")
+            and available_ms > 0
+            and final_dur_ms > available_ms + 15
+            and applied_speed < effective_max_speed
+        ):
+            extra_ratio = final_dur_ms / max(160, available_ms - 10)
+            corr_speed = min(effective_max_speed, applied_speed * extra_ratio)
+            if corr_speed > applied_speed + 0.01:
+                applied_speed = corr_speed
+                self._apply_audio_fx(
+                    src_path=work_src,
+                    dst_path=out_wav,
+                    speed=applied_speed,
+                    volume_pct=params.volume_pct,
+                    pitch_semitones=params.pitch_semitones,
+                    fade_in_ms=max(10, int(params.fade_in_ms)),
+                    fade_out_ms=max(15, int(params.fade_out_ms)),
+                )
+                final_dur_ms = self.audio_engine.get_duration_ms(out_wav)
         if work_src == trimmed_tmp and trimmed_tmp.is_file():
             try:
                 trimmed_tmp.unlink()
             except Exception:
                 pass
         segment.tts_audio_path = str(out_wav)
-        segment.tts_duration_ms = self.audio_engine.get_duration_ms(out_wav)
+        segment.tts_duration_ms = final_dur_ms
         segment.tts_speed_applied = round(applied_speed * params.speed, 2)
         segment.duration_warning = warning
         return segment
