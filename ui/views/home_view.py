@@ -594,6 +594,7 @@ class _ProjectGalleryCard(QFrame):
     open_project_requested = Signal(int)
     context_action_requested = Signal(int, str)  # (project_id, action_key)
     hover_preview_started = Signal(object)  # self
+    selection_toggled = Signal(int, bool)  # (project_id, selected)
 
     def __init__(
         self,
@@ -605,6 +606,8 @@ class _ProjectGalleryCard(QFrame):
         thumb_service: HomeThumbnailService,
         list_mode: bool = False,
         hover_preview_enabled: bool = True,
+        selected: bool = False,
+        selection_mode: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -617,6 +620,8 @@ class _ProjectGalleryCard(QFrame):
         self.thumb_service = thumb_service
         self.list_mode = list_mode
         self.hover_preview_enabled = hover_preview_enabled
+        self._selected = bool(selected)
+        self._selection_mode = bool(selection_mode)
         self._hovered = False
         self._base_pixmap: QPixmap | None = None
         self._preview_pixmaps: list[QPixmap] = []
@@ -688,9 +693,16 @@ class _ProjectGalleryCard(QFrame):
         self.lbl_badge.adjustSize()
         self.lbl_badge.move(8, 8)
 
-        # Cụm nút góc trên phải: Ghim · Yêu thích · Menu 3 chấm
+        # Cụm nút góc trên phải: Dấu tích chọn tròn tinh tế · Yêu thích · Menu 3 chấm
         pinned = bool(self.prefs.get("pinned", False))
         fav = bool(self.prefs.get("favorite", False))
+        self.btn_select = QPushButton("", self.thumb_wrap)
+        self.btn_select.setFixedSize(24, 24)
+        self.btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select.setToolTip("Chọn / Bỏ chọn dự án này")
+        self.btn_select.move(tw - 86, 7)
+        self.btn_select.clicked.connect(self._on_select_clicked)
+
         self.btn_pin = QPushButton("★" if fav else "☆", self.thumb_wrap)
         self.btn_pin.setFixedSize(24, 24)
         self.btn_pin.setToolTip("Yêu thích")
@@ -785,6 +797,45 @@ class _ProjectGalleryCard(QFrame):
 
         root.addWidget(self.thumb_wrap)
         root.addLayout(info_col, 1)
+        self._refresh_selection_visual()
+
+    def _on_select_clicked(self) -> None:
+        self._selected = not self._selected
+        self._refresh_selection_visual()
+        self.selection_toggled.emit(self.project_id, self._selected)
+
+    def set_selected(self, selected: bool, selection_mode: bool) -> None:
+        self._selected = bool(selected)
+        self._selection_mode = bool(selection_mode)
+        self._refresh_selection_visual()
+
+    def _refresh_selection_visual(self) -> None:
+        show_chk = self._selection_mode or self._selected or self._hovered
+        self.btn_select.setVisible(show_chk)
+        if self._selected:
+            self.btn_select.setIcon(make_svg_icon("check", "#FFFFFF", 14))
+            self.btn_select.setIconSize(QSize(14, 14))
+            self.btn_select.setStyleSheet(
+                f"QPushButton {{ background-color: {DT['brand_red']}; border: 1.5px solid #FF5C82; border-radius: 12px; }}"
+                "QPushButton:hover { background-color: #FF2958; border-color: #FFFFFF; }"
+            )
+            self.setStyleSheet(
+                f"QFrame#ProjectGalleryCard {{ background-color: rgba(255, 0, 60, 0.10); "
+                f"border: 1.5px solid {DT['brand_red']}; border-radius: 14px; }}"
+            )
+        else:
+            self.btn_select.setIcon(make_svg_icon("check", "#CBD5E1", 13))
+            self.btn_select.setIconSize(QSize(13, 13))
+            self.btn_select.setStyleSheet(
+                "QPushButton { background-color: rgba(16, 16, 23, 185); "
+                "border: 1px solid rgba(255, 255, 255, 0.24); border-radius: 12px; }"
+                f"QPushButton:hover {{ background-color: rgba(255, 0, 60, 0.30); border-color: {DT['brand_red']}; }}"
+            )
+            bg = DT["card_hover"] if self._hovered else DT["card_bg"]
+            bd = DT["border_active"] if self._hovered else DT["border"]
+            self.setStyleSheet(
+                f"QFrame#ProjectGalleryCard {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 14px; }}"
+            )
 
     def _set_rounded_pixmap(self, pm: QPixmap, store_as_base: bool = True) -> None:
         tw, th = self.thumb_wrap.width(), self.thumb_wrap.height()
@@ -880,11 +931,9 @@ class _ProjectGalleryCard(QFrame):
 
     def enterEvent(self, event) -> None:  # type: ignore[override]
         self._hovered = True
-        self.lbl_play_ov.setVisible(True)
-        self.setStyleSheet(
-            f"QFrame#ProjectGalleryCard {{ background-color: {DT['card_hover']}; border: 1px solid {DT['border_active']}; border-radius: 14px; }}"
-        )
-        if self.hover_preview_enabled and self.linked_video is not None and self.linked_video.is_file():
+        self.lbl_play_ov.setVisible(not self._selection_mode)
+        self._refresh_selection_visual()
+        if not self._selection_mode and self.hover_preview_enabled and self.linked_video is not None and self.linked_video.is_file():
             self._hover_delay_timer.start()
         super().enterEvent(event)
 
@@ -892,16 +941,17 @@ class _ProjectGalleryCard(QFrame):
         self._hovered = False
         self.lbl_play_ov.setVisible(False)
         self.stop_hover_preview()
-        self.setStyleSheet(
-            f"QFrame#ProjectGalleryCard {{ background-color: {DT['card_bg']}; border: 1px solid {DT['border']}; border-radius: 14px; }}"
-        )
+        self._refresh_selection_visual()
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
             child = self.childAt(event.position().toPoint())
-            if child not in (self.btn_pin, self.btn_more):
-                self.open_project_requested.emit(self.project_id)
+            if child not in (self.btn_select, self.btn_pin, self.btn_more):
+                if self._selection_mode:
+                    self._on_select_clicked()
+                else:
+                    self.open_project_requested.emit(self.project_id)
         super().mouseReleaseEvent(event)
 
     def _show_context_menu(self, pos) -> None:
@@ -1113,6 +1163,7 @@ class HomeView(QWidget):
         on_open_translate_srt: Callable[[], None] | None = None,
         on_open_voice_ai: Callable[[], None] | None = None,
         on_delete_project: Callable[[int], None] | None = None,
+        on_delete_projects: Callable[[list[int]], None] | None = None,
         on_rename_project: Callable[[int, str], None] | None = None,
         on_duplicate_project: Callable[[int], None] | None = None,
         on_relink_project: Callable[[int, str], None] | None = None,
@@ -1135,6 +1186,7 @@ class HomeView(QWidget):
         self.on_open_translate_srt = on_open_translate_srt or on_new_project
         self.on_open_voice_ai = on_open_voice_ai or on_new_project
         self.on_delete_project = on_delete_project
+        self.on_delete_projects = on_delete_projects
         self.on_rename_project = on_rename_project
         self.on_duplicate_project = on_duplicate_project
         self.on_relink_project = on_relink_project
@@ -1151,6 +1203,9 @@ class HomeView(QWidget):
         self._list_mode: bool = False
         self._show_all: bool = False
         self._hover_preview_enabled: bool = True
+        self._selection_mode: bool = False
+        self._selected_pids: set[int] = set()
+        self._visible_pids: list[int] = []
         self._cards_by_pid: dict[int, _ProjectGalleryCard] = {}
         self._active_preview_card: _ProjectGalleryCard | None = None
         self._last_cols: int = 0
@@ -1323,6 +1378,38 @@ class HomeView(QWidget):
         self.cmb_sort.addItem("Ghim & Yêu thích", "pinned")
         self.cmb_sort.currentIndexChanged.connect(self._render_gallery)
 
+        self.btn_select_mode = QPushButton(" Chọn")
+        self.btn_select_mode.setObjectName("HomeGhostBtn")
+        self.btn_select_mode.setIcon(make_svg_icon("check", "#E4E4EC", 14))
+        self.btn_select_mode.setIconSize(QSize(14, 14))
+        self.btn_select_mode.setCheckable(True)
+        self.btn_select_mode.setFixedHeight(32)
+        self.btn_select_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select_mode.setToolTip("Bật / tắt chế độ chọn nhiều dự án để xóa nhanh")
+        self.btn_select_mode.toggled.connect(self._toggle_selection_mode)
+
+        self.btn_select_all = QPushButton(" Chọn tất cả")
+        self.btn_select_all.setObjectName("HomeGhostBtn")
+        self.btn_select_all.setIcon(make_svg_icon("check", "#E4E4EC", 14))
+        self.btn_select_all.setIconSize(QSize(14, 14))
+        self.btn_select_all.setFixedHeight(32)
+        self.btn_select_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select_all.setVisible(False)
+        self.btn_select_all.clicked.connect(self._toggle_select_all)
+
+        self.btn_delete_selected = QPushButton(" Xóa (0)")
+        self.btn_delete_selected.setIcon(make_svg_icon("trash_2", "#FFFFFF", 14))
+        self.btn_delete_selected.setIconSize(QSize(14, 14))
+        self.btn_delete_selected.setFixedHeight(32)
+        self.btn_delete_selected.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_delete_selected.setVisible(False)
+        self.btn_delete_selected.setStyleSheet(
+            f"QPushButton {{ background-color: {DT['brand_red']}; color: #FFFFFF; border: 1px solid #FF4D6D; "
+            "border-radius: 10px; padding: 0 12px; font-size: 12.5px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #FF2454; }"
+        )
+        self.btn_delete_selected.clicked.connect(self._delete_selected_projects)
+
         self.btn_view_mode = QPushButton("Lưới")
         self.btn_view_mode.setObjectName("HomeGhostBtn")
         self.btn_view_mode.setFixedHeight(32)
@@ -1338,6 +1425,9 @@ class HomeView(QWidget):
         gal_top.addWidget(lbl_gal)
         gal_top.addWidget(self.lbl_proj_count)
         gal_top.addStretch()
+        gal_top.addWidget(self.btn_select_mode)
+        gal_top.addWidget(self.btn_select_all)
+        gal_top.addWidget(self.btn_delete_selected)
         gal_top.addWidget(self.edt_search)
         gal_top.addWidget(self.cmb_sort)
         gal_top.addWidget(self.btn_view_mode)
@@ -1533,9 +1623,91 @@ class HomeView(QWidget):
 
     def set_projects(self, projects: list[Project]) -> None:
         self._projects = list(projects)
+        valid_ids = {int(p.id) for p in self._projects if p.id is not None}
+        self._selected_pids.intersection_update(valid_ids)
+        if not valid_ids and self._selection_mode:
+            self._selection_mode = False
+            self.btn_select_mode.blockSignals(True)
+            self.btn_select_mode.setChecked(False)
+            self.btn_select_mode.blockSignals(False)
         visible = [p for p in self._projects if not self.prefs_store.get(str(p.id)).get("hidden", False)]
         self.hero_banner.set_latest_project_name(visible[0].name if visible else None)
         self._render_gallery()
+
+    def _toggle_selection_mode(self, checked: bool) -> None:
+        self._selection_mode = bool(checked)
+        if not self._selection_mode:
+            self._selected_pids.clear()
+        for pid, card in self._cards_by_pid.items():
+            card.set_selected(pid in self._selected_pids, self._selection_mode)
+        self._sync_selection_bar()
+
+    def _on_card_selection_toggled(self, pid: int, selected: bool) -> None:
+        if pid < 0:
+            return
+        if selected:
+            self._selected_pids.add(pid)
+            if not self._selection_mode:
+                self._selection_mode = True
+                self.btn_select_mode.blockSignals(True)
+                self.btn_select_mode.setChecked(True)
+                self.btn_select_mode.blockSignals(False)
+                for c_pid, card in self._cards_by_pid.items():
+                    card.set_selected(c_pid in self._selected_pids, True)
+        else:
+            self._selected_pids.discard(pid)
+        self._sync_selection_bar()
+
+    def _toggle_select_all(self) -> None:
+        if not self._visible_pids:
+            return
+        all_selected = all(pid in self._selected_pids for pid in self._visible_pids)
+        if all_selected:
+            for pid in self._visible_pids:
+                self._selected_pids.discard(pid)
+        else:
+            self._selection_mode = True
+            self.btn_select_mode.blockSignals(True)
+            self.btn_select_mode.setChecked(True)
+            self.btn_select_mode.blockSignals(False)
+            self._selected_pids.update(self._visible_pids)
+        for pid, card in self._cards_by_pid.items():
+            card.set_selected(pid in self._selected_pids, self._selection_mode)
+        self._sync_selection_bar()
+
+    def _sync_selection_bar(self) -> None:
+        sel_cnt = len(self._selected_pids)
+        show_controls = (self._selection_mode or sel_cnt > 0) and bool(self._visible_pids)
+        self.btn_select_mode.setText(" Xong" if self._selection_mode else " Chọn")
+        self.btn_select_all.setVisible(show_controls)
+        if show_controls:
+            all_sel = bool(self._visible_pids) and all(pid in self._selected_pids for pid in self._visible_pids)
+            self.btn_select_all.setText(" Bỏ chọn tất cả" if all_sel else f" Chọn tất cả ({len(self._visible_pids)})")
+        self.btn_delete_selected.setVisible(sel_cnt > 0)
+        self.btn_delete_selected.setText(f" Xóa ({sel_cnt})")
+
+    def _delete_selected_projects(self) -> None:
+        pids = sorted(self._selected_pids)
+        if not pids:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa các dự án đã chọn",
+            f"Bạn có chắc muốn xóa {len(pids)} dự án đã chọn khỏi cơ sở dữ liệu?\n"
+            "(Các tệp video gốc trên máy vẫn được giữ nguyên.)",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self._selected_pids.clear()
+        self._selection_mode = False
+        self.btn_select_mode.blockSignals(True)
+        self.btn_select_mode.setChecked(False)
+        self.btn_select_mode.blockSignals(False)
+        if self.on_delete_projects is not None:
+            self.on_delete_projects(pids)
+        elif self.on_delete_project is not None:
+            for pid in pids:
+                self.on_delete_project(pid)
 
     def _continue_latest_project(self) -> None:
         visible = [p for p in self._projects if not self.prefs_store.get(str(p.id)).get("hidden", False)]
@@ -1604,6 +1776,8 @@ class HomeView(QWidget):
             filtered.sort(key=lambda x: (bool(x[1].get("pinned", False)), x[0].updated_at or ""), reverse=True)
 
         self.lbl_proj_count.setText(str(len(filtered)))
+        self._visible_pids = [int(p.id) for p, _pr, _mt, _lv in filtered if p.id is not None]
+        self._sync_selection_bar()
 
         if not filtered:
             if not self._projects:
@@ -1644,10 +1818,13 @@ class HomeView(QWidget):
                 thumb_service=self.thumb_service,
                 list_mode=self._list_mode,
                 hover_preview_enabled=self._hover_preview_enabled,
+                selected=(pid in self._selected_pids),
+                selection_mode=self._selection_mode,
             )
             card.open_project_requested.connect(self.on_open_project)
             card.context_action_requested.connect(self._handle_project_context_action)
             card.hover_preview_started.connect(self._on_card_preview_started)
+            card.selection_toggled.connect(self._on_card_selection_toggled)
             self._cards_by_pid[pid] = card
             self.gallery_grid.addWidget(card, idx // cols, idx % cols)
 

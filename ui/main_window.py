@@ -454,6 +454,7 @@ class HVSubMainWindow(QMainWindow):
             on_open_translate_srt=lambda: self.switch_page(1),
             on_open_voice_ai=lambda: self.switch_page(14),
             on_delete_project=self._home_delete_project,
+            on_delete_projects=self._home_delete_projects,
             on_rename_project=self._home_rename_project,
             on_duplicate_project=self._home_duplicate_project,
             on_relink_project=self._home_relink_project,
@@ -739,6 +740,13 @@ class HVSubMainWindow(QMainWindow):
         self.db.delete_project(project_id)
         self.home_view.set_projects(self.db.list_projects())
         self.projects_view.set_projects(self.db.list_projects())
+
+    def _home_delete_projects(self, project_ids: list[int]) -> None:
+        for pid in project_ids:
+            self.db.delete_project(pid)
+        refreshed = self.db.list_projects()
+        self.home_view.set_projects(refreshed)
+        self.projects_view.set_projects(refreshed)
 
     def _home_rename_project(self, project_id: int, new_name: str) -> None:
         self.db.rename_project(project_id, new_name)
