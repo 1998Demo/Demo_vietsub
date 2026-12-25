@@ -446,6 +446,7 @@ class SmartDubbingEngine:
         params: DubAudioParams,
         output_dir: Path,
         next_start_ms: int | None = None,
+        video_duration_ms: int = 0,
         compute_mode: str = "gpu",
         clone_consent_confirmed: bool = False,
     ) -> Segment:
@@ -497,6 +498,9 @@ class SmartDubbingEngine:
                 available_ms = min(target_ms, hard_limit_ms) if target_ms > 0 else hard_limit_ms
         elif target_ms > 0:
             available_ms = max(180, target_ms - 20)
+        if video_duration_ms > 0 and segment.start_ms < video_duration_ms:
+            rem_vid_ms = max(180, (video_duration_ms - segment.start_ms) - 40)
+            available_ms = min(available_ms, rem_vid_ms) if available_ms > 0 else rem_vid_ms
 
         # Cho phép tự động co tốc độ giữ nguyên cao độ (atempo) mượt tới 1.95x ở chế độ auto_fit / keep_timing để triệt để chồng lấn
         effective_max_speed = max(self.speed_max, 1.95) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
@@ -568,6 +572,7 @@ class SmartDubbingEngine:
         params: DubAudioParams,
         output_dir: Path,
         indices: list[int] | None = None,
+        video_duration_ms: int = 0,
         compute_mode: str = "gpu",
         clone_consent_confirmed: bool = False,
         max_line_retries: int = 2,
@@ -621,6 +626,7 @@ class SmartDubbingEngine:
                         params=params,
                         output_dir=output_dir,
                         next_start_ms=next_start,
+                        video_duration_ms=video_duration_ms,
                         compute_mode=compute_mode,
                         clone_consent_confirmed=clone_consent_confirmed,
                     )
@@ -653,6 +659,7 @@ class SmartDubbingEngine:
                         params=params,
                         output_dir=output_dir,
                         next_start_ms=next_start,
+                        video_duration_ms=video_duration_ms,
                         compute_mode=compute_mode,
                         clone_consent_confirmed=clone_consent_confirmed,
                     )
@@ -837,10 +844,11 @@ class VocalSeparatorAndMixer:
         else:
             fc.append("[ai_mix]acopy[mixed]")
 
+        trim_chain = f",apad=whole_dur={vid_dur_s:.3f},atrim=0:{vid_dur_s:.3f},asetpts=PTS-STARTPTS" if vid_dur_s > 0 else ""
         if normalize:
-            fc.append("[mixed]alimiter=limit=0.95:attack=5:release=50[aout]")
+            fc.append(f"[mixed]alimiter=limit=0.95:attack=5:release=50{trim_chain}[aout]")
         else:
-            fc.append("[mixed]acopy[aout]")
+            fc.append(f"[mixed]acopy{trim_chain}[aout]")
 
         cmd.extend(["-filter_complex", ";".join(fc), "-map", "[aout]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(output_wav)])
         res = subprocess.run(cmd, capture_output=True, check=False, **no_window_kwargs())

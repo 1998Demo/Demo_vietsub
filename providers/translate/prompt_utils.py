@@ -14,6 +14,7 @@ def build_translation_system_prompt(context: TranslateContext, glossary: list[Gl
         "1. Trả về DUY NHẤT một JSON object có dạng: {\"translations\": [\"...\", \"...\"]}.",
         "2. Mảng 'translations' PHẢI có số phần tử BẰNG ĐÚNG số câu đầu vào và đúng thứ tự 1-1.",
         "3. Không gộp dòng, không tách dòng, không thêm lời giải thích ngoài JSON.",
+        "4. KHỚP THỜI LƯỢNG LỒNG TIẾNG: Mỗi câu có trường 'duration_sec' và 'max_words' (số từ tiếng Việt tối đa để đọc vừa khớp khung hình ~4.8 từ/giây). Hãy dịch tự nhiên, súc tích, không lê thê vượt quá 'max_words' để giọng lồng tiếng khớp chặt với thời lượng video.",
     ]
     if glossary:
         lines.append("\nTỪ ĐIỂN KHÓA (bắt buộc giữ đúng bản dịch):")
@@ -38,7 +39,13 @@ def build_translation_user_prompt(segments: list[Segment], context: TranslateCon
             for s in context.before_segments
         ],
         "lines_to_translate": [
-            {"index": s.index, "speaker": s.speaker_id, "text": s.source_text}
+            {
+                "index": s.index,
+                "speaker": s.speaker_id,
+                "duration_sec": round(max(0.3, (s.end_ms - s.start_ms) / 1000.0), 2),
+                "max_words": max(3, int(round(max(0.4, (s.end_ms - s.start_ms) / 1000.0) * 4.8))),
+                "text": s.source_text,
+            }
             for s in segments
         ],
         "after_context": [

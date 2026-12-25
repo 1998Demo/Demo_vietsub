@@ -1816,6 +1816,7 @@ class HVSubMainWindow(QMainWindow):
                 pass
 
         def _job(control, progress):
+            vid_dur_ms = self.audio_engine.get_duration_ms(Path(vid)) if has_vid and vid is not None else 0
             stats = engine.synthesize_batch_resilient(
                 provider_resolver=self.registry.get_tts_provider,
                 segments=self.current_segments,
@@ -1824,6 +1825,7 @@ class HVSubMainWindow(QMainWindow):
                 params=params,
                 output_dir=lines_dir,
                 indices=run_indices,
+                video_duration_ms=vid_dur_ms,
                 compute_mode=compute_mode,
                 clone_consent_confirmed=self.clone_consent_confirmed,
                 control=control,
@@ -1840,6 +1842,7 @@ class HVSubMainWindow(QMainWindow):
                 out_merged = self.audio_engine.merge_segments_to_timeline(
                     clips,
                     merged_path,
+                    total_duration_ms=(vid_dur_ms if vid_dur_ms > 0 else None),
                     control=control,
                     on_progress=progress,
                 )

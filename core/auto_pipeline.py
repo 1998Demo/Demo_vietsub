@@ -628,6 +628,7 @@ class AutoPipelineOrchestrator:
             if on_line_saved is not None:
                 on_line_saved(seg)
 
+        vid_dur_ms = int(round(job.video_info.duration_sec * 1000.0)) if (job.video_info and job.video_info.duration_sec > 0) else 0
         job.dub_stats = engine.synthesize_batch_resilient(
             provider_resolver=self.provider_registry.get_tts_provider,
             segments=job.segments,
@@ -636,6 +637,7 @@ class AutoPipelineOrchestrator:
             params=job.audio_params,
             output_dir=job.workspace.audio_dir,
             indices=missing,
+            video_duration_ms=vid_dur_ms,
             compute_mode=job.compute_mode,
             clone_consent_confirmed=job.clone_consent_confirmed,
             control=control,
@@ -672,9 +674,11 @@ class AutoPipelineOrchestrator:
         # Áp dụng Dời giọng (voice_offset_ms) theo timestamp tuyệt đối (không cộng dồn thời lượng)
         clips = apply_voice_offset_to_clips(clips, job.voice_offset_ms)
         dub_wav = job.workspace.audio_dir / f"{job.workspace.video_id}_dubbed.wav"
+        vid_dur_ms = int(round(job.video_info.duration_sec * 1000.0)) if (job.video_info and job.video_info.duration_sec > 0) else None
         self.audio_engine.merge_segments_to_timeline(
             clips,
             dub_wav,
+            total_duration_ms=vid_dur_ms,
             control=control,
             on_progress=on_progress,
         )
