@@ -1215,13 +1215,15 @@ class TranslateView(QWidget):
         self.lbl_active_model_pill.setText(f"Model: {short}")
 
     def current_provider_and_model(self) -> tuple[str, str]:
-        pid = str(self.provider_combo.currentData() or "gemini_web")
+        fallback_pid = str(self.config.get("default_translate_provider", "gemini") or "gemini") if hasattr(self, "config") and self.config is not None else "gemini"
+        fallback_mid = str(self.config.get("default_translate_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite") if hasattr(self, "config") and self.config is not None else "gemini-3.5-flash-lite"
+        pid = str(self.provider_combo.currentData() or fallback_pid)
         mid = str(self.model_combo.currentData() or "")
         if pid == "gemini_web":
             return pid, (mid or "gemini-web-active")
         if mid == "auto" and self.model_combo.count() > 1:
             mid = str(self.model_combo.itemData(1) or "")
-        return pid, mid
+        return pid, (mid or fallback_mid)
 
     def check_active_connection(self) -> None:
         pid = self.provider_combo.currentData()

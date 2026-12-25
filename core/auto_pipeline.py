@@ -456,7 +456,21 @@ class AutoPipelineOrchestrator:
             on_stage_update,
             on_progress,
         )
-        tr_prov = self.provider_registry.get_translate_provider(job.translate_provider_id)
+        cfg_obj = getattr(self.provider_registry, "config", None)
+        tr_pid = (job.translate_provider_id or "").strip()
+        tr_mid = (job.translate_model_id or "").strip()
+        if not tr_pid or (
+            tr_pid == "gemini_web"
+            and cfg_obj is not None
+            and not bool(cfg_obj.get("web_session_mode_enabled", False))
+        ):
+            tr_pid = str(cfg_obj.get("default_translate_provider", "gemini") or "gemini") if cfg_obj is not None else "gemini"
+            if tr_pid == "gemini_web":
+                tr_pid = "gemini"
+            if not tr_mid or tr_mid == "gemini-web-active":
+                tr_mid = str(cfg_obj.get("default_translate_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite") if cfg_obj is not None else "gemini-3.5-flash-lite"
+
+        tr_prov = self.provider_registry.get_translate_provider(tr_pid)
         glossary = self.glossary_fn(job.project_id) if self.glossary_fn else []
         pronouns = self.pronouns_fn(job.project_id) if self.pronouns_fn else []
 
@@ -468,17 +482,38 @@ class AutoPipelineOrchestrator:
             if on_stage_data is not None:
                 on_stage_data("translate", list(job.segments))
 
-        self.translate_pipeline.translate_segments(
-            provider=tr_prov,
-            segments=job.segments,
-            glossary=glossary,
-            pronouns=pronouns,
-            model=job.translate_model_id,
-            indices=need_tr,
-            control=control,
-            on_progress=on_progress,
-            on_batch_saved=_on_batch_saved,
-        )
+        try:
+            self.translate_pipeline.translate_segments(
+                provider=tr_prov,
+                segments=job.segments,
+                glossary=glossary,
+                pronouns=pronouns,
+                model=tr_mid,
+                indices=need_tr,
+                control=control,
+                on_progress=on_progress,
+                on_batch_saved=_on_batch_saved,
+            )
+        except Exception as primary_exc:
+            # Nếu nguồn dịch chính (vd: gemini_web chưa đăng nhập hoặc API lỗi mạng) bị gián đoạn,
+            # tự động dự phòng sang Google Translate cho các câu còn thiếu để quy trình không đứt gãy.
+            remaining = job.untranslated_indices()
+            if remaining and tr_pid != "google_translate":
+                self._log(job, f"Nguồn dịch '{tr_pid}' gián đoạn ({primary_exc}) → tự động dự phòng sang Google Translate cho {len(remaining)} câu còn lại.")
+                fb_prov = self.provider_registry.get_translate_provider("google_translate")
+                self.translate_pipeline.translate_segments(
+                    provider=fb_prov,
+                    segments=job.segments,
+                    glossary=glossary,
+                    pronouns=pronouns,
+                    model="",
+                    indices=remaining,
+                    control=control,
+                    on_progress=on_progress,
+                    on_batch_saved=_on_batch_saved,
+                )
+            else:
+                raise
 
         if not job.has_valid_translation():
             still_missing = len(job.untranslated_indices())
@@ -569,12 +604,13 @@ class AutoPipelineOrchestrator:
         default_voice = ngoc_huyen_cfg
         speakers = sorted({(s.speaker_id or "NV1") for s in job.segments})
         for spk in speakers:
-            job.voice_map[spk] = CharacterVoiceConfig(
-                speaker_id=spk,
-                display_name=default_voice.display_name,
-                provider_id=default_voice.provider_id,
-                voice_id=default_voice.voice_id,
-            )
+            if spk not in job.voice_map or not job.voice_map[spk].voice_id:
+                job.voice_map[spk] = CharacterVoiceConfig(
+                    speaker_id=spk,
+                    display_name=default_voice.display_name,
+                    provider_id=default_voice.provider_id,
+                    voice_id=default_voice.voice_id,
+                )
 
         engine = SmartDubbingEngine(
             cache=self.cache,

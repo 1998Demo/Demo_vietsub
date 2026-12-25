@@ -130,6 +130,9 @@ class EdgeTTSProvider(TTSProvider):
 
     def synthesize(self, text: str, voice_id: str, options: SynthesisOptions) -> tuple[bytes, str]:
         edge = self._get_module()
+        clean_text = " ".join(str(text or "").split()).strip()
+        if not clean_text:
+            raise RuntimeError("Nội dung lời thoại rỗng.")
         vid = voice_id.strip()
         if not vid:
             avail = self.list_voices()
@@ -141,14 +144,24 @@ class EdgeTTSProvider(TTSProvider):
         pitch = self._format_pitch(options.pitch)
 
         async def _collect() -> bytes:
-            comm = edge.Communicate(text=text, voice=vid, rate=rate, pitch=pitch)
+            comm = edge.Communicate(text=clean_text, voice=vid, rate=rate, pitch=pitch)
             chunks: list[bytes] = []
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
                     chunks.append(chunk["data"])
             return b"".join(chunks)
 
-        audio_bytes = _run_async(_collect())
-        if not audio_bytes:
-            raise RuntimeError("Edge-TTS không trả về dữ liệu âm thanh.")
-        return audio_bytes, ".mp3"
+        max_attempts = 3 if self._edge is None else 1
+        last_exc: Exception | None = None
+        for attempt in range(max_attempts):
+            try:
+                audio_bytes = _run_async(asyncio.wait_for(_collect(), timeout=25.0))
+                if audio_bytes:
+                    return audio_bytes, ".mp3"
+                last_exc = RuntimeError("Edge-TTS không trả về dữ liệu âm thanh.")
+            except Exception as exc:
+                last_exc = exc
+            if attempt < max_attempts - 1:
+                time.sleep(0.6 * (attempt + 1))
+
+        raise last_exc if last_exc is not None else RuntimeError("Edge-TTS không trả về dữ liệu âm thanh.")

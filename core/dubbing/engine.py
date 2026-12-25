@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -346,8 +347,10 @@ class SmartDubbingEngine:
         """Co giãn thời gian giữ nguyên cao độ (atempo), chỉnh semitone, âm lượng & Fade In/Out bằng FFmpeg."""
         ffmpeg = self.audio_engine._resolve_ffmpeg()
         dst_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_transcode = src_path.suffix.lower() != dst_path.suffix.lower()
         needs_fx = (
-            abs(speed - 1.0) >= 0.01
+            needs_transcode
+            or abs(speed - 1.0) >= 0.01
             or volume_pct != 100
             or abs(pitch_semitones) >= 0.1
             or fade_in_ms > 0
@@ -390,14 +393,10 @@ class SmartDubbingEngine:
             "error",
             "-i",
             str(src_path),
-            "-af",
-            ",".join(filters),
-            "-ar",
-            "24000",
-            "-ac",
-            "1",
-            str(dst_path),
         ]
+        if filters:
+            cmd.extend(["-af", ",".join(filters)])
+        cmd.extend(["-ar", "24000", "-ac", "1", str(dst_path)])
         res = subprocess.run(cmd, capture_output=True, check=False, **no_window_kwargs())
         if res.returncode == 0 and dst_path.exists():
             return dst_path
@@ -451,8 +450,10 @@ class SmartDubbingEngine:
         clone_consent_confirmed: bool = False,
     ) -> Segment:
         text = (segment.translated_text or segment.source_text).strip()
-        if not text:
-            segment.duration_warning = "Dòng rỗng, bỏ qua."
+        if not text or not re.search(r"\w", text):
+            segment.tts_audio_path = ""
+            segment.tts_duration_ms = 0
+            segment.duration_warning = ""
             return segment
 
         provider = provider_resolver(voice_cfg.provider_id)
@@ -540,12 +541,12 @@ class SmartDubbingEngine:
         indices: list[int] | None = None,
         compute_mode: str = "gpu",
         clone_consent_confirmed: bool = False,
-        max_line_retries: int = 1,
+        max_line_retries: int = 2,
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
         on_line_saved: Callable[[Segment], None] | None = None,
     ) -> DubBatchStats:
-        """Tạo giọng hàng loạt bền bỉ: tự lưu từng dòng, dòng lỗi không hủy cả lô, có ETA."""
+        """Tạo giọng hàng loạt bền bỉ: tự lưu từng dòng, dòng lỗi không hủy cả lô, có ETA & tự dự phòng Local V1."""
         selected = sorted({i for i in indices if 0 <= i < len(segments)}) if indices is not None else list(range(len(segments)))
         total = len(selected)
         t0 = time.monotonic()
@@ -567,9 +568,22 @@ class SmartDubbingEngine:
             if on_progress:
                 on_progress(step_i - 1, total, f"Đang tạo giọng câu #{seg.index} ({seg.speaker_id}) [{step_i}/{total}]{eta_str}")
 
+            text_check = (seg.translated_text or seg.source_text or "").strip()
+            if not text_check or not re.search(r"\w", text_check):
+                seg.tts_audio_path = ""
+                seg.tts_duration_ms = 0
+                seg.duration_warning = ""
+                completed += 1
+                if on_line_saved:
+                    on_line_saved(seg)
+                continue
+
             last_err = ""
             ok = False
-            for _attempt in range(max_line_retries + 1):
+            from core.project_isolation import validate_audio_signal
+
+            ff = self.audio_engine._resolve_ffmpeg() or "ffmpeg"
+            for attempt in range(max_line_retries + 1):
                 try:
                     self.synthesize_line(
                         provider_resolver=provider_resolver,
@@ -582,9 +596,6 @@ class SmartDubbingEngine:
                         clone_consent_confirmed=clone_consent_confirmed,
                     )
                     # Kiểm định tín hiệu âm thanh thực tế (RMS/Peak/Duration) — cấm công nhận file rỗng/im lặng
-                    from core.project_isolation import validate_audio_signal
-
-                    ff = self.audio_engine._resolve_ffmpeg() or "ffmpeg"
                     vchk = validate_audio_signal(seg.tts_audio_path or "", ffmpeg_path=str(ff))
                     if not vchk.valid:
                         raise RuntimeError(f"Audio TTS không hợp lệ: {vchk.reason}")
@@ -592,6 +603,36 @@ class SmartDubbingEngine:
                     break
                 except Exception as exc:
                     last_err = str(exc)
+                    if attempt < max_line_retries:
+                        time.sleep(0.45 * (attempt + 1))
+
+            # Nếu nguồn giọng trực tuyến (vd: Edge-TTS bị ngắt WebSocket 1006) vẫn lỗi sau khi thử lại -> tự dự phòng mượt sang Local V1 (Piper ONNX)
+            if not ok and vcfg.provider_id not in ("local_v1", "piper"):
+                try:
+                    fb_cfg = CharacterVoiceConfig(
+                        speaker_id=vcfg.speaker_id,
+                        display_name="Ngọc Huyền (Dự phòng Local V1)",
+                        provider_id="local_v1",
+                        voice_id="ngochuyen1-ngoc_huyen",
+                        speed=vcfg.speed,
+                        pitch=vcfg.pitch,
+                    )
+                    self.synthesize_line(
+                        provider_resolver=provider_resolver,
+                        segment=seg,
+                        voice_cfg=fb_cfg,
+                        params=params,
+                        output_dir=output_dir,
+                        next_start_ms=next_start,
+                        compute_mode=compute_mode,
+                        clone_consent_confirmed=clone_consent_confirmed,
+                    )
+                    vchk = validate_audio_signal(seg.tts_audio_path or "", ffmpeg_path=str(ff))
+                    if vchk.valid:
+                        ok = True
+                except Exception as fb_exc:
+                    last_err = f"{last_err} | Dự phòng Local V1: {fb_exc}"
+
             if ok:
                 completed += 1
                 if on_line_saved:
