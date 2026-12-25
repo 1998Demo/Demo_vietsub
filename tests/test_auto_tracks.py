@@ -280,3 +280,68 @@ def test_align_subtitle_to_audio_tail_trims_long_silence_and_respects_manual_edi
     assert cue_after.align_subtitle_to_audio_tail() is False
     assert cue_after.sub_end_ms == 4800
 
+
+def test_translated_subtitle_editable_on_preview_table_and_protected_from_overwrite(qapp, tmp_path: Path):
+    """Kiểm thử sửa trực tiếp phụ đề dịch trên Video Preview, bảng Lời thoại và bảo vệ bản sửa tay."""
+    ae = AudioEngine()
+    vid = _make_video(ae, tmp_path / "edit_sub_ep1.mp4", duration_s=5.0)
+    cfg = ConfigManager()
+    reg = ProviderRegistry(cfg, SecretStore(), GPUManager())
+    view = TTSView(
+        on_open_voice_by_id=lambda: None,
+        on_preview_row=lambda _r: None,
+        on_synthesize_all=lambda: None,
+        on_speaker_edited=lambda _r, _s: None,
+        registry=reg,
+    )
+    view.tracks_bridge.store = AutoTrackProjectStore(storage_dir=tmp_path / "edit_sub_store")
+    view._load_video_into_preview(vid)
+
+    segs = [
+        Segment(index=1, start_ms=0, end_ms=2000, speaker_id="NV1", source_text="別亂動", translated_text="Đừng nhúc nhích"),
+        Segment(index=2, start_ms=2200, end_ms=4200, speaker_id="NV2", source_text="快走吧", translated_text="Đi nhanh lên"),
+    ]
+    view.set_data(segs, {})
+    qapp.processEvents()
+
+    view.show()
+    canvas = view.video_player.video_canvas
+    canvas.resize(640, 360)
+    canvas.set_time_ms(500)
+    canvas.grab()  # Vẽ để thiết lập _last_sub_rect & _last_sub_cue_id
+    assert canvas._last_sub_rect is not None
+    assert canvas._last_sub_cue_id == make_cue_id(1)
+
+    # 1. Mở trình sửa trực tiếp trên Preview & lưu bản dịch mới
+    canvas._open_subtitle_inline_editor()
+    assert canvas._inline_editor.isHidden() is False
+    canvas._inline_editor.setPlainText("Đứng yên đó, đừng cử động!")
+    canvas._commit_inline_edit()
+    qapp.processEvents()
+
+    cue1 = view.tracks_bridge.store.get_cue(view.current_video_id(), make_cue_id(1))
+    assert cue1 is not None
+    assert cue1.translated_text == "Đứng yên đó, đừng cử động!"
+    assert cue1.manual_text_edited is True
+    assert view._segments[0].translated_text == "Đứng yên đó, đừng cử động!"
+    assert view.table.item(0, 4).text() == "Đứng yên đó, đừng cử động!"
+    sub_track = view.video_player.tracks_widget._find_track("SUB_VI")
+    assert sub_track is not None and sub_track.clips[0].label == "Đứng yên đó, đừng cử động!"
+
+    # 2. Bảo vệ bản sửa tay: sync_with_segments với bản dịch cũ KHÔNG được ghi đè
+    stale_seg = Segment(index=1, start_ms=0, end_ms=2000, speaker_id="NV1", source_text="別亂動", translated_text="Bản dịch cũ bị đè")
+    view.tracks_bridge.store.sync_with_segments(view.current_video_id(), [stale_seg])
+    cue1_after = view.tracks_bridge.store.get_cue(view.current_video_id(), make_cue_id(1))
+    assert cue1_after is not None and cue1_after.translated_text == "Đứng yên đó, đừng cử động!"
+
+    # 3. Sửa trực tiếp ô cột 4 trong bảng Lời thoại -> đồng bộ xuống Timeline & Preview
+    view.table.item(1, 4).setText("Mau rời khỏi đây ngay!")
+    qapp.processEvents()
+    cue2 = view.tracks_bridge.store.get_cue(view.current_video_id(), make_cue_id(2))
+    assert cue2 is not None and cue2.translated_text == "Mau rời khỏi đây ngay!"
+    assert cue2.manual_text_edited is True
+    assert view._segments[1].translated_text == "Mau rời khỏi đây ngay!"
+
+    view.close()
+
+

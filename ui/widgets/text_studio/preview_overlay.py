@@ -1067,12 +1067,19 @@ class VideoPreviewCanvas(QWidget):
             cid = self._inline_sub_cue_id
             self._inline_sub_cue_id = ""
             clean = new_text.strip()
-            for c in self._subtitle_cues:
-                if str(getattr(c, "cue_id", "")) == cid:
+            matched_idx = -1
+            for idx, c in enumerate(self._subtitle_cues):
+                c_key = str(getattr(c, "cue_id", "") or getattr(c, "index", idx + 1))
+                if c_key == cid:
                     if hasattr(c, "translated_text"):
                         c.translated_text = clean
+                    if hasattr(c, "manual_text_edited"):
+                        c.manual_text_edited = True
+                    matched_idx = idx
                     break
             self.subtitle_text_edited.emit(cid, clean)
+            if matched_idx >= 0:
+                self.subtitle_edited.emit(matched_idx, clean)
             self._sync_sub_floating_toolbar()
             self.update()
             return
@@ -1116,6 +1123,16 @@ class VideoPreviewCanvas(QWidget):
                 return
 
         # Nhấp đúp trực tiếp lên dòng Phụ đề đang hiện trên Video để sửa lời thoại tức thì
+        if (
+            self._subtitle_style.get("enabled", True)
+            and self._last_sub_rect is not None
+            and self._last_sub_cue_id
+            and self._last_sub_rect.adjusted(-14, -12, 14, 12).contains(event.position())
+        ):
+            self._sub_selected = True
+            self._open_subtitle_inline_editor()
+            return
+
         if (
             self._subtitle_style.get("enabled", True)
             and self._last_subtitle_idx >= 0

@@ -110,6 +110,7 @@ class AutoTracksBridge(QObject):
         if cue is None:
             return None
         cue.translated_text = new_text
+        cue.manual_text_edited = True
         if cue.has_valid_audio():
             cue.dirty_tts = True
         self.store.upsert_cue(cue, auto_save=True)

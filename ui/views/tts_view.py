@@ -544,6 +544,15 @@ class TTSView(QWidget):
         self._dirty_cue_rows.add(row_idx)
         seg = self._segments[row_idx]
         seg.translated_text = new_text
+        cid = make_cue_id(seg.index, getattr(seg, "id", None))
+        self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_text)
+        if hasattr(self, "table") and row_idx < self.table.rowCount():
+            it = self.table.item(row_idx, 4)
+            if it is not None:
+                self._suppress_edit = True
+                it.setText(new_text)
+                self._suppress_edit = False
+        self._refresh_preview_subtitles_and_audio()
         if sync_subtitle:
             self.segment_text_edited.emit(row_idx, new_text)
 
@@ -1421,10 +1430,18 @@ class TTSView(QWidget):
         if hasattr(fp, "apply_clicked"):
             fp.apply_clicked.connect(lambda: show_toast(self, "Đã áp dụng Bộ lọc màu lên video.", "success"))
 
-        # 4. Phụ đề <-> Canvas (kể cả sửa trực tiếp bằng nhấp đúp trên video)
+        # 4. Phụ đề <-> Canvas (kể cả sửa trực tiếp bằng nhấp đúp / thanh nổi trên video)
         self.subtitle_panel.style_changed.connect(canvas.set_subtitle_style)
-        if hasattr(canvas, "subtitle_edited"):
+        if hasattr(canvas, "subtitle_text_edited"):
+            canvas.subtitle_text_edited.connect(self._on_canvas_subtitle_text_edited)
+        elif hasattr(canvas, "subtitle_edited"):
             canvas.subtitle_edited.connect(self._on_canvas_subtitle_edited)
+        if hasattr(canvas, "subtitle_cue_clicked"):
+            canvas.subtitle_cue_clicked.connect(lambda cid: self._on_timeline_cue_selected(cid, "sub"))
+        if hasattr(canvas, "subtitle_regen_requested"):
+            canvas.subtitle_regen_requested.connect(self._on_canvas_subtitle_regen)
+        if hasattr(canvas, "subtitle_position_changed") and hasattr(self.subtitle_panel, "set_bottom_margin_pct"):
+            canvas.subtitle_position_changed.connect(self.subtitle_panel.set_bottom_margin_pct)
 
         # 5. Watermark <-> Canvas
         self.watermark_panel.watermarks_changed.connect(canvas.set_watermarks)
@@ -1439,20 +1456,36 @@ class TTSView(QWidget):
                     p.set_playback_context(pos_ms, dur_ms)
         self.video_player.time_updated.connect(_sync_ctx)
 
-    def _on_canvas_subtitle_edited(self, cue_idx: int, new_text: str) -> None:
-        if 0 <= cue_idx < len(self._segments):
-            self._segments[cue_idx].translated_text = new_text
-            if hasattr(self, "table") and cue_idx < self.table.rowCount():
-                it = self.table.item(cue_idx, 4)
+    def _on_canvas_subtitle_text_edited(self, cue_id: str, new_text: str) -> None:
+        clean = (new_text or "").strip()
+        cue = self.tracks_bridge.mark_translation_edited(self._current_video_id, cue_id, clean)
+        row = self._find_segment_row_by_cue(cue_id)
+        if row < 0 and cue is not None:
+            row = max(0, int(cue.index) - 1) if (1 <= int(cue.index) <= len(self._segments)) else -1
+        if 0 <= row < len(self._segments):
+            self._segments[row].translated_text = clean
+            if hasattr(self, "table") and row < self.table.rowCount():
+                it = self.table.item(row, 4)
                 if it is not None:
-                    self.table.blockSignals(True)
-                    it.setText(new_text)
-                    self.table.blockSignals(False)
-            cues = self.tracks_bridge.store.get_cues(self._current_video_id)
-            if 0 <= cue_idx < len(cues):
-                cues[cue_idx].translated_text = new_text
-                self.video_player.tracks_widget.update_cue_clip(cues[cue_idx])
-            show_toast(self, f"Đã cập nhật lời thoại câu #{cue_idx + 1}.", "success")
+                    self._suppress_edit = True
+                    it.setText(clean)
+                    self._suppress_edit = False
+            self.segment_text_edited.emit(row, clean)
+        self._refresh_preview_subtitles_and_audio()
+        show_toast(self, f"Đã lưu bản dịch câu #{(row + 1) if row >= 0 else cue_id}.", "success")
+
+    def _on_canvas_subtitle_regen(self, cue_id: str) -> None:
+        row = self._find_segment_row_by_cue(cue_id)
+        if 0 <= row < len(self._segments):
+            self.dub_selected_requested.emit([row], self.current_audio_params())
+
+    def _on_canvas_subtitle_edited(self, cue_idx: int, new_text: str) -> None:
+        cues = self.tracks_bridge.store.get_cues(self._current_video_id)
+        if 0 <= cue_idx < len(cues):
+            self._on_canvas_subtitle_text_edited(cues[cue_idx].cue_id, new_text)
+        elif 0 <= cue_idx < len(self._segments):
+            cid = make_cue_id(self._segments[cue_idx].index, getattr(self._segments[cue_idx], "id", None))
+            self._on_canvas_subtitle_text_edited(cid, new_text)
 
     # ------------------------------------------------------------------
     # KIỂM ĐỊNH THỰC TẾ KẾT QUẢ AI, PREVIEW AUDIO & GHI NHỚ BỐ CỤC
@@ -2718,7 +2751,14 @@ class TTSView(QWidget):
         if item.column() == 3:
             self.on_speaker_edited(row, item.text().strip() or "NV1")
         elif item.column() == 4:
-            self.segment_text_edited.emit(row, item.text())
+            new_txt = item.text().strip()
+            if 0 <= row < len(self._segments):
+                seg = self._segments[row]
+                seg.translated_text = new_txt
+                cid = make_cue_id(seg.index, getattr(seg, "id", None))
+                self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_txt)
+                self._refresh_preview_subtitles_and_audio()
+            self.segment_text_edited.emit(row, new_txt)
 
     def _on_table_row_selected(self, row: int, _col: int, _prev_r: int, _prev_c: int) -> None:
         if 0 <= row < len(self._segments):

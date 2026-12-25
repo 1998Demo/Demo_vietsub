@@ -105,6 +105,7 @@ class AutoTrackCue:
     linked: bool = True
     dirty_tts: bool = False
     manual_audio_pos: bool = False
+    manual_text_edited: bool = False
 
     warnings: list[str] = field(default_factory=list)
 
@@ -438,7 +439,7 @@ class AutoTrackProjectStore:
                 existing.orig_start_ms = seg.start_ms
                 existing.orig_end_ms = seg.end_ms
                 existing.source_text = seg.source_text or existing.source_text
-                if (seg.translated_text or "").strip():
+                if (seg.translated_text or "").strip() and not existing.manual_text_edited:
                     existing.translated_text = seg.translated_text
                 if seg.tts_audio_path and Path(seg.tts_audio_path).is_file():
                     existing.audio_path = seg.tts_audio_path

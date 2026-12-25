@@ -576,7 +576,9 @@ class ReviewView(QWidget):
         self.video_player.player.playbackStateChanged.connect(self._on_review_dub_state_changed)
         self.dub_syncer.player_error.connect(self._on_review_dub_player_error)
         self.video_player.tracks_widget.cue_double_clicked.connect(self._on_review_cue_double_clicked)
-        if hasattr(self.video_player.video_canvas, "subtitle_edited"):
+        if hasattr(self.video_player.video_canvas, "subtitle_text_edited"):
+            self.video_player.video_canvas.subtitle_text_edited.connect(self._on_review_canvas_subtitle_text_edited)
+        elif hasattr(self.video_player.video_canvas, "subtitle_edited"):
             self.video_player.video_canvas.subtitle_edited.connect(self._on_review_canvas_subtitle_edited)
 
         # Trang 2: Kịch bản phân cảnh Review AI
@@ -1218,6 +1220,14 @@ class ReviewView(QWidget):
         cue_id, old_text, old_s, old_e, new_text, new_s, new_e = self._sub_redo_stack.pop()
         self._sub_undo_stack.append((cue_id, old_text, old_s, old_e, new_text, new_s, new_e))
         return self._apply_s2_cue_edit(cue_id, new_text, new_s, new_e, record_undo=False)
+
+    def _on_review_canvas_subtitle_text_edited(self, cue_id: str, new_text: str) -> None:
+        cue = self._find_session_cue_by_id(cue_id)
+        if cue is None:
+            return
+        s_ms = int(getattr(cue, "sub_start_ms", getattr(cue, "start_ms", 0)) or 0)
+        e_ms = int(getattr(cue, "sub_end_ms", getattr(cue, "end_ms", s_ms + 500)) or (s_ms + 500))
+        self._apply_s2_cue_edit(cue.cue_id, new_text, s_ms, e_ms, record_undo=True)
 
     def _on_review_canvas_subtitle_edited(self, cue_idx: int, new_text: str) -> None:
         if self._dub_session is None or not (0 <= cue_idx < len(self._dub_session.cues)):
