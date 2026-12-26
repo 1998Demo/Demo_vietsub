@@ -78,8 +78,11 @@ def transform(c,W,H):
         result+=f',eq=brightness={light/100}:contrast={contrast/100}:saturation={sat/100}'
     return result
 
-def video(m,d,start=0,size=None,fps=None):
-    args=base()+['-ss',str(start/1000),'-i',m['file']]
+def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False):
+    src_file=source_override or m['file']
+    seek_flags=['-noaccurate_seek'] if fast_seek else []
+    hw_flags=list(hwaccel_args) if hwaccel_args else []
+    args=base()+hw_flags+seek_flags+['-ss',str(start/1000),'-i',src_file]
     w,h=m['w'],m['h']
     scale=min(size[0]/w,size[1]/h) if size else 1
     W,H=[max(2,round(z*scale/2)*2) for z in (w,h)]
@@ -93,7 +96,7 @@ def video(m,d,start=0,size=None,fps=None):
             a=max(start,c['a']);pos=c['offset']+a-c['a']
             if pos>=m['dur']:continue
             n+=1
-            args+=['-ss',str(pos/1000),'-t',str((c['b']-a)/1000),'-i',m['file']]
+            args+=hw_flags+['-ss',str(pos/1000),'-t',str((c['b']-a)/1000),'-i',src_file]
             g+=f"[bgv{n}];[{n}:v:0]scale={W}:{H},setsar=1{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
     else:g+=transform(clips[0],W,H)
     if fps:g+=f',fps={fps}'

@@ -3,7 +3,9 @@ import icons
 import icon_system
 import header
 import media_library
+import playback_engine
 import timeline
+from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
 from pathlib import Path
@@ -134,6 +136,16 @@ class Studio:
     self.tts_view=None
     self.media_mgr=media_library.MediaManager(self)
     self.media_panel=None
+    self.perf_cfg=playback_engine.load_perf_cfg()
+    self.hw_accel=playback_engine.HardwareAccelerator()
+    self.proxy_mgr=playback_engine.ProxyManager(self)
+    self.perf_stats=playback_engine.PerfStats()
+    self._view_img_id=None
+    self._head_line_id=None;self._head_poly_id=None
+    self._scrubbing=False;self._scrub_timer=None
+    self._last_ui_sync=0.0;self._last_gpu_poll=0.0
+    self._cue_index={}
+    task(self.hw_accel.probe)
     self._preview_saved=None
     self._media_hidden=False;self._ai_hidden=False;self._tl_hidden=False
     self.header=header.HeaderBar(r,self,enable_frameless=True)
@@ -220,6 +232,14 @@ class Studio:
     self.details=label(tools,'','text_muted',8)
     for title,fn in [('Ảnh bìa',self.photo),('OCR',lambda:self.dialog('Tách phụ đề',True)),('Vẽ blur',self.draw_blur),('Lưới căn',self.grid_toggle)]:
         btn(tools,title,fn,False,'right').configure(font=('Segoe UI',-11))
+    self.perf_btn=btn(tools,'⚡ Hiệu suất',lambda:playback_engine.open_performance_dialog(self),False,'right')
+    self.perf_btn.configure(font=('Segoe UI',-10))
+    icons.hint(self.perf_btn,'Cài đặt Hiệu suất, GPU Decode, Proxy & HUD')
+    self.preview_qual_var=tk.StringVar(value=self.perf_cfg.get('preview_quality','Auto'))
+    self.preview_qual_cb=ttk.Combobox(tools,textvariable=self.preview_qual_var,values=list(playback_engine.PREVIEW_QUALITIES),state='readonly',width=5)
+    self.preview_qual_cb.pack(side='right',padx=(2,4),pady=4)
+    self.preview_qual_var.trace_add('write',self._on_preview_quality_change)
+    icons.hint(self.preview_qual_cb,'Chất lượng xem trước (Auto / Full / 1/2 / 1/4 / 1/8)')
     self.preview_banner=tk.Frame(self.center,bg=self.tm.get('accent_bg'),padx=8,pady=4)
     self.tm.register(self.preview_banner,bg='accent_bg')
     self.preview_banner_lbl=tk.Label(self.preview_banner,text='',bg=self.tm.get('accent_bg'),fg=self.tm.get('accent'),font=('Segoe UI Semibold',-11))
@@ -285,9 +305,53 @@ class Studio:
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
         if self.media_panel and str(e.widget).startswith(str(self.media_panel)) and kname in ('Delete','Control-z','Control-y'):return
         fn()
-    for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer)]:
+    for key,fn in [
+        ('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),
+        ('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),
+        ('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer),
+        ('Left',lambda:self.seek(self.at-1000/max(1,self.m['fps']))),
+        ('Right',lambda:self.seek(self.at+1000/max(1,self.m['fps']))),
+        ('Shift-Left',lambda:self.seek(self.at-5000)),
+        ('Shift-Right',lambda:self.seek(self.at+5000)),
+        ('Home',lambda:self.seek(0)),
+        ('End',lambda:self.seek(max(0,self.m['dur']-100))),
+    ]:
         r.bind('<'+key+'>',lambda e,fn=fn,kn=key:_global_key(e,fn,kn))
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+
+ def _on_preview_quality_change(self,*_):
+    q=self.preview_qual_var.get()
+    if q!=self.perf_cfg.get('preview_quality'):
+        self.perf_cfg['preview_quality']=q
+        playback_engine.save_perf_cfg(self.perf_cfg)
+        self.status('Chất lượng Preview  •  '+q)
+        if self.m.get('file'):self.refresh(self.playing)
+
+ def apply_perf_cfg(self,new_cfg):
+    self.perf_cfg.update(new_cfg)
+    playback_engine.save_perf_cfg(self.perf_cfg)
+    if self.preview_qual_var.get()!=self.perf_cfg.get('preview_quality','Auto'):
+        self.preview_qual_var.set(self.perf_cfg.get('preview_quality','Auto'))
+    if self.perf_cfg.get('auto_proxy') and self.m.get('file') and max(self.m.get('w',0),self.m.get('h',0))>=1920:
+        self.proxy_mgr.build_proxy(self.m['file'],self.perf_cfg.get('proxy_res','720p'))
+    self.status('Đã lưu cấu hình Hiệu suất  •  '+self.perf_cfg.get('mode','Tự động'))
+    if self.m.get('file'):self.refresh(self.playing)
+
+ def _rebuild_cue_index(self):
+    idx={}
+    for k in ('S1','S2','T1'):
+        rows=sorted([c for c in self.m.get('clips',[]) if c['k']==k],key=lambda x:x['a'])
+        idx[k]=([c['a'] for c in rows],rows)
+    self._cue_index=idx
+
+ def _active_cue(self,k,t):
+    pair=self._cue_index.get(k)
+    if not pair:return None
+    starts,rows=pair
+    pos=bisect_right(starts,t)-1
+    if 0<=pos<len(rows) and rows[pos]['a']<=t<rows[pos]['b']:
+        return rows[pos]
+    return None
 
  def preview_source_media(self,item):
     """Temporarily preview a Media Library item in Player without erasing Timeline or Playhead."""
@@ -474,7 +538,8 @@ class Studio:
  def close(self):
     self.stop()
     if hasattr(self,'media_mgr'):self.media_mgr.shutdown()
-    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None)):
+    if hasattr(self,'proxy_mgr'):self.proxy_mgr.cancel()
+    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None)):
         if token:self.r.after_cancel(token)
     self.r.destroy()
  def switch(self,k):
@@ -959,19 +1024,26 @@ class Studio:
     w=self.tl.winfo_width()
     self.tl.xview_moveto(max(0,(120+self.at*self.factor-w/2)/(130+self.factor*self.m['dur'])))
  def draw(self):
-    t=self.tl;t.delete('all');w=max(200,t.winfo_width());end=self.m['dur'];p=self.tm.colors
+    self._rebuild_cue_index()
+    t=self.tl;t.delete('all');self._head_line_id=None;self._head_poly_id=None
+    w=max(200,t.winfo_width());end=self.m['dur'];p=self.tm.colors
     self.factor=(w-130)*self.zoom/end;X=lambda a:120+a*self.factor
+    total_w=X(end)+10
+    xv0,xv1=t.xview()
+    vis_x0=max(118,xv0*total_w-160);vis_x1=min(total_w,xv1*total_w+160) if xv1>xv0 else total_w
     self.lanes=[];self.hits=[]
     current=self.current() or {}
     lanes=timeline.layout(self.m,self.compact,current.get('k'))
-    t.create_rectangle(0,0,X(end)+10,22,fill=p['timeline_ruler'],outline='')
-    t.create_line(0,22,X(end)+10,22,fill=p['track_divider'])
+    t.create_rectangle(0,0,total_w,22,fill=p['timeline_ruler'],outline='')
+    t.create_line(0,22,total_w,22,fill=p['track_divider'])
     t.create_text(10,11,text='TRACKS   /   '+str(len(lanes)),fill=p['ruler_text'],anchor='w',font=('Segoe UI',-10,'bold'))
     step=next((v for v in [100,200,500,1000,2000,5000,10000,15000,30000,60000,300000,600000] if v*self.factor>=64),max(1,end//10))
     for a in range(0,end,step):
-        if X(a)>X(end)-30:break
+        xa=X(a)
+        if xa>X(end)-30:break
+        if xa<vis_x0-100 or xa>vis_x1+100:continue
         txt=clock(a)+(f'.{a%1000//100}' if step<1000 else '')
-        t.create_text(X(a)+3,9,text=txt,fill=p['ruler_text'],anchor='w',font=('Arial',-10))
+        t.create_text(xa+3,9,text=txt,fill=p['ruler_text'],anchor='w',font=('Arial',-10))
         for n in range(5):
             x=X(a+step*n/5)
             if x<X(end):t.create_line(x,16 if not n else 19,x,22,fill=p['border_secondary'])
@@ -982,8 +1054,8 @@ class Studio:
         h=(int(space*.43) if k=='V1' else int(space*.31) if k.startswith('A') else int(space*.26)) if self.compact else (43 if k=='V1' else 32)
         self.lanes.append((y,y+h,k))
         is_active=(current.get('k')==k)
-        t.create_rectangle(0,y,X(end)+10,y+h-1,fill=p['track_bg'] if k!='V1' else p['track_bg_alt'],outline='')
-        t.create_line(0,y+h-1,X(end)+10,y+h-1,fill=p['track_divider'])
+        t.create_rectangle(0,y,total_w,y+h-1,fill=p['track_bg'] if k!='V1' else p['track_bg_alt'],outline='')
+        t.create_line(0,y+h-1,total_w,y+h-1,fill=p['track_divider'])
         t.create_rectangle(2,y,118,y+h-2,fill=p['track_header_active'] if is_active else p['track_header'],outline='')
         t.create_line(3,y+3,3,y+h-5,fill=p['accent'] if k not in self.m['hidden'] else p['border_primary'],width=2)
         title=TRACKS[k]
@@ -996,6 +1068,8 @@ class Studio:
         for c in items:
             a,b=X(c['a']),max(X(c['a'])+3,X(c['b']))
             self.hits.append((a,b,y,y+h,c))
+            # Viewport culling: skip drawing clips completely outside visible horizontal viewport
+            if b<vis_x0 or a>vis_x1:continue
             pics=self.thumb.get(self.m['file'])
             if k in TEXT:
                 alt=c.get('role','A') not in ('A','1','NV1')
@@ -1006,7 +1080,9 @@ class Studio:
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_video'],outline=p['clip_video_edge'])
                 if pics:
-                    for x in range(int(a)+1,int(b)-37,38):
+                    sx=max(int(a)+1,int(vis_x0))
+                    ex=min(int(b)-37,int(vis_x1))
+                    for x in range(sx,ex,38):
                         idx=int((c['offset']+(x-a)/self.factor)*len(pics)/end)
                         t.create_image(x,y+2,anchor='nw',image=pics[min(len(pics)-1,idx)])
                 timeline.wave(t,self.wave.get(self.m['file']),a,b,y+28+max(2,(h-31)//2),max(2,(h-33)//2),self.factor,c['offset'],color=p['waveform_video'])
@@ -1023,13 +1099,22 @@ class Studio:
                 if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
             if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=p['status_err'] if c.get('obsolete') else p['clip_selected'],width=1.5)
         y+=h
-    t.configure(scrollregion=(0,0,X(end)+10,y))
+    t.configure(scrollregion=(0,0,total_w,y))
     self.selection.config(text=f'{len(self.ids)} đã chọn' if self.ids else '')
     self.head()
  def head(self):
-    t=self.tl;x=120+self.factor*self.at;t.delete('head');p=self.tm.colors
-    t.create_line(x,7,x,550,fill=p['playhead'],width=1.5,tags='head')
-    t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=p['playhead_handle'],outline='',tags='head')
+    t=self.tl;x=120+self.factor*self.at;p=self.tm.colors
+    if self._head_line_id and self._head_poly_id:
+        try:
+            t.coords(self._head_line_id,x,7,x,550)
+            t.coords(self._head_poly_id,x-5,1,x+5,1,x+5,7,x,12,x-5,7)
+            t.tag_raise('head')
+            return
+        except tk.TclError:
+            pass
+    t.delete('head')
+    self._head_line_id=t.create_line(x,7,x,550,fill=p['playhead'],width=1.5,tags='head')
+    self._head_poly_id=t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=p['playhead_handle'],outline='',tags='head')
  def down(self,e):
     t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None
     for a,b,k in self.lanes:
@@ -1049,7 +1134,7 @@ class Studio:
  def move(self,e):
     if not self.drag:return
     x=self.tl.canvasx(e.x)
-    if self.drag=='seek':self.seek((x-120)/self.factor);return
+    if self.drag=='seek':self.seek((x-120)/self.factor,scrub=True);return
     old,mode,group,moved=self.drag
     if not moved:
         if abs(x-old)<2:return
@@ -1068,8 +1153,12 @@ class Studio:
         if mode=='b':c['b']=min(self.m['dur'],max(a+1,b+d))
     self.draw()
  def release(self,e):
-    if self.drag and self.drag!='seek' and self.drag[-1]:self.choose(self.current(),True)
+    was_seek=(self.drag=='seek')
+    if self.drag and not was_seek and self.drag[-1]:self.choose(self.current(),True)
     self.drag=None
+    if was_seek:
+        self._scrubbing=False
+        self.refresh(False)
  def editable(self):return [c for c in self.m['clips'] if c['id'] in self.ids and c['k'] not in self.m['locked']]
  def delete(self):
     self.mark()
@@ -1088,8 +1177,18 @@ class Studio:
             d=deepcopy(c);d.update(id=C.uid(),pair=pairs.setdefault(c['pair'],C.uid()) if c['pair'] else C.uid(),a=self.at,offset=c['offset']+round((self.at-c['a'])*c['speed']))
             c['b']=self.at;self.m['clips'].append(d)
     self.update()
- def seek(self,ms):
-    self.at=max(0,min(self.m['dur']-1,round(ms)));self.form();self.head();self.refresh()
+ def seek(self,ms,scrub=False):
+    t0=time.perf_counter()
+    self.at=max(0,min(self.m['dur']-1,round(ms)))
+    self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
+    if scrub:
+        self._scrubbing=True
+        if self._scrub_timer:self.r.after_cancel(self._scrub_timer)
+        self._scrub_timer=self.r.after(35,lambda:(setattr(self,'_scrub_timer',None),self.refresh(False,fast_seek=True)))
+    else:
+        self._scrubbing=False
+        self.form();self.refresh(False)
+    self.perf_stats.last_seek_response_ms=(time.perf_counter()-t0)*1000.0
  def canvas_down(self,e):
     self.view.focus_set();self.boxdrag=None
     if self.region is not None:
@@ -1123,11 +1222,14 @@ class Studio:
     self.procs=[]
     if getattr(self,'timer',None):self.r.after_cancel(self.timer);self.timer=None
  def toggle(self):
+    t0=time.perf_counter()
     if self.playing:self.stop();self.form()
     else:self.refresh(True)
- def refresh(self,play=False):
+    self.perf_stats.last_play_response_ms=(time.perf_counter()-t0)*1000.0
+ def refresh(self,play=False,fast_seek=False):
     self.stop()
     if not self.m['file']:
+        self._view_img_id=None
         self.view.delete('all');p=self.tm.colors
         x=self.view.winfo_width()/2;y=self.view.winfo_height()/2
         w=max(1,min(x-22,(y-20)*16/9));h=w*9/16
@@ -1138,12 +1240,26 @@ class Studio:
     if hasattr(self,'icon_mgr'):
         ph=self.icon_mgr.get('pause' if play else 'play',size=30,circular=True)
         self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
-    self.timer=self.r.after(65,self.decode)
- def decode(self):
+    delay_ms=10 if (play or fast_seek) else 40
+    self.timer=self.r.after(delay_ms,lambda fs=fast_seek:self.decode(fast_seek=fs))
+ def decode(self,fast_seek=False):
     self.timer=None
-    if 'V1' in self.m['hidden']:self.view.delete('all');self.stop();return
+    if 'V1' in self.m['hidden']:self._view_img_id=None;self.view.delete('all');self.stop();return
     ep=self.epoch;play=self.playing;m=deepcopy(self.m);start=self.at
-    size=(max(10,self.view.winfo_width()-4),max(10,self.view.winfo_height()-4))
+    raw_size=(max(10,self.view.winfo_width()-4),max(10,self.view.winfo_height()-4))
+    size=playback_engine.effective_preview_size(
+        raw_size,self.perf_cfg.get('preview_quality','Auto'),self.perf_cfg.get('mode','Tự động'),play
+    )
+    play_fps=max(10.0,min(60.0,float(m.get('fps') or 30.0)))
+    proxy_src=self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
+    hw_args,dec_label=self.hw_accel.select_hwaccel_args(self.perf_cfg,m.get('w',0),m.get('h',0),m.get('vcodec',''))
+    self.perf_stats.reset()
+    self.perf_stats.src_fps=play_fps
+    self.perf_stats.decoder_label=dec_label
+    self.perf_stats.active_quality=self.perf_cfg.get('preview_quality','Auto')
+    use_buf=bool(play and self.perf_cfg.get('smart_buffer',True))
+    buf_cap=max(8,min(36,int(play_fps*0.6))) if use_buf else 2
+    self.perf_stats.buffer_cap=buf_cap
     def spawn(args,**kw):
         p=proc(args,**kw);self.procs.append(p)
         if ep!=self.epoch:p.terminate()
@@ -1151,31 +1267,99 @@ class Studio:
     def work():
         try:
             with tempfile.TemporaryDirectory() as d:
-                sound=C.mix(m,d,start) if play and shutil.which('ffplay') else None
+                direct_audio=play and shutil.which('ffplay') and playback_engine.can_fast_direct_audio(m)
+                sound=None
+                if play and shutil.which('ffplay') and not direct_audio:
+                    sound=C.mix(m,d,start)
                 if ep!=self.epoch:return
-                args,g,w,h=C.video(m,d,start,size,24 if play else None)
-                with tempfile.TemporaryFile() as err:
-                    args+=['-filter_complex',g,'-map','[v]']+([] if play else ['-frames:v','1'])+['-pix_fmt','rgb24','-f','rawvideo','-']
-                    with spawn(args,cwd=d,stdout=subprocess.PIPE,stderr=err) as p:
-                        n=0;audio=None
-                        while ep==self.epoch:
-                            data=p.stdout.read(w*h*3)
-                            if len(data)!=w*h*3:break
-                            if not n:
-                                begin=time.monotonic()
-                                if sound:audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
-                            delay=begin+n/24-time.monotonic()
-                            if delay>0:time.sleep(delay)
-                            if delay>-.12 or n==0:self.q.put(lambda data=data,t=start+round(n*1000/24):self.paint(data,w,h,t) if ep==self.epoch else None)
-                            n+=1
-                        if ep!=self.epoch and p.poll() is None:p.terminate()
-                        p.wait()
-                        if audio:
-                            if audio.poll() is None:audio.terminate()
-                            audio.wait()
-                        if ep==self.epoch and not n:
-                            err.seek(0);raise ValueError(err.read().decode(errors='replace')[-250:] or 'Không có frame tại mốc này')
-                if play:self.q.put(lambda:self.end(ep))
+
+                def run_decode_pass(cur_hw_args):
+                    args,g,w,h=C.video(
+                        m,d,start,size,play_fps if play else None,
+                        hwaccel_args=cur_hw_args,source_override=proxy_src,fast_seek=fast_seek and not play,
+                    )
+                    frame_bytes=w*h*3
+                    with tempfile.TemporaryFile() as err:
+                        args+=['-filter_complex',g,'-map','[v]']+([] if play else ['-frames:v','1'])+['-pix_fmt','rgb24','-f','rawvideo','-']
+                        with spawn(args,cwd=d,stdout=subprocess.PIPE,stderr=err) as p:
+                            if not play:
+                                t_d=time.perf_counter()
+                                data=p.stdout.read(frame_bytes)
+                                dec_ms=(time.perf_counter()-t_d)*1000.0
+                                if ep!=self.epoch and p.poll() is None:p.terminate()
+                                p.wait()
+                                if len(data)==frame_bytes:
+                                    self.q.put(lambda data=data,w=w,h=h,dm=dec_ms:self.paint(data,w,h,start,dm,0.0) if ep==self.epoch else None)
+                                    return 1,''
+                                err.seek(0)
+                                return 0,err.read().decode(errors='replace')[-250:]
+
+                            # Smart Bounded Frame Buffer: dedicated producer thread reads ahead 0.3-0.6s
+                            fq=queue.Queue(maxsize=buf_cap)
+                            def producer():
+                                idx=0
+                                while ep==self.epoch:
+                                    t_d=time.perf_counter()
+                                    raw=p.stdout.read(frame_bytes)
+                                    dm=(time.perf_counter()-t_d)*1000.0
+                                    if len(raw)!=frame_bytes:break
+                                    while ep==self.epoch:
+                                        try:
+                                            fq.put((idx,raw,dm),timeout=0.05)
+                                            break
+                                        except queue.Full:
+                                            continue
+                                    idx+=1
+                                try:fq.put(None,timeout=0.2)
+                                except queue.Full:pass
+
+                            prod_t=threading.Thread(target=producer,daemon=True)
+                            prod_t.start()
+                            audio=None;n=0;begin=None
+                            while ep==self.epoch:
+                                try:item=fq.get(timeout=0.1)
+                                except queue.Empty:
+                                    if not prod_t.is_alive():break
+                                    continue
+                                if item is None:break
+                                idx,data,dm=item
+                                self.perf_stats.buffer_len=fq.qsize()
+                                if begin is None:
+                                    begin=time.monotonic()
+                                    if direct_audio:
+                                        audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
+                                    elif sound:
+                                        audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
+                                target_t=begin+idx/play_fps
+                                delay=target_t-time.monotonic()
+                                if delay>0.002:time.sleep(delay)
+                                drift_ms=(time.monotonic()-target_t)*1000.0
+                                # Drop expired preview frames cleanly (>1.5 frame late) to keep audio locked
+                                if drift_ms>(1500.0/play_fps) and n>0 and not fq.empty():
+                                    self.perf_stats.record_drop(1)
+                                    continue
+                                t_ms=start+round(idx*1000.0/play_fps)
+                                self.q.put(lambda data=data,w=w,h=h,t=t_ms,dm=dm,dr=drift_ms:self.paint(data,w,h,t,dm,dr) if ep==self.epoch else None)
+                                n+=1
+                            if ep!=self.epoch and p.poll() is None:p.terminate()
+                            p.wait()
+                            if audio:
+                                if audio.poll() is None:audio.terminate()
+                                audio.wait()
+                            if n==0:
+                                err.seek(0)
+                                return 0,err.read().decode(errors='replace')[-250:]
+                            return n,''
+
+                n_frames,err_txt=run_decode_pass(hw_args)
+                # Automatic GPU -> CPU safe fallback if hardware decoder failed
+                if n_frames==0 and hw_args and ep==self.epoch:
+                    self.hw_accel.mark_failed(hw_args[-1],err_txt)
+                    self.perf_stats.decoder_label='CPU (Fallback)'
+                    n_frames,err_txt=run_decode_pass([])
+                if ep==self.epoch and n_frames==0:
+                    raise ValueError(err_txt or 'Không có frame tại mốc này')
+                if play and ep==self.epoch:self.q.put(lambda:self.end(ep))
         except Exception as exc:self.q.put(lambda s=str(exc):self.end(ep,s))
     task(work)
  def end(self,ep,s=''):
@@ -1183,38 +1367,79 @@ class Studio:
         self.stop();self.form()
         if s:self.status(s)
         else:self.at=0;self.form();self.head();self.refresh()
- def paint(self,data,w,h,t):
+ def paint(self,data,w,h,t,dec_ms=0.0,drift_ms=0.0):
+    t_r=time.perf_counter()
     self.at=t;self.W=w;self.H=h;self.pic=ppm(data,w,h)
-    v=self.view;v.delete('all');x=(v.winfo_width()-w)/2;y=(v.winfo_height()-h)/2
-    v.create_image(x,y,anchor='nw',image=self.pic);self.bounds=[]
-    for c in self.m['clips']:
-        k=c['k']
-        if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
-        if k in TEXT:
-            s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
-            H=max(14,s['size']*min(w,h)/720*1.3);W=min(w,max(50,len(c['text'])*H*.49))
-            cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
-            rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
-        elif k in ('C1','V2'):
-            a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
-        else:continue
-        self.bounds.append((*rect,c))
-        if self.sel==c['id'] and not self.playing:
-            p=self.tm.colors
-            v.create_rectangle(*rect,outline=p['accent'])
-            for a in rect[::2]:
-                for b in rect[1::2]:v.create_rectangle(a-3,b-3,a+3,b+3,fill=p['text_primary'],outline=p['accent'])
+    v=self.view;x=(v.winfo_width()-w)/2;y=(v.winfo_height()-h)/2
+    if self._view_img_id:
+        try:
+            v.coords(self._view_img_id,x,y)
+            v.itemconfigure(self._view_img_id,image=self.pic)
+            v.delete('ov')
+        except tk.TclError:
+            self._view_img_id=None
+    if not self._view_img_id:
+        v.delete('all')
+        self._view_img_id=v.create_image(x,y,anchor='nw',image=self.pic)
+    self.bounds=[]
+    # Fast overlay bounds: when playing, only check active binary-searched cues + C1/V2
+    if not self.playing:
+        for c in self.m['clips']:
+            k=c['k']
+            if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
+            if k in TEXT:
+                s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
+                H=max(14,s['size']*min(w,h)/720*1.3);W=min(w,max(50,len(c['text'])*H*.49))
+                cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
+                rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
+            elif k in ('C1','V2'):
+                a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
+            else:continue
+            self.bounds.append((*rect,c))
+            if self.sel==c['id']:
+                p=self.tm.colors
+                v.create_rectangle(*rect,outline=p['accent'],tags='ov')
+                for a in rect[::2]:
+                    for b in rect[1::2]:v.create_rectangle(a-3,b-3,a+3,b+3,fill=p['text_primary'],outline=p['accent'],tags='ov')
     if self.grid_on:
         gl=self.tm.get('grid_line')
         for f in (1/3,2/3):
-            v.create_line(x+w*f,y,x+w*f,y+h,fill=gl,dash=(3,4))
-            v.create_line(x,y+h*f,x+w,y+h*f,fill=gl,dash=(3,4))
-    self.head();self.time.config(text=clock(t)+' / '+clock(self.m['dur']))
-    if self.playing:
-        self.sync=True
-        for k,var in self.fields.items():
-            c=next((c for c in self.m['clips'] if c['k']==k and c['a']<=t<c['b']),None);var.set(c['text'] if c else '')
-        self.sync=False
+            v.create_line(x+w*f,y,x+w*f,y+h,fill=gl,dash=(3,4),tags='ov')
+            v.create_line(x,y+h*f,x+w,y+h*f,fill=gl,dash=(3,4),tags='ov')
+    ren_ms=(time.perf_counter()-t_r)*1000.0
+    self.perf_stats.record_frame(dec_ms,ren_ms,drift_ms)
+    if self.perf_cfg.get('show_hud',False):
+        self._draw_hud(v)
+    self.head()
+    now=time.monotonic()
+    if not self.playing or (now-self._last_ui_sync)>=0.065:
+        self._last_ui_sync=now
+        self.time.config(text=clock(t)+' / '+clock(self.m['dur']))
+        if self.playing:
+            self.sync=True
+            for k,var in self.fields.items():
+                c=self._active_cue(k,t)
+                var.set(c['text'] if c else '')
+            self.sync=False
+
+ def _draw_hud(self,v):
+    now=time.monotonic()
+    if now-self._last_gpu_poll>2.0:
+        self._last_gpu_poll=now
+        task(self.hw_accel.poll_gpu_metrics)
+    st=self.perf_stats;hw=self.hw_accel
+    ram=playback_engine.get_system_ram_info()
+    ram_s=f'{ram[0]:.1f}/{ram[1]:.1f} GB ({ram[2]}%)' if ram else 'N/A'
+    gpu_s=f'{hw.gpu_util_pct}% · {hw.vram_used_mb}/{hw.vram_total_mb} MiB' if hw.has_nvidia and hw.gpu_util_pct is not None else 'N/A'
+    lines=[
+        f"FPS: {st.real_fps:.1f} / {st.src_fps:.1f}  |  Drop: {st.dropped_frames} ({st.drop_pct:.1f}%)",
+        f"Dec: {st.avg_decode_ms:.1f}ms  |  Ren: {st.avg_render_ms:.1f}ms  |  A/V: {st.av_drift_ms:+.1f}ms",
+        f"Decoder: {st.decoder_label}  |  Buf: {st.buffer_len}/{st.buffer_cap}",
+        f"Preview: {st.active_quality}  |  Proxy: {self.proxy_mgr.status_text}",
+        f"RAM: {ram_s}  |  GPU: {gpu_s}",
+    ]
+    v.create_rectangle(8,8,350,96,fill='#141414',outline=self.tm.get('accent'),width=1,tags='ov')
+    v.create_text(16,14,text='\n'.join(lines),anchor='nw',fill='#E2CCA9',font=('Consolas',-10),tags='ov')
  def photo(self):
     if not self.m['file']:return
     p=fd.asksaveasfilename(defaultextension='.png')
