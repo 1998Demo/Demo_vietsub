@@ -153,6 +153,13 @@ class TTSView(QWidget):
     ai_stop_requested = Signal()
     qa_action_requested = Signal(str)  # rescan_speech | fill_missing_trans | polish_natural | check_pronouns | check_meaning | align_timing
     translation_quality_mode_changed = Signal(str)  # fast | high | deep
+    # 6 tín hiệu mở cửa sổ cấu hình AI THỦ CÔNG độc lập (Chế độ Manual AI Video Editor · §01–§14)
+    manual_extract_requested = Signal()
+    manual_translate_requested = Signal()
+    manual_review_requested = Signal()
+    manual_dubbing_requested = Signal()
+    manual_error_fix_requested = Signal()
+    manual_export_requested = Signal()
 
     def __init__(
         self,
@@ -246,7 +253,8 @@ class TTSView(QWidget):
         self._cue_versions: dict[int, int] = {}
         self._dirty_cue_rows: set[int] = set()
         self.ai_card = AIProcessingCard()
-        self.ai_card.run_requested.connect(self._trigger_auto_pipeline)
+        self.ai_card.run_requested.connect(self._open_next_manual_dialog)
+        self.ai_card.manual_stage_requested.connect(self._on_manual_stage_requested)
         self.ai_card.pause_toggled.connect(self.ai_pause_toggled.emit)
         self.ai_card.stop_requested.connect(self.ai_stop_requested.emit)
         self.ai_card.retry_failed_requested.connect(lambda: self.dub_failed_requested.emit(self.current_audio_params()))
@@ -809,6 +817,54 @@ class TTSView(QWidget):
         lay.setContentsMargins(4, 0, 4, 0)
         lay.setSpacing(6)
 
+        # --- THANH CÔNG CỤ MANUAL AI (HÀNG TRÊN: 7 BƯỚC ĐỘC LẬP + XUẤT MP4 · §02A) ---
+        manual_bar = QFrame()
+        manual_bar.setFixedHeight(34)
+        manual_bar.setStyleSheet("QFrame { background-color: #111218; border: 1px solid #282B36; border-radius: 8px; }")
+        mbl = QHBoxLayout(manual_bar)
+        mbl.setContentsMargins(8, 2, 8, 2)
+        mbl.setSpacing(5)
+
+        manual_btn_qss = (
+            "QPushButton { background-color: #191B24; border: 1px solid #2C3040; border-radius: 6px; "
+            "color: #E4E4EE; font-size: 11.5px; font-weight: 600; padding: 3px 9px; min-height: 24px; }"
+            "QPushButton:hover { background-color: rgba(255,23,68,0.16); border-color: #FF486D; color: #FFFFFF; }"
+        )
+        export_btn_qss = (
+            "QPushButton { background-color: #FF1744; border: 1px solid #FF486D; border-radius: 6px; "
+            "color: #FFFFFF; font-size: 11.5px; font-weight: 700; padding: 3px 11px; min-height: 24px; }"
+            "QPushButton:hover { background-color: #FF335B; }"
+        )
+        self._manual_toolbar_buttons: dict[str, QPushButton] = {}
+        manual_specs = (
+            ("import_video", "Nhập video", "film_play", "Chọn video đầu vào (KHÔNG tự động chạy AI)", self._pick_video),
+            ("extract_sub", "Tách phụ đề", "subtitles", "Mở cửa sổ Tách phụ đề thủ công (tạo track S1)", self.manual_extract_requested.emit),
+            ("translate_sub", "Dịch phụ đề", "languages", "Mở cửa sổ Dịch phụ đề thủ công (tạo/cập nhật track S2)", self.manual_translate_requested.emit),
+            ("review_sub", "Kiểm duyệt", "search", "Mở cửa sổ Kiểm duyệt bản dịch thủ công (12 tiêu chí)", self.manual_review_requested.emit),
+            ("dubbing_ai", "Lồng tiếng", "mic", "Mở cửa sổ Lồng tiếng thủ công (tạo clip độc lập track A1)", self.manual_dubbing_requested.emit),
+            ("error_fix", "Xử lý lỗi", "refresh_cw", "Mở cửa sổ Kiểm tra và xử lý lại từng câu lỗi", self.manual_error_fix_requested.emit),
+        )
+        for mkey, mlbl, mic, mtip, mslot in manual_specs:
+            mb = QPushButton(f" {mlbl}")
+            mb.setIcon(make_svg_icon(mic, "#FF486D" if mkey == "import_video" else "#E4E4EE", 15))
+            mb.setToolTip(mtip)
+            mb.setCursor(Qt.CursorShape.PointingHandCursor)
+            mb.setStyleSheet(manual_btn_qss)
+            mb.clicked.connect(mslot)
+            self._manual_toolbar_buttons[mkey] = mb
+            mbl.addWidget(mb)
+
+        mbl.addStretch(1)
+        self.btn_toolbar_export_mp4 = QPushButton(" Xuất MP4")
+        self.btn_toolbar_export_mp4.setIcon(make_svg_icon("download", "#FFFFFF", 15))
+        self.btn_toolbar_export_mp4.setToolTip("Mở cửa sổ Xuất Video thủ công (MP4 / Vietsub / Lồng tiếng / SRT / ASS)")
+        self.btn_toolbar_export_mp4.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toolbar_export_mp4.setStyleSheet(export_btn_qss)
+        self.btn_toolbar_export_mp4.clicked.connect(self.manual_export_requested.emit)
+        self._manual_toolbar_buttons["export_mp4"] = self.btn_toolbar_export_mp4
+        mbl.addWidget(self.btn_toolbar_export_mp4)
+        lay.addWidget(manual_bar)
+
         # --- THANH CÔNG CỤ VIDEO PHÍA TRÊN (ĐÚNG THỨ TỰ 8 CÔNG CỤ · 38px) ---
         tb = QFrame()
         tb.setFixedHeight(38)
@@ -1249,13 +1305,13 @@ class TTSView(QWidget):
         self.btn_check_audio.setToolTip("Kiểm định tín hiệu RMS/Peak của toàn bộ file giọng lồng AI hiện tại")
         self.btn_check_audio.clicked.connect(self._run_audio_health_check)
 
-        self.btn_auto_pipeline = QPushButton(" Dịch & Lồng tiếng tự động")
+        self.btn_auto_pipeline = QPushButton(" Dịch thủ công")
         self.btn_auto_pipeline.setProperty("primary", True)
         self.btn_auto_pipeline.setFixedHeight(22)
         self.btn_auto_pipeline.setStyleSheet(compact_btn_qss)
-        self.btn_auto_pipeline.setIcon(make_svg_icon("sparkles", "#FFFFFF", 12))
-        self.btn_auto_pipeline.setToolTip("Tự động tách thoại, nhận diện nhân vật, dịch, tạo giọng AI và xuất MP4 có phụ đề Việt")
-        self.btn_auto_pipeline.clicked.connect(self._trigger_auto_pipeline)
+        self.btn_auto_pipeline.setIcon(make_svg_icon("languages", "#FFFFFF", 12))
+        self.btn_auto_pipeline.setToolTip("Mở cửa sổ Dịch phụ đề thủ công (chọn nhà cung cấp, model, phạm vi & prompt bổ sung)")
+        self.btn_auto_pipeline.clicked.connect(self.manual_translate_requested.emit)
 
         hl.addStretch()
         hl.addWidget(self.btn_solo_ai)
@@ -1298,10 +1354,11 @@ class TTSView(QWidget):
         btn_apply.setIcon(make_svg_icon("check", "#D4D4DC", 15))
         btn_apply.clicked.connect(self._apply_dub_settings)
 
-        self.btn_start_process = QPushButton(" Bắt đầu xử lý")
-        self.btn_start_process.setIcon(make_svg_icon("play", "#FFFFFF", 15))
+        self.btn_start_process = QPushButton(" Lồng tiếng thủ công")
+        self.btn_start_process.setIcon(make_svg_icon("mic", "#FFFFFF", 15))
         self.btn_start_process.setProperty("primary", True)
-        self.btn_start_process.clicked.connect(self._trigger_dub_all)
+        self.btn_start_process.setToolTip("Mở cửa sổ Lồng tiếng thủ công độc lập (không tự động dịch hay Render)")
+        self.btn_start_process.clicked.connect(self.manual_dubbing_requested.emit)
 
         for w in (self.cmb_exp_ratio, self.cmb_exp_res, self.cmb_exp_fps, btn_apply, self.btn_start_process):
             fl.addWidget(w)
@@ -1529,6 +1586,8 @@ class TTSView(QWidget):
             canvas.subtitle_position_changed.connect(self.subtitle_panel.set_bottom_margin_pct)
         if hasattr(canvas, "subtitle_transform_changed"):
             canvas.subtitle_transform_changed.connect(self._on_canvas_subtitle_transform_changed)
+        if hasattr(canvas, "subtitle_delete_requested"):
+            canvas.subtitle_delete_requested.connect(self._on_canvas_subtitle_delete)
 
         # 5. Watermark <-> Canvas
         self.watermark_panel.watermarks_changed.connect(canvas.set_watermarks)
@@ -3135,11 +3194,78 @@ class TTSView(QWidget):
                 "Hãy bấm 'Chạy lại dòng lỗi' để tạo lại các câu này.",
             )
 
-    def _trigger_auto_pipeline(self) -> None:
+    def _on_manual_stage_requested(self, stage_code: str) -> None:
+        if stage_code == "read_video":
+            self._pick_video()
+        elif stage_code == "extract_sub":
+            self.manual_extract_requested.emit()
+        elif stage_code == "translate":
+            self.manual_translate_requested.emit()
+        elif stage_code == "review_translation":
+            self.manual_review_requested.emit()
+        elif stage_code == "dubbing":
+            self.manual_dubbing_requested.emit()
+        elif stage_code == "retry_errors":
+            self.manual_error_fix_requested.emit()
+        elif stage_code == "render":
+            self.manual_export_requested.emit()
+
+    def _open_next_manual_dialog(self) -> None:
+        """Mở đúng cửa sổ cấu hình thủ công phù hợp trạng thái hiện tại — KHÔNG tự chạy chuỗi AI tự động (§01)."""
         if self._video_path is None or not self._video_path.is_file():
             self._pick_video()
-        if self._video_path is not None and self._video_path.is_file():
-            self.auto_pipeline_requested.emit(self._video_path)
+            return
+        if not self._segments:
+            self.manual_extract_requested.emit()
+        elif any(not (s.translated_text or "").strip() for s in self._segments):
+            self.manual_translate_requested.emit()
+        else:
+            self.manual_dubbing_requested.emit()
+
+    def selected_cue_indices(self) -> list[int]:
+        """Trả về danh sách chỉ mục câu (0-based) người dùng đang chọn trên Timeline hoặc Bảng lời thoại."""
+        found: set[int] = set()
+        # 1. Lấy từ các clip đang chọn trên Timeline (S1/S2/A1)
+        try:
+            tl = self.video_player.tracks_widget
+            sel_ids = set(getattr(tl.canvas, "selected_clip_ids", set()) or set())
+            cur_id = str(getattr(tl.canvas, "selected_clip_id", "") or "")
+            if cur_id:
+                sel_ids.add(cur_id)
+            if sel_ids:
+                cue_ids_sel: set[str] = set()
+                for tr in tl.tracks:
+                    for cl in tr.clips:
+                        if cl.clip_id in sel_ids and cl.cue_id:
+                            cue_ids_sel.add(cl.cue_id)
+                for idx, seg in enumerate(self._segments):
+                    cid = make_cue_id(seg.index, getattr(seg, "id", None))
+                    if cid in cue_ids_sel or seg.stable_id in cue_ids_sel:
+                        found.add(idx)
+        except Exception:
+            pass
+        # 2. Lấy thêm từ các dòng được tích chọn trong Bảng lời thoại
+        if not found and hasattr(self, "table"):
+            for r in range(min(self.table.rowCount(), len(self._segments))):
+                it = self.table.item(r, 0)
+                if it is not None and it.checkState() == Qt.CheckState.Checked:
+                    found.add(r)
+        return sorted(found)
+
+    def _on_canvas_subtitle_delete(self, cue_id: str) -> None:
+        """Xóa nội dung phụ đề của câu đang chọn khi bấm nút × trên Cyan Bounding Box (§12)."""
+        for idx, seg in enumerate(self._segments):
+            cid = make_cue_id(seg.index, getattr(seg, "id", None))
+            if cid == cue_id or seg.stable_id == cue_id:
+                seg.translated_text = ""
+                seg.manual_edited = True
+                self._refresh_preview_subtitles_and_audio()
+                self.segment_text_edited.emit(idx, "")
+                break
+
+    def _trigger_auto_pipeline(self) -> None:
+        # Chuyển hướng sang chế độ Manual AI Editor: mở cửa sổ cấu hình thay vì chạy nối tiếp tự động
+        self._open_next_manual_dialog()
 
     def _on_queue_video_selected(self, item_id: str) -> None:
         it = self.video_queue_panel.store.get(item_id)

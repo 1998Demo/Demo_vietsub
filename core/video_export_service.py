@@ -45,6 +45,10 @@ class ExportOptions:
     subtitle_path: Path | None = None
     hardsub: bool = True
     subtitle_embed_mode: str = "hardsub"  # hardsub | nosub | softsub
+    subtitle_track_choice: str = "S2"  # S2 | S1 | bilingual | none
+    include_dub_audio: bool = True
+    include_original_audio: bool = True
+    include_bgm: bool = False
     export_orig_srt: bool = False
     export_vi_srt: bool = False
     export_styled_ass: bool = False
@@ -212,20 +216,23 @@ class VideoExportService:
                 errors.append(f"Có {bad_ts_cnt} câu có lỗi timestamp nghiêm trọng (end_ms <= start_ms).")
 
             summ = audit_dubbing_cues(segments, video_duration_ms=video_duration_ms)
-            if summ.missing_translation_count > 0:
-                errors.append(f"Còn {summ.missing_translation_count} câu bắt buộc chưa có bản dịch.")
-            if summ.chinese_remaining_count > 0:
-                errors.append(f"Còn {summ.chinese_remaining_count} câu vẫn còn sót chữ tiếng Trung.")
-            stale_cnt = sum(1 for it in summ.issues if not it.ignored and it.code == "STALE_AUDIO")
-            if stale_cnt > 0:
-                errors.append(f"Có {stale_cnt} câu đang dùng giọng đọc cũ không khớp lời thoại mới.")
-            miss_audio_cnt = sum(1 for it in summ.issues if not it.ignored and it.code in ("MISSING_AUDIO", "UNREADABLE_AUDIO"))
-            if miss_audio_cnt > 0:
-                errors.append(f"Có {miss_audio_cnt} câu bị thiếu hoặc hỏng tệp âm thanh giọng đọc.")
-            if summ.overlap_count > 0:
-                warnings.append(f"Phát hiện {summ.overlap_count} vị trí chồng tiếng giữa các câu cùng nhân vật.")
-            if summ.timing_drift_count > 0:
-                warnings.append(f"Có {summ.timing_drift_count} câu bị lệch thời lượng vượt ngưỡng ±120 ms.")
+            need_translation = (opts.subtitle_embed_mode != "nosub") and (opts.subtitle_track_choice in ("S2", "bilingual"))
+            if need_translation:
+                if summ.missing_translation_count > 0:
+                    errors.append(f"Còn {summ.missing_translation_count} câu bắt buộc chưa có bản dịch.")
+                if summ.chinese_remaining_count > 0:
+                    errors.append(f"Còn {summ.chinese_remaining_count} câu vẫn còn sót chữ tiếng Trung.")
+            if opts.include_dub_audio:
+                stale_cnt = sum(1 for it in summ.issues if not it.ignored and it.code == "STALE_AUDIO")
+                if stale_cnt > 0:
+                    errors.append(f"Có {stale_cnt} câu đang dùng giọng đọc cũ không khớp lời thoại mới.")
+                miss_audio_cnt = sum(1 for it in summ.issues if not it.ignored and it.code in ("MISSING_AUDIO", "UNREADABLE_AUDIO"))
+                if miss_audio_cnt > 0:
+                    errors.append(f"Có {miss_audio_cnt} câu bị thiếu hoặc hỏng tệp âm thanh giọng đọc.")
+                if summ.overlap_count > 0:
+                    warnings.append(f"Phát hiện {summ.overlap_count} vị trí chồng tiếng giữa các câu cùng nhân vật.")
+                if summ.timing_drift_count > 0:
+                    warnings.append(f"Có {summ.timing_drift_count} câu bị lệch thời lượng vượt ngưỡng ±120 ms.")
 
         return (len(errors) == 0), errors, warnings
 

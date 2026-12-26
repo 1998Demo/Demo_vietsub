@@ -169,6 +169,10 @@ class TranslateContext:
     character_memory_text: str = ""
     scene_summary: str = ""
     pass_name: str = "translate"  # context | translate | polish | review | dubbing
+    translation_style: str = ""
+    custom_prompt: str = ""
+    advanced_options: dict[str, bool] = field(default_factory=dict)
+    strict_model: bool = False  # True trong chế độ dịch thủ công: tuyệt đối không tự đổi model hoặc nhà cung cấp
 
 
 @dataclass

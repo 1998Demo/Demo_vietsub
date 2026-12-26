@@ -42,6 +42,7 @@ from core.dubbing import (
 from core.dubbing.handoff import DubbingHandoffSession, HandoffCoordinator
 from core.gpu_manager import GPUManager
 from core.license_manager import LicenseManager
+from core.manual_ai_engine import ManualAIController, ManualRunReport, ManualUndoManager
 from core.model_hub import ModelAsset, ModelHubManager
 from core.notification_center import get_notification_center
 from core.workspace_layout import WORKSPACE_PRESETS, WorkspaceLayoutManager
@@ -145,6 +146,17 @@ class HVSubMainWindow(QMainWindow):
         self.review_pipeline = ReviewPhimPipeline(self.audio_engine)
         self.task_manager = BackgroundTaskManager(self)
         self._current_task_name: str = ""
+        self.manual_ai_controller = ManualAIController(
+            registry=self.registry,
+            audio_engine=self.audio_engine,
+            video_extractor=self.video_extractor,
+            translate_pipeline=self.translate_pipeline,
+            cache=self.cache,
+            glossary_fn=lambda: (self.db.list_glossary(self.current_project.id) if (self.current_project and self.current_project.id is not None) else []),
+            pronouns_fn=lambda: (self.db.list_pronouns(self.current_project.id) if (self.current_project and self.current_project.id is not None) else []),
+        )
+        self.manual_undo_mgr = ManualUndoManager()
+        self._active_manual_dialogs: list[QDialog] = []
 
         # Trạng thái dự án đang mở
         self.current_project: Project | None = None
@@ -433,6 +445,12 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.retranslate_cue_requested.connect(lambda row: self.start_translation(indices=[row]))
         self.tts_view.video_changed.connect(self.on_dub_video_loaded)
         self.tts_view.auto_pipeline_requested.connect(self.start_auto_dub_pipeline)
+        self.tts_view.manual_extract_requested.connect(self.open_manual_extract_dialog)
+        self.tts_view.manual_translate_requested.connect(self.open_manual_translate_dialog)
+        self.tts_view.manual_review_requested.connect(self.open_manual_review_dialog)
+        self.tts_view.manual_dubbing_requested.connect(self.open_manual_dubbing_dialog)
+        self.tts_view.manual_error_fix_requested.connect(self.open_manual_error_fix_dialog)
+        self.tts_view.manual_export_requested.connect(self._open_pro_export_dialog)
         self.tts_view.ai_separate_requested.connect(self.start_ai_audio_separation)
         self.tts_view.play_audio_file_requested.connect(self.play_audio_file)
         self._active_project_token: str = ""
@@ -1130,6 +1148,248 @@ class HVSubMainWindow(QMainWindow):
                 )
             )
         dlg.exec()
+
+    # ==================================================================
+    # CHẾ ĐỘ MANUAL AI VIDEO EDITOR — 7 CHỨC NĂNG ĐỘC LẬP (§01–§15)
+    # ==================================================================
+    def _manual_workspace_dir(self) -> Path:
+        from core.project_isolation import ProjectWorkspace, new_job_id
+
+        pid = int(self.current_project.id) if (self.current_project and self.current_project.id is not None) else 0
+        if not self._active_project_token:
+            self._active_project_token = new_job_id()
+        vid = getattr(self.tts_view, "_video_path", None)
+        ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, vid, job_id=self._active_project_token)
+        return ws.audio_dir
+
+    def _commit_manual_segments_to_editor(
+        self,
+        new_segments: list[Segment],
+        *,
+        undo_label: str,
+        stage_idx: int,
+        report: ManualRunReport | None = None,
+        status_note: str = "",
+        rebuild_merged_audio: bool = False,
+    ) -> None:
+        """Trả kết quả trực tiếp về Editor chính, Timeline & Preview — bảo toàn playhead, zoom, KHÔNG khóa, KHÔNG chạy bước tiếp theo (§06)."""
+        self.manual_undo_mgr.push_snapshot(undo_label, list(self.current_segments))
+        prev_pos_ms = 0
+        prev_zoom = None
+        try:
+            prev_pos_ms = int(self.tts_view.video_player.current_position_ms())
+            prev_zoom = float(self.tts_view.video_player.tracks_widget.canvas.controller.zoom_factor)
+        except Exception:
+            pass
+
+        self.current_segments = list(new_segments)
+        for s in self.current_segments:
+            try:
+                if s.id is not None:
+                    self.db.update_segment(s)
+            except Exception:
+                pass
+
+        self.translate_view.set_segments(self.current_segments)
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
+
+        # Phục hồi nguyên vẹn vị trí playhead & mức zoom Timeline (§06.5 & §06.6)
+        try:
+            if prev_zoom is not None:
+                self.tts_view.video_player.tracks_widget.canvas.controller.zoom_factor = prev_zoom
+                self.tts_view.video_player.tracks_widget.canvas.sync_size()
+            if prev_pos_ms > 0:
+                self.tts_view.video_player.seek_ms(prev_pos_ms)
+        except Exception:
+            pass
+
+        # Nếu là lồng tiếng thủ công -> ghép đường audio A1 để nghe thử ngay trên Preview (KHÔNG tự Render video!)
+        if rebuild_merged_audio:
+            clips = [
+                (s.start_ms, Path(s.tts_audio_path), s.index)
+                for s in self.current_segments
+                if s.tts_audio_path and Path(s.tts_audio_path).is_file()
+            ]
+            if clips:
+                try:
+                    vid_p = getattr(self.tts_view, "_video_path", None)
+                    vid_dur = self.audio_engine.get_duration_ms(Path(vid_p)) if (vid_p and Path(vid_p).is_file()) else 0
+                    merged_wav = self._manual_workspace_dir() / "manual_a1_preview.wav"
+                    out_m = self.audio_engine.merge_segments_to_timeline(
+                        clips,
+                        merged_wav,
+                        total_duration_ms=(vid_dur if vid_dur > 0 else None),
+                    )
+                    if out_m is not None and out_m.is_file():
+                        self.tts_view.set_merged_output(out_m)
+                except Exception:
+                    pass
+
+        if hasattr(self.tts_view, "ai_card"):
+            st_code = "done" if (report is None or report.state == "completed") else ("done_warning" if report.state == "partial" else "failed")
+            note = status_note or (report.summary_text if report is not None else undo_label)
+            self.tts_view.ai_card.set_stage_status(stage_idx, st_code, 100 if st_code == "done" else 80, note)
+            self.tts_view._sync_ai_card_video_header()
+        self.lbl_task_status.setText(status_note or (report.summary_text if report is not None else undo_label))
+
+    def _present_manual_dialog(self, dlg: QDialog) -> None:
+        """Mở cửa sổ cấu hình AI thủ công dạng non-modal để KHÔNG khóa hay treo giao diện Editor chính (§07)."""
+        dlg.setWindowModality(Qt.WindowModality.NonModal)
+        self._active_manual_dialogs.append(dlg)
+        dlg.finished.connect(lambda _r, d=dlg: (self._active_manual_dialogs.remove(d) if d in self._active_manual_dialogs else None))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def open_manual_extract_dialog(self) -> None:
+        from ui.dialogs.manual_ai_dialogs import ManualExtractSubtitleDialog
+
+        vid = getattr(self.tts_view, "_video_path", None)
+        vid_dur = int(getattr(self.tts_view, "_video_duration_ms", 0) or 0)
+        trim_rng = self.tts_view.video_player.trim_range_ms() if hasattr(self.tts_view, "video_player") else (0, vid_dur)
+        dlg = ManualExtractSubtitleDialog(
+            controller=self.manual_ai_controller,
+            video_path=vid,
+            output_dir=self._manual_workspace_dir(),
+            video_duration_ms=vid_dur,
+            trim_range_ms=trim_rng,
+            config_manager=self.config,
+            on_result_committed=lambda segs, rep: self._commit_manual_segments_to_editor(
+                segs,
+                undo_label="Tách phụ đề thủ công (S1)",
+                stage_idx=1,
+                report=rep,
+            ),
+            parent=self,
+        )
+        self._present_manual_dialog(dlg)
+
+    def open_manual_translate_dialog(self, override_indices: list[int] | None = None) -> None:
+        from ui.dialogs.manual_ai_dialogs import ManualTranslateSubtitleDialog
+
+        if not self.current_segments:
+            QMessageBox.information(
+                self,
+                "Chưa có phụ đề S1",
+                "Chưa có phụ đề gốc trên track S1.\nHãy nhấn 'Tách phụ đề' hoặc nhập tệp SRT trước khi dịch.",
+            )
+            return
+        sel = list(override_indices) if override_indices is not None else self.tts_view.selected_cue_indices()
+        dlg = ManualTranslateSubtitleDialog(
+            controller=self.manual_ai_controller,
+            registry=self.registry,
+            segments=list(self.current_segments),
+            selected_indices=sel,
+            config_manager=self.config,
+            on_result_committed=lambda segs, rep: self._commit_manual_segments_to_editor(
+                segs,
+                undo_label="Dịch phụ đề thủ công (S2)",
+                stage_idx=2,
+                report=rep,
+            ),
+            parent=self,
+        )
+        self._present_manual_dialog(dlg)
+
+    def open_manual_review_dialog(self) -> None:
+        from ui.dialogs.manual_ai_dialogs import ManualReviewTranslationDialog
+
+        if not self.current_segments:
+            QMessageBox.information(self, "Chưa có phụ đề", "Vui lòng tách hoặc nhập phụ đề trước khi kiểm duyệt.")
+            return
+        dlg = ManualReviewTranslationDialog(
+            controller=self.manual_ai_controller,
+            registry=self.registry,
+            segments=list(self.current_segments),
+            selected_indices=self.tts_view.selected_cue_indices(),
+            on_segments_updated=lambda segs, msg: self._commit_manual_segments_to_editor(
+                segs,
+                undo_label="Kiểm duyệt bản dịch",
+                stage_idx=3,
+                status_note=msg,
+            ),
+            parent=self,
+        )
+        self._present_manual_dialog(dlg)
+
+    def open_manual_dubbing_dialog(self, override_indices: list[int] | None = None) -> None:
+        from ui.dialogs.manual_ai_dialogs import ManualDubbingDialog
+
+        if not self.current_segments:
+            QMessageBox.information(
+                self,
+                "Chưa có lời thoại",
+                "Chưa có phụ đề để tạo giọng đọc.\nHãy tách/nhập phụ đề hoặc dịch trước khi mở Lồng tiếng thủ công.",
+            )
+            return
+        sel = list(override_indices) if override_indices is not None else self.tts_view.selected_cue_indices()
+        vid_dur = int(getattr(self.tts_view, "_video_duration_ms", 0) or 0)
+        dlg = ManualDubbingDialog(
+            controller=self.manual_ai_controller,
+            registry=self.registry,
+            segments=list(self.current_segments),
+            voice_map=dict(self.current_voice_map),
+            output_dir=self._manual_workspace_dir(),
+            video_duration_ms=vid_dur,
+            selected_indices=sel,
+            config_manager=self.config,
+            on_preview_audio=self.play_audio_file,
+            on_result_committed=lambda segs, rep: self._commit_manual_segments_to_editor(
+                segs,
+                undo_label="Lồng tiếng thủ công (A1)",
+                stage_idx=4,
+                report=rep,
+                rebuild_merged_audio=True,
+            ),
+            parent=self,
+        )
+        self._present_manual_dialog(dlg)
+
+    def open_manual_error_fix_dialog(self) -> None:
+        from ui.dialogs.manual_ai_dialogs import ManualErrorFixDialog
+
+        if not self.current_segments:
+            QMessageBox.information(self, "Chưa có dữ liệu", "Chưa có câu thoại nào để kiểm tra lỗi.")
+            return
+        vid_dur = int(getattr(self.tts_view, "_video_duration_ms", 0) or 0)
+
+        def _retry_selected(idxs: list[int], kind: str) -> None:
+            if kind == "translate":
+                self.open_manual_translate_dialog(override_indices=idxs)
+            else:
+                self.open_manual_dubbing_dialog(override_indices=idxs)
+
+        dlg = ManualErrorFixDialog(
+            controller=self.manual_ai_controller,
+            segments=list(self.current_segments),
+            video_duration_ms=vid_dur,
+            on_retry_indices=_retry_selected,
+            parent=self,
+        )
+        dlg.goto_cue_requested.connect(lambda _idx, ms: self.tts_view.video_player.seek_ms(ms))
+        self._present_manual_dialog(dlg)
+
+    def manual_undo(self) -> bool:
+        res = self.manual_undo_mgr.undo(self.current_segments)
+        if res is None:
+            return False
+        lbl, prev_segs = res
+        self.current_segments = prev_segs
+        self.translate_view.set_segments(self.current_segments)
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.lbl_task_status.setText(f"Đã hoàn tác: {lbl}")
+        return True
+
+    def manual_redo(self) -> bool:
+        res = self.manual_undo_mgr.redo(self.current_segments)
+        if res is None:
+            return False
+        lbl, nxt_segs = res
+        self.current_segments = nxt_segs
+        self.translate_view.set_segments(self.current_segments)
+        self.tts_view.set_data(self.current_segments, self.current_voice_map)
+        self.lbl_task_status.setText(f"Đã làm lại: {lbl}")
+        return True
 
     def _open_notifications_popup(self) -> None:
         items = self.notify_center.list_all()
@@ -2327,27 +2587,14 @@ class HVSubMainWindow(QMainWindow):
             QMessageBox.warning(self, "Đang bận", str(exc))
 
     def _run_smart_dubbing(self, params: DubAudioParams, target_indices: list[int] | None = None, only_failed: bool = False) -> None:
-        # Nếu đang chọn toàn bộ (hoặc chưa có phụ đề / chưa dịch) và đã có video -> tự động chạy Auto Pipeline!
+        # Chế độ Manual AI Editor (§01): KHÔNG tự gọi start_auto_dub_pipeline nối tiếp!
         vid = getattr(self.tts_view, "_video_path", None)
         has_vid = bool(vid and Path(vid).is_file())
-        if target_indices is None and not only_failed:
-            need_auto = (
-                not self.current_project
-                or not self.current_segments
-                or any(not (s.translated_text or "").strip() for s in self.current_segments)
-            )
-            if need_auto and has_vid:
-                self.start_auto_dub_pipeline(Path(vid))
-                return
-
-        if not self.current_project or not self.current_segments:
-            if has_vid:
-                self.start_auto_dub_pipeline(Path(vid))
-                return
+        if not self.current_segments:
             QMessageBox.information(
                 self,
-                "Chưa có dữ liệu đầu vào",
-                "Chưa chọn video và chưa có phụ đề.\nVui lòng chọn tệp video hoặc nhập tệp SRT trước khi bắt đầu.",
+                "Chưa có dữ liệu lời thoại",
+                "Chưa có phụ đề để tạo giọng đọc.\nVui lòng dùng 'Tách phụ đề' và 'Dịch phụ đề' thủ công trước khi lồng tiếng.",
             )
             return
 

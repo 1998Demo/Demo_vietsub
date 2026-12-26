@@ -412,9 +412,10 @@ class _StageRightBadgeWidget(QWidget):
 
 
 class _StageRowWidget(QFrame):
-    """Một dòng công đoạn trong Vertical Stepper 7 bước (§11.4): cao ~38–42px, nhấn để xổ log/chi tiết."""
+    """Một dòng công đoạn trong Vertical Stepper 7 bước (§01 & §11.4): có nút 'Mở' chạy độc lập từng bước."""
 
     toggled = Signal(str)
+    run_stage_clicked = Signal(str)
 
     def __init__(
         self,
@@ -459,10 +460,22 @@ class _StageRowWidget(QFrame):
 
         self.right_badge = _StageRightBadgeWidget()
 
+        self.btn_open_step = QPushButton("Mở")
+        self.btn_open_step.setFixedSize(36, 22)
+        self.btn_open_step.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_step.setToolTip(f"Mở cửa sổ cấu hình độc lập: {title}")
+        self.btn_open_step.setStyleSheet(
+            "QPushButton { background-color: #1B1D26; border: 1px solid #2E3242; border-radius: 5px; "
+            "color: #E4E4EE; font-size: 10px; font-weight: 700; padding: 0; }"
+            "QPushButton:hover { background-color: rgba(255,23,68,0.22); border-color: #FF486D; color: #FFFFFF; }"
+        )
+        self.btn_open_step.clicked.connect(lambda: self.run_stage_clicked.emit(self.code))
+
         rl.addWidget(self.node)
         rl.addWidget(self.lbl_num)
         rl.addWidget(self.lbl_title, 1)
         rl.addWidget(self.lbl_sub)
+        rl.addWidget(self.btn_open_step)
         rl.addWidget(self.spectrum)
         rl.addWidget(self.right_badge)
         outer.addWidget(self.row_frame)
@@ -546,6 +559,7 @@ class AIProcessingCard(QFrame):
     """
 
     run_requested = Signal()
+    manual_stage_requested = Signal(str)  # read_video | extract_sub | translate | review_translation | dubbing | retry_errors | render
     pause_toggled = Signal(bool)
     stop_requested = Signal()
     retry_failed_requested = Signal()
@@ -689,6 +703,7 @@ class AIProcessingCard(QFrame):
                 is_first=(i_st == 0),
                 is_last=(i_st == len(SEVEN_STAGES) - 1),
             )
+            row_w.run_stage_clicked.connect(self.manual_stage_requested.emit)
             stepper_box.addWidget(row_w)
             self._stage_rows[code] = row_w
         bl.addLayout(stepper_box)
@@ -966,13 +981,7 @@ class AIProcessingCard(QFrame):
         self.btn_toggle_qa.setText(("▾ " if vis else "▸ ") + "Chi tiết kiểm định AI & công cụ sửa nhanh")
 
     def _on_render_clicked(self) -> None:
-        if not self._render_unlocked:
-            QMessageBox.information(
-                self,
-                "Render video đang khóa",
-                "Vui lòng hoàn tất Công đoạn 01–06 và xử lý hết các lỗi bắt buộc trước khi Render video.",
-            )
-            return
+        # Chế độ Manual AI Editor (§14): luôn cho phép người dùng chủ động mở hộp Xuất Video (VD: xuất Vietsub không cần TTS)
         self.render_requested.emit()
 
     def set_reduced_motion(self, enabled: bool) -> None:

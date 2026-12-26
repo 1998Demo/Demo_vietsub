@@ -26,7 +26,9 @@ from providers.translate.base import TranslateProvider
 from providers.translate.prompt_utils import (
     build_translation_system_prompt,
     build_translation_user_prompt,
+    parse_translations_by_id,
     parse_translations_json,
+    sanitize_subtitle_text,
 )
 
 
@@ -231,13 +233,15 @@ class GeminiTranslateProvider(TranslateProvider):
             },
         }
 
+        strict_manual = bool(getattr(context, "strict_model", False))
         client, should_close = self._client_ctx()
         last_exc: Exception | None = None
         last_resp: httpx.Response | None = None
         data: dict[str, Any] | None = None
         try:
-            candidates_to_try = [model_id] + [m for m in self._FALLBACK_MODELS if m != model_id]
-            max_rounds = 2 if self._client is None else 1
+            # Chế độ dịch thủ công: TUYỆT ĐỐI chỉ dùng đúng model người dùng đã chọn, không tự xoay model khác (§04)
+            candidates_to_try = [model_id] if strict_manual else ([model_id] + [m for m in self._FALLBACK_MODELS if m != model_id])
+            max_rounds = 1 if (strict_manual or self._client is not None) else 2
             for round_idx in range(max_rounds):
                 for idx, target_model in enumerate(candidates_to_try):
                     try:
@@ -248,7 +252,7 @@ class GeminiTranslateProvider(TranslateProvider):
                         )
                     except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
                         last_exc = exc
-                        if self._client is None:
+                        if self._client is None and not strict_manual:
                             time.sleep(0.8)
                         continue
 
@@ -257,7 +261,7 @@ class GeminiTranslateProvider(TranslateProvider):
                         diag = parse_google_http_error(resp.status_code, resp.text)
                         raise GeminiPermissionError(diag)
                     if resp.status_code in self._ROTATABLE_STATUSES:
-                        has_more = (idx < len(candidates_to_try) - 1) or (round_idx < max_rounds - 1)
+                        has_more = (not strict_manual) and ((idx < len(candidates_to_try) - 1) or (round_idx < max_rounds - 1))
                         if has_more:
                             if self._client is None and resp.status_code != 404:
                                 time.sleep(0.8 if round_idx == 0 else 1.8)
@@ -274,8 +278,8 @@ class GeminiTranslateProvider(TranslateProvider):
                 client.close()
 
         if data is None:
-            # Nếu tất cả model Gemini API đều quá tải 503/429/timeout trong lúc chạy thực tế -> dự phòng mượt sang Google Translate
-            if self._client is None and (
+            # Chế độ thủ công KHÔNG BAO GIỜ tự chuyển sang nhà cung cấp khác (§04)
+            if (not strict_manual) and self._client is None and (
                 (last_resp is not None and last_resp.status_code in (429, 500, 502, 503, 504))
                 or last_exc is not None
             ):
@@ -302,4 +306,10 @@ class GeminiTranslateProvider(TranslateProvider):
             raise RuntimeError("Gemini API không trả về nội dung dịch.")
         parts = candidates[0].get("content", {}).get("parts", [])
         raw_text = "".join(str(p.get("text", "")) for p in parts)
-        return parse_translations_json(raw_text)
+        try:
+            trs, _dubs = parse_translations_by_id(raw_text, segments)
+            if len(trs) == len(segments):
+                return [sanitize_subtitle_text(t) for t in trs]
+        except Exception:
+            pass
+        return [sanitize_subtitle_text(t) for t in parse_translations_json(raw_text)]

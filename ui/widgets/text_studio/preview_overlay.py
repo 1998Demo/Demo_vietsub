@@ -62,6 +62,7 @@ class VideoPreviewCanvas(QWidget):
     subtitle_position_changed = Signal(float)    # bottom_margin_pct (2..85)
     subtitle_transform_changed = Signal(str, float, float)  # (cue_id, pos_x, pos_y)
     subtitle_regen_requested = Signal(str)       # cue_id
+    subtitle_delete_requested = Signal(str)      # cue_id khi bấm nút xóa × trên Cyan Bounding Box
     subtitle_export_requested = Signal()
 
     _HANDLE_R = 5.5
@@ -204,6 +205,8 @@ class VideoPreviewCanvas(QWidget):
 
         # Trạng thái tương tác trực tiếp với khung phụ đề dịch trên Video Preview
         self._last_sub_rect: QRectF | None = None
+        self._last_sub_del_rect: QRectF | None = None
+        self._last_layer_del_rect: QRectF | None = None
         self._last_sub_cue_id: str = ""
         self._sub_selected: bool = False
         self._sub_hover: bool = False
@@ -675,31 +678,71 @@ class VideoPreviewCanvas(QWidget):
         self._last_sub_rect = QRectF(bg_rect)
         self._last_sub_cue_id = primary_cid
 
-        # 3. Khung tương tác (chỉ hiển thị trên Preview khi hover/chọn/kéo, KHÔNG xuất vào video)
+        # 3. Khung tương tác Cyan Bounding Box (chỉ hiển thị trên Preview khi hover/chọn/kéo, KHÔNG xuất vào video · §12)
+        self._last_sub_del_rect = None
         if self._drag_mode == "subtitle_move" or self._sub_selected or self._sub_hover:
             is_act = self._drag_mode == "subtitle_move" or self._sub_selected
-            pen_col = QColor("#FF1744") if is_act else QColor(56, 189, 248, 200)
+            cyan_col = QColor("#22D3EE") if is_act else QColor(34, 211, 238, 175)
             pen_style = Qt.PenStyle.SolidLine if is_act else Qt.PenStyle.DashLine
-            painter.setPen(QPen(pen_col, 1.6 if is_act else 1.2, pen_style))
+            box_r = bg_rect.adjusted(-3.0, -3.0, 3.0, 3.0)
+            painter.setPen(QPen(cyan_col, 1.8 if is_act else 1.2, pen_style))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(bg_rect.adjusted(-2.0, -2.0, 2.0, 2.0), 6.0, 6.0)
+            painter.drawRoundedRect(box_r, 5.0, 5.0)
             if is_act:
+                cx = box_r.center().x()
+                cy = box_r.center().y()
+                # Tay nắm xoay phía trên
+                rot_pt = QPointF(cx, max(vrect.top() + 8.0, box_r.top() - 20.0))
+                painter.setPen(QPen(cyan_col, 1.3))
+                painter.drawLine(QPointF(cx, box_r.top()), rot_pt)
+                painter.setBrush(QColor("#0D0E13"))
+                painter.drawEllipse(rot_pt, 5.0, 5.0)
+
+                # 4 góc điều chỉnh kích thước
+                painter.setPen(QPen(cyan_col, 1.5))
+                painter.setBrush(QColor("#FFFFFF"))
+                for pt in (box_r.topLeft(), box_r.topRight(), box_r.bottomLeft(), box_r.bottomRight()):
+                    painter.drawRect(QRectF(pt.x() - 4.0, pt.y() - 4.0, 8.0, 8.0))
+
+                # 4 điểm kéo cạnh
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(cyan_col)
+                painter.drawRoundedRect(QRectF(cx - 12.0, box_r.top() - 2.5, 24.0, 5.0), 2.5, 2.5)
+                painter.drawRoundedRect(QRectF(cx - 12.0, box_r.bottom() - 2.5, 24.0, 5.0), 2.5, 2.5)
+                painter.drawRoundedRect(QRectF(box_r.left() - 2.5, cy - 10.0, 5.0, 20.0), 2.5, 2.5)
+                painter.drawRoundedRect(QRectF(box_r.right() - 2.5, cy - 10.0, 5.0, 20.0), 2.5, 2.5)
+
+                # Nhãn tên Track + Kích thước chữ (VD: S2 · 48px) ở góc trên trái
+                cur_sz = int(self._subtitle_style.get("font_size", 48) or 48)
+                badge_txt = f"S2 · {cur_sz}px"
+                badge_r = QRectF(box_r.left(), max(vrect.top() + 4.0, box_r.top() - 22.0), 82.0, 18.0)
+                painter.setPen(QPen(cyan_col, 1.0))
+                painter.setBrush(QColor(13, 18, 26, 232))
+                painter.drawRoundedRect(badge_r, 4.0, 4.0)
+                painter.setPen(QColor("#22D3EE"))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(badge_r, Qt.AlignmentFlag.AlignCenter, badge_txt)
+
+                # Nút xóa × ở góc trên phải khung chọn
+                del_r = QRectF(min(vrect.right() - 20.0, box_r.right() - 18.0), max(vrect.top() + 4.0, box_r.top() - 22.0), 18.0, 18.0)
+                self._last_sub_del_rect = QRectF(del_r)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#FF1744"))
-                cx = bg_rect.center().x()
-                painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.top() - 4.0, 28.0, 4.0), 2.0, 2.0)
-                painter.drawRoundedRect(QRectF(cx - 14.0, bg_rect.bottom(), 28.0, 4.0), 2.0, 2.0)
+                painter.drawEllipse(del_r)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                painter.drawText(del_r, Qt.AlignmentFlag.AlignCenter, "×")
             if self._drag_mode == "subtitle_move" and self._hud_text:
                 hud_w, hud_h = 178.0, 22.0
                 hx = max(vrect.left() + 6.0, min(vrect.right() - hud_w - 6.0, bg_rect.center().x() - hud_w * 0.5))
-                hy = bg_rect.top() - hud_h - 8.0
+                hy = bg_rect.top() - hud_h - 28.0
                 if hy < vrect.top() + 6.0:
                     hy = min(vrect.bottom() - hud_h - 6.0, bg_rect.bottom() + 8.0)
                 hr = QRectF(hx, hy, hud_w, hud_h)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(16, 16, 22, 232))
                 painter.drawRoundedRect(hr, 5.0, 5.0)
-                painter.setPen(QColor("#FDE68A"))
+                painter.setPen(QColor("#22D3EE"))
                 painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
                 painter.drawText(hr, Qt.AlignmentFlag.AlignCenter, self._hud_text)
 
@@ -1046,7 +1089,8 @@ class VideoPreviewCanvas(QWidget):
             painter.setPen(QPen(QColor("#f43f5e"), 1.2, Qt.PenStyle.DashLine))
             painter.drawLine(QPointF(vrect.left(), self._snap_h), QPointF(vrect.right(), self._snap_h))
 
-        # 5. Transform Box trên layer đang chọn (8 điểm kéo + nút xoay + điểm neo)
+        # 5. Transform Box Cyan trên layer đang chọn (4 góc + 4 cạnh + nút xoay + nút xóa + nhãn Track/Size · §12)
+        self._last_layer_del_rect = None
         sel = self._selected_layer()
         if sel is not None and sel.visible and sel.start_ms <= self._time_ms <= sel.end_ms:
             local_rect = self.renderer.compute_layer_rect(
@@ -1054,8 +1098,8 @@ class VideoPreviewCanvas(QWidget):
             )
             box = local_rect.translated(vrect.topLeft())
             painter.save()
-            box_color = QColor("#f59e0b") if sel.locked else QColor("#a855f7")
-            painter.setPen(QPen(box_color, 1.6, Qt.PenStyle.SolidLine))
+            box_color = QColor("#f59e0b") if sel.locked else QColor("#22D3EE")
+            painter.setPen(QPen(box_color, 1.8, Qt.PenStyle.SolidLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(box)
 
@@ -1065,9 +1109,32 @@ class VideoPreviewCanvas(QWidget):
                 painter.drawLine(handles["t"], handles["rotate"])
                 for key, pt in handles.items():
                     r = self._HANDLE_R + (1.0 if key == "rotate" else 0.0)
-                    painter.setPen(QPen(QColor("#ffffff"), 1.4))
-                    painter.setBrush(QColor("#f43f5e") if key == "rotate" else QColor("#7c3aed"))
-                    painter.drawEllipse(pt, r, r)
+                    painter.setPen(QPen(QColor("#22D3EE"), 1.5))
+                    painter.setBrush(QColor("#0D0E13") if key == "rotate" else QColor("#FFFFFF"))
+                    if key in ("tl", "tr", "bl", "br"):
+                        painter.drawRect(QRectF(pt.x() - 4.0, pt.y() - 4.0, 8.0, 8.0))
+                    else:
+                        painter.drawEllipse(pt, r, r)
+
+                # Nhãn Track + Cỡ chữ (T1 · 56px)
+                tr_name = getattr(sel, "track_id", "") or "T1"
+                b_rect = QRectF(box.left(), max(vrect.top() + 4.0, box.top() - 22.0), 82.0, 18.0)
+                painter.setPen(QPen(QColor("#22D3EE"), 1.0))
+                painter.setBrush(QColor(13, 18, 26, 232))
+                painter.drawRoundedRect(b_rect, 4.0, 4.0)
+                painter.setPen(QColor("#22D3EE"))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, f"{tr_name} · {int(sel.font_size)}px")
+
+                # Nút xóa × ở góc trên phải
+                del_r = QRectF(min(vrect.right() - 20.0, box.right() - 18.0), max(vrect.top() + 4.0, box.top() - 22.0), 18.0, 18.0)
+                self._last_layer_del_rect = QRectF(del_r)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#FF1744"))
+                painter.drawEllipse(del_r)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                painter.drawText(del_r, Qt.AlignmentFlag.AlignCenter, "×")
 
                 # Điểm neo trung tâm (Anchor Point)
                 ax = box.left() + box.width() * sel.anchor_x
@@ -1339,6 +1406,14 @@ class VideoPreviewCanvas(QWidget):
                 return
 
         vw, vh = max(2, int(round(vrect.width()))), max(2, int(round(vrect.height())))
+        # 0. Kiểm tra bấm nút xóa × trên Cyan Bounding Box của TextLayer hoặc Phụ đề
+        if self._last_layer_del_rect is not None and self._selected_id and self._last_layer_del_rect.adjusted(-3, -3, 3, 3).contains(pos):
+            self.layer_delete_requested.emit(self._selected_id)
+            return
+        if self._last_sub_del_rect is not None and self._sub_selected and self._last_sub_cue_id and self._last_sub_del_rect.adjusted(-3, -3, 3, 3).contains(pos):
+            self.subtitle_delete_requested.emit(self._last_sub_cue_id)
+            return
+
         # 1. Kiểm tra click vào tay cầm của layer đang chọn
         sel = self._selected_layer()
         if sel is not None and sel.visible and not sel.locked and sel.start_ms <= self._time_ms <= sel.end_ms:

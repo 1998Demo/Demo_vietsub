@@ -18,6 +18,29 @@ def build_translation_system_prompt(context: TranslateContext, glossary: list[Gl
     ]
     if getattr(context, "genre", "") in FILM_GENRE_GUIDES:
         lines.append(f"\nTHỂ LOẠI PHIM:\n{FILM_GENRE_GUIDES[context.genre]}")
+    tr_style = str(getattr(context, "translation_style", "") or "").strip()
+    if tr_style and tr_style.lower() not in ("none", "không sử dụng"):
+        lines.append(f"\nPHONG CÁCH DỊCH NGƯỜI DÙNG CHỌN: {tr_style}")
+    adv = getattr(context, "advanced_options", None) or {}
+    if isinstance(adv, dict) and adv:
+        adv_rules: list[str] = []
+        if adv.get("optimize_cps"):
+            adv_rules.append("- Tối ưu độ dài câu theo CPS (khoảng 15–18 ký tự/giây) để dễ đọc và khớp hình.")
+        if adv.get("detect_characters"):
+            adv_rules.append("- Phân biệt rõ giọng điệu, vai vế từng nhân vật nói.")
+        if adv.get("smart_pronouns"):
+            adv_rules.append("- Xưng hô tiếng Việt tự nhiên, nhất quán theo quan hệ nhân vật.")
+        if adv.get("keep_proper_nouns"):
+            adv_rules.append("- Giữ chính xác tên riêng, chức danh, địa danh, số liệu.")
+        if adv.get("keep_timestamps"):
+            adv_rules.append("- Giữ đúng ranh giới nội dung từng câu theo timestamp gốc, không dồn ý sang câu khác.")
+        if adv.get("optimize_tts"):
+            adv_rules.append("- Tối ưu trường dubbing_text tự nhiên, thuận miệng để đọc lồng tiếng TTS.")
+        if adv_rules:
+            lines.append("\nTÙY CHỌN NÂNG CAO BẮT BUỘC:\n" + "\n".join(adv_rules))
+    custom_p = str(getattr(context, "custom_prompt", "") or "").strip()
+    if custom_p:
+        lines.append(f"\nPROMPT BỔ SUNG TỪ NGƯỜI DÙNG (ƯU TIÊN TUÂN THỦ):\n{custom_p}")
     if getattr(context, "character_memory_text", ""):
         lines.append(f"\n{context.character_memory_text}")
     if glossary:
@@ -65,6 +88,46 @@ def build_translation_user_prompt(segments: list[Segment], context: TranslateCon
     )
 
 
+def sanitize_subtitle_text(text: str) -> str:
+    """Làm sạch tuyệt đối văn bản phụ đề để KHÔNG BAO GIỜ lọt JSON thô, tên trường kỹ thuật hay Cue ID lên video (§05)."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    # Loại bỏ markdown code fence nếu có
+    s = re.sub(r"```(?:json)?", "", s, flags=re.IGNORECASE).replace("```", "").strip()
+    # Nếu một câu bị lọt dạng JSON object đơn lẻ -> bóc trường text/translated_text
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                for k in ("translated_text", "translation", "dubbing_text", "text", "vi"):
+                    v = obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        s = v.strip()
+                        break
+                else:
+                    return ""
+        except Exception:
+            pass
+    # Loại bỏ các tiền tố kỹ thuật bị lọt như [cue_idx_00001], "translated_text": "...", "dubbing_text": "..."
+    for _ in range(3):
+        prev = s
+        s = re.sub(r'^\s*\[?\s*cue_(?:idx_)?\d+\s*\]?\s*[:|\-]?\s*', "", s, flags=re.IGNORECASE).strip()
+        s = re.sub(r'^\s*"?(?:translated_text|dubbing_text|source_text|cue_id|id)"?\s*[:=]\s*', "", s, flags=re.IGNORECASE).strip()
+        if s.startswith('"') and s.endswith('"') and len(s) >= 2:
+            s = s[1:-1].strip()
+        if s == prev:
+            break
+    # Nếu vẫn còn dấu hiệu JSON cấu trúc nguyên khối không phải thoại thật -> chặn
+    if re.search(r'"\s*(?:translated_text|dubbing_text|items)\s*"\s*:', s):
+        m = re.search(r'"translated_text"\s*:\s*"([^"]+)"', s)
+        if m:
+            s = m.group(1).strip()
+        else:
+            return ""
+    return s.strip()
+
+
 def parse_translations_by_id(raw_text: str, expected_segments: list[Segment]) -> tuple[list[str], list[str]]:
     """Phân tích phản hồi JSON theo ID ổn định (chống lệch dòng). Trả về (translated_list, dubbing_list)."""
     cleaned = (raw_text or "").strip()
@@ -95,12 +158,12 @@ def parse_translations_by_id(raw_text: str, expected_segments: list[Segment]) ->
             if cid:
                 by_id[cid] = (tr, dub)
         if by_id and all(s.stable_id in by_id for s in expected_segments):
-            trs = [by_id[s.stable_id][0] for s in expected_segments]
-            dubs = [by_id[s.stable_id][1] for s in expected_segments]
+            trs = [sanitize_subtitle_text(by_id[s.stable_id][0]) for s in expected_segments]
+            dubs = [sanitize_subtitle_text(by_id[s.stable_id][1]) or sanitize_subtitle_text(by_id[s.stable_id][0]) for s in expected_segments]
             return trs, dubs
 
     # Fallback tương thích ngược cho các provider khác trả {"translations": [...]}
-    trs = parse_translations_json(raw_text)
+    trs = [sanitize_subtitle_text(t) for t in parse_translations_json(raw_text)]
     return trs, list(trs)
 
 

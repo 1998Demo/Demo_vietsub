@@ -174,6 +174,26 @@ class ExportVideoDialog(QDialog):
         self.cmb_sub_mode.setCurrentIndex(0 if subtitle_path else 1)
         form.addRow("Chế độ phụ đề:", self.cmb_sub_mode)
 
+        # Chọn Track phụ đề & Track âm thanh muốn xuất (§14 — không bắt buộc TTS khi xuất Vietsub!)
+        self.cmb_sub_track = QComboBox()
+        self.cmb_sub_track.addItem("Track S2 — Phụ đề dịch (Vietsub)", "S2")
+        self.cmb_sub_track.addItem("Track S1 — Phụ đề gốc", "S1")
+        self.cmb_sub_track.addItem("Song ngữ (S1 + S2)", "bilingual")
+        self.cmb_sub_track.addItem("Không xuất phụ đề", "none")
+        form.addRow("Track phụ đề xuất:", self.cmb_sub_track)
+
+        aud_row = QHBoxLayout()
+        self.chk_inc_dub = QCheckBox("Giọng lồng tiếng AI (A1)")
+        self.chk_inc_dub.setChecked(bool(dub_audio_path and Path(dub_audio_path).is_file()))
+        self.chk_inc_orig = QCheckBox("Âm thanh gốc (A2)")
+        self.chk_inc_orig.setChecked(True)
+        self.chk_inc_bgm = QCheckBox("Nhạc nền (A3)")
+        self.chk_inc_bgm.setChecked(False)
+        aud_row.addWidget(self.chk_inc_dub)
+        aud_row.addWidget(self.chk_inc_orig)
+        aud_row.addWidget(self.chk_inc_bgm)
+        form.addRow("Track âm thanh xuất:", aud_row)
+
         # Xuất kèm tệp độc lập (§12)
         side_row1 = QHBoxLayout()
         self.chk_exp_orig_srt = QCheckBox("SRT gốc")
@@ -292,14 +312,22 @@ class ExportVideoDialog(QDialog):
             return
 
         sub_mode = str(self.cmb_sub_mode.currentData() or "hardsub")
+        sub_track = str(self.cmb_sub_track.currentData() or "S2")
+        if sub_track == "none":
+            sub_mode = "nosub"
+        inc_dub = self.chk_inc_dub.isChecked()
         opts = ExportOptions(
             input_video=self._input_video,
             output_path=resolved_out,
             preset_id=str(self.cmb_preset.currentData() or "source"),
-            dub_audio_path=self._dub_audio_path,
-            subtitle_path=self._subtitle_path,
+            dub_audio_path=(self._dub_audio_path if inc_dub else None),
+            subtitle_path=(self._subtitle_path if sub_mode != "nosub" else None),
             hardsub=(sub_mode == "hardsub"),
             subtitle_embed_mode=sub_mode,
+            subtitle_track_choice=sub_track,
+            include_dub_audio=inc_dub,
+            include_original_audio=self.chk_inc_orig.isChecked(),
+            include_bgm=self.chk_inc_bgm.isChecked(),
             export_orig_srt=self.chk_exp_orig_srt.isChecked(),
             export_vi_srt=self.chk_exp_vi_srt.isChecked(),
             export_styled_ass=self.chk_exp_ass.isChecked(),
