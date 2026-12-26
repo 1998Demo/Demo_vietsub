@@ -44,6 +44,15 @@ class ExportOptions:
     dub_audio_path: Path | None = None
     subtitle_path: Path | None = None
     hardsub: bool = True
+    subtitle_embed_mode: str = "hardsub"  # hardsub | nosub | softsub
+    export_orig_srt: bool = False
+    export_vi_srt: bool = False
+    export_styled_ass: bool = False
+    export_ai_audio: bool = False
+    export_orig_audio: bool = False
+    export_timeline_json: bool = False
+    segments: list = field(default_factory=list)
+    timeline_snapshot: dict = field(default_factory=dict)
     use_gpu: bool = True
     video_codec: str = "h264"
     crf: int = 18
@@ -69,6 +78,7 @@ class ExportVerificationReport:
     source_duration_sec: float = 0.0
     duration_delta_sec: float = 0.0
     encoder_used: str = ""
+    sidecar_files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     error: str = ""
 
@@ -345,16 +355,30 @@ class VideoExportService:
 
     def build_ffmpeg_command(self, opts: ExportOptions, encoder: str) -> list[str]:
         cmd = [self.ffmpeg, "-y", "-i", str(opts.input_video)]
+        next_input_idx = 1
         has_ext_audio = opts.dub_audio_path is not None and opts.dub_audio_path.is_file()
+        audio_input_idx = -1
         if has_ext_audio:
             cmd.extend(["-i", str(opts.dub_audio_path)])
+            audio_input_idx = next_input_idx
+            next_input_idx += 1
+
+        embed_mode = (opts.subtitle_embed_mode or ("hardsub" if opts.hardsub else "nosub")).strip().lower()
+        if not opts.hardsub and embed_mode == "hardsub":
+            embed_mode = "nosub"
+        has_sub_file = opts.subtitle_path is not None and opts.subtitle_path.is_file()
+        softsub_input_idx = -1
+        if embed_mode == "softsub" and has_sub_file:
+            cmd.extend(["-i", str(opts.subtitle_path)])
+            softsub_input_idx = next_input_idx
+            next_input_idx += 1
 
         vf_filters: list[str] = []
         if opts.resolution and opts.resolution != "source" and "x" in opts.resolution:
             w, h = opts.resolution.lower().split("x", 1)
             vf_filters.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
 
-        if opts.hardsub and opts.subtitle_path is not None and opts.subtitle_path.is_file():
+        if embed_mode == "hardsub" and has_sub_file:
             sub_esc = str(opts.subtitle_path.resolve()).replace("\\", "/").replace(":", "\\:")
             if opts.subtitle_path.suffix.lower() == ".ass":
                 vf_filters.append(f"ass='{sub_esc}'")
@@ -368,10 +392,12 @@ class VideoExportService:
             cmd.extend(["-r", str(opts.fps), "-vsync", "cfr"])
 
         cmd.extend(["-map", "0:v:0"])
-        if has_ext_audio:
-            cmd.extend(["-map", "1:a:0"])
+        if has_ext_audio and audio_input_idx >= 0:
+            cmd.extend(["-map", f"{audio_input_idx}:a:0"])
         else:
             cmd.extend(["-map", "0:a:0?"])
+        if softsub_input_idx >= 0:
+            cmd.extend(["-map", f"{softsub_input_idx}:0", "-c:s", "mov_text"])
 
         # Video encoder params
         cmd.extend(["-c:v", encoder, "-pix_fmt", opts.pixel_format])
@@ -449,14 +475,14 @@ class VideoExportService:
             on_progress(15, f"Đang xuất video bằng {encoder}...")
 
         cmd = self.build_ffmpeg_command(opts, encoder)
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window_kwargs())
         if proc.returncode != 0 and encoder != "libx264":
             # Tự động fallback sang CPU libx264 khi GPU encoder gặp sự cố
             encoder = "libx264"
             if on_progress:
                 on_progress(30, "GPU encoder gặp lỗi — tự động chuyển sang CPU libx264...")
             cmd = self.build_ffmpeg_command(opts, encoder)
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, **no_window_kwargs())
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window_kwargs())
 
         if proc.returncode != 0:
             return ExportVerificationReport(
@@ -467,8 +493,89 @@ class VideoExportService:
             )
 
         if on_progress:
-            on_progress(90, "Đang kiểm tra đầu ra bằng FFprobe (hình ảnh, âm thanh, thời lượng)...")
+            on_progress(85, "Đang xuất các tệp phụ đề / âm thanh / timeline đi kèm...")
+        sidecars = self._export_sidecar_assets(opts)
+
+        if on_progress:
+            on_progress(92, "Đang kiểm tra đầu ra bằng FFprobe (hình ảnh, âm thanh, thời lượng)...")
         rep = self.verify_output(opts.output_path, opts.input_video, expect_audio=expect_audio, encoder_used=encoder)
+        rep.sidecar_files = sidecars
         if on_progress:
             on_progress(100, "Xuất video & kiểm định hoàn tất!" if rep.ok else rep.error)
         return rep
+
+    def _export_sidecar_assets(self, opts: ExportOptions) -> list[str]:
+        """Xuất đầy đủ các tệp phụ trợ tùy chọn theo §12 (SRT gốc, SRT dịch, ASS giữ định dạng, Audio AI/Gốc, Timeline JSON)."""
+        created: list[str] = []
+        base = opts.output_path.with_suffix("")
+        try:
+            from core.models import SubtitleDocument
+            from core.subtitle_io import export_subtitle
+
+            if opts.export_orig_srt and opts.segments:
+                p = Path(f"{base}_orig.srt")
+                export_subtitle(SubtitleDocument(format="srt", source_path=str(p), segments=opts.segments), p, use_translated=False)
+                created.append(str(p))
+            if opts.export_vi_srt and opts.segments:
+                p = Path(f"{base}_vi.srt")
+                export_subtitle(SubtitleDocument(format="srt", source_path=str(p), segments=opts.segments), p, use_translated=True)
+                created.append(str(p))
+        except Exception:
+            pass
+
+        if opts.export_styled_ass and opts.subtitle_path and opts.subtitle_path.is_file() and opts.subtitle_path.suffix.lower() == ".ass":
+            p_ass = Path(f"{base}_styled.ass")
+            try:
+                if p_ass.resolve() != opts.subtitle_path.resolve():
+                    shutil.copy2(opts.subtitle_path, p_ass)
+                created.append(str(p_ass))
+            except Exception:
+                pass
+
+        if opts.export_ai_audio and opts.dub_audio_path and opts.dub_audio_path.is_file():
+            p_ai = Path(f"{base}_ai_voice{opts.dub_audio_path.suffix}")
+            try:
+                if p_ai.resolve() != opts.dub_audio_path.resolve():
+                    shutil.copy2(opts.dub_audio_path, p_ai)
+                created.append(str(p_ai))
+            except Exception:
+                pass
+
+        if opts.export_orig_audio and opts.input_video.is_file():
+            p_oa = Path(f"{base}_orig_audio.wav")
+            try:
+                res = subprocess.run(
+                    [self.ffmpeg, "-y", "-i", str(opts.input_video), "-vn", "-acodec", "pcm_s16le", "-ar", str(opts.sample_rate), str(p_oa)],
+                    capture_output=True,
+                    timeout=60,
+                    **no_window_kwargs(),
+                )
+                if res.returncode == 0 and p_oa.is_file() and p_oa.stat().st_size > 128:
+                    created.append(str(p_oa))
+            except Exception:
+                pass
+
+        if opts.export_timeline_json:
+            p_tl = Path(f"{base}_timeline.json")
+            try:
+                payload = dict(opts.timeline_snapshot or {})
+                if "segments" not in payload and opts.segments:
+                    payload["segments"] = [
+                        {
+                            "index": getattr(s, "index", 0),
+                            "cue_id": getattr(s, "stable_id", getattr(s, "cue_id", "")),
+                            "start_ms": getattr(s, "start_ms", 0),
+                            "end_ms": getattr(s, "end_ms", 0),
+                            "source_text": getattr(s, "source_text", ""),
+                            "translated_text": getattr(s, "translated_text", ""),
+                            "dubbing_text": getattr(s, "dubbing_text", ""),
+                            "speaker_id": getattr(s, "speaker_id", "NV1"),
+                        }
+                        for s in opts.segments
+                    ]
+                p_tl.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                created.append(str(p_tl))
+            except Exception:
+                pass
+
+        return created

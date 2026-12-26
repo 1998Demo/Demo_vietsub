@@ -84,7 +84,7 @@ class TimelineClip:
     translated_text: str = ""
     voice_id: str = ""
     color_hex: str = ""
-    linked: bool = True
+    linked: bool = False  # Mặc định chỉnh sửa độc lập (§08), bật Link bằng Ctrl+L
     dirty_tts: bool = False
     warnings: list[str] = field(default_factory=list)
     delay_ms: int = 0
@@ -111,27 +111,32 @@ class TimelineTrack:
     clips: list[TimelineClip] = field(default_factory=list)
 
 
-# Thứ tự chuẩn CapCut PC từ trên xuống: T2 -> T1 -> S1 -> S2 -> O1 -> V1 -> A1 -> A2 -> A3
+# Thứ tự 10 track độc lập chuẩn DM Tool / CapCut PC (§02 & §13):
+# T1 (Text) -> S1 (Phụ đề gốc) -> S2 (Phụ đề dịch) -> V1 (Video gốc) -> V2 (Lớp phủ) -> C1 (Che sub) -> F1 (Bộ lọc) -> A1 (Giọng AI) -> A2 (Âm thanh gốc) -> A3 (Nhạc nền)
 _CAPCUT_TRACK_ORDER: dict[str, int] = {
-    "T2": 10,
-    "T1": 20,
-    "S1": 30,
+    "T2": 8,
+    "T1": 10,
+    "S1": 20,
+    "SUB_ORIG": 20,
+    "S2": 30,
     "SUB_VI": 30,
-    "S2": 40,
-    "SUB_ORIG": 40,
+    "V1": 40,
+    "V2": 50,
     "O1": 50,
-    "V1": 60,
-    "A1": 70,
-    "DUB_AI": 70,
-    "A2": 80,
-    "A3": 90,
+    "C1": 60,
+    "M1": 60,
+    "F1": 70,
+    "A1": 80,
+    "DUB_AI": 80,
+    "A2": 90,
+    "A3": 100,
 }
 
 
 def _track_sort_key(tr: TimelineTrack) -> tuple[int, str]:
     if tr.track_id in _CAPCUT_TRACK_ORDER:
         return (_CAPCUT_TRACK_ORDER[tr.track_id], tr.track_id)
-    base = {"T": 15, "S": 35, "O": 52, "V": 62, "A": 85}.get(tr.kind, 99)
+    base = {"T": 12, "S": 25, "V": 45, "O": 52, "C": 62, "M": 62, "F": 72, "A": 85}.get(tr.kind, 99)
     return (base, tr.track_id)
 
 
@@ -198,11 +203,17 @@ class _TracksCanvas(QWidget):
             return 20
         if track.height_override >= 20:
             return track.height_override
-        if track.kind == "V":
-            return max(44, self.track_h)
+        if track.track_id == "V1" or (track.kind == "V" and track.track_id != "V2"):
+            return max(52, self.track_h)
         if track.kind == "A":
-            return max(32, min(58, int(round(self.track_h * 0.56))))
-        return max(24, min(42, int(round(self.track_h * 0.40))))
+            return 40
+        if track.kind == "S":
+            return 32
+        if track.kind == "T" or track.track_id == "V2" or track.kind == "O":
+            return 30
+        if track.kind in ("C", "M", "F"):
+            return 28
+        return 30
 
     def track_y_bounds(self, idx: int) -> tuple[int, int]:
         y = self.RULER_H
@@ -2042,17 +2053,10 @@ class TracksTimelineWidget(QWidget):
         self.canvas.sync_size()
 
     def load_sub_mask_regions(self, regions: list[object]) -> None:
-        """Tạo/cập nhật Track riêng tên CHE SUB trên Timeline khi có vùng che phụ đề."""
-        others = [t for t in self.tracks if t.kind != "M"]
-        if not regions:
-            if len(others) != len(self.tracks):
-                self.tracks = others
-                self.canvas.tracks = self.tracks
-                self._rebuild_headers()
-                self.canvas.sync_size()
-            return
+        """Tạo/cập nhật Track độc lập C1 – Che phụ đề gốc (#DC557A) trên Timeline."""
+        others = [t for t in self.tracks if t.track_id not in ("C1", "M1") and t.kind not in ("C", "M")]
         clips: list[TimelineClip] = []
-        for idx, r in enumerate(regions):
+        for idx, r in enumerate(regions or []):
             s_ms = 0 if getattr(r, "apply_full_video", True) else int(getattr(r, "start_ms", 0))
             e_ms = self.canvas.duration_ms if getattr(r, "apply_full_video", True) else max(s_ms + 300, int(getattr(r, "end_ms", self.canvas.duration_ms)))
             clips.append(
@@ -2061,14 +2065,115 @@ class TracksTimelineWidget(QWidget):
                     label=str(getattr(r, "name", f"Che Sub {idx + 1}")),
                     start_ms=s_ms,
                     end_ms=e_ms,
+                    color_hex="#DC557A",
                     muted=not bool(getattr(r, "visible", True)),
                 )
             )
-        mask_track = TimelineTrack(track_id="M1", kind="M", name="CHE SUB", clips=clips)
-        self.tracks = [mask_track] + others
+        if clips:
+            mask_track = TimelineTrack(track_id="C1", kind="C", name="C1 · Che sub", clips=clips, locked=False)
+            self.tracks = others + [mask_track]
+            self.tracks.sort(key=_track_sort_key)
+        else:
+            self.tracks = others
         self.canvas.tracks = self.tracks
         self._rebuild_headers()
         self.canvas.sync_size()
+
+    def load_overlay_layers(self, overlays: list[object]) -> None:
+        """Tạo/cập nhật Track độc lập V2 – Video lớp phủ (#CC8A35) trên Timeline."""
+        others = [t for t in self.tracks if t.track_id not in ("V2", "O1") and t.kind != "O"]
+        clips: list[TimelineClip] = []
+        for idx, ov in enumerate(overlays or []):
+            s_ms = int(getattr(ov, "start_ms", 0) or 0)
+            e_ms = int(getattr(ov, "end_ms", self.canvas.duration_ms) or self.canvas.duration_ms)
+            if e_ms <= s_ms:
+                e_ms = max(s_ms + 500, self.canvas.duration_ms)
+            lbl = str(getattr(ov, "name", "") or Path(str(getattr(ov, "path", f"Lớp phủ {idx + 1}"))).name)
+            clips.append(
+                TimelineClip(
+                    clip_id=str(getattr(ov, "layer_id", f"ov_{idx}")),
+                    label=lbl[:28],
+                    start_ms=s_ms,
+                    end_ms=e_ms,
+                    color_hex="#CC8A35",
+                    muted=not bool(getattr(ov, "visible", True)),
+                )
+            )
+        if clips:
+            ov_track = TimelineTrack(track_id="V2", kind="O", name="V2 · Lớp phủ", clips=clips, locked=False)
+            self.tracks = others + [ov_track]
+            self.tracks.sort(key=_track_sort_key)
+        else:
+            self.tracks = others
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
+
+    def load_color_filters(self, stack: object | None) -> None:
+        """Tạo/cập nhật Track độc lập F1 – Bộ lọc và hiệu ứng (#4F78C4) trên Timeline."""
+        others = [t for t in self.tracks if t.track_id != "F1" and t.kind != "F"]
+        has_active = False
+        label = "Bộ lọc màu"
+        if stack is not None:
+            if hasattr(stack, "is_neutral"):
+                has_active = not bool(stack.is_neutral())
+            else:
+                has_active = True
+            preset = str(getattr(stack, "preset_name", "") or "").strip()
+            if preset:
+                label = f"Bộ lọc · {preset}"
+        if has_active:
+            f_clip = TimelineClip(
+                clip_id="filter_f1_main",
+                label=label[:28],
+                start_ms=0,
+                end_ms=max(1000, self.canvas.duration_ms),
+                color_hex="#4F78C4",
+            )
+            f_track = TimelineTrack(track_id="F1", kind="F", name="F1 · Bộ lọc", clips=[f_clip], locked=False)
+            self.tracks = others + [f_track]
+            self.tracks.sort(key=_track_sort_key)
+        else:
+            self.tracks = others
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
+
+    def ensure_10_track_skeleton(self, *, collapse_empty: bool = True) -> list[str]:
+        """Bảo đảm Timeline có thể truy cập đủ 10 track độc lập (§02 & §13), thu gọn track trống để không che Preview."""
+        specs = (
+            ("T1", "T", "T1 · Text"),
+            ("SUB_ORIG", "S", "S1 · Phụ đề gốc"),
+            ("SUB_VI", "S", "S2 · Phụ đề dịch"),
+            ("V1", "V", "V1 · Video gốc"),
+            ("V2", "O", "V2 · Lớp phủ"),
+            ("C1", "C", "C1 · Che sub"),
+            ("F1", "F", "F1 · Bộ lọc"),
+            ("DUB_AI", "A", "A1 · Giọng AI"),
+            ("A2", "A", "A2 · Âm thanh gốc"),
+            ("A3", "A", "A3 · Nhạc nền"),
+        )
+        existing = {t.track_id: t for t in self.tracks}
+        for tid, kind, name in specs:
+            if tid not in existing:
+                is_opt = tid in ("V2", "C1", "F1", "A2", "A3")
+                tr = TimelineTrack(
+                    track_id=tid,
+                    kind=kind,
+                    name=name,
+                    locked=False,
+                    visible=True,
+                    collapsed=(collapse_empty and is_opt),
+                )
+                self.tracks.append(tr)
+                existing[tid] = tr
+            else:
+                existing[tid].locked = False  # Mặc định mở khóa toàn bộ track (§01)
+        self.tracks.sort(key=_track_sort_key)
+        self.canvas.tracks = self.tracks
+        self._rebuild_headers()
+        self.canvas.sync_size()
+        return [t.track_id for t in self.tracks]
 
     def load_text_layers(self, layers: list[object]) -> None:
         non_text = [t for t in self.tracks if t.kind != "T"]
@@ -2410,8 +2515,8 @@ class TracksTimelineWidget(QWidget):
             rl.setSpacing(2)
 
             ico_lbl = QLabel()
-            ico_kind = "video" if tr.kind == "V" else ("volume_on" if tr.kind == "A" else "type")
-            ico_col = TRACK_COLORS.get(tr.kind, t["text_primary"])
+            ico_kind = "video" if tr.kind == "V" else ("volume_on" if tr.kind == "A" else ("layers" if tr.kind in ("O", "C", "F") else "type"))
+            ico_col = TRACK_COLORS.get(tr.track_id) or TRACK_COLORS.get(tr.kind, t["text_primary"])
             ico_lbl.setPixmap(make_svg_icon(ico_kind, ico_col, 13).pixmap(13, 13))
             ico_lbl.setStyleSheet("border: none; background: transparent;")
             rl.addWidget(ico_lbl)

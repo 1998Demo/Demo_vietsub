@@ -167,9 +167,31 @@ class ExportVideoDialog(QDialog):
         self.cmb_device.addItem("CPU (libx264 / libx265 — ổn định tối đa)", False)
         form.addRow("Thiết bị mã hóa:", self.cmb_device)
 
-        self.chk_hardsub = QCheckBox("Gắn phụ đề đang bật trực tiếp lên video (HardSub Unicode)")
-        self.chk_hardsub.setChecked(bool(subtitle_path))
-        form.addRow("", self.chk_hardsub)
+        self.cmb_sub_mode = QComboBox()
+        self.cmb_sub_mode.addItem("Video có phụ đề gắn cứng (HardSub giữ định dạng)", "hardsub")
+        self.cmb_sub_mode.addItem("Video không phụ đề (NoSub)", "nosub")
+        self.cmb_sub_mode.addItem("Video có subtitle track bật tắt (SoftSub)", "softsub")
+        self.cmb_sub_mode.setCurrentIndex(0 if subtitle_path else 1)
+        form.addRow("Chế độ phụ đề:", self.cmb_sub_mode)
+
+        # Xuất kèm tệp độc lập (§12)
+        side_row1 = QHBoxLayout()
+        self.chk_exp_orig_srt = QCheckBox("SRT gốc")
+        self.chk_exp_vi_srt = QCheckBox("SRT dịch")
+        self.chk_exp_ass = QCheckBox("ASS định dạng")
+        side_row1.addWidget(self.chk_exp_orig_srt)
+        side_row1.addWidget(self.chk_exp_vi_srt)
+        side_row1.addWidget(self.chk_exp_ass)
+        form.addRow("Xuất kèm phụ đề:", side_row1)
+
+        side_row2 = QHBoxLayout()
+        self.chk_exp_ai_aud = QCheckBox("Audio giọng AI")
+        self.chk_exp_orig_aud = QCheckBox("Audio gốc")
+        self.chk_exp_tl_json = QCheckBox("Timeline JSON")
+        side_row2.addWidget(self.chk_exp_ai_aud)
+        side_row2.addWidget(self.chk_exp_orig_aud)
+        side_row2.addWidget(self.chk_exp_tl_json)
+        form.addRow("Xuất kèm tài nguyên:", side_row2)
         lay.addLayout(form)
 
         # Cài đặt Codec / Bitrate / Chất lượng
@@ -269,13 +291,22 @@ class ExportVideoDialog(QDialog):
             QMessageBox.warning(self, "Tên tệp không hợp lệ", name_err or "Vui lòng kiểm tra lại tên video.")
             return
 
+        sub_mode = str(self.cmb_sub_mode.currentData() or "hardsub")
         opts = ExportOptions(
             input_video=self._input_video,
             output_path=resolved_out,
             preset_id=str(self.cmb_preset.currentData() or "source"),
             dub_audio_path=self._dub_audio_path,
             subtitle_path=self._subtitle_path,
-            hardsub=self.chk_hardsub.isChecked(),
+            hardsub=(sub_mode == "hardsub"),
+            subtitle_embed_mode=sub_mode,
+            export_orig_srt=self.chk_exp_orig_srt.isChecked(),
+            export_vi_srt=self.chk_exp_vi_srt.isChecked(),
+            export_styled_ass=self.chk_exp_ass.isChecked(),
+            export_ai_audio=self.chk_exp_ai_aud.isChecked(),
+            export_orig_audio=self.chk_exp_orig_aud.isChecked(),
+            export_timeline_json=self.chk_exp_tl_json.isChecked(),
+            segments=list(self._segments),
             use_gpu=bool(self.cmb_device.currentData()),
             video_codec=str(self.cmb_codec.currentData() or "h264"),
             crf=int(self.spn_crf.value()),

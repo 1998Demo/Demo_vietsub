@@ -911,12 +911,42 @@ class HVSubMainWindow(QMainWindow):
 
     def _open_pro_export_dialog(self) -> None:
         vid_p = getattr(self.tts_view, "_video_path", None) if hasattr(self, "tts_view") else None
-        dub_p = getattr(self.tts_view, "_merged_audio_path", None) if hasattr(self, "tts_view") else None
+        dub_p = getattr(self.tts_view, "_merged_output", None) if hasattr(self, "tts_view") else None
+        if dub_p is not None and Path(dub_p).suffix.lower() not in (".wav", ".mp3", ".m4a", ".aac", ".ogg"):
+            dub_p = None
         vid_dur_ms = int(getattr(self.tts_view, "_video_duration_ms", 0) or 0) if hasattr(self, "tts_view") else 0
         out_dir_raw = str(self.config.get("final_video_dir", "") or "").strip()
         out_dir = Path(out_dir_raw) if out_dir_raw else (self.config.root_dir / "exports")
+
+        # Tạo bản ASS mới nhất từ đúng dữ liệu Preview/Timeline (S2/S1 styles + text layers), KHÔNG dùng cache cũ (§12)
+        live_sub_path: Path | None = None
+        if self.current_segments and hasattr(self, "tts_view"):
+            try:
+                from core.hardsub_ass import HardSubStyle, generate_ass_file
+
+                tmp_ass = out_dir / f"_live_render_{(Path(vid_p).stem if vid_p else 'dm')}.ass"
+                tmp_ass.parent.mkdir(parents=True, exist_ok=True)
+                canvas = self.tts_view.video_player.video_canvas
+                s2_st = dict(getattr(canvas, "_subtitle_style", {}) or {})
+                vw = int(getattr(canvas, "_video_w", 1080) or 1080)
+                vh = int(getattr(canvas, "_video_h", 1920) or 1920)
+                hs = HardSubStyle(
+                    font_name=str(s2_st.get("font_family") or "Arial"),
+                    font_size=int(s2_st.get("font_size") or 48),
+                    bold=bool(s2_st.get("bold", True)),
+                    text_color=str(s2_st.get("text_color") or s2_st.get("color") or "#FFFFFF"),
+                    outline_color=str(s2_st.get("outline_color") or "#000000"),
+                    outline_width=float(s2_st.get("outline_width") or 3.0),
+                )
+                generate_ass_file(self.current_segments, tmp_ass, video_width=vw, video_height=vh, style=hs, mode="vi")
+                if tmp_ass.is_file():
+                    live_sub_path = tmp_ass
+            except Exception:
+                live_sub_path = None
+
         dlg = ExportVideoDialog(
             input_video=vid_p if (vid_p and Path(vid_p).is_file()) else None,
+            subtitle_path=live_sub_path,
             dub_audio_path=dub_p if (dub_p and Path(dub_p).is_file()) else None,
             default_out_dir=out_dir,
             segments=list(self.current_segments),

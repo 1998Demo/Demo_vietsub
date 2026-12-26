@@ -901,6 +901,17 @@ class TTSView(QWidget):
         self.center_stack.addWidget(self._build_dialogue_table_page())
         lay.addWidget(self.center_stack, 1)
 
+        # --- HAI HÀNG CHỈNH SỬA TRỰC TIẾP CHỮ GỐC (S1) & BẢN DỊCH (S2) NGAY DƯỚI PREVIEW (§06) ---
+        self.dual_sub_bar = DualSubtitleInlineBar()
+        self.dual_sub_bar.source_edited.connect(self._on_dual_bar_source_edited)
+        self.dual_sub_bar.translation_edited.connect(self._on_dual_bar_translation_edited)
+        self.dual_sub_bar.dubbing_text_synced.connect(self._on_dual_bar_dubbing_synced)
+        self.dual_sub_bar.retranslate_requested.connect(self._on_dual_bar_retranslate)
+        self.dual_sub_bar.preview_voice_requested.connect(self.on_preview_row)
+        self.dual_sub_bar.regen_voice_requested.connect(self._on_dual_bar_regen_voice)
+        self.dual_sub_bar.visibility_changed.connect(self._on_dual_bar_visibility_changed)
+        lay.addWidget(self.dual_sub_bar)
+
         # --- THANH NGHE THỬ & ĐỐI CHIẾU AUTO-TRACKS (THU GỌN 1 DÒNG) ---
         lay.addWidget(self._build_auto_tracks_preview_bar())
 
@@ -1418,7 +1429,14 @@ class TTSView(QWidget):
             tp.cue_locks_changed.connect(self._on_cue_locks_changed)
         tp.layers_changed.connect(self._persist_text_layers_to_store)
 
-        canvas.layer_selected.connect(tp.select_layer)
+        def _on_canvas_text_layer_clicked(lid: str) -> None:
+            if lid:
+                tp.set_target_mode("layer")
+                tp.select_layer(lid)
+                if self.active_panel != "text":
+                    self.open_tool_panel("text", target_mode="layer")
+
+        canvas.layer_selected.connect(_on_canvas_text_layer_clicked)
         canvas.layer_changed.connect(lambda _lid: (tp._sync_ui_from_selected(), tracks.load_text_layers(tp.layers())))
         canvas.layer_delete_requested.connect(tp.delete_layer)
         canvas.layer_duplicate_requested.connect(tp.duplicate_layer)
@@ -1427,7 +1445,25 @@ class TTSView(QWidget):
         canvas.color_picked.connect(tp.apply_eyedropper_color)
 
         if hasattr(tracks, "canvas"):
-            tracks.canvas.clip_selected.connect(lambda _tid, cid: tp.select_layer(cid))
+            def _on_tl_clip_clicked(tid: str, cid: str) -> None:
+                if tid.startswith("T"):
+                    tp.set_target_mode("layer")
+                    tp.select_layer(cid)
+                    if self.active_panel != "text":
+                        self.open_tool_panel("text", target_mode="layer")
+                elif tid in ("SUB_ORIG", "S1"):
+                    raw_cid = cid[5:] if cid.startswith("orig_") else cid
+                    self._on_timeline_cue_selected(raw_cid, "s1")
+                elif tid in ("SUB_VI", "S2"):
+                    raw_cid = cid[4:] if cid.startswith("sub_") else cid
+                    self._on_timeline_cue_selected(raw_cid, "s2")
+                elif tid in ("C1", "M1"):
+                    self.open_tool_panel("coverSub")
+                elif tid in ("V2", "O1"):
+                    self.open_tool_panel("overlay")
+                elif tid == "F1":
+                    self.open_tool_panel("filter")
+            tracks.canvas.clip_selected.connect(_on_tl_clip_clicked)
             def _on_tl_text_moved(clip_id: str, start_ms: int, end_ms: int) -> None:
                 for ly in tp.layers():
                     if ly.layer_id == clip_id:
@@ -1479,18 +1515,42 @@ class TTSView(QWidget):
         # 5. Watermark <-> Canvas
         self.watermark_panel.watermarks_changed.connect(canvas.set_watermarks)
 
-        # 6. Lớp phủ (Overlay) <-> Canvas
-        self.overlay_panel.overlays_changed.connect(canvas.set_overlays)
+        # 6. Lớp phủ (Overlay) <-> Canvas <-> Timeline V2
+        def _on_overlays_changed(ov_list: list) -> None:
+            canvas.set_overlays(ov_list)
+            if hasattr(tracks, "load_overlay_layers"):
+                tracks.load_overlay_layers(ov_list)
+        self.overlay_panel.overlays_changed.connect(_on_overlays_changed)
 
-        # 7. Đồng bộ thời gian phát cho các studio (kể cả câu phụ đề dịch vào bảng Text)
+        # 7. Đồng bộ thời gian phát cho các studio (KHÔNG ghi đè nội dung/style khi người dùng đang gõ!)
         def _sync_ctx(pos_ms: int, dur_ms: int) -> None:
             for p in (tp, mp, fp):
                 if hasattr(p, "set_playback_context"):
                     p.set_playback_context(pos_ms, dur_ms)
-            if hasattr(tp, "target_mode") and tp.target_mode() == "subtitle" and hasattr(canvas, "active_subtitle_cue_at"):
+            if hasattr(canvas, "active_subtitle_cue_at"):
                 cid, txt = canvas.active_subtitle_cue_at(pos_ms)
-                if cid:
-                    tp.sync_active_subtitle(cid, txt)
+                if cid and cid != getattr(self, "_last_synced_play_cid", ""):
+                    self._last_synced_play_cid = cid
+                    cue_now = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+                    if cue_now is not None and hasattr(self, "dual_sub_bar"):
+                        if not self.dual_sub_bar.edt_orig.hasFocus() and not self.dual_sub_bar.edt_tr.hasFocus():
+                            row_now = self._find_segment_row_by_cue(cid)
+                            if row_now >= 0:
+                                self.dual_sub_bar.load_cue(row_now, cue_now.source_text, cue_now.translated_text)
+                    if hasattr(tp, "target_mode") and tp.target_mode() in ("subtitle", "source_subtitle"):
+                        if not (hasattr(tp, "text_edit") and tp.text_edit.hasFocus()):
+                            is_orig_m = tp.target_mode() == "source_subtitle"
+                            st_now = (
+                                {**dict(getattr(canvas, "_s1_subtitle_style", {})), **dict(cue_now.s1_style or {})}
+                                if (is_orig_m and cue_now)
+                                else ({**dict(getattr(canvas, "_subtitle_style", {})), **dict(cue_now.s2_style or {})} if cue_now else None)
+                            )
+                            tp.sync_active_subtitle(
+                                cid,
+                                (cue_now.source_text if (is_orig_m and cue_now) else txt),
+                                style=st_now,
+                                track_kind=("S1" if is_orig_m else "S2"),
+                            )
         self.video_player.time_updated.connect(_sync_ctx)
 
     def _persist_text_layers_to_store(self) -> None:
@@ -1829,6 +1889,8 @@ class TTSView(QWidget):
         st = stack if stack is not None else getattr(self.color_filter_panel, "_stack", None)
         if st is not None:
             self.video_player.video_canvas.set_color_stack(st)
+            if hasattr(self.video_player.tracks_widget, "load_color_filters"):
+                self.video_player.tracks_widget.load_color_filters(st)
 
     def _on_dub_text_layers_changed(self, layers=None) -> None:
         lyrs = layers if layers is not None else (self.text_studio_panel.layers() if hasattr(self.text_studio_panel, "layers") else getattr(self.text_studio_panel, "_layers", []))
@@ -1865,15 +1927,12 @@ class TTSView(QWidget):
         sizes[2] = max(360, sizes[2] - delta)
         self.main_splitter.setSizes(sizes)
 
-    def toggle_tool_panel(self, panel_id: str) -> None:
-        """Trạng thái activePanel duy nhất: bấm cùng nút để đóng, bấm nút khác để chuyển mượt không gián đoạn video."""
+    def open_tool_panel(self, panel_id: str, *, target_mode: str | None = None) -> None:
+        """Mở trực tiếp bảng thuộc tính công cụ (không đóng nếu đang mở) — dùng cho chọn 1 chạm trên Preview/Timeline."""
         if panel_id not in self._panel_indices:
             return
-        if self.active_panel == panel_id:
-            self.close_tool_panel()
-            return
         canvas = self.video_player.video_canvas
-        if hasattr(canvas, "is_mask_draw_mode") and canvas.is_mask_draw_mode():
+        if panel_id != "coverSub" and hasattr(canvas, "is_mask_draw_mode") and canvas.is_mask_draw_mode():
             canvas.set_mask_draw_mode(False)
             if hasattr(self.sub_mask_panel, "btn_draw"):
                 self.sub_mask_panel.btn_draw.setChecked(False)
@@ -1886,7 +1945,6 @@ class TTSView(QWidget):
             self.right_tool_stack.setCurrentIndex(self._panel_indices[panel_id])
         self.lbl_panel_title.setText(f"<b>{self._panel_titles.get(panel_id, panel_id)}</b>")
 
-        # Các Studio tự chứa sẵn Header + Footer chuẩn (Text, Bộ lọc, Che sub) -> ẩn khung bọc thừa
         has_own_chrome = panel_id in ("text", "filter", "coverSub")
         if hasattr(self, "_right_dock_header"):
             self._right_dock_header.setVisible(not has_own_chrome)
@@ -1896,25 +1954,49 @@ class TTSView(QWidget):
         self.right_panel.setVisible(True)
         self._set_right_tool_dock_width(350 if panel_id == "coverSub" else 340)
 
-        # Kích hoạt chế độ tương tác trực tiếp trên Video Preview Canvas
         canvas.set_mask_edit_active(panel_id == "coverSub")
         if panel_id == "text":
             has_subs = bool(self._segments or self.tracks_bridge.store.get_cues(self._current_video_id))
-            if has_subs and hasattr(self.text_studio_panel, "set_target_mode"):
-                self.text_studio_panel.set_target_mode("subtitle")
-                cid, txt = canvas.active_subtitle_cue_at(canvas._time_ms) if hasattr(canvas, "active_subtitle_cue_at") else ("", "")
-                if not cid and self._segments:
+            desired_mode = target_mode or ("subtitle" if has_subs else "layer")
+            if desired_mode in ("subtitle", "source_subtitle") and has_subs and hasattr(self.text_studio_panel, "set_target_mode"):
+                self.text_studio_panel.set_target_mode(desired_mode)
+                cid = self._selected_cue_id or (canvas.active_subtitle_cue_at(canvas._time_ms)[0] if hasattr(canvas, "active_subtitle_cue_at") else "")
+                cue_obj = self.tracks_bridge.store.get_cue(self._current_video_id, cid) if cid else None
+                if cue_obj is None and self._segments:
                     s0 = self._segments[0]
                     cid = make_cue_id(s0.index, getattr(s0, "id", None))
-                    txt = (s0.translated_text or s0.source_text or "").strip()
-                self.text_studio_panel.sync_active_subtitle(cid, txt, style=getattr(canvas, "_subtitle_style", None))
-            elif hasattr(self.text_studio_panel, "layers") and not self.text_studio_panel.layers():
+                    cue_obj = self.tracks_bridge.store.get_cue(self._current_video_id, cid)
+                if cue_obj is not None:
+                    is_s1 = desired_mode == "source_subtitle"
+                    merged_st = (
+                        {**dict(getattr(canvas, "_s1_subtitle_style", {})), **dict(cue_obj.s1_style or {})}
+                        if is_s1
+                        else {**dict(getattr(canvas, "_subtitle_style", {})), **dict(cue_obj.s2_style or {})}
+                    )
+                    self.text_studio_panel.sync_active_subtitle(
+                        cue_obj.cue_id,
+                        (cue_obj.source_text if is_s1 else (cue_obj.translated_text or cue_obj.source_text or "")),
+                        style=merged_st,
+                        track_kind=("S1" if is_s1 else "S2"),
+                        speaker_id=cue_obj.speaker_id,
+                    )
+            elif hasattr(self.text_studio_panel, "layers"):
                 if hasattr(self.text_studio_panel, "set_target_mode"):
                     self.text_studio_panel.set_target_mode("layer")
-                self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
+                if not self.text_studio_panel.layers():
+                    self.text_studio_panel.add_layer("Nhập văn bản tiếng Việt...", name="Tiêu đề chính")
         elif panel_id == "coverSub" and hasattr(self.sub_mask_panel, "all_regions") and not self.sub_mask_panel.all_regions():
             self.sub_mask_panel.add_region()
         self._sync_top_tool_buttons()
+
+    def toggle_tool_panel(self, panel_id: str) -> None:
+        """Trạng thái activePanel duy nhất: bấm cùng nút để đóng, bấm nút khác để chuyển mượt không gián đoạn video."""
+        if panel_id not in self._panel_indices:
+            return
+        if self.active_panel == panel_id:
+            self.close_tool_panel()
+            return
+        self.open_tool_panel(panel_id)
 
     def close_tool_panel(self) -> None:
         canvas = self.video_player.video_canvas
@@ -2525,7 +2607,63 @@ class TTSView(QWidget):
                 locks=(cue.content_locked, cue.style_locked, cue.timing_locked),
             )
 
-    # --- Handlers tương tác trực tiếp trên Timeline ---
+    # --- Handlers cho 2 hàng chỉnh sửa trực tiếp Chữ gốc (S1) & Bản dịch (S2) dưới Preview (§06) ---
+    def _on_dual_bar_source_edited(self, row: int, new_text: str) -> None:
+        if not (0 <= row < len(self._segments)):
+            return
+        seg = self._segments[row]
+        seg.source_text = new_text
+        cid = make_cue_id(seg.index, getattr(seg, "id", None))
+        self.tracks_bridge.update_cue_source_text(self._current_video_id, cid, new_text)
+        self._refresh_preview_subtitles_and_audio()
+
+    def _on_dual_bar_translation_edited(self, row: int, new_text: str) -> None:
+        if not (0 <= row < len(self._segments)):
+            return
+        seg = self._segments[row]
+        seg.translated_text = new_text
+        seg.manual_edited = True
+        seg.translate_status = "manual"
+        cid = make_cue_id(seg.index, getattr(seg, "id", None))
+        self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_text)
+        if hasattr(self, "table") and row < self.table.rowCount():
+            it = self.table.item(row, 4)
+            if it is not None:
+                self._suppress_edit = True
+                it.setText(new_text)
+                self._suppress_edit = False
+        self._refresh_preview_subtitles_and_audio()
+        self.segment_text_edited.emit(row, new_text)
+
+    def _on_dual_bar_dubbing_synced(self, row: int, new_text: str) -> None:
+        if not (0 <= row < len(self._segments)):
+            return
+        seg = self._segments[row]
+        seg.dubbing_text = new_text
+        cid = make_cue_id(seg.index, getattr(seg, "id", None))
+        self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, seg.translated_text or new_text, sync_dubbing_text=True)
+
+    def _on_dual_bar_retranslate(self, row: int) -> None:
+        if 0 <= row < len(self._segments):
+            self.table.selectRow(row)
+            self._qa_retranslate_selected()
+
+    def _on_dual_bar_regen_voice(self, row: int) -> None:
+        if 0 <= row < len(self._segments):
+            self.dub_selected_requested.emit([row], self.current_audio_params())
+
+    def _on_dual_bar_visibility_changed(self, show_orig: bool, show_tr: bool) -> None:
+        canvas = self.video_player.video_canvas
+        if hasattr(canvas, "set_s1_subtitle_style"):
+            s1 = dict(getattr(canvas, "_s1_subtitle_style", {}))
+            s1["enabled"] = bool(show_orig)
+            canvas.set_s1_subtitle_style(s1)
+        if hasattr(canvas, "set_subtitle_style"):
+            s2 = dict(getattr(canvas, "_subtitle_style", {}))
+            s2["enabled"] = bool(show_tr)
+            canvas.set_subtitle_style(s2)
+
+    # --- Handlers tương tác trực tiếp trên Timeline (1 chạm mở ngay Inspector & nạp DualBar) ---
     def _on_timeline_cue_selected(self, cue_id: str, kind: str) -> None:
         self._selected_cue_id = cue_id
         cue = self.tracks_bridge.store.get_cue(self._current_video_id, cue_id)
@@ -2537,11 +2675,15 @@ class TTSView(QWidget):
             self.table.blockSignals(True)
             self.table.selectRow(row)
             self.table.blockSignals(False)
-            self.show_right_cue_panel(row)
             if hasattr(self, "dual_sub_bar"):
                 self.dual_sub_bar.load_cue(row, cue.source_text, cue.translated_text)
-        if kind == "sub":
+        k_low = (kind or "").lower()
+        if k_low in ("sub", "s2", "s1"):
+            target_m = "source_subtitle" if k_low == "s1" else "subtitle"
+            self.open_tool_panel("text", target_mode=target_m)
             self.video_player.seek_ms(cue.sub_start_ms)
+        elif 0 <= row < len(self._segments):
+            self.show_right_cue_panel(row)
 
     def _on_timeline_cue_double_clicked(self, cue_id: str, _kind: str) -> None:
         self._edit_cue_translation_dialog(cue_id)

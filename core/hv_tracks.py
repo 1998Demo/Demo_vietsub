@@ -110,7 +110,7 @@ class AutoTrackCue:
     speed: float = 1.0
     volume: float = 1.0
     delay_ms: int = 0
-    linked: bool = True
+    linked: bool = False  # Mặc định cho phép chỉnh sửa độc lập (§08); bật Link (Ctrl+L) để kéo đồng bộ
     dirty_tts: bool = False
     manual_audio_pos: bool = False
     manual_text_edited: bool = False
@@ -123,8 +123,49 @@ class AutoTrackCue:
     s2_style: dict[str, Any] = field(default_factory=dict)
     s1_style: dict[str, Any] = field(default_factory=dict)
     revision: int = 1
+    # Bảo vệ chỉnh sửa thủ công theo từng trường & lưu đề xuất AI không ghi đè (§11)
+    manual_fields: list[str] = field(default_factory=list)
+    user_confirmed_fields: list[str] = field(default_factory=list)
+    ai_suggestions: dict[str, str] = field(default_factory=dict)
 
     warnings: list[str] = field(default_factory=list)
+
+    def mark_field_manual(self, field_name: str) -> None:
+        fn = (field_name or "").strip()
+        if fn and fn not in self.manual_fields:
+            self.manual_fields.append(fn)
+
+    def is_field_protected(self, field_name: str) -> bool:
+        fn = (field_name or "").strip()
+        if fn in self.manual_fields or fn in self.user_confirmed_fields:
+            return True
+        if fn == "translated_text" and (self.manual_text_edited or self.content_locked):
+            return True
+        if fn in ("s2_style", "s1_style") and (self.style_locked or self.style_overridden):
+            return True
+        if fn in ("audio_timing", "sub_timing") and (self.manual_audio_pos or self.timing_locked):
+            return True
+        return False
+
+    def store_ai_suggestion(self, field_name: str, value: str) -> None:
+        """Lưu kết quả AI đến sau khi người dùng đã chỉnh sửa thủ công dưới dạng đề xuất (không ghi đè)."""
+        fn = (field_name or "").strip()
+        if fn and (value or "").strip():
+            self.ai_suggestions[fn] = str(value).strip()
+
+    def accept_ai_suggestion(self, field_name: str) -> bool:
+        fn = (field_name or "").strip()
+        val = self.ai_suggestions.pop(fn, None)
+        if val is None:
+            return False
+        if fn == "translated_text":
+            self.translated_text = val
+        elif fn == "dubbing_text":
+            self.dubbing_text = val
+        elif fn == "source_text":
+            self.source_text = val
+        self.revision += 1
+        return True
 
     @property
     def effective_audio_start_ms(self) -> int:
@@ -135,10 +176,10 @@ class AutoTrackCue:
         dur = self.audio_duration_ms if self.audio_duration_ms > 0 else max(100, self.audio_end_ms - self.audio_start_ms)
         return self.effective_audio_start_ms + max(100, int(round(dur / max(0.25, self.speed))))
 
-    def align_subtitle_to_audio_tail(self, tail_pad_ms: int = 180, min_excess_ms: int = 350) -> bool:
+    def align_subtitle_to_audio_tail(self, tail_pad_ms: int = 180, min_excess_ms: int = 350, *, ignore_link: bool = False) -> bool:
         """Cắt bớt đuôi im lặng/vỗ tay thừa trên khung phụ đề S1/S2 để khớp gọn với clip giọng lồng A1.
         Giữ nguyên orig_start_ms / orig_end_ms để có thể khôi phục mốc gốc bất cứ lúc nào."""
-        if not self.linked or self.manual_audio_pos or self.audio_duration_ms <= 0:
+        if (not ignore_link and not self.linked) or self.manual_audio_pos or self.timing_locked or self.audio_duration_ms <= 0:
             return False
         audio_end = self.effective_audio_end_ms
         if self.sub_end_ms > audio_end + min_excess_ms:
@@ -198,7 +239,7 @@ class AutoTrackCue:
             provider_id=provider_id,
             speed=seg.tts_speed_applied if seg.tts_speed_applied > 0 else 1.0,
         )
-        cue.align_subtitle_to_audio_tail()
+        cue.align_subtitle_to_audio_tail(ignore_link=True)
         return cue
 
 

@@ -47,20 +47,29 @@ class AutoTracksBridge(QObject):
         else:
             old_text = (cue.translated_text or "").strip()
             new_text = (seg.translated_text or "").strip()
-            cue.source_text = seg.source_text or cue.source_text
-            if not cue.content_locked and not cue.manual_text_edited:
+            if not cue.is_field_protected("source_text"):
+                cue.source_text = seg.source_text or cue.source_text
+            elif (seg.source_text or "").strip() and (seg.source_text or "").strip() != (cue.source_text or "").strip():
+                cue.store_ai_suggestion("source_text", seg.source_text)
+
+            if not cue.is_field_protected("translated_text"):
                 cue.translated_text = seg.translated_text or ""
-                cue.dubbing_text = getattr(seg, "dubbing_text", "") or cue.translated_text
+                if not cue.is_field_protected("dubbing_text"):
+                    cue.dubbing_text = getattr(seg, "dubbing_text", "") or cue.translated_text
+            elif new_text and new_text != old_text:
+                # Bảo vệ chỉnh sửa thủ công: lưu kết quả AI đến sau dưới dạng đề xuất (§11)
+                cue.store_ai_suggestion("translated_text", new_text)
+
             cue.speaker_id = seg.speaker_id or cue.speaker_id
             cue.listener_id = getattr(seg, "listener_id", "") or cue.listener_id
             cue.translate_status = getattr(seg, "translate_status", "ok") or "ok"
             cue.review_status = getattr(seg, "review_status", "pending") or "pending"
             cue.quality_flags = list(getattr(seg, "quality_flags", []) or [])
-            if not cue.timing_locked:
+            if not cue.is_field_protected("sub_timing"):
                 cue.orig_start_ms = seg.start_ms
                 cue.orig_end_ms = seg.end_ms
             # KHÔNG BAO GIỜ ghi đè s2_style / s1_style / style_overridden khi AI dịch lại!
-            if old_text and new_text and old_text != new_text and cue.has_valid_audio():
+            if old_text and new_text and old_text != new_text and not cue.is_field_protected("translated_text") and cue.has_valid_audio():
                 cue.dirty_tts = True
         self.store.upsert_cue(cue, auto_save=auto_save)
         issues = detect_sync_issues(self.store.get_cues(video_id), self.store.get_video_duration(video_id))
@@ -95,17 +104,17 @@ class AutoTracksBridge(QObject):
             cue.audio_path = seg.tts_audio_path or cue.audio_path
             if seg.tts_duration_ms > 0:
                 cue.audio_duration_ms = seg.tts_duration_ms
-            if voice_id:
+            if voice_id and not cue.is_field_protected("voice_id"):
                 cue.voice_id = voice_id
-            if provider_id:
+            if provider_id and not cue.is_field_protected("voice_id"):
                 cue.provider_id = provider_id
             if seg.tts_speed_applied > 0:
                 cue.speed = seg.tts_speed_applied
-            if not cue.manual_audio_pos:
+            if not cue.is_field_protected("audio_timing"):
                 cue.audio_start_ms = cue.sub_start_ms
             dur = cue.audio_duration_ms if cue.audio_duration_ms > 0 else max(100, cue.sub_end_ms - cue.sub_start_ms)
             cue.audio_end_ms = cue.audio_start_ms + dur
-            cue.align_subtitle_to_audio_tail()
+            cue.align_subtitle_to_audio_tail(ignore_link=True)
             cue.dirty_tts = False
 
         self.store.upsert_cue(cue, auto_save=auto_save)
@@ -115,13 +124,17 @@ class AutoTracksBridge(QObject):
         self.sync_issues_updated.emit(video_id, issues)
         return cue
 
-    def mark_translation_edited(self, video_id: str, cue_id: str, new_text: str) -> AutoTrackCue | None:
-        """Đánh dấu câu thoại đã chỉnh sửa bản dịch -> bật cờ cần 'Tạo lại giọng' mà không mất câu khác."""
+    def mark_translation_edited(self, video_id: str, cue_id: str, new_text: str, *, sync_dubbing_text: bool = False) -> AutoTrackCue | None:
+        """Đánh dấu câu thoại đã chỉnh sửa bản dịch -> bảo vệ trường translated_text (không khóa track khác)."""
         cue = self.store.get_cue(video_id, cue_id)
         if cue is None:
             return None
         cue.translated_text = new_text
         cue.manual_text_edited = True
+        cue.mark_field_manual("translated_text")
+        if sync_dubbing_text:
+            cue.dubbing_text = new_text
+            cue.mark_field_manual("dubbing_text")
         cue.revision += 1
         if cue.has_valid_audio():
             cue.dirty_tts = True
@@ -137,6 +150,7 @@ class AutoTracksBridge(QObject):
         if cue is None:
             return None
         cue.source_text = new_text
+        cue.mark_field_manual("source_text")
         cue.revision += 1
         self.store.upsert_cue(cue, auto_save=True)
         self.cue_updated.emit(video_id, cue)
@@ -158,8 +172,10 @@ class AutoTracksBridge(QObject):
         is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG", "ORIGINAL_SUBTITLE")
         if is_orig:
             cue.s1_style = dict(style_dict)
+            cue.mark_field_manual("s1_style")
         else:
             cue.s2_style = dict(style_dict)
+            cue.mark_field_manual("s2_style")
         cue.style_overridden = True
         cue.revision += 1
         self.store.upsert_cue(cue, auto_save=auto_save)

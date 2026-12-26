@@ -28,15 +28,27 @@ TIMELINE_PURPLE_THEME = {
 }
 
 TRACK_COLORS = {
-    "T": "#1D6FE2",  # Text (Xanh dương nổi bật theo ảnh mẫu)
-    "S": "#8B35D6",  # Phụ đề (Tím đậm theo ảnh mẫu)
-    "V": "#27272E",  # Video gốc (Filmstrip)
-    "A1": "#10B981", # Lồng tiếng AI (Xanh ngọc + sóng âm theo ảnh mẫu)
-    "A2": "#64748B", # Âm thanh gốc (Xám trung tính theo ảnh mẫu)
-    "A3": "#3B82F6", # Nhạc nền (Xanh dương đậm theo ảnh mẫu)
-    "A": "#10B981",
-    "O": "#EC4899",  # Lớp phủ
-    "F": "#E11D48",  # Hiệu ứng
+    "T": "#4385F5",  # T1 – Text và tiêu đề
+    "T1": "#4385F5",
+    "S1": "#3184CF",  # S1 – Phụ đề gốc
+    "SUB_ORIG": "#3184CF",
+    "S2": "#9654E8",  # S2 – Phụ đề dịch
+    "SUB_VI": "#9654E8",
+    "S": "#9654E8",
+    "V": "#27272E",  # V1 – Video gốc (Thumbnail)
+    "V1": "#27272E",
+    "V2": "#CC8A35",  # V2 – Video lớp phủ
+    "O": "#CC8A35",
+    "C": "#DC557A",  # C1 – Che phụ đề gốc
+    "C1": "#DC557A",
+    "M": "#DC557A",
+    "F": "#4F78C4",  # F1 – Bộ lọc và hiệu ứng
+    "F1": "#4F78C4",
+    "A1": "#16C995",  # A1 – Giọng lồng tiếng AI
+    "DUB_AI": "#16C995",
+    "A2": "#697383",  # A2 – Âm thanh video gốc
+    "A3": "#4176BB",  # A3 – Nhạc nền
+    "A": "#16C995",
 }
 
 RULER_INTERVALS_SEC: tuple[float, ...] = (

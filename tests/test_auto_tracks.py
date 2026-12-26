@@ -140,8 +140,11 @@ def test_auto_tracks_streaming_multi_speaker_timeline(qapp, tmp_path: Path):
     assert all(len(c.waveform_peaks) > 10 for c in dub_track.clips)
     assert tl.canvas.playhead_ms == 2500
 
-    # 3. Edit timing on cue #2 (linked=True) -> moves both audio & subtitle + persists
+    # 3. Bật Link trên cue #2 (linked=True) -> di chuyển đồng thời audio & subtitle + lưu bền vững
     cue2_id = make_cue_id(2)
+    c2_pre = view.tracks_bridge.store.get_cue(vid_id, cue2_id)
+    assert c2_pre is not None
+    c2_pre.linked = True
     view.tracks_bridge.update_cue_timing(vid_id, cue2_id, is_audio=True, start_ms=1700, end_ms=2800)
     qapp.processEvents()
     c2 = view.tracks_bridge.store.get_cue(vid_id, cue2_id)
