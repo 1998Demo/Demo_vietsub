@@ -2637,9 +2637,9 @@ class HVSubMainWindow(QMainWindow):
         if hasattr(self.tts_view, "pause_all_media"):
             self.tts_view.pause_all_media()
         try:
-            self.tts_view.video_player.stop()
+            self.tts_view.video_player.pause()
             if hasattr(self.tts_view, "source_video_panel"):
-                self.tts_view.source_video_panel.player.stop()
+                self.tts_view.source_video_panel.safe_stop()
         except Exception:
             pass
         self.chrome_connector.close_all()

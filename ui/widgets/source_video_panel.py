@@ -9,10 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPaintEvent
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -259,6 +258,47 @@ class _ToggleSwitch(QPushButton):
         p.drawEllipse(kx, 3, knob_d, knob_d)
 
 
+class SafeSinkVideoWidget(QWidget):
+    """Khung hiển thị video thuần QVideoSink + QPainter (giữ trọn tỷ lệ, không cắt video dọc).
+    Thay thế hoàn toàn QVideoWidget để loại bỏ lỗi deadlock C++ của Qt6 FFmpeg khi widget bị ẩn trong QStackedWidget!
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.video_sink = QVideoSink(self)
+        self.video_sink.videoFrameChanged.connect(self._on_frame_changed)
+        self._frame_image: QImage = QImage()
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+
+    def clear_frame(self) -> None:
+        self._frame_image = QImage()
+        self.update()
+
+    def _on_frame_changed(self, frame: QVideoFrame) -> None:
+        if not frame.isValid():
+            return
+        img = frame.toImage()
+        if not img.isNull():
+            self._frame_image = img
+            if self.isVisible():
+                self.update()
+
+    def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#06070A"))
+        if not self._frame_image.isNull():
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            iw, ih = self._frame_image.width(), self._frame_image.height()
+            ww, wh = max(1, self.width()), max(1, self.height())
+            if iw > 0 and ih > 0:
+                scale = min(ww / float(iw), wh / float(ih))
+                dw, dh = iw * scale, ih * scale
+                dx = (ww - dw) * 0.5
+                dy = (wh - dh) * 0.5
+                p.drawImage(QRectF(dx, dy, dw, dh), self._frame_image)
+        p.end()
+
+
 class SourceVideoComparisonPanel(QFrame):
     """Khung đối chiếu Video gốc bên trái (~18–20% chiều rộng), hiển thị hình gốc thuần túy không áp hiệu ứng/phụ đề mới."""
 
@@ -290,10 +330,11 @@ class SourceVideoComparisonPanel(QFrame):
 
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
-        # Mặc định tắt âm thanh khung Video gốc để chỉ phát 1 đường âm thanh từ Preview
+        # Mặc định TÁCH hoàn toàn QAudioOutput khỏi Video gốc (chỉ gắn khi bật loa)
+        # để Qt6 FFmpeg không mở thêm luồng WASAPI bị khóa chết khi pause/stop/chuyển tab trên Windows!
         self.audio_output.setMuted(True)
         self.audio_output.setVolume(0.85)
-        self.player.setAudioOutput(self.audio_output)
+        self.player.setAudioOutput(None)
         self.player.positionChanged.connect(self._on_player_pos)
         self.player.durationChanged.connect(self._on_player_dur)
         self.player.playbackStateChanged.connect(self._on_player_state)
@@ -330,10 +371,8 @@ class SourceVideoComparisonPanel(QFrame):
         self.video_frame.setStyleSheet("QFrame { background-color: #06070A; border: 1px solid #232534; border-radius: 8px; }")
         vl = QVBoxLayout(self.video_frame)
         vl.setContentsMargins(2, 2, 2, 2)
-        self.video_widget = QVideoWidget()
-        self.video_widget.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
-        self.video_widget.setStyleSheet("background-color: #06070A;")
-        self.player.setVideoOutput(self.video_widget)
+        self.video_widget = SafeSinkVideoWidget(self.video_frame)
+        self.player.setVideoSink(self.video_widget.video_sink)
         vl.addWidget(self.video_widget)
         root.addWidget(self.video_frame)
 
@@ -471,6 +510,8 @@ class SourceVideoComparisonPanel(QFrame):
 
         if self._video_path is None or not self._video_path.is_file():
             self.player.stop()
+            if hasattr(self.video_widget, "clear_frame"):
+                self.video_widget.clear_frame()
             self.lbl_filename.setText("Chưa chọn video")
             self.lbl_filename.setToolTip("")
             self.lbl_time.setText("00:00:00 / 00:00:00")
@@ -536,6 +577,13 @@ class SourceVideoComparisonPanel(QFrame):
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
 
+    def safe_stop(self) -> None:
+        """Dừng an toàn không gây khóa luồng C++ Qt6 FFmpeg/WASAPI khi đóng cửa sổ."""
+        self.audio_output.setMuted(True)
+        self.player.setAudioOutput(None)
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+
     def sync_from_preview(self, preview_pos_ms: int, is_playing: bool | None = None, *, force_seek: bool = False) -> None:
         """Đồng bộ vị trí & trạng thái phát từ Preview chính sang khung Video gốc (có tiết lưu tránh khóa decoder)."""
         if not self._sync_enabled or self._video_path is None:
@@ -563,6 +611,7 @@ class SourceVideoComparisonPanel(QFrame):
 
     def set_muted_silent(self, muted: bool) -> None:
         self.audio_output.setMuted(muted)
+        self.player.setAudioOutput(None if muted else self.audio_output)
         self.btn_mute.setIcon(make_svg_icon("volume_x" if muted else "volume_2", _C_MUTED if muted else _C_RED, 14))
 
     # ------------------------------------------------------------------

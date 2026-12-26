@@ -431,8 +431,6 @@ class VideoTimelinePlayer(QWidget):
         self._out_ms = 0
         self._pending_seek_ms = None
         if not same_video:
-            if self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
-                self.player.stop()
             self.player.setSource(QUrl.fromLocalFile(str(resolved)))
         if auto_play:
             self.player.play()
