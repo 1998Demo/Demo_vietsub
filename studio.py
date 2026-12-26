@@ -1,5 +1,6 @@
 import themes
 import icons
+import header
 import timeline
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -123,24 +124,16 @@ class Studio:
     self.fields={k:value('') for k in ('S1','S2')}
     self.railbuttons={};self.reply='Chào bạn! Mình là DM AI Editor.\nChọn clip để chỉnh sửa hoặc nhập lệnh bên dưới. Tôi có thể mở công cụ dịch, kiểm duyệt, lồng tiếng và chỉnh phụ đề.'
     self._user_sash=False
-    top=box(r,bg='title_bar_bg')
-    label(top,'DM','accent',16,True);label(top,'Tool','text_primary',12,True);label(top,'2.3','text_muted',8)
-    btn(top,'Editor',lambda:self.panel('Media'),True);btn(top,'TTS',lambda:self.dialog('Lồng tiếng'))
-    btn(top,'Mở',self.load);btn(top,'Lưu',self.save)
-    btn(top,'  ↑  Xuất  ',self.export,True,'right');btn(top,'Hàng đợi',self.queue_view,False,'right')
-    chip=box(top,'right','y',bg='card_bg',highlightthickness=1,highlightbackground=self.tm.get('border_primary'))
-    self.tm.register(chip,bg='card_bg',highlightbackground='border_primary')
-    chip.pack_configure(padx=6,pady=5)
-    self.dot=tk.Canvas(chip,width=14,height=16,highlightthickness=0,bg=self.tm.get('card_bg'),cursor='hand2')
-    self.tm.register(self.dot,bg='card_bg')
-    self.dot.pack(side='left',padx=(6,0));self.dot.create_oval(2,3,12,13,fill=self.tm.get('accent'),outline='',tags='dot')
-    self.themebutton=tk.Button(chip,text=self.theme_label(),command=lambda:themes.popup(self),bg=self.tm.get('card_bg'),fg=self.tm.get('text_primary'),activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),font=('Segoe UI',-11,'bold'),highlightthickness=0,bd=0,cursor='hand2',padx=4)
-    self.theme_btn=self.themebutton
-    self.tm.register(self.themebutton,bg='card_bg',fg='text_primary',activebackground='hover_bg',activeforeground='text_primary')
-    self.themebutton.pack(side='left',fill='y');self.dot.bind('<Button-1>',lambda e:themes.popup(self))
-    self.heading=label(top,'Phiên mới','text_primary',9,True);self.heading.place(relx=.5,rely=.5,anchor='center')
+    self.project_name='Untitled Project'
+    self.canvas_cfg={'ratio':'16:9','w':1920,'h':1080,'fps':30,'mode':'Fit'}
+    self.recent_sessions=[]
+    self.tts_view=None
+    self._media_hidden=False;self._ai_hidden=False;self._tl_hidden=False
+    self.header=header.HeaderBar(r,self,enable_frameless=True)
+    self.header.pack(side='top',fill='x')
     foot=box(r,'bottom',bg='footer_bg');self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu','status_ok')
-    label(foot,'DM Editor   2.3','text_muted',9,side='right')
+    label(foot,'DM Editor   '+header.get_app_version(),'text_muted',9,side='right')
+    self.foot=foot
     outer=tk.PanedWindow(r,bg=self.tm.get('divider'),bd=0,sashwidth=4);outer.pack(fill='both',expand=True)
     self.tm.register(outer,bg='divider')
     left=tk.PanedWindow(outer,orient='vertical',bg=self.tm.get('divider'),bd=0,sashwidth=4)
@@ -178,6 +171,7 @@ class Studio:
     for ev in ('<MouseWheel>','<Button-4>','<Button-5>'):r.bind(ev,wheel,add='+')
     upper=tk.Frame(left,bg=self.tm.get('app_bg'));upper._bg_role='app_bg';self.tm.register(upper,bg='app_bg')
     lower=tk.Frame(left,bg=self.tm.get('timeline_bg'));lower._bg_role='timeline_bg';self.tm.register(lower,bg='timeline_bg')
+    self.upper=upper;self.lower=lower
     left.add(upper,minsize=335,stretch='always');left.add(lower,height=self.tm.layout.get('timeline_h',256),minsize=171,stretch='never')
     rail=box(upper,'left','y',bg='sidebar_bg')
     for title,glyph in zip(['Media','Phụ đề','LUT','Sticker','Blur','OCR','Tách âm','Công cụ','Hàng đợi'],['media','sub','lut','sticker','blur','ocr','audio','tools','queue']):
@@ -253,9 +247,87 @@ class Studio:
     self.tl.pack(fill='both',expand=True)
     for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release)]:
         self.tl.bind(event,fn)
-    for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split)]:
+    for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),('Control-s',self.save),('Control-o',self.load),('Control-e',self.export)]:
         r.bind('<'+key+'>',lambda e,fn=fn:None if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox') else fn())
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+
+ def switch_workspace(self,mode):
+    if mode=='TTS':
+        self.outer.pack_forget()
+        if self.tts_view is None:self.tts_view=header.TTSWorkspace(self.r,self)
+        self.tts_view.pack(fill='both',expand=True,before=self.foot)
+        self.status('Không gian TTS Studio')
+    else:
+        if self.tts_view is not None:self.tts_view.pack_forget()
+        self.outer.pack(fill='both',expand=True,before=self.foot)
+        self.status('Chế độ Editor')
+
+ def new_session(self):
+    if self.busy:return self.status('Chờ tác vụ kết thúc')
+    if self.m['file'] or self.m['clips'] or self.undo:
+        ans=mb.askyesnocancel('Tạo phiên mới','Lưu phiên hiện tại trước khi tạo phiên mới?\n\nYes: Lưu và tiếp tục\nNo: Tiếp tục không lưu\nCancel: Hủy')
+        if ans is None:return
+        if ans is True:self.save()
+    self.stop()
+    self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
+    self.at=0;self.sel=None;self.ids.clear();self.undo=[];self.redo=[];self.region=None;self.bounds=[]
+    self.project_name='Untitled Project'
+    self.header.update_project_info('Untitled Project',self.canvas_cfg['w'],self.canvas_cfg['h'],self.canvas_cfg['fps'])
+    self.details.config(text='')
+    self.update();self.status('Đã tạo phiên mới')
+
+ def toggle_ai_panel(self):
+    if self._ai_hidden:
+        self.outer.add(self.right,width=self.tm.layout.get('right_w',342),minsize=262,stretch='never')
+        self._ai_hidden=False
+    self.inspector('AI Edit')
+    self.prompt.focus_set()
+
+ def apply_layout_preset(self,preset):
+    if self.header.mode!='Editor':self.header.set_mode('Editor')
+    ow=max(800,self.outer.winfo_width());lh=max(500,self.left.winfo_height())
+    if preset in ('default','reset'):
+        if self._media_hidden:self.lib.pack(side='left',fill='y',before=self.center);self._media_hidden=False
+        if self._ai_hidden:self.outer.add(self.right,width=342,minsize=262,stretch='never');self._ai_hidden=False
+        if self._tl_hidden:self.left.add(self.lower,height=256,minsize=171,stretch='never');self._tl_hidden=False
+        self._user_sash=False
+        self.outer.sash_place(0,max(420,ow-342),0)
+        self.left.sash_place(0,0,max(240,lh-256))
+        self.status('Bố cục  •  Mặc định')
+    elif preset=='preview':
+        if not self._media_hidden:self.lib.pack_forget();self._media_hidden=True
+        if not self._ai_hidden:self.outer.forget(self.right);self._ai_hidden=True
+        self.left.sash_place(0,0,max(320,lh-180))
+        self._user_sash=True;self.status('Bố cục  •  Tập trung Preview')
+    elif preset=='timeline':
+        if self._tl_hidden:self.left.add(self.lower,height=360,minsize=171,stretch='never');self._tl_hidden=False
+        self.left.sash_place(0,0,max(220,int(lh*0.42)))
+        self._user_sash=True;self.status('Bố cục  •  Tập trung Timeline')
+    elif preset=='subtitle':
+        if self._ai_hidden:self.outer.add(self.right,width=380,minsize=262,stretch='never');self._ai_hidden=False
+        self.outer.sash_place(0,max(420,ow-390),0)
+        if self.compact:self.expand_tracks()
+        self.inspector('Inspector');self._user_sash=True;self.status('Bố cục  •  Tập trung phụ đề')
+    elif preset=='toggle_media':
+        if self._media_hidden:self.lib.pack(side='left',fill='y',before=self.center);self._media_hidden=False
+        else:self.lib.pack_forget();self._media_hidden=True
+    elif preset=='toggle_ai':
+        if self._ai_hidden:self.outer.add(self.right,width=342,minsize=262,stretch='never');self._ai_hidden=False
+        else:self.outer.forget(self.right);self._ai_hidden=True
+    elif preset=='toggle_timeline':
+        if self._tl_hidden:self.left.add(self.lower,height=256,minsize=171,stretch='never');self._tl_hidden=False
+        else:self.left.forget(self.lower);self._tl_hidden=True
+
+ def clean_subtitles(self):
+    self.mark();cleaned=0;kept=[]
+    for c in self.m['clips']:
+        if c['k'] in ('S1','S2') and c['k'] not in self.m['locked']:
+            t=' '.join(str(c.get('text','')).split())
+            if not t:cleaned+=1;continue
+            if t!=c['text']:c['text']=t;cleaned+=1
+        kept.append(c)
+    self.m['clips']=kept;self.update()
+    self.status(f'Đã làm sạch {cleaned} mục phụ đề')
 
  def _capture_layout(self):
     try:
@@ -627,7 +699,8 @@ class Studio:
  def setproject(self,m):
     self.region=None;self.bounds=[];self.stop();self.m=m;self.undo=[];self.redo=[];self.at=0;self.sel=None;self.ids.clear()
     p=m['file'];name=Path(p).name
-    self.heading.config(text=name[:26])
+    self.project_name=Path(p).stem
+    self.header.update_project_info(self.project_name,m['w'],m['h'],m['fps'])
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
     self.register(p)
     self.update();self.status('Đã nạp '+name)
@@ -665,15 +738,24 @@ class Studio:
     self.mark();self.m['clips']+=rows;self.m['context']=data.get('context',self.m['context'])
     if rows:self.choose(rows[0],True)
  def save(self):
-    if not self.m['file']:return
-    p=fd.asksaveasfilename(defaultextension='.dmstudio')
-    if p:Path(p).write_text(json.dumps(self.m,ensure_ascii=False),encoding='utf8')
- def load(self):
+    if not self.m['file']:return self.status('Chưa có video để lưu phiên')
+    p=fd.asksaveasfilename(defaultextension='.dmstudio',initialfile=self.project_name+'.dmstudio')
+    if p:
+        Path(p).write_text(json.dumps(self.m,ensure_ascii=False),encoding='utf8')
+        if p not in self.recent_sessions:self.recent_sessions.append(p)
+        self.status('Đã lưu phiên  •  '+Path(p).name)
+ def load(self,p=None):
     if self.busy:return
-    p=fd.askopenfilename(filetypes=[('DM Studio','*.dmstudio')])
+    p=p or fd.askopenfilename(filetypes=[('DM Studio','*.dmstudio')])
     if p:
         m=json.loads(Path(p).read_text(encoding='utf8'))
-        if not Path(m['file']).is_file():raise ValueError('Không thấy video gốc')
+        if not Path(m['file']).is_file():
+            if mb.askyesno('Thiếu tệp Media',f"Không thấy video gốc:\n{m['file']}\n\nChọn lại tệp video này?"):
+                alt=fd.askopenfilename(filetypes=[('Video','*.mp4 *.mov *.mkv *.webm *.avi')])
+                if not alt:return
+                m['file']=alt
+            else:return
+        if p not in self.recent_sessions:self.recent_sessions.append(p)
         self.setproject(m)
  def save_sub(self):
     k=simpledialog.askstring('Phụ đề','S1 / S2 / ASS (các lớp chữ đang bật)',initialvalue='S2')
@@ -714,7 +796,7 @@ class Studio:
         def reload(*_):
             n=provider.get();key.set(self.keys.get(n,os.getenv(n.upper()+'_API_KEY','')));model.set(self.defaults.get(n,''))
         def apply():
-            n=provider.get();self.keys[n]=key.get().strip();self.defaults.update({'provider':n,n:model.get().strip()});self.inspector('AI Edit')
+            n=provider.get();self.keys[n]=key.get().strip();self.defaults.update({'provider':n,n:model.get().strip()});self.header.update_connection_badge();self.inspector('AI Edit')
         provider.trace_add('write',reload);reload()
         btn(p,'Dùng trong phiên',apply,True,'top')
         label(box(p),'Câu hỏi ngoài mẫu và lời tại đầu phát sẽ được gửi đến API đã chọn. Có thể tính phí.',DIM,wraplength=210,justify='left')
@@ -1100,10 +1182,12 @@ class Studio:
         L.run(args+['-filter_complex',g,'-map','[v]','-frames:v','1','-n',p],d)
  def export(self):
     if not self.m['file']:return self.status('Chọn video trước')
-    p,f=pop(self.r,'Xuất MP4');name=value(Path(self.m['file']).stem+'_DM');res=value('Gốc');fps=value('Gốc');quality=value('19')
-    for s,v,opts in [('Tên video',name,None),('Cạnh ngắn',res,['Gốc','720','1080','1440','2160']),('FPS',fps,['Gốc',24,25,30,50,60]),('H.264 • CRF',quality,[16,19,22,26])]:
+    p,f=pop(self.r,'Xuất MP4')
+    base_stem=self.project_name if self.project_name and self.project_name!='Untitled Project' else Path(self.m['file']).stem
+    name=value(base_stem+'_DM');res=value('Gốc');ratio=value('Gốc');fps=value('Gốc');quality=value('19')
+    for s,v,opts in [('Tên video',name,None),('Độ phân giải',res,['Gốc','480','720','1080','1440','2160']),('Tỷ lệ',ratio,['Gốc','16:9','9:16','1:1','4:5']),('FPS',fps,['Gốc',24,25,30,50,60]),('H.264 • CRF',quality,[16,19,22,26])]:
         row=box(f);label(row,s,width=14);combo(row,v,opts,24) if opts else entry(row,v,24)
-    label(box(f),'Dùng các lớp đang bật • H.264 / AAC',DIM)
+    label(box(f),'Dùng các lớp đang bật • H.264 / AAC • Không ghi đè video gốc','text_muted')
     def start():
         dest=fd.asksaveasfilename(initialfile=Path(name.get()).stem+'.mp4',defaultextension='.mp4',parent=p)
         if not dest:return

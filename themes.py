@@ -56,7 +56,16 @@ PRESET_OVERRIDES = {
     'Gruvbox Material': {
         'app_bg': '#1D2021',
         'window_bg': '#202020',
-        'title_bar_bg': '#212121',
+        'title_bar_bg': '#202020',
+        'header_bg': '#202020',
+        'header_secondary': '#282828',
+        'header_btn_bg': '#32302F',
+        'header_btn_hover': '#3C3836',
+        'header_btn_pressed': '#45403D',
+        'header_icon': '#BDAE93',
+        'header_icon_hover': '#E2CCA9',
+        'header_divider': '#3C3836',
+        'badge_bg': '#282828',
         'main_panel_bg': '#282828',
         'secondary_panel_bg': '#2B2B2B',
         'sidebar_bg': '#242424',
@@ -218,6 +227,15 @@ def palette(name=DEFAULT, custom=None, custom_themes=None):
     popup_bg = ov.get('popup_bg', card_bg)
     modal_bg = ov.get('modal_bg', mix(main_panel_bg, sidebar_bg, 0.35))
     title_bar_bg = ov.get('title_bar_bg', mix(app_bg, sidebar_bg, 0.65))
+    header_bg = ov.get('header_bg', title_bar_bg)
+    header_secondary = ov.get('header_secondary', main_panel_bg)
+    header_btn_bg = ov.get('header_btn_bg', card_bg)
+    header_btn_hover = ov.get('header_btn_hover', hover_bg)
+    header_btn_pressed = ov.get('header_btn_pressed', mix(hover_bg, text_primary, 0.08 if dark else 0.10))
+    header_icon = ov.get('header_icon', text_secondary)
+    header_icon_hover = ov.get('header_icon_hover', text_primary)
+    header_divider = ov.get('header_divider', divider)
+    badge_bg = ov.get('badge_bg', header_secondary)
     secondary_panel_bg = ov.get('secondary_panel_bg', mix(main_panel_bg, sidebar_bg, 0.35))
     toolbar_bg = ov.get('toolbar_bg', mix(main_panel_bg, sidebar_bg, 0.45))
     footer_bg = ov.get('footer_bg', sidebar_bg)
@@ -285,6 +303,15 @@ def palette(name=DEFAULT, custom=None, custom_themes=None):
         'app_bg': app_bg,
         'window_bg': ov.get('window_bg', app_bg),
         'title_bar_bg': title_bar_bg,
+        'header_bg': header_bg,
+        'header_secondary': header_secondary,
+        'header_btn_bg': header_btn_bg,
+        'header_btn_hover': header_btn_hover,
+        'header_btn_pressed': header_btn_pressed,
+        'header_icon': header_icon,
+        'header_icon_hover': header_icon_hover,
+        'header_divider': header_divider,
+        'badge_bg': badge_bg,
         'main_panel_bg': main_panel_bg,
         'secondary_panel_bg': secondary_panel_bg,
         'sidebar_bg': sidebar_bg,
