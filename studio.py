@@ -144,6 +144,7 @@ class Studio:
     self.wave_show=True;self.wave_opacity=0.62;self.wave_height_pct=0.28;self.wave_pos_mode='bottom';self.wave_pos_y=1.0;self.wave_color='';self.thumb_mode='Fill'
     self.v1_edit_mode='video'
     self._wave_refs=[];self._track_resize=None;self._wave_zones=[];self._wave_drag=None;self._gain_tip_ids=[]
+    self._marquee=None;self._marquee_scroll_after=None
     self.defaults=gemini_provider.ApiCredentialStore.load_defaults()
     self.keys=gemini_provider.ApiCredentialStore.load_all_keys()
     self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
@@ -331,7 +332,13 @@ class Studio:
     btn(controls,'›',lambda:self.seek(self.at+1000/self.m['fps']))
     btn(controls,'›|',lambda:self.seek(self.m['dur']-100))
     btn(trans,'Toàn màn hình',self.fullscreen,False,'right').configure(font=('Segoe UI',-10))
-    r.bind('<Escape>',lambda e:r.attributes('-fullscreen',False))
+    def _on_escape(e):
+        if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
+        if r.attributes('-fullscreen'):
+            r.attributes('-fullscreen',False);return 'break'
+        if self.ids or self.sel:
+            self.clear_selection();return 'break'
+    r.bind('<Escape>',_on_escape)
     self.view=tk.Canvas(self.center,bg=self.tm.get('preview_bg'),highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
     self.tm.register(self.view,bg='preview_bg')
     self.view.bind('<Configure>',self._on_view_configure);self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move)
@@ -1129,6 +1136,10 @@ class Studio:
     src,dst=(self.redo,self.undo) if redo else (self.undo,self.redo)
     if src:
         dst.append(self.m);self.m=src.pop();self.change=None;self.ids.clear();self.sel=None;self.update()
+ def clear_selection(self):
+    self.ids.clear();self.sel=None
+    self.tl.delete('marquee');self.tl.delete('marquee_sel')
+    self.draw();self.inspector()
  def choose(self,c,seek=False,multi=False):
     if c and self.compact and c['k'] in ('V2','C1','F1'):self.expand_tracks()
     self.sel=c['id'] if c else None
@@ -1408,6 +1419,11 @@ class Studio:
         btn(arow,'Xóa Key',remove_key,False,'left')
         label(box(p),'API Key được mã hóa bằng Windows DPAPI trên máy, chỉ cần nhập 1 lần — mở lại tool tự động kết nối.',DIM,wraplength=210,justify='left')
         return
+    if tab=='Inspector' and len(self.ids)>1:
+        sel_clips=[x for x in self.m['clips'] if x['id'] in self.ids and x['k'] not in self.m['locked'] and not x.get('locked')]
+        if len(sel_clips)>1:
+            self._render_multi_inspector(p,caption,sel_clips)
+            return
     if not c:
         caption('Chọn clip trên timeline')
         return
@@ -1719,7 +1735,7 @@ class Studio:
             if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=p['status_err'] if c.get('obsolete') else p['clip_selected'],width=1.5)
         y+=h
     t.configure(scrollregion=(0,0,total_w,y))
-    self.selection.config(text=f'{len(self.ids)} đã chọn' if self.ids else '')
+    self.selection.config(text=f'Đã chọn {len(self.ids)} clip' if self.ids else '')
     self.head()
  def head(self):
     t=self.tl;x=120+self.factor*self.at;p=self.tm.colors
@@ -1734,10 +1750,165 @@ class Studio:
     t.delete('head')
     self._head_line_id=t.create_line(x,7,x,550,fill=p['playhead'],width=1.5,tags='head')
     self._head_poly_id=t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=p['playhead_handle'],outline='',tags='head')
- def down(self,e):
-    t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None;self._track_resize=None;self._wave_drag=None
+ def _render_multi_inspector(self,p,caption,sel_clips):
+    """Multi-Clip Batch Inspector (§06, §09) — shows 'Đang chọn N clip', 'Nhiều giá trị',
+    and applies compatible batch edits in ONE Undo transaction without altering text content."""
+    caption(f'Đang chọn {len(sel_clips)} clip')
+    sub_cs=[x for x in sel_clips if x['k'] in TEXT]
+    aud_cs=[x for x in sel_clips if x['k'].startswith('A') or (x['k']=='V1' and self.tl_actions.clip_has_audio(x))]
+    vid_cs=[x for x in sel_clips if x['k']=='V1']
+    parts=[]
+    if sub_cs:parts.append(f'{len(sub_cs)} phụ đề')
+    if vid_cs:parts.append(f'{len(vid_cs)} video')
+    if aud_cs:parts.append(f'{len(aud_cs)} audio')
+    label(box(p),' • '.join(parts) or f'{len(sel_clips)} đối tượng',DIM,9)
+    # Group action buttons (§06)
+    g1=box(p)
+    btn(g1,'Sao chép',lambda:self.tl_actions.copy_selected(),False)
+    btn(g1,'Nhân đôi',lambda:self.duplicate(),False)
+    btn(g1,'Xóa nhóm',lambda:self.delete(),False)
+    g2=box(p)
+    if len(vid_cs)>=2:
+        btn(g2,'Gộp Compound',lambda:self.tl_actions.create_compound_clip(),False)
+    btn(g2,'Liên kết' if not self.link else 'Hủy liên kết',lambda:self.switch('link'),self.link)
+    btn(g2,'Bỏ chọn',self.clear_selection,False)
+
+    # Batch Subtitle Style controls — strictly scoped to selected cues ONLY (§06, §09)
+    if sub_cs:
+        caption(f'Định dạng hàng loạt ({len(sub_cs)} phụ đề)')
+        def _common(key,default=''):
+            vals={x.get('style',{}).get(key,default) for x in sub_cs}
+            return next(iter(vals)) if len(vals)==1 else 'Nhiều giá trị'
+        def _batch_sub(changes):
+            if not changes:return
+            self.mark()
+            for x in sub_cs:
+                x.setdefault('style',{}).update(deepcopy(changes))
+            self.last_style_sync_msg=f'✓ Đã áp dụng cho {len(sub_cs)} câu đang chọn.'
+            self.draw();self.refresh(False);self.inspector()
+        frow=box(p);label(frow,'Phông',DIM,width=8)
+        fvar=value(str(_common('font','Arial')))
+        fcb=combo(frow,fvar,self.fonts,12,free=True)
+        def _apply_bf(_e=None):
+            fn=fvar.get().strip()
+            if fn and fn!='Nhiều giá trị':
+                font_manager.record_recent_font(fn)
+                _batch_sub({'font':fn})
+        fcb.bind('<<ComboboxSelected>>',_apply_bf);fcb.bind('<Return>',_apply_bf)
+        srow=box(p);label(srow,'Cỡ chữ',DIM,width=8)
+        svar=value(str(_common('size',44)))
+        se=entry(srow,svar,7)
+        se.bind('<Return>',lambda _e:_batch_sub({'size':max(8,min(240,int(float(svar.get()))))}) if svar.get().replace('.','').isdigit() else None)
+        btn(srow,'Áp cỡ',lambda:_batch_sub({'size':max(8,min(240,int(float(svar.get()))))}) if svar.get().replace('.','').isdigit() else None,False)
+        crow=box(p)
+        for key,lbl in [('color','Màu chữ'),('edge','Viền')]:
+            def _pk(k0=key):
+                col=colorchooser.askcolor(parent=self.r)[1]
+                if col:_batch_sub({k0:col})
+            btn(crow,lbl,_pk,False)
+        btn(crow,'B',lambda:_batch_sub({'bold':not bool(sub_cs[0]['style'].get('bold'))}),False)
+        yrow=box(p);label(yrow,'Vị trí Y%',DIM,width=8)
+        for yl,yv in [('Trên',15),('Giữa',50),('Dưới',86)]:
+            btn(yrow,yl,lambda v0=yv:_batch_sub({'y':v0}),False).config(padx=4)
+        arow=box(p)
+        btn(arow,'🌐 Dịch các câu chọn…',lambda:self.tl_actions.open_translate_subtitle_dialog(sub_cs[0]),True)
+        btn(arow,'🎙 Lồng tiếng…',lambda:self.tl_actions.open_tts_subtitle_dialog(sub_cs[0]),False)
+
+    # Batch Audio controls (§06)
+    if aud_cs:
+        caption(f'Âm thanh hàng loạt ({len(aud_cs)} clip)')
+        vols={int(round(x.get('vol',100))) for x in aud_cs}
+        v_txt=f'{next(iter(vols))}%' if len(vols)==1 else 'Nhiều giá trị'
+        label(box(p),f'Âm lượng hiện tại: {v_txt}',DIM,10)
+        def _batch_aud(changes):
+            self.mark()
+            for x in aud_cs:
+                x.update(changes)
+            self.draw();self.inspector()
+            if self.playing:self.refresh(True)
+        vrow=box(p)
+        for vl in (0,50,100,150):
+            btn(vrow,f'{vl}%',lambda v0=vl:_batch_aud({'vol':v0,'muted':(v0==0)}),False).config(padx=5)
+        mrow=box(p)
+        any_unmuted=any(not x.get('muted') for x in aud_cs)
+        btn(mrow,'Tắt tiếng nhóm' if any_unmuted else 'Bật tiếng nhóm',lambda:_batch_aud({'muted':any_unmuted}),not any_unmuted)
+        btn(mrow,'Fade 300ms',lambda:_batch_aud({'fadein':300,'fadeout':300}),False)
+ def _marquee_hit_ids(self,rx0,ry0,rx1,ry1):
+    """Fast O(N) intersection by exact Timeline timestamp & Track Y coordinates (works off-viewport & 2000+ cues, respects Lock §05, §10)."""
+    locked_tracks=set(self.m.get('locked',[]))
+    hit_tracks=set()
     for ya,yb,k in self.lanes:
-        if abs(y-yb)<=4:
+        if k in locked_tracks:continue
+        if yb>=ry0 and ya<=ry1:
+            hit_tracks.add(k)
+    if not hit_tracks:return set()
+    fac=max(1e-5,self.factor)
+    t0=(rx0-120.0)/fac
+    t1=(rx1-120.0)/fac
+    found=set()
+    for c in self.m['clips']:
+        if c['k'] not in hit_tracks or c.get('locked'):continue
+        if c['b']>=t0 and c['a']<=t1:
+            found.add(c['id'])
+    return found
+ def _update_marquee_visuals(self):
+    mq=self._marquee
+    if not mq:return
+    t=self.tl;p=self.tm.colors
+    rx0,rx1=sorted((mq['x0'],mq['x1']))
+    ry0,ry1=sorted((mq['y0'],mq['y1']))
+    hit_ids=self._marquee_hit_ids(rx0,ry0,rx1,ry1)
+    if mq['ctrl']:
+        new_ids=mq['base_ids']^hit_ids
+    elif mq['shift']:
+        new_ids=mq['base_ids']|hit_ids
+    else:
+        new_ids=hit_ids
+    if new_ids!=self.ids:
+        self.ids=new_ids
+        if self.sel not in self.ids:
+            self.sel=next(iter(self.ids),None)
+        # Ultra-lightweight highlight overlay only for visible hit clips (ZERO full draw() rebuild!)
+        t.delete('marquee_sel')
+        for a,b,z,q,c in self.hits:
+            if c['id'] in self.ids:
+                t.create_rectangle(a,z+2,b-1,q-3,outline=p['clip_selected'],width=2,tags='marquee_sel')
+        self.selection.config(text=f'Đã chọn {len(self.ids)} clip' if self.ids else '')
+    t.delete('marquee')
+    t.create_rectangle(rx0,ry0,rx1,ry1,outline=p['accent'],width=1,fill=p['accent'],stipple='gray12',tags='marquee')
+    t.tag_raise('marquee')
+ def _stop_marquee_autoscroll(self):
+    if getattr(self,'_marquee_scroll_after',None):
+        try:self.r.after_cancel(self._marquee_scroll_after)
+        except Exception:pass
+        self._marquee_scroll_after=None
+ def _marquee_autoscroll_tick(self):
+    self._marquee_scroll_after=None
+    mq=self._marquee
+    if not mq:return
+    t=self.tl
+    vw=max(1,t.winfo_width());vh=max(1,t.winfo_height())
+    ex,ey=mq['last_ex'],mq['last_ey']
+    dx_u=0;dy_u=0
+    if ex>vw-28:dx_u=max(1,min(5,int((ex-(vw-28))/6)+1))
+    elif ex<148 and ex>=0:dx_u=-max(1,min(5,int((148-ex)/6)+1))
+    if ey>vh-22:dy_u=max(1,min(3,int((ey-(vh-22))/8)+1))
+    elif ey<42 and ey>=0:dy_u=-max(1,min(3,int((42-ey)/8)+1))
+    if dx_u or dy_u:
+        if dx_u:t.xview_scroll(dx_u,'units')
+        if dy_u:t.yview_scroll(dy_u,'units')
+        mq['x1']=max(120.0,t.canvasx(ex))
+        mq['y1']=max(23.0,t.canvasy(ey))
+        self._update_marquee_visuals()
+        self._marquee_scroll_after=self.r.after(30,self._marquee_autoscroll_tick)
+ def down(self,e):
+    t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None;self._track_resize=None;self._wave_drag=None;self._marquee=None
+    self._stop_marquee_autoscroll()
+    # 0. Clicking in the top Time Ruler (y < 23) ALWAYS scrubs Playhead (§04 — zero conflict with marquee!)
+    if y<23 and x>=120:
+        self.seek((x-120)/self.factor);self.drag='seek';return
+    for ya,yb,k in self.lanes:
+        if abs(y-yb)<=(4 if x<120 else 2):
             self._track_resize=(k,y,timeline.track_height(k,self.track_heights,self.tracks_collapsed))
             return
     for a,b,y0,y1,wy0,wy1,gy,c in reversed(getattr(self,'_wave_zones',[])):
@@ -1765,19 +1936,52 @@ class Studio:
             return
     for a,b,z,q,c in reversed(self.hits):
         if a<=x<b and z<=y<q:
+            if c['k'] in self.m['locked'] or c.get('locked'):
+                self.status(f"Track {c['k']} đang khóa — không thể chỉnh sửa")
+                return
             if c['k']=='V1' and self.tl_actions.clip_has_audio(c):
                 wy0,wy1=timeline.calc_wave_rect(z,q,self.wave_height_pct,self.wave_pos_mode,self.wave_pos_y)
                 hit_speaker=(x>=b-26 and y<=z+19)
                 self.v1_edit_mode='audio' if ((wy0<=y<=wy1) or hit_speaker) else 'video'
-            if e.state&1:
+            is_ctrl=bool(e.state&4);is_shift=bool(e.state&1)
+            if is_ctrl:
+                # Ctrl+Click toggles clip in/out of selection (§03)
+                if c['id'] in self.ids:
+                    self.ids.discard(c['id'])
+                    self.sel=next(iter(self.ids),None)
+                else:
+                    self.ids.add(c['id']);self.sel=c['id']
+                self.draw();self.inspector();return
+            elif is_shift:
                 self.ids.add(c['id']);self.sel=c['id'];self.draw();self.inspector()
+            elif c['id'] in self.ids and len(self.ids)>1:
+                # Keep multi-selection intact so dragging moves the ENTIRE selected group (§07)!
+                self.sel=c['id']
             else:
-                self.choose(c,True,bool(e.state&4))
-            if c['k'] in self.m['locked']:return
+                self.choose(c,True,False)
             mode='a' if x-a<4 else 'b' if b-x<4 else 'move'
-            group=[(v,v['a'],v['b'],v['offset']) for v in self.m['clips'] if v==c or (self.link and mode=='move' and c['pair'] and v['pair']==c['pair'])]
-            if not any(v['k'] in self.m['locked'] for v,*_ in group):self.drag=(x,mode,group,False)
+            # Build group: all selected unlocked clips when moving a multi-selection + linked pairs (§07)
+            if mode=='move' and len(self.ids)>1 and c['id'] in self.ids:
+                base_set=[v for v in self.m['clips'] if v['id'] in self.ids and v['k'] not in self.m['locked'] and not v.get('locked')]
+                pair_keys={v['pair'] for v in base_set if self.link and v.get('pair')}
+                seen_ids={v['id'] for v in base_set}
+                for v in self.m['clips']:
+                    if v['id'] not in seen_ids and v.get('pair') in pair_keys and v['k'] not in self.m['locked'] and not v.get('locked'):
+                        base_set.append(v);seen_ids.add(v['id'])
+                group=[(v,v['a'],v['b'],v['offset']) for v in base_set]
+            else:
+                group=[(v,v['a'],v['b'],v['offset']) for v in self.m['clips'] if v==c or (self.link and mode=='move' and c['pair'] and v['pair']==c['pair'])]
+            if group and not any(v['k'] in self.m['locked'] or v.get('locked') for v,*_ in group):
+                self.drag=(x,mode,group,False)
             return
+    # Empty space inside Timeline track area -> Start Marquee Selection (§01, §03, §04)
+    if x>=120 and y>=23:
+        self._marquee={
+            'x0':x,'y0':y,'x1':x,'y1':y,
+            'ctrl':bool(e.state&4),'shift':bool(e.state&1),
+            'base_ids':set(self.ids),'moved':False,'last_ex':e.x,'last_ey':e.y,
+        }
+        return
     self.seek((x-120)/self.factor);self.drag='seek'
  def timeline_context_click(self,e):
     """Right-click on Timeline: identify exact (trackId, clipId, in_wave), preserve Playhead & playback, show context menu."""
@@ -1800,6 +2004,22 @@ class Studio:
             self.sel=hit_clip['id']
     self.tl_menu.show(e,hit_clip,hit_track,in_wave=in_wave)
  def move(self,e):
+    if getattr(self,'_marquee',None):
+        mq=self._marquee
+        x=max(120.0,self.tl.canvasx(e.x));y=max(23.0,self.tl.canvasy(e.y))
+        mq['x1']=x;mq['y1']=y;mq['last_ex']=e.x;mq['last_ey']=e.y
+        if not mq['moved'] and (abs(x-mq['x0'])>=4 or abs(y-mq['y0'])>=4):
+            mq['moved']=True
+        if mq['moved']:
+            self._update_marquee_visuals()
+            # Trigger smooth auto-scroll if cursor nears Timeline viewport edges (§08)
+            vw=max(1,self.tl.winfo_width());vh=max(1,self.tl.winfo_height())
+            near_edge=(e.x>vw-28 or (e.x<148 and e.x>=0) or e.y>vh-22 or (e.y<42 and e.y>=0))
+            if near_edge and not getattr(self,'_marquee_scroll_after',None):
+                self._marquee_scroll_after=self.r.after(30,self._marquee_autoscroll_tick)
+            elif not near_edge:
+                self._stop_marquee_autoscroll()
+        return
     if getattr(self,'_track_resize',None):
         k,y0,h0=self._track_resize
         dy=self.tl.canvasy(e.y)-y0
@@ -1865,6 +2085,17 @@ class Studio:
         if mode=='b':c['b']=min(self.m['dur'],max(a+1,b+d))
     self.schedule_draw()
  def release(self,e):
+    if getattr(self,'_marquee',None):
+        mq=self._marquee;self._marquee=None
+        self._stop_marquee_autoscroll()
+        self.tl.delete('marquee');self.tl.delete('marquee_sel')
+        if not mq['moved'] and not mq['ctrl'] and not mq['shift']:
+            # Single click on empty Timeline space clears selection (§03)
+            self.ids.clear();self.sel=None
+        self.draw();self.inspector()
+        if self.ids:
+            self.status(f'Đã chọn {len(self.ids)} clip')
+        return
     if getattr(self,'_track_resize',None):
         k=self._track_resize[0];self._track_resize=None
         self.status(f'Chiều cao track {k}: {self.track_heights.get(k)}px')
