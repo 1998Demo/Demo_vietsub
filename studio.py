@@ -8,6 +8,7 @@ import export_dialog
 import timeline
 import timeline_context
 import stt_studio
+import font_manager
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -137,7 +138,9 @@ class Studio:
     self.v1_edit_mode='video'
     self._wave_refs=[];self._track_resize=None
     self.defaults={};self.keys={};self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
-    self.fonts=sorted(set(font.families(r)))
+    self.fonts=font_manager.list_real_fonts(r)
+    self.style_scope='current'  # 'current' | 'selected' | 'track'
+    self.style_clipboard=None
     r.report_callback_exception=lambda t,e,b:mb.showerror('DM Tool',str(e))
     self.grid_on=False;self.region=None;self.assets={};self.pick=None;self.jobs=[];self.processing=False
     self.actions=['Tách phụ đề','Dịch','Kiểm duyệt','Lồng tiếng','Sửa lỗi']
@@ -937,11 +940,33 @@ class Studio:
     self.sync=False
     self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
  def edit(self,c,k,v,style=False):
-    if c['k'] in self.m['locked'] or self.current(c['id']) is not c:return
+    if c['k'] in self.m['locked']:return
+    cur=self.current(c['id'])
+    if cur is None:return
+    c=cur
     if (k=='a' and v>=c['b']) or (k=='b' and v<=c['a']):return
     dest=c['style'] if style else c
     if dest.get(k)==v:return
-    self.mark((c['id'],k));dest[k]=v
+    self.mark((c['id'],k))
+    # Apply style changes according to chosen scope (current / selected / entire track)
+    if style and c['k'] in TEXT:
+        scope=getattr(self,'style_scope','current')
+        if scope=='track':
+            targets=[x for x in subtitles(self.m,c['k']) if x['k'] not in self.m['locked']]
+        elif scope=='selected' and len(self.ids)>1:
+            targets=[x for x in self.m['clips'] if x['id'] in self.ids and x['k'] in TEXT and x['k'] not in self.m['locked']]
+        else:
+            targets=[c]
+        for x in targets:
+            x['style'][k]=v
+    else:
+        dest[k]=v
+        if k=='text' and c['k'] in TEXT:
+            c['manual']=True
+    # If editing a subtitle while Playhead is outside its span, move Playhead into clip so Preview updates live!
+    if c['k'] in TEXT and not self.playing and not (c['a']<=self.at<c['b']):
+        self.at=min(self.m['dur']-1,c['a']+min(100,max(0,(c['b']-c['a'])//2)))
+        self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
     if k in ('a','b'):self.form()
     if k in ('text','dub'):
         c['manual']=True
@@ -1210,6 +1235,10 @@ class Studio:
             for title,vals in [('Tự nhiên',(0,100,100)),('Rực rỡ',(3,110,135)),('Đen trắng',(0,110,0))]:
                 btn(row,title,lambda v=vals:apply_values(dict(zip(('light','contrast','sat'),v)))).config(padx=3,font=('Segoe UI',-11))
     if k in TEXT:
+        # Style Scope Selector (§08): Current Cue / Selected Cues / Entire Track
+        sc_row=box(p)
+        for sc_val,sc_lbl in [('current','Câu này'),('selected','Đang chọn'),('track','Cả Track')]:
+            btn(sc_row,sc_lbl,lambda sv=sc_val:(setattr(self,'style_scope',sv),self.inspector()),getattr(self,'style_scope','current')==sc_val).config(padx=4,font=('Segoe UI',-10))
         self.words=w=tk.Text(p,height=3,bg=self.tm.get('input_bg'),fg=self.tm.get('text_primary'),insertbackground=self.tm.get('text_primary'),bd=0,highlightthickness=1,highlightbackground=self.tm.get('input_border'),highlightcolor=self.tm.get('focus_border'),width=22,padx=6,pady=5,wrap='word')
         self.tm.register(w,bg='input_bg',fg='text_primary',insertbackground='text_primary',highlightbackground='input_border',highlightcolor='focus_border')
         w.pack(fill='x',padx=4,pady=5);w.insert('1.0',c['text'])
@@ -1219,23 +1248,39 @@ class Studio:
             if w.edit_modified():
                 w.edit_modified(False);rewrite(e)
         w.edit_modified(False);w.bind('<<Modified>>',typed)
-        field('Phông','font',opts=self.fonts,style=True)
+        # Real Font Selector + Interactive Font Manager button
+        frow=box(p);label(frow,'Phông',DIM,width=8)
+        fvar=value(c['style'].get('font','Arial'))
+        fcb=combo(frow,fvar,self.fonts,12)
+        def _on_font_pick(*_):
+            fn=fvar.get().strip()
+            if fn and fn!=c['style'].get('font'):
+                font_manager.record_recent_font(fn)
+                self.edit(c,'font',fn,True)
+        fvar.trace_add('write',_on_font_pick)
+        btn(frow,'Font…',lambda:font_manager.open_font_picker(self,c['style'].get('font','Arial'),lambda fn:(self.edit(c,'font',fn,True),self.inspector())),False,'right').config(padx=5,font=('Segoe UI',-10))
         field('Cỡ chữ','size',8,240,style=True)
         row=box(p)
         for key,s in [('bold','B'),('italic','I'),('underline','U')]:
             btn(row,s,lambda key=key:(self.edit(c,key,not c['style'][key],True),self.inspector()),c['style'][key])
         def pick(key):
-            color=colorchooser.askcolor(c['style'][key])[1]
+            color=colorchooser.askcolor(c['style'].get(key,'#FFFFFF'))[1]
             if color:self.edit(c,key,color,True);self.inspector()
-        for key,s in [('color','Chữ'),('edge','Viền')]:
-            btn(row,s,lambda key=key:pick(key)).config(bg=c['style'][key],fg='black' if int(c['style'][key][1:3],16)>170 else 'white')
+        for key,s in [('color','Chữ'),('edge','Viền'),('bg_color','Nền')]:
+            hx=c['style'].get(key,'#000000')
+            btn(row,s,lambda key=key:pick(key)).config(bg=hx,fg='black' if int(hx[1:3],16)>170 else 'white')
         row=box(p)
         for title,anchor,x in [('Trái',4,6),('Giữa',5,50),('Phải',6,94)]:
             btn(row,title,lambda a=anchor,x=x:apply_values(dict(anchor=a,x=x)),dest['anchor']==anchor)
         for title,y in [('Trên',15),('Dưới',86)]:btn(row,title,lambda y=y:apply_values(dict(y=y))).config(padx=3)
+        brow=box(p)
+        btn(brow,'Hộp nền chữ',lambda:(self.edit(c,'bg_enabled',not c['style'].get('bg_enabled',False),True),self.inspector()),bool(c['style'].get('bg_enabled',False)))
+        btn(brow,'Chép kiểu',lambda:(setattr(self,'style_clipboard',deepcopy(c['style'])),self.status('Đã sao chép định dạng phụ đề')))
+        btn(brow,'Dán kiểu',lambda:self._paste_style(c) if getattr(self,'style_clipboard',None) else self.status('Chưa sao chép định dạng'))
         field('Giãn chữ','spacing',0,20,style=True)
         field('Độ đục %','alpha',0,100,style=True)
         for s,key,hi in [('Viền','outline',20),('Bóng','shadow',20),('X %','x',100),('Y %','y',100)]:field(s,key,0,hi,style=True)
+        field('Xoay °','angle',-180,180,style=True)
         field('Hiệu ứng','effect',opts=L.EFFECTS,style=True)
         btn(p,'Sao chép kiểu cho cả track',lambda:self.allstyle(c),False,'top')
         field('Vai','role')
@@ -1260,6 +1305,9 @@ class Studio:
     self.mark()
     for x in subtitles(self.m,c['k']):x['style']=deepcopy(c['style'])
     self.refresh()
+ def _paste_style(self,c):
+    if not getattr(self,'style_clipboard',None) or c['k'] in self.m['locked']:return
+    self.mark();c['style'].update(deepcopy(self.style_clipboard));self.inspector();self.refresh();self.status('Đã dán định dạng phụ đề')
  def flag(self,k,key):
     self.mark();a=self.m[key];a.remove(k) if k in a else a.append(k);self.update()
  def expand_tracks(self):
@@ -1592,12 +1640,15 @@ class Studio:
     vw=max(16,self.view.winfo_width());vh=max(16,self.view.winfo_height())
     cw,ch=C.canvas_dims(m)
     geom=playback_engine.compute_display_rect(vw,vh,cw,ch,self.view_mode,self.view_zoom,self.view_pan[0],self.view_pan[1])
+    q_mode=self.perf_cfg.get('preview_quality','Auto')
     size=playback_engine.compute_decode_size(
         geom['display_w'],geom['display_h'],cw,ch,
-        self.perf_cfg.get('preview_quality','Auto'),self.perf_cfg.get('mode','Tự động'),play
+        q_mode,self.perf_cfg.get('mode','Tự động'),play,
+        quality_priority=bool(self.perf_cfg.get('quality_priority',True)),
     )
     play_fps=max(10.0,min(60.0,float(m.get('fps') or 30.0)))
-    proxy_src=self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
+    # NEVER use low-res Proxy when Full quality or paused (prioritize crisp frame accuracy!)
+    proxy_src=None if (q_mode=='Full' or not play) else self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
     hw_args,dec_label=self.hw_accel.select_hwaccel_args(self.perf_cfg,m.get('w',0),m.get('h',0),m.get('vcodec',''))
     self.perf_stats.reset()
     self.perf_stats.src_fps=play_fps
@@ -1724,7 +1775,7 @@ class Studio:
     x=geom['offset_x'];y=geom['offset_y']
     self.at=t;self.W=w;self.H=h;self.OX=x;self.OY=y
     self.last_decode_size=(dec_w,dec_h)
-    self.pic=render_photo(data,dec_w,dec_h,w,h)
+    self.pic=render_photo(data,dec_w,dec_h,w,h,high_quality=not self.playing)
     if self._view_img_id:
         try:
             v.coords(self._view_img_id,x,y)
@@ -1954,12 +2005,13 @@ class Studio:
 def ppm(raw,w,h):
     return tk.PhotoImage(data=f'P6\n{w} {h}\n255\n'.encode()+raw,format='ppm')
 
-def render_photo(raw,dec_w,dec_h,disp_w,disp_h):
+def render_photo(raw,dec_w,dec_h,disp_w,disp_h,high_quality=True):
     """Convert decoded RGB24 frame (dec_w x dec_h) into Tk PhotoImage at exact (disp_w x disp_h).
-    Strictly decouples Preview Quality decode resolution from on-screen display size."""
+    Uses Lanczos when paused and Bicubic during playback for crisp, artifact-free display."""
     if _PILImage is not None and _PILImageTk is not None:
         img=_PILImage.frombytes('RGB',(dec_w,dec_h),raw)
         if dec_w!=disp_w or dec_h!=disp_h:
-            img=img.resize((max(2,int(disp_w)),max(2,int(disp_h))),_PILImage.BILINEAR)
+            filt=_PILImage.LANCZOS if high_quality else _PILImage.BICUBIC
+            img=img.resize((max(2,int(disp_w)),max(2,int(disp_h))),filt)
         return _PILImageTk.PhotoImage(img)
     return ppm(raw,dec_w,dec_h)

@@ -38,6 +38,7 @@ DEFAULT_PERF_CFG = {
     'mode': 'Tự động',
     'decoder': 'Tự động',
     'preview_quality': 'Auto',
+    'quality_priority': True,
     'proxy_res': '720p',
     'gpu_accel': True,
     'hw_decode': True,
@@ -468,16 +469,17 @@ def compute_display_rect(viewport_w, viewport_h, canvas_w, canvas_h,
 
 
 def compute_decode_size(display_w, display_h, canvas_w, canvas_h,
-                        quality_mode='Auto', perf_mode='Tự động', playing=False):
+                        quality_mode='Auto', perf_mode='Tự động', playing=False,
+                        quality_priority=True):
     """Compute FFmpeg decode resolution (dec_w, dec_h) strictly for detail/performance.
-    Changing Preview Quality (Full / 1/2 / 1/4 / 1/8 / Auto) ONLY reduces decode pixels;
-    the frame is ALWAYS upscaled back to (display_w, display_h) on screen."""
+    - Full: ALWAYS full crisp resolution (1.0x), never downscaled.
+    - Auto: Full crisp resolution when paused or quality_priority=True; adaptive when playing in perf mode.
+    - 1/2 / 1/4: Reduces decode load while display size remains 100% unchanged."""
     dw = max(16, int(display_w))
     dh = max(16, int(display_h))
     cw = max(16, int(canvas_w))
     ch = max(16, int(canvas_h))
 
-    # Base target is the displayed size, capped at logical canvas size so we don't over-decode
     base_scale = min(1.0, min(cw / dw, ch / dh)) if (dw > cw or dh > ch) else 1.0
     bw = max(16, int(round(dw * base_scale)))
     bh = max(16, int(round(dh * base_scale)))
@@ -487,17 +489,15 @@ def compute_decode_size(display_w, display_h, canvas_w, canvas_h,
     elif quality_mode in ('1/2', '1/4', '1/8'):
         q_scale = QUALITY_SCALES[quality_mode]
     else:
-        # Auto mode: full crisp detail when paused; adaptive cap when playing
-        if not playing:
+        # Auto: prioritize crisp Full resolution whenever paused or quality_priority is active
+        if not playing or quality_priority or perf_mode == 'Chất lượng cao':
             q_scale = 1.0
         elif perf_mode == 'Ưu tiên mượt':
             q_scale = 0.5
         elif perf_mode == 'Cân bằng':
             q_scale = 0.75
-        elif perf_mode == 'Chất lượng cao':
-            q_scale = 1.0
         else:
-            q_scale = min(1.0, 960.0 / max(bw, bh)) if max(bw, bh) > 960 else 1.0
+            q_scale = 1.0
 
     dec_w = max(64, int(round(bw * q_scale / 2.0)) * 2)
     dec_h = max(64, int(round(bh * q_scale / 2.0)) * 2)

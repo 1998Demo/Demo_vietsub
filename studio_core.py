@@ -107,22 +107,22 @@ def transform(c,W,H):
     return result
 
 def _fit_to_canvas_filter(src_w,src_h,W,H,fit_mode='fit',bg_hex='#000000',tag='src0'):
-    """Map source (src_w x src_h) into canvas (W x H) preserving aspect ratio without stretching."""
+    """Map source (src_w x src_h) into canvas (W x H) preserving aspect ratio with sharp Lanczos scaling."""
     same_ar=src_w>0 and src_h>0 and abs((src_w/src_h)-(W/H))<0.015
     if same_ar:
-        return f'scale={W}:{H},setsar=1'
+        return f'scale={W}:{H}:flags=lanczos,setsar=1'
     if fit_mode=='fill':
-        return f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1'
+        return f'scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1'
     if fit_mode=='blur_bg':
         return (
             f'split[{tag}_b][{tag}_f];'
-            f'[{tag}_b]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=22,setsar=1[{tag}_bg];'
-            f'[{tag}_f]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[{tag}_fg];'
+            f'[{tag}_b]scale={W}:{H}:force_original_aspect_ratio=increase:flags=bicubic,crop={W}:{H},gblur=sigma=22,setsar=1[{tag}_bg];'
+            f'[{tag}_f]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[{tag}_fg];'
             f'[{tag}_bg][{tag}_fg]overlay=(W-w)/2:(H-h)/2'
         )
     col=(bg_hex or '#000000').lstrip('#')
     if len(col)!=6:col='000000'
-    return f'scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{col},setsar=1'
+    return f'scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{col},setsar=1'
 
 def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False):
     src_file=source_override or m['file']

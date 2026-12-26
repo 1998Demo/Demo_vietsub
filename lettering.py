@@ -9,7 +9,8 @@ def default(key):
     return dict(anchor=5,alpha=100,spacing=0,enabled=False,font='Arial',size=54 if key=='title' else 40,
                 color='#FFFFFF',edge='#101018',outline=2,shadow=1,bold=True,
                 italic=False,underline=False,effect=EFFECTS[0],x=50,
-                y={'title':18,'source':72,'subtitle':86}[key])
+                y={'title':18,'source':72,'subtitle':86}[key],
+                bg_enabled=False,bg_color='#000000',bg_alpha=55,angle=0,scale_x=100,scale_y=100)
 
 def resolve(project,key):
     return {**default(key),**project.get('styles',{}).get(key,{})}
@@ -75,7 +76,13 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         shadow=number(s['shadow'],0,20)
         align=number(s['anchor'],4,6);spacing=number(s['spacing'],0,20)
         alpha=round(255*(100-number(s['alpha'],0,100))/100)
-        head+=f"Style: {key},{font},{size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},&H80000000,{flags},0,100,100,{spacing},0,1,{border},{shadow},{align},12,12,0,1\n"
+        bstyle=3 if s.get('bg_enabled') else 1
+        bg_hex=s.get('bg_color','#000000') if re.fullmatch('#[0-9A-Fa-f]{6}',str(s.get('bg_color',''))) else '#000000'
+        bg_a=round(255*(100-number(s.get('bg_alpha',55),0,100))/100)
+        back_col=f'&H{bg_a:02X}'+bg_hex[5:7]+bg_hex[3:5]+bg_hex[1:3]
+        sx=number(s.get('scale_x',100),25,300);sy=number(s.get('scale_y',100),25,300)
+        ang=number(s.get('angle',0),-180,180)
+        head+=f"Style: {key},{font},{size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},{back_col},{flags},0,{sx},{sy},{spacing},{ang},{bstyle},{border},{shadow},{align},12,12,0,1\n"
         x=round(W*number(s['x'],0,100)/100)
         y=round(H*number(s['y'],0,100)/100)
         if key=='title':
@@ -98,15 +105,21 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             events.append(f"Dialogue: {int(key=='title')},{stamp(cs)},{stamp(max(cs+1,b//10))},{key},,0,0,0,,{{{pos}}}{content(text)}")
     return head+'\n'.join(events)+'\n'
 FONTDIR=Path(__file__).resolve().parent/'fonts'
+USER_FONTDIR=Path.home()/'.dm_editor'/'fonts'
 def font_filter(d):
     import shutil
-    fonts=[p for p in FONTDIR.glob('*') if p.suffix.lower() in ('.ttf','.otf') and p.is_file()]
+    fonts=[]
+    for folder in (FONTDIR,USER_FONTDIR):
+        if folder.is_dir():
+            fonts.extend(p for p in folder.glob('*') if p.suffix.lower() in ('.ttf','.otf') and p.is_file())
     if not fonts:return 'ass=text.ass'
     local=Path(d,'fonts')
-    local.mkdir()
+    local.mkdir(exist_ok=True)
     for p in fonts:
-        try:os.link(p,local/p.name)
-        except OSError:shutil.copyfile(p,local/p.name)
+        dst=local/p.name
+        if dst.exists():continue
+        try:os.link(p,dst)
+        except OSError:shutil.copyfile(p,dst)
     return 'ass=text.ass:fontsdir=fonts'
 
 def from_translated_srt(project):
