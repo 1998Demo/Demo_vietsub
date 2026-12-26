@@ -32,24 +32,40 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.ai_progress_controller import DMProgressController
+from core.ai_progress_controller import DMProgressController, STAGE_STATUS_LABELS
 from core.dubbing.cue_audit import CueAuditSummary, CueIssue, sanitize_log_text
 from ui.icons import make_svg_icon
 
 HOTLINE_BANNER_TEXT: str = "DM Tool / Hotline: 0899 360 678"
 
+# 7 công đoạn chuẩn DM Tool theo thứ tự bắt buộc (§2, §11.4)
+SEVEN_STAGES: tuple[tuple[str, str, str, str], ...] = (
+    ("read_video", "01", "Đọc video", "film"),
+    ("extract_sub", "02", "Tách phụ đề", "subtitles"),
+    ("translate", "03", "Dịch", "languages"),
+    ("review_translation", "04", "Quét lại bản dịch chi tiết", "search"),
+    ("dubbing", "05", "Lồng tiếng chuẩn", "mic"),
+    ("retry_errors", "06", "Chạy lại bản lỗi", "refresh-cw"),
+    ("render", "07", "Render", "clapperboard"),
+)
+
+# Ánh xạ tương thích ngược các mã bước cũ (stt / tts) sang mã 7 bước mới
+_LEGACY_STEP_ALIAS: dict[str, str] = {
+    "stt": "extract_sub",
+    "tts": "dubbing",
+}
+
 
 class _HotlineMarqueeBanner(QWidget):
-    """Dòng chữ Hotline duy nhất ở đầu cột Xử lý AI (§6.1):
-    - Đúng từng ký tự: 'DM Tool / Hotline: 0899 360 678'
-    - Chữ gradient hồng -> trắng trên nền đỏ rượu tối, cắt trong vùng riêng.
-    - Chu kỳ 8 giây: đứng yên 1.6s -> trượt phải sang trái 4.8s (ease-in-out) -> đứng yên 1.6s.
-    - Khi paused / error / review / complete / idle / reduced_motion: căn giữa tĩnh hiện trọn số.
+    """Banner thương hiệu duy nhất trên đầu bảng Xử lý AI (§11.2):
+    - Đúng chuỗi: 'DM Tool / Hotline: 0899 360 678' (KHÔNG có biểu tượng ngôi sao).
+    - Nền đỏ rượu bo tròn, chữ chuyển sắc trắng–đỏ có ánh sáng quét nhẹ, chạy phải → trái với nhịp dừng ngắn ở giữa.
+    - Tự co cỡ chữ theo chiều rộng panel để không cắt chữ khi kéo panel hoặc đổi Windows Scaling.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(28)
+        self.setFixedHeight(32)
         self._text: str = HOTLINE_BANNER_TEXT
         self._anim_t: float = 0.0
         self._scrolling: bool = False
@@ -64,58 +80,70 @@ class _HotlineMarqueeBanner(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0, 0, self.width(), self.height())
 
-        # Nền đỏ rượu tối bo góc 8px
         bg_path = QPainterPath()
-        bg_path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
+        bg_path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0)
         p.setClipPath(bg_path)
+
         bg = QLinearGradient(0, 0, rect.width(), 0)
-        bg.setColorAt(0.0, QColor("#290711"))
-        bg.setColorAt(0.5, QColor("#3A0A18"))
-        bg.setColorAt(1.0, QColor("#24060F"))
+        bg.setColorAt(0.0, QColor("#2A0812"))
+        bg.setColorAt(0.5, QColor("#3D0B1B"))
+        bg.setColorAt(1.0, QColor("#260710"))
         p.fillPath(bg_path, bg)
-        p.setPen(QPen(QColor(255, 23, 68, 95), 1.0))
+        p.setPen(QPen(QColor(255, 23, 68, 125), 1.0))
         p.drawPath(bg_path)
 
-        font = QFont("Segoe UI", 9, QFont.Weight.Bold)
-        p.setFont(font)
+        # Tự co cỡ chữ phù hợp chiều rộng panel
+        pt_size = 9.5
+        font = QFont("Segoe UI", int(pt_size), QFont.Weight.Bold)
+        font.setPointSizeF(pt_size)
         fm = QFontMetrics(font)
+        while fm.horizontalAdvance(self._text) > max(120, self.width() - 18) and pt_size > 7.5:
+            pt_size -= 0.5
+            font.setPointSizeF(pt_size)
+            fm = QFontMetrics(font)
+        p.setFont(font)
+
         tw = fm.horizontalAdvance(self._text)
         ty = (self.height() + fm.ascent() - fm.descent()) / 2.0
 
-        # Tính tọa độ x theo chu kỳ 8s (1.6s nghỉ -> 4.8s trượt -> 1.6s nghỉ)
+        # Chu kỳ 9 giây: dừng ở giữa 2.6s -> trượt mượt phải sang trái 5.2s -> dừng ở giữa 1.2s
         if not self._scrolling:
             tx = (self.width() - tw) / 2.0
         else:
-            cycle = self._anim_t % 8.0
-            if cycle < 1.6 or cycle >= 6.4:
+            cycle = self._anim_t % 9.0
+            if cycle < 2.6 or cycle >= 7.8:
                 tx = (self.width() - tw) / 2.0
             else:
-                u = (cycle - 1.6) / 4.8
-                # Ease-in-out cubic
+                u = (cycle - 2.6) / 5.2
                 eased = 4 * u * u * u if u < 0.5 else 1 - pow(-2 * u + 2, 3) / 2
-                start_x = float(self.width()) + 12.0
-                end_x = -float(tw) - 12.0
+                start_x = float(self.width()) + 16.0
+                end_x = -float(tw) - 16.0
                 tx = start_x + (end_x - start_x) * eased
 
-        # Gradient chữ hồng -> trắng
-        txt_grad = QLinearGradient(tx, 0, tx + max(1, tw), 0)
-        txt_grad.setColorAt(0.0, QColor("#FF85A1"))
-        txt_grad.setColorAt(0.45, QColor("#FFD6E0"))
-        txt_grad.setColorAt(1.0, QColor("#FFFFFF"))
+        # Gradient chữ trắng -> đỏ hồng + ánh sáng quét nhẹ
+        shimmer_u = (self._anim_t * 0.35) % 1.0
+        txt_grad = QLinearGradient(tx, 0, tx + max(1.0, float(tw)), 0)
+        txt_grad.setColorAt(0.0, QColor("#FFD1DC"))
+        txt_grad.setColorAt(max(0.05, min(0.95, shimmer_u)), QColor("#FFFFFF"))
+        txt_grad.setColorAt(1.0, QColor("#FF6B8B"))
         p.setPen(QPen(txt_grad, 1.0))
         p.drawText(QPointF(tx, ty), self._text)
         p.end()
 
 
 class _CrimsonWaveRingWidget(QWidget):
-    """Vòng tiến độ 48 vạch bắt đầu từ 12 giờ theo chiều kim đồng hồ (§6.1) + sóng chấm đỏ + số % rộng đều."""
+    """Vòng tiến độ kỹ thuật số 48 phân đoạn theo ảnh tham chiếu (§11.3):
+    - 48 phân đoạn đỏ Crimson / tối xoay theo chiều kim đồng hồ từ 12 giờ.
+    - Hiệu ứng Particle Wave đỏ phát sáng hai bên + chấm hạt lấp lánh + quỹ đạo ánh sáng.
+    - Số % chính giữa dùng phông chữ Tabular Numbers sắc nét.
+    """
 
     NUM_TICKS = 48
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(152)
-        self._percent: float | None = 0.0  # None = indeterminate (total == 0)
+        self.setFixedHeight(156)
+        self._percent: float | None = 0.0
         self._anim_t: float = 0.0
         self._mode: str = "idle"
 
@@ -130,50 +158,71 @@ class _CrimsonWaveRingWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2.0, h / 2.0
-        active = self._mode == "running"
+        active = self._mode in ("running", "retrying", "preparing")
 
         # 1) Ánh sáng nền đỏ dịu
-        rad = QRadialGradient(cx, cy, max(w, h) * 0.50)
-        rad.setColorAt(0.0, QColor(255, 23, 68, 42 if active else 18))
-        rad.setColorAt(0.6, QColor(159, 18, 57, 14 if active else 6))
+        rad = QRadialGradient(cx, cy, max(w, h) * 0.52)
+        rad.setColorAt(0.0, QColor(255, 23, 68, 52 if active else 24))
+        rad.setColorAt(0.55, QColor(159, 18, 57, 18 if active else 8))
         rad.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.fillRect(0, 0, w, h, rad)
 
-        # 2) Sóng hạt đỏ trang trí (tắt chuyển động khi không running)
-        phase = (self._anim_t * 1.8) % math.tau
-        for layer, (amp, freq, alpha) in enumerate(((14.0, 0.036, 85), (9.0, 0.055, 55))):
+        # 2) Particle Wave đỏ hai bên (dải sóng kép + hạt sáng)
+        phase = (self._anim_t * 2.1) % math.tau
+        wave_specs = (
+            (18.0, 0.032, 0.0, 125, 1.6),
+            (13.0, 0.044, 1.3, 85, 1.2),
+            (9.0, 0.060, 2.5, 55, 1.0),
+        )
+        for amp, freq, shift, alpha, width in wave_specs:
             path = QPainterPath()
             first = True
-            for x in range(6, w - 6, 4):
+            for x in range(4, w - 4, 4):
                 nx = (x - cx) / max(1.0, cx)
-                env = max(0.15, 1.0 - 0.55 * nx * nx)
-                y = cy + math.sin(x * freq + phase + layer * 1.2) * amp * env
+                env = max(0.18, 1.0 - 0.35 * nx * nx)
+                y = cy + math.sin(x * freq + phase + shift) * amp * env
                 if first:
                     path.moveTo(x, y)
                     first = False
                 else:
                     path.lineTo(x, y)
-            p.setPen(QPen(QColor(255, 23, 68, alpha if active else alpha // 2), 1.3))
+            a_use = alpha if active else int(alpha * 0.55)
+            p.setPen(QPen(QColor(255, 23, 68, a_use), width))
             p.drawPath(path)
 
-        # 3) Đĩa tròn đen trung tâm (tỷ lệ 1:1 không kéo méo)
-        outer_r = min(w, h) * 0.42
-        inner_r = outer_r - 12.0
+        # Hạt phát sáng Particle dots hai bên vòng
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(11, 11, 16, 238))
+        for k in range(28):
+            side = -1 if (k % 2 == 0) else 1
+            dist_frac = 0.25 + ((k * 0.137) % 0.72)
+            px = cx + side * (w * 0.48 * dist_frac)
+            py = cy + math.sin(px * 0.042 + phase + k * 0.6) * (16.0 * (1.0 - 0.25 * dist_frac)) + math.cos(k * 1.9 + phase * 0.5) * 6.0
+            dot_r = 1.1 + (k % 3) * 0.45
+            dot_alpha = int((145 if active else 75) * (0.45 + 0.55 * abs(math.sin(phase + k))))
+            p.setBrush(QColor(255, 70, 110, dot_alpha))
+            p.drawEllipse(QPointF(px, py), dot_r, dot_r)
+
+        # 3) Đĩa trung tâm tối + vòng phản chiếu quỹ đạo ánh sáng
+        outer_r = min(w, h) * 0.41
+        inner_r = outer_r - 13.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(12, 13, 18, 244))
         p.drawEllipse(QPointF(cx, cy), inner_r - 2.0, inner_r - 2.0)
 
-        # 4) Vòng 48 vạch bắt đầu từ 12 giờ (-90°), tăng theo chiều kim đồng hồ
+        p.setPen(QPen(QColor(255, 23, 68, 45 if active else 22), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), outer_r + 3.0, outer_r + 3.0)
+
+        # 4) Vòng 48 phân đoạn bắt đầu từ 12 giờ (-90°)
         if self._percent is None:
-            # Vòng chờ không định trước tổng (total == 0)
-            lead_idx = int((self._anim_t * 18.0) % self.NUM_TICKS)
+            lead_idx = int((self._anim_t * 20.0) % self.NUM_TICKS)
             for i in range(self.NUM_TICKS):
                 angle = math.radians(-90.0 + i * (360.0 / self.NUM_TICKS))
                 dist = (lead_idx - i) % self.NUM_TICKS
-                is_lit = dist < 10
-                alpha = max(35, 255 - dist * 22) if is_lit else 55
-                col = QColor(255, 23, 68, alpha) if is_lit else QColor("#2D2F3A")
-                p.setPen(QPen(col, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                is_lit = dist < 12
+                alpha = max(40, 255 - dist * 18) if is_lit else 50
+                col = QColor(255, 23, 68, alpha) if is_lit else QColor("#2A2B35")
+                p.setPen(QPen(col, 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(
                     QPointF(cx + math.cos(angle) * inner_r, cy + math.sin(angle) * inner_r),
                     QPointF(cx + math.cos(angle) * outer_r, cy + math.sin(angle) * outer_r),
@@ -184,28 +233,30 @@ class _CrimsonWaveRingWidget(QWidget):
             for i in range(self.NUM_TICKS):
                 angle = math.radians(-90.0 + i * (360.0 / self.NUM_TICKS))
                 if i < lit_count:
-                    # Chỉ ánh sáng chạy trên vùng đã làm xong
                     if self._mode == "complete":
-                        col = QColor("#26D7A0")
+                        col = QColor("#28D7A3")
                     elif self._mode == "error":
+                        col = QColor("#FF455D")
+                    elif self._mode in ("warning", "needs_check"):
                         col = QColor("#FFB84D")
                     elif active and abs(i - sweep_pos) <= 2:
                         col = QColor("#FF85A1")
                     else:
                         col = QColor("#FF1744")
-                    width = 2.8 if (active and i == lit_count - 1) else 2.2
+                    width = 3.0 if (active and i == lit_count - 1) else 2.6
                 else:
-                    col = QColor("#292B34")
-                    width = 1.8
+                    col = QColor("#2A2B35")
+                    width = 2.0
                 p.setPen(QPen(col, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(
                     QPointF(cx + math.cos(angle) * inner_r, cy + math.sin(angle) * inner_r),
                     QPointF(cx + math.cos(angle) * outer_r, cy + math.sin(angle) * outer_r),
                 )
 
-        # 5) Số phần trăm cố định độ rộng (monospace) ở giữa
+        # 5) Số phần trăm chính giữa (Tabular)
         p.setPen(QColor("#F5F6FA"))
-        font = QFont("Consolas", 21, QFont.Weight.Bold)
+        font = QFont("Segoe UI", 22, QFont.Weight.Bold)
+        font.setStyleHint(QFont.StyleHint.SansSerif)
         p.setFont(font)
         center_rect = QRectF(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2)
         label_txt = "..." if self._percent is None else f"{int(round(self._percent))}%"
@@ -213,12 +264,111 @@ class _CrimsonWaveRingWidget(QWidget):
         p.end()
 
 
-class _StepDot(QWidget):
-    """Chấm trạng thái bước: pending, active (#FF1744), done (#26D7A0), error (#FFB84D)."""
+class _AudioSpectrumWidget(QWidget):
+    """Hiệu ứng Audio Spectrum 6 cột đỏ chuyển động cho công đoạn đang chạy (§11.4)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(18, 18)
+        self.setFixedSize(28, 18)
+        self._phase: float = 0.0
+        self._active: bool = False
+
+    def set_anim(self, anim_t: float, active: bool) -> None:
+        self._phase = float(anim_t) * 6.5
+        self._active = bool(active)
+        self.update()
+
+    def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        bars = 6
+        bw = 2.6
+        gap = 1.8
+        total_w = bars * bw + (bars - 1) * gap
+        x0 = (self.width() - total_w) / 2.0
+        for i in range(bars):
+            if self._active:
+                h_frac = 0.28 + 0.72 * (0.5 + 0.5 * math.sin(self._phase + i * 0.85))
+            else:
+                h_frac = 0.22 + (i % 3) * 0.14
+            bh = max(3.0, h_frac * (self.height() - 2.0))
+            p.setBrush(QColor("#FF1744" if self._active else "#525563"))
+            p.drawRoundedRect(QRectF(x0 + i * (bw + gap), self.height() - bh - 1.0, bw, bh), 1.2, 1.2)
+        p.end()
+
+
+class _StepNodeIcon(QWidget):
+    """Nút tròn dọc bên trái của Vertical Stepper (có đường nối trên/dưới giống ảnh tham chiếu)."""
+
+    def __init__(self, is_first: bool = False, is_last: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(20, 38)
+        self._state = "pending"
+        self._is_first = is_first
+        self._is_last = is_last
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.update()
+
+    def paintEvent(self, _event: QPaintEvent) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+
+        # Đường nối dọc trên & dưới
+        line_top_col = QColor("#28D7A3") if self._state in ("done", "skipped", "active", "running", "retrying", "done_warning", "needs_check") else QColor("#2A2B35")
+        line_bot_col = QColor("#28D7A3") if self._state in ("done", "skipped") else QColor("#2A2B35")
+        if not self._is_first:
+            p.setPen(QPen(line_top_col, 2.0))
+            p.drawLine(QPointF(cx, 0.0), QPointF(cx, cy - 8.0))
+        if not self._is_last:
+            p.setPen(QPen(line_bot_col, 2.0))
+            p.drawLine(QPointF(cx, cy + 8.0), QPointF(cx, float(self.height())))
+
+        if self._state in ("done", "skipped"):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#28D7A3"))
+            p.drawEllipse(QPointF(cx, cy), 7.5, 7.5)
+            p.setPen(QPen(QColor("#0C0D12"), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(cx - 3.0, cy + 0.2), QPointF(cx - 0.8, cy + 2.6))
+            p.drawLine(QPointF(cx - 0.8, cy + 2.6), QPointF(cx + 3.4, cy - 2.5))
+        elif self._state in ("active", "running", "retrying", "preparing"):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 23, 68, 75))
+            p.drawEllipse(QPointF(cx, cy), 9.0, 9.0)
+            p.setBrush(QColor("#FF1744"))
+            p.drawEllipse(QPointF(cx, cy), 6.2, 6.2)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(QPointF(cx, cy), 2.5, 2.5)
+        elif self._state in ("done_warning", "needs_check", "paused"):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FFB84D"))
+            p.drawEllipse(QPointF(cx, cy), 7.2, 7.2)
+            p.setPen(QPen(QColor("#0C0D12"), 1.8))
+            p.drawLine(QPointF(cx, cy - 3.0), QPointF(cx, cy + 0.8))
+            p.drawPoint(QPointF(cx, cy + 3.0))
+        elif self._state in ("failed", "error"):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FF455D"))
+            p.drawEllipse(QPointF(cx, cy), 7.2, 7.2)
+            p.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx - 2.6, cy - 2.6), QPointF(cx + 2.6, cy + 2.6))
+            p.drawLine(QPointF(cx + 2.6, cy - 2.6), QPointF(cx - 2.6, cy + 2.6))
+        else:
+            p.setPen(QPen(QColor("#525563"), 1.6))
+            p.setBrush(QColor("#15161C"))
+            p.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
+        p.end()
+
+
+class _StageRightBadgeWidget(QWidget):
+    """Biểu tượng vector sắc nét bên phải mỗi công đoạn (tích xanh / đồng hồ xám / cảnh báo vàng / lỗi đỏ)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(20, 20)
         self._state = "pending"
 
     def set_state(self, state: str) -> None:
@@ -229,40 +379,170 @@ class _StepDot(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cx, cy = self.width() / 2.0, self.height() / 2.0
-        if self._state == "done":
+        if self._state in ("done", "skipped"):
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#26D7A0"))
+            p.setBrush(QColor("#28D7A3"))
             p.drawEllipse(QPointF(cx, cy), 7.5, 7.5)
-            p.setPen(QPen(QColor("#090A0E"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.drawLine(QPointF(cx - 3.2, cy + 0.2), QPointF(cx - 0.8, cy + 2.8))
-            p.drawLine(QPointF(cx - 0.8, cy + 2.8), QPointF(cx + 3.6, cy - 2.6))
-        elif self._state == "active":
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 23, 68, 70))
-            p.drawEllipse(QPointF(cx, cy), 8.5, 8.5)
-            p.setPen(QPen(QColor("#FF1744"), 2.0))
-            p.setBrush(QColor("#1A0D12"))
-            p.drawEllipse(QPointF(cx, cy), 6.2, 6.2)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#FF85A1"))
-            p.drawEllipse(QPointF(cx, cy), 2.5, 2.5)
-        elif self._state == "error":
+            p.setPen(QPen(QColor("#0C0D12"), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(cx - 3.0, cy + 0.2), QPointF(cx - 0.8, cy + 2.6))
+            p.drawLine(QPointF(cx - 0.8, cy + 2.6), QPointF(cx + 3.4, cy - 2.5))
+        elif self._state in ("done_warning", "needs_check", "paused"):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor("#FFB84D"))
-            p.drawEllipse(QPointF(cx, cy), 7.0, 7.0)
+            p.drawEllipse(QPointF(cx, cy), 7.2, 7.2)
+            p.setPen(QPen(QColor("#0C0D12"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx, cy - 3.0), QPointF(cx, cy + 0.7))
+            p.drawPoint(QPointF(cx, cy + 3.0))
+        elif self._state in ("failed", "error"):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FF455D"))
+            p.drawEllipse(QPointF(cx, cy), 7.2, 7.2)
+            p.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx - 2.6, cy - 2.6), QPointF(cx + 2.6, cy + 2.6))
+            p.drawLine(QPointF(cx + 2.6, cy - 2.6), QPointF(cx - 2.6, cy + 2.6))
         else:
-            p.setPen(QPen(QColor("#52525B"), 1.6))
-            p.setBrush(QColor("#15161C"))
-            p.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
+            # Đồng hồ chờ xử lý (vector sắc nét giống ảnh tham chiếu)
+            p.setPen(QPen(QColor("#8E92A4"), 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), 6.8, 6.8)
+            p.setPen(QPen(QColor("#8E92A4"), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx, cy - 3.6), QPointF(cx, cy + 0.2))
+            p.drawLine(QPointF(cx, cy + 0.2), QPointF(cx + 2.6, cy + 1.8))
         p.end()
 
 
+class _StageRowWidget(QFrame):
+    """Một dòng công đoạn trong Vertical Stepper 7 bước (§11.4): cao ~38–42px, nhấn để xổ log/chi tiết."""
+
+    toggled = Signal(str)
+
+    def __init__(
+        self,
+        code: str,
+        num_str: str,
+        title: str,
+        is_first: bool,
+        is_last: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.code = code
+        self._state = "pending"
+        self._expanded = False
+        self._logs: list[str] = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.row_frame = QFrame()
+        self.row_frame.setObjectName("DM_StageRowFrame")
+        self.row_frame.setFixedHeight(38)
+        self.row_frame.setCursor(Qt.CursorShape.PointingHandCursor)
+        rl = QHBoxLayout(self.row_frame)
+        rl.setContentsMargins(6, 0, 8, 0)
+        rl.setSpacing(8)
+
+        self.node = _StepNodeIcon(is_first=is_first, is_last=is_last)
+        self.lbl_num = QLabel(num_str)
+        self.lbl_num.setFixedWidth(20)
+        self.lbl_num.setStyleSheet("color: #A0A3B1; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setStyleSheet("color: #A0A3B1; font-size: 12px; font-weight: 500; border: none; background: transparent;")
+
+        self.lbl_sub = QLabel("")
+        self.lbl_sub.setStyleSheet("color: #8E92A4; font-family: Consolas, monospace; font-size: 10px; border: none; background: transparent;")
+
+        self.spectrum = _AudioSpectrumWidget()
+        self.spectrum.setVisible(False)
+
+        self.right_badge = _StageRightBadgeWidget()
+
+        rl.addWidget(self.node)
+        rl.addWidget(self.lbl_num)
+        rl.addWidget(self.lbl_title, 1)
+        rl.addWidget(self.lbl_sub)
+        rl.addWidget(self.spectrum)
+        rl.addWidget(self.right_badge)
+        outer.addWidget(self.row_frame)
+
+        # Drawer chi tiết & nhật ký thu gọn khi nhấn vào công đoạn
+        self.detail_box = QLabel("Chờ xử lý.")
+        self.detail_box.setWordWrap(True)
+        self.detail_box.setVisible(False)
+        self.detail_box.setStyleSheet(
+            "color: #A0A3B1; font-size: 10px; padding: 5px 10px 6px 32px; "
+            "background-color: #101116; border: none; border-left: 2px solid #2A2B35;"
+        )
+        outer.addWidget(self.detail_box)
+
+        self.row_frame.mousePressEvent = self._on_row_clicked  # type: ignore[method-assign]
+        self.set_state("pending")
+
+    def _on_row_clicked(self, _ev) -> None:
+        self._expanded = not self._expanded
+        self.detail_box.setVisible(self._expanded)
+        self.toggled.emit(self.code)
+
+    def append_log(self, msg: str) -> None:
+        if msg:
+            self._logs.append(msg)
+            if len(self._logs) > 8:
+                self._logs = self._logs[-8:]
+            self.detail_box.setText("\n".join(self._logs))
+
+    def set_sub_text(self, text: str) -> None:
+        self.lbl_sub.setText(text or "")
+
+    def set_state(self, state: str, detail: str = "") -> None:
+        self._state = state
+        self.node.set_state(state)
+        self.right_badge.set_state(state)
+        if detail:
+            self.append_log(detail)
+        elif not self._logs:
+            self.detail_box.setText(STAGE_STATUS_LABELS.get(state, state))
+
+        is_running = state in ("active", "running", "retrying", "preparing")
+        self.spectrum.setVisible(is_running)
+        self.right_badge.setVisible(not is_running)
+
+        if state in ("done", "skipped"):
+            self.row_frame.setStyleSheet("QFrame#DM_StageRowFrame { background: transparent; border: none; border-radius: 8px; }")
+            self.lbl_num.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_title.setStyleSheet("color: #F5F6FA; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        elif is_running:
+            self.row_frame.setStyleSheet(
+                "QFrame#DM_StageRowFrame { background-color: rgba(255, 23, 68, 0.14); border: 1px solid rgba(255, 23, 68, 0.45); border-radius: 9px; }"
+            )
+            self.lbl_num.setStyleSheet("color: #FFFFFF; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_title.setStyleSheet("color: #FFFFFF; font-size: 12px; font-weight: 700; border: none; background: transparent;")
+        elif state in ("done_warning", "needs_check", "paused"):
+            self.row_frame.setStyleSheet(
+                "QFrame#DM_StageRowFrame { background-color: rgba(255, 184, 77, 0.10); border: 1px solid rgba(255, 184, 77, 0.35); border-radius: 9px; }"
+            )
+            self.lbl_num.setStyleSheet("color: #FFB84D; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_title.setStyleSheet("color: #FFB84D; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        elif state in ("failed", "error"):
+            self.row_frame.setStyleSheet(
+                "QFrame#DM_StageRowFrame { background-color: rgba(255, 69, 93, 0.12); border: 1px solid rgba(255, 69, 93, 0.45); border-radius: 9px; }"
+            )
+            self.lbl_num.setStyleSheet("color: #FF455D; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_title.setStyleSheet("color: #FF455D; font-size: 12px; font-weight: 700; border: none; background: transparent;")
+        else:
+            self.row_frame.setStyleSheet("QFrame#DM_StageRowFrame { background: transparent; border: none; border-radius: 8px; }")
+            self.lbl_num.setStyleSheet("color: #6B6E7D; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_title.setStyleSheet("color: #7D8090; font-size: 12px; font-weight: 500; border: none; background: transparent;")
+
+
 class AIProcessingCard(QFrame):
-    """Cột 'Xử lý AI' kéo dài hết chiều cao cột phải (§6, §6.1, §6.2):
-    - Dòng Hotline chuẩn 'DM Tool / Hotline: 0899 360 678' ở trên cùng (marquee 8s khi chạy, tĩnh căn giữa khi dừng).
-    - Vòng tiến độ 48 vạch + thanh tiến độ ngang đồng bộ 1-1 + đồng hồ hoạt ảnh tối đa 30 FPS (bỏ qua thời gian dừng).
-    - 4 bước duy nhất: Tách phụ đề -> Dịch -> Lồng tiếng -> Render.
-    - Tích hợp DMProgressController (bind/update/dispose) lọc sự kiện lặp/sai phiên.
+    """Bảng Xử lý AI 7 công đoạn chuẩn công nghệ DM Tool (§11.1–§11.5):
+    - Bám sát ảnh tham chiếu: Hotline marquee -> Tên video & thông số -> Vòng 48 vạch + Particle Wave +
+      Thanh tiến độ ngang -> Vertical Stepper 7 công đoạn (01 Đọc video .. 07 Render) -> Danh sách câu cần xử lý ->
+      Nút ghim đáy [Tạm dừng / Chạy] + [Mở Preview] + [Render video].
+    - Tích hợp kiểm định 10 thông số thực tế, chọn 3 chế độ dịch & 11 nút hiệu đính thật.
+    - Một QTimer duy nhất (tối đa 30–40 FPS, tự dừng khi ẩn/tạm dừng/hoàn thành), nội suy tiến độ mượt.
     """
 
     run_requested = Signal()
@@ -274,11 +554,11 @@ class AIProcessingCard(QFrame):
     reopen_review_requested = Signal()
     reinit_preview_requested = Signal()
     reaudit_requested = Signal()
+    render_requested = Signal()
     issue_goto_requested = Signal(int, int)  # (cue_index, start_ms)
-    issue_preview_requested = Signal(int)  # (cue_index)
-    issue_edit_requested = Signal(int)  # (cue_index)
-    issue_retry_requested = Signal(int)  # (cue_index)
-    # Chế độ chất lượng dịch & 11 thao tác kiểm định chất lượng AI trực tiếp (§10, §13)
+    issue_preview_requested = Signal(int)
+    issue_edit_requested = Signal(int)
+    issue_retry_requested = Signal(int)
     quality_mode_changed = Signal(str)  # fast | high | deep
     rescan_speech_requested = Signal()
     fill_missing_trans_requested = Signal()
@@ -292,18 +572,13 @@ class AIProcessingCard(QFrame):
     goto_next_error_requested = Signal()
     undo_edit_requested = Signal()
 
-    STEPS: tuple[tuple[str, str, str], ...] = (
-        ("stt", "Tách phụ đề", "subtitles"),
-        ("translate", "Dịch", "languages"),
-        ("tts", "Lồng tiếng", "mic"),
-        ("render", "Render", "film"),
-    )
+    STEPS: tuple[tuple[str, str, str], ...] = tuple((code, title, icon) for code, _n, title, icon in SEVEN_STAGES)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DM_AIProcessingCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumWidth(260)
+        self.setMinimumWidth(290)
 
         self.controller = DMProgressController()
         self._running = False
@@ -314,215 +589,229 @@ class AIProcessingCard(QFrame):
         self._started_at: float = 0.0
         self._anim_elapsed_s: float = 0.0
         self._last_tick_mono: float = 0.0
-        self._step_states: dict[str, str] = {k: "pending" for k, _, _ in self.STEPS}
+        self._target_pct: float | None = 0.0
+        self._display_pct: float = 0.0
+        self._step_states: dict[str, str] = {code: "pending" for code, _, _, _ in SEVEN_STAGES}
         self._audit_summary: CueAuditSummary | None = None
         self._ignored_issue_ids: set[str] = set()
+        self._confirmed_issue_ids: set[str] = set()
         self._preview_ready: bool = False
         self._preview_ready_msg: str = "Chưa nạp audio lồng"
-        self._ui_state: str = "idle"  # idle | running | paused | review | partial_error | preview_error | complete
+        self._render_unlocked: bool = False
+        self._ui_state: str = "idle"
 
-        # Một bộ hẹn giờ duy nhất tối đa 30 FPS (33ms), CHỈ chạy khi mode == 'running' & visible
+        # Một timer duy nhất (~33 FPS) cho tất cả animation, tự ngắt khi không chạy/ẩn
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(33)
+        self._anim_timer.setInterval(30)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
         self.setStyleSheet(
             "QFrame#DM_AIProcessingCard {"
-            "  background-color: #15161C;"
-            "  border: 1px solid #292B34;"
-            "  border-radius: 12px;"
+            "  background-color: #0C0D12;"
+            "  border: none;"
             "}"
         )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 12)
+        root.setContentsMargins(8, 6, 8, 8)
         root.setSpacing(8)
 
-        # 1) Banner Hotline duy nhất ở đầu cột (thay ngôi sao cũ)
+        # 02) Banner thương hiệu Hotline (KHÔNG có sao)
         self.hotline_banner = _HotlineMarqueeBanner()
         root.addWidget(self.hotline_banner)
 
-        # 2) Header Xử lý AI + trạng thái + thu gọn
-        hdr = QHBoxLayout()
-        hdr.setSpacing(6)
-        ic_lbl = QLabel()
-        ic_lbl.setPixmap(make_svg_icon("activity", "#FF1744", 16).pixmap(16, 16))
-        self.lbl_title = QLabel("Xử lý AI")
-        self.lbl_title.setStyleSheet("color: #F5F6FA; font-size: 14px; font-weight: 700; background: transparent;")
-        self.lbl_mode_badge = QLabel("Sẵn sàng")
-        self.lbl_mode_badge.setStyleSheet(
-            "color: #A9ACB8; font-size: 10.5px; font-weight: 600; padding: 2px 7px; "
-            "background-color: #1D1F28; border: 1px solid #292B34; border-radius: 8px;"
-        )
-        self.btn_collapse = QPushButton("⌄")
-        self.btn_collapse.setFixedSize(24, 24)
-        self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_collapse.setToolTip("Thu gọn / mở rộng phần tiến độ (không hủy tác vụ)")
-        self.btn_collapse.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #A9ACB8; font-size: 16px; font-weight: 700; }"
-            "QPushButton:hover { color: #F5F6FA; }"
-        )
-        self.btn_collapse.clicked.connect(self._toggle_collapse)
-        hdr.addWidget(ic_lbl)
-        hdr.addWidget(self.lbl_title)
-        hdr.addStretch()
-        hdr.addWidget(self.lbl_mode_badge)
-        hdr.addWidget(self.btn_collapse)
-        root.addLayout(hdr)
+        # 03) Hàng tên video & thông số (VD: S01E431.mp4 | 00:55 · 28 câu · 4 vai)
+        vid_row = QHBoxLayout()
+        vid_row.setContentsMargins(2, 0, 2, 0)
+        vid_row.setSpacing(6)
+        vid_ic = QLabel()
+        vid_ic.setPixmap(make_svg_icon("film", "#FF1744", 16).pixmap(16, 16))
+        self.lbl_video_name = QLabel("Chưa chọn video")
+        self.lbl_video_name.setStyleSheet("color: #F5F6FA; font-size: 13px; font-weight: 700; background: transparent;")
+        self.lbl_video_stats = QLabel("00:00 · 0 câu")
+        self.lbl_video_stats.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_video_stats.setStyleSheet("color: #A0A3B1; font-family: Consolas, monospace; font-size: 11px; background: transparent;")
+        vid_row.addWidget(vid_ic)
+        vid_row.addWidget(self.lbl_video_name, 1)
+        vid_row.addWidget(self.lbl_video_stats)
+        root.addLayout(vid_row)
 
-        # 3) Phần giữa có thể cuộn khi màn hình thấp (giữ nút hành động dưới luôn thấy)
+        # Vùng giữa cuộn mượt khi cửa sổ thấp / Windows Scaling 125–150%
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        scroll.setStyleSheet(
+            "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"
+            "QScrollBar:vertical { width: 5px; background: transparent; }"
+            "QScrollBar::handle:vertical { background: #2A2B35; border-radius: 2px; min-height: 24px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        )
 
         self.body_widget = QWidget()
         self.body_widget.setStyleSheet("background: transparent;")
         bl = QVBoxLayout(self.body_widget)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(8)
+        bl.setContentsMargins(0, 0, 2, 0)
+        bl.setSpacing(7)
 
+        # 04) Vòng tiến độ kỹ thuật số 48 phân đoạn + Particle Wave
         self.ring = _CrimsonWaveRingWidget()
         bl.addWidget(self.ring)
 
-        # Nhãn giai đoạn & bộ đếm câu (VD: "Lồng tiếng · 16 / 21 câu")
-        self.lbl_stage_counter = QLabel("Chờ bắt đầu · 0 / 0 câu")
+        # Nhãn ý nghĩa phần trăm thực tế (VD: "26 / 28 câu đạt", "Đã dịch 18 / 28 câu")
+        self.lbl_stage_counter = QLabel("Sẵn sàng xử lý AI")
         self.lbl_stage_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_stage_counter.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;")
+        self.lbl_stage_counter.setStyleSheet("color: #F5F6FA; font-size: 13px; font-weight: 700; background: transparent;")
         bl.addWidget(self.lbl_stage_counter)
 
-        # Thanh tiến độ ngang đồng bộ 1-1 với vòng 48 vạch
+        # 05) Thanh tiến độ ngang đồng bộ
         self.hbar = QProgressBar()
         self.hbar.setRange(0, 100)
         self.hbar.setValue(0)
         self.hbar.setTextVisible(False)
-        self.hbar.setFixedHeight(6)
+        self.hbar.setFixedHeight(7)
         self.hbar.setStyleSheet(
-            "QProgressBar { background-color: #22242E; border: none; border-radius: 3px; }"
-            "QProgressBar::chunk { background-color: #FF1744; border-radius: 3px; }"
+            "QProgressBar { background-color: #252632; border: none; border-radius: 3.5px; }"
+            "QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #FF1744, stop:1 #FF365F); border-radius: 3.5px; }"
         )
         bl.addWidget(self.hbar)
 
-        # 4 bước nối dọc duy nhất
-        self._step_dots: dict[str, _StepDot] = {}
-        self._step_labels: dict[str, QLabel] = {}
-        step_box = QVBoxLayout()
-        step_box.setSpacing(7)
-        for key, label, icon_name in self.STEPS:
-            row = QHBoxLayout()
-            row.setContentsMargins(2, 0, 2, 0)
-            row.setSpacing(8)
-            dot = _StepDot()
-            ic = QLabel()
-            ic.setPixmap(make_svg_icon(icon_name, "#A9ACB8", 14).pixmap(14, 14))
-            lbl = QLabel(label)
-            lbl.setStyleSheet("color: #A9ACB8; font-size: 12.5px; font-weight: 500; background: transparent;")
-            row.addWidget(dot)
-            row.addWidget(ic)
-            row.addWidget(lbl, 1)
-            step_box.addLayout(row)
-            self._step_dots[key] = dot
-            self._step_labels[key] = lbl
-        bl.addLayout(step_box)
+        # 06) Vertical Stepper 7 công đoạn (01 Đọc video .. 07 Render)
+        self._stage_rows: dict[str, _StageRowWidget] = {}
+        stepper_box = QVBoxLayout()
+        stepper_box.setContentsMargins(0, 2, 0, 2)
+        stepper_box.setSpacing(0)
+        for i_st, (code, num_s, title_s, _icon) in enumerate(SEVEN_STAGES):
+            row_w = _StageRowWidget(
+                code=code,
+                num_str=num_s,
+                title=title_s,
+                is_first=(i_st == 0),
+                is_last=(i_st == len(SEVEN_STAGES) - 1),
+            )
+            stepper_box.addWidget(row_w)
+            self._stage_rows[code] = row_w
+        bl.addLayout(stepper_box)
 
-        sep = QFrame()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet("background-color: #292B34;")
-        bl.addWidget(sep)
+        # 07 & 08) Thẻ danh sách câu cần xử lý (giống khung "2 câu cần xử lý" trong ảnh tham chiếu)
+        self._issues_card = QFrame()
+        self._issues_card.setStyleSheet(
+            "QFrame { background-color: #15161C; border: 1px solid #2A2B35; border-radius: 10px; }"
+        )
+        icl = QVBoxLayout(self._issues_card)
+        icl.setContentsMargins(10, 8, 10, 8)
+        icl.setSpacing(6)
 
-        # Stats row: "16 / 21 câu | Còn 00:18"
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(6)
-        self.lbl_count = QLabel("0 / 0 câu")
-        self.lbl_count.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 600;")
-        vdiv = QLabel("|")
-        vdiv.setStyleSheet("color: #292B34;")
-        self.lbl_eta = QLabel("Sẵn sàng")
-        self.lbl_eta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_eta.setStyleSheet("color: #A9ACB8; font-family: Consolas, monospace; font-size: 11.5px;")
-        stats_row.addWidget(self.lbl_count)
-        stats_row.addWidget(vdiv)
-        stats_row.addWidget(self.lbl_eta, 1)
-        bl.addLayout(stats_row)
+        iss_hdr = QHBoxLayout()
+        iss_hdr.setSpacing(6)
+        self.lbl_issues_title = QLabel("0 câu cần xử lý")
+        self.lbl_issues_title.setStyleSheet("color: #F5F6FA; font-size: 12.5px; font-weight: 700; border: none; background: transparent;")
+        self.lbl_mode_badge = QLabel("Sẵn sàng")
+        self.lbl_mode_badge.setStyleSheet(
+            "color: #A0A3B1; font-size: 10px; font-weight: 600; padding: 2px 7px; "
+            "background-color: #1B1C24; border: 1px solid #2A2B35; border-radius: 8px;"
+        )
+        iss_hdr.addWidget(self.lbl_issues_title, 1)
+        iss_hdr.addWidget(self.lbl_mode_badge)
+        icl.addLayout(iss_hdr)
 
-        self.lbl_detail = QLabel("Chọn video mới rồi bấm Chạy xử lý AI để tách, dịch và lồng tiếng.")
-        self.lbl_detail.setWordWrap(True)
-        self.lbl_detail.setStyleSheet("color: #A9ACB8; font-size: 11px; background: transparent;")
-        bl.addWidget(self.lbl_detail)
+        self._issues_list_layout = QVBoxLayout()
+        self._issues_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._issues_list_layout.setSpacing(5)
+        icl.addLayout(self._issues_list_layout)
 
-        # --- CHẾ ĐỘ DỊCH CHẤT LƯỢNG CAO & MODEL OPENAI ĐANG XỬ LÝ (§9, §10) ---
-        qmode_box = QFrame()
-        qmode_box.setStyleSheet("QFrame { background-color: #101116; border: 1px solid #262834; border-radius: 8px; }")
-        qml = QVBoxLayout(qmode_box)
-        qml.setContentsMargins(8, 6, 8, 6)
-        qml.setSpacing(4)
+        self.btn_retry_all_errors = QPushButton(" ↻  Chạy lại tất cả câu lỗi")
+        self.btn_retry_all_errors.setVisible(False)
+        self.btn_retry_all_errors.setFixedHeight(28)
+        self.btn_retry_all_errors.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_retry_all_errors.setStyleSheet(
+            "QPushButton { background-color: #2A121B; border: 1px solid #FF1744; border-radius: 7px; color: #FFFFFF; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #3D1625; }"
+        )
+        self.btn_retry_all_errors.clicked.connect(self.retry_failed_requested.emit)
+        icl.addWidget(self.btn_retry_all_errors)
+        bl.addWidget(self._issues_card)
 
-        qm_top = QHBoxLayout()
-        qm_top.setSpacing(6)
-        lbl_qm = QLabel("Chế độ dịch:")
-        lbl_qm.setStyleSheet("color: #A9ACB8; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
+        # Khối Kiểm định & Hiệu đính AI có thể thu/mở (gọn gàng, không tạo khoảng trống thừa)
+        self.btn_toggle_qa = QPushButton("▸ Chi tiết kiểm định AI & công cụ sửa nhanh")
+        self.btn_toggle_qa.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_qa.setFixedHeight(26)
+        self.btn_toggle_qa.setStyleSheet(
+            "QPushButton { text-align: left; padding: 2px 8px; font-size: 10.5px; font-weight: 600; "
+            "color: #A0A3B1; background: #15161C; border: 1px solid #2A2B35; border-radius: 7px; }"
+            "QPushButton:hover { color: #F5F6FA; border-color: #FF1744; }"
+        )
+        self.btn_toggle_qa.clicked.connect(self._toggle_qa_drawer)
+        bl.addWidget(self.btn_toggle_qa)
+
+        self._qa_drawer = QFrame()
+        self._qa_drawer.setVisible(False)
+        self._qa_drawer.setStyleSheet("QFrame { background-color: #15161C; border: 1px solid #2A2B35; border-radius: 9px; }")
+        qdl = QVBoxLayout(self._qa_drawer)
+        qdl.setContentsMargins(8, 7, 8, 7)
+        qdl.setSpacing(6)
+
+        # Chế độ dịch & Model OpenAI đang chạy
+        qm_row = QHBoxLayout()
+        qm_row.setSpacing(6)
+        lbl_qm = QLabel("Chế độ:")
+        lbl_qm.setStyleSheet("color: #A0A3B1; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
         self.cmb_quality_mode = QComboBox()
         self.cmb_quality_mode.addItem("Nhanh", "fast")
         self.cmb_quality_mode.addItem("Chất lượng cao", "high")
         self.cmb_quality_mode.addItem("Chuyên sâu", "deep")
-        self.cmb_quality_mode.setCurrentIndex(1)  # Mặc định: Chất lượng cao (§10)
+        self.cmb_quality_mode.setCurrentIndex(1)
         self.cmb_quality_mode.setFixedHeight(23)
         self.cmb_quality_mode.setStyleSheet(
-            "QComboBox { font-size: 10.5px; padding: 1px 6px; background: #181A22; border: 1px solid #2E3140; border-radius: 5px; color: #F5F6FA; }"
+            "QComboBox { font-size: 10.5px; padding: 1px 6px; background: #1B1C24; border: 1px solid #2A2B35; border-radius: 5px; color: #F5F6FA; }"
         )
-        self.cmb_quality_mode.currentIndexChanged.connect(self._on_quality_mode_changed)
-        qm_top.addWidget(lbl_qm)
-        qm_top.addWidget(self.cmb_quality_mode, 1)
-        qml.addLayout(qm_top)
+        self.cmb_quality_mode.currentIndexChanged.connect(lambda: self.quality_mode_changed.emit(self.current_quality_mode()))
+        qm_row.addWidget(lbl_qm)
+        qm_row.addWidget(self.cmb_quality_mode, 1)
+        qdl.addLayout(qm_row)
 
-        self.lbl_active_model = QLabel("Model OpenAI: gpt-4.1 · Chất lượng cao (5 lượt)")
+        self.lbl_active_model = QLabel("Model OpenAI: gpt-4.1 · Chất lượng cao")
         self.lbl_active_model.setWordWrap(True)
-        self.lbl_active_model.setStyleSheet("color: #22D3EE; font-size: 10px; font-weight: 600; border: none; background: transparent;")
-        qml.addWidget(self.lbl_active_model)
-        bl.addWidget(qmode_box)
-
-        # --- TÓM TẮT VIDEO & BẢNG KIỂM ĐỊNH CHẤT LƯỢNG AI 10 CHỈ SỐ THỰC TẾ (§13) ---
-        self._diag_frame = QFrame()
-        self._diag_frame.setStyleSheet(
-            "QFrame { background-color: #101116; border: 1px solid #262834; border-radius: 8px; }"
-        )
-        dfl = QVBoxLayout(self._diag_frame)
-        dfl.setContentsMargins(8, 6, 8, 6)
-        dfl.setSpacing(4)
+        self.lbl_active_model.setStyleSheet("color: #28D7A3; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+        qdl.addWidget(self.lbl_active_model)
 
         self.lbl_video_meta = QLabel("Video: Chưa có")
         self.lbl_video_meta.setWordWrap(True)
-        self.lbl_video_meta.setStyleSheet("color: #D4D4DC; font-size: 10.5px; border: none; background: transparent;")
-        dfl.addWidget(self.lbl_video_meta)
+        self.lbl_video_meta.setStyleSheet("color: #D4D4DC; font-size: 10px; border: none; background: transparent;")
+        qdl.addWidget(self.lbl_video_meta)
 
         self.lbl_health_summary = QLabel("Kiểm định: Chưa chạy")
         self.lbl_health_summary.setWordWrap(True)
-        self.lbl_health_summary.setStyleSheet("color: #A9ACB8; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
-        dfl.addWidget(self.lbl_health_summary)
+        self.lbl_health_summary.setStyleSheet("color: #A0A3B1; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+        qdl.addWidget(self.lbl_health_summary)
 
         self.lbl_preview_audio_status = QLabel("Preview giọng AI: Chưa nạp")
         self.lbl_preview_audio_status.setWordWrap(True)
-        self.lbl_preview_audio_status.setStyleSheet("color: #A9ACB8; font-size: 10.5px; border: none; background: transparent;")
-        dfl.addWidget(self.lbl_preview_audio_status)
+        self.lbl_preview_audio_status.setStyleSheet("color: #A0A3B1; font-size: 10px; border: none; background: transparent;")
+        qdl.addWidget(self.lbl_preview_audio_status)
 
-        # Bảng 10 thông số kiểm định chất lượng trực tiếp (tính từ dữ liệu thật, không giả lập)
+        self.lbl_detail = QLabel("Chọn video rồi bấm Bắt đầu xử lý AI để chạy 7 công đoạn.")
+        self.lbl_detail.setWordWrap(True)
+        self.lbl_detail.setStyleSheet("color: #A0A3B1; font-size: 10px; border: none; background: transparent;")
+        qdl.addWidget(self.lbl_detail)
+
+        # 10 thông số kiểm định thực tế
         metrics_grid = QGridLayout()
-        metrics_grid.setContentsMargins(0, 3, 0, 3)
+        metrics_grid.setContentsMargins(0, 2, 0, 2)
         metrics_grid.setHorizontalSpacing(6)
         metrics_grid.setVerticalSpacing(2)
         self._qa_metric_labels: dict[str, QLabel] = {}
         metric_specs = (
-            ("total_src", "Tổng phụ đề gốc"),
-            ("tr_ok", "Đã dịch thành công"),
-            ("tr_miss", "Còn thiếu bản dịch"),
-            ("zh_left", "Còn sót tiếng Trung"),
-            ("ctx_sus", "Nghi sai ngữ cảnh"),
+            ("total_src", "Tổng câu gốc"),
+            ("tr_ok", "Đã dịch chuẩn"),
+            ("tr_miss", "Thiếu bản dịch"),
+            ("zh_left", "Sót chữ Trung"),
+            ("ctx_sus", "Nghi sai nghĩa"),
             ("pronoun", "Kiểm tra xưng hô"),
             ("voiced", "Đã tạo giọng"),
             ("drift", "Lệch thời gian"),
             ("overlap", "Chồng tiếng"),
-            ("s1_cov", "Độ phủ theo S1"),
+            ("s1_cov", "Độ phủ S1"),
         )
         for idx_m, (m_key, m_title) in enumerate(metric_specs):
             r_i, c_i = divmod(idx_m, 2)
@@ -537,16 +826,16 @@ class AIProcessingCard(QFrame):
             cell.addWidget(v_lbl)
             metrics_grid.addLayout(cell, r_i, c_i)
             self._qa_metric_labels[m_key] = v_lbl
-        dfl.addLayout(metrics_grid)
+        qdl.addLayout(metrics_grid)
 
-        # 11 nút chức năng kiểm định & hiệu đính thực tế (§13)
+        # 11 nút thao tác thật
         qa_btn_grid = QGridLayout()
         qa_btn_grid.setContentsMargins(0, 2, 0, 2)
         qa_btn_grid.setSpacing(3)
         qa_btn_qss = (
-            "QPushButton { font-size: 9.5px; padding: 2px 4px; min-height: 21px; "
-            "background: #171923; border: 1px solid #2A2D3C; border-radius: 5px; color: #E4E4EC; }"
-            "QPushButton:hover { border-color: #FF1744; background: #29151E; color: #FFFFFF; }"
+            "QPushButton { font-size: 9.5px; padding: 2px 4px; min-height: 22px; "
+            "background: #1B1C24; border: 1px solid #2A2B35; border-radius: 5px; color: #E4E4EC; }"
+            "QPushButton:hover { border-color: #FF1744; background: #2A121B; color: #FFFFFF; }"
         )
         qa_actions = (
             ("Quét lại lời thoại", self.rescan_speech_requested),
@@ -569,37 +858,9 @@ class AIProcessingCard(QFrame):
             btn_a.clicked.connect(sig_a.emit)
             qa_btn_grid.addWidget(btn_a, idx_a // 2, idx_a % 2)
             self._qa_action_buttons[lbl_a] = btn_a
-        dfl.addLayout(qa_btn_grid)
+        qdl.addLayout(qa_btn_grid)
 
-        quick_diag_row = QHBoxLayout()
-        quick_diag_row.setSpacing(4)
-        self.btn_toggle_ring = QPushButton("Thu gọn vòng")
-        self.btn_toggle_ring.setFixedHeight(22)
-        self.btn_toggle_ring.setStyleSheet("QPushButton { font-size: 10px; padding: 1px 6px; background: #1A1C24; border: 1px solid #2C2F3D; border-radius: 5px; color: #D4D4DC; }")
-        self.btn_toggle_ring.clicked.connect(self._toggle_ring_compact)
-
-        self.btn_reaudit = QPushButton("Kiểm tra lại")
-        self.btn_reaudit.setFixedHeight(22)
-        self.btn_reaudit.setStyleSheet("QPushButton { font-size: 10px; padding: 1px 6px; background: #1A1C24; border: 1px solid #2C2F3D; border-radius: 5px; color: #D4D4DC; }")
-        self.btn_reaudit.clicked.connect(self.reaudit_requested.emit)
-
-        self.btn_reinit_preview = QPushButton("Mở lại Preview")
-        self.btn_reinit_preview.setFixedHeight(22)
-        self.btn_reinit_preview.setStyleSheet("QPushButton { font-size: 10px; padding: 1px 6px; background: #1A1C24; border: 1px solid #2C2F3D; border-radius: 5px; color: #22D3EE; }")
-        self.btn_reinit_preview.clicked.connect(self.reinit_preview_requested.emit)
-
-        for b in (self.btn_toggle_ring, self.btn_reaudit, self.btn_reinit_preview):
-            quick_diag_row.addWidget(b)
-        dfl.addLayout(quick_diag_row)
-        bl.addWidget(self._diag_frame)
-
-        # --- BẢNG DANH SÁCH LỖI & CẢNH BÁO TƯƠNG TÁC TỪNG CÂU ---
-        self._issues_section = QFrame()
-        self._issues_section.setStyleSheet("QFrame { background: transparent; border: none; }")
-        isl = QVBoxLayout(self._issues_section)
-        isl.setContentsMargins(0, 2, 0, 0)
-        isl.setSpacing(5)
-
+        # Lọc lỗi & nút phụ
         filt_row = QHBoxLayout()
         filt_row.setSpacing(4)
         self.cmb_issue_filter = QComboBox()
@@ -609,80 +870,110 @@ class AIProcessingCard(QFrame):
         self.cmb_issue_filter.addItem("Bước: Dịch", "translate")
         self.cmb_issue_filter.addItem("Bước: Lồng tiếng", "tts")
         self.cmb_issue_filter.addItem("Bước: Đồng bộ", "sync")
-        self.cmb_issue_filter.setFixedHeight(24)
-        self.cmb_issue_filter.setStyleSheet("QComboBox { font-size: 10.5px; padding: 1px 5px; background: #101116; border: 1px solid #292B34; border-radius: 5px; color: #F5F6FA; }")
+        self.cmb_issue_filter.setFixedHeight(23)
+        self.cmb_issue_filter.setStyleSheet("QComboBox { font-size: 10px; padding: 1px 5px; background: #1B1C24; border: 1px solid #2A2B35; border-radius: 5px; color: #F5F6FA; }")
         self.cmb_issue_filter.currentIndexChanged.connect(self._rebuild_issue_cards)
 
         self.edt_issue_search = QLineEdit()
-        self.edt_issue_search.setPlaceholderText("Lọc từ khóa...")
-        self.edt_issue_search.setFixedHeight(24)
-        self.edt_issue_search.setStyleSheet("QLineEdit { font-size: 10.5px; padding: 1px 6px; background: #101116; border: 1px solid #292B34; border-radius: 5px; color: #F5F6FA; }")
+        self.edt_issue_search.setPlaceholderText("Lọc lỗi...")
+        self.edt_issue_search.setFixedHeight(23)
+        self.edt_issue_search.setStyleSheet("QLineEdit { font-size: 10px; padding: 1px 6px; background: #1B1C24; border: 1px solid #2A2B35; border-radius: 5px; color: #F5F6FA; }")
         self.edt_issue_search.textChanged.connect(self._rebuild_issue_cards)
-
         filt_row.addWidget(self.cmb_issue_filter, 1)
         filt_row.addWidget(self.edt_issue_search, 1)
-        isl.addLayout(filt_row)
+        qdl.addLayout(filt_row)
 
-        self._issues_list_layout = QVBoxLayout()
-        self._issues_list_layout.setContentsMargins(0, 0, 0, 0)
-        self._issues_list_layout.setSpacing(5)
-        isl.addLayout(self._issues_list_layout)
-
-        self.btn_retry_all_errors = QPushButton(" ↻  Chạy lại tất cả câu lỗi")
-        self.btn_retry_all_errors.setVisible(False)
-        self.btn_retry_all_errors.setFixedHeight(28)
-        self.btn_retry_all_errors.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_retry_all_errors.setStyleSheet(
-            "QPushButton { background-color: #2A161C; border: 1px solid #FF1744; border-radius: 6px; color: #FFFFFF; font-size: 11px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #3D1A25; }"
-        )
-        self.btn_retry_all_errors.clicked.connect(self.retry_failed_requested.emit)
-        isl.addWidget(self.btn_retry_all_errors)
-
-        self.btn_reopen_review = QPushButton(" ↗  Mở lại Review phim AI")
+        aux_row = QHBoxLayout()
+        aux_row.setSpacing(4)
+        self.btn_reaudit = QPushButton("Kiểm tra lại")
+        self.btn_reaudit.setFixedHeight(22)
+        self.btn_reaudit.setStyleSheet(qa_btn_qss)
+        self.btn_reaudit.clicked.connect(self.reaudit_requested.emit)
+        self.btn_reinit_preview = QPushButton("Nạp lại Preview")
+        self.btn_reinit_preview.setFixedHeight(22)
+        self.btn_reinit_preview.setStyleSheet(qa_btn_qss)
+        self.btn_reinit_preview.clicked.connect(self.reinit_preview_requested.emit)
+        self.btn_reopen_review = QPushButton("Mở Review AI")
         self.btn_reopen_review.setVisible(False)
-        self.btn_reopen_review.setFixedHeight(28)
-        self.btn_reopen_review.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reopen_review.setStyleSheet(
-            "QPushButton { background-color: #13252C; border: 1px solid #22D3EE; border-radius: 6px; color: #FFFFFF; font-size: 11px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #1A3742; }"
-        )
+        self.btn_reopen_review.setFixedHeight(22)
+        self.btn_reopen_review.setStyleSheet(qa_btn_qss)
         self.btn_reopen_review.clicked.connect(self.reopen_review_requested.emit)
-        isl.addWidget(self.btn_reopen_review)
+        aux_row.addWidget(self.btn_reaudit)
+        aux_row.addWidget(self.btn_reinit_preview)
+        aux_row.addWidget(self.btn_reopen_review)
+        qdl.addLayout(aux_row)
 
-        bl.addWidget(self._issues_section)
+        bl.addWidget(self._qa_drawer)
+
+        # Giữ thuộc tính tương thích ngược
+        self.lbl_count = QLabel("0 / 0 câu")
+        self.lbl_count.setVisible(False)
+        self.lbl_eta = QLabel("Sẵn sàng")
+        self.lbl_eta.setVisible(False)
         bl.addStretch(1)
 
         scroll.setWidget(self.body_widget)
         self._scroll_area = scroll
         root.addWidget(scroll, 1)
 
-        # 4) Nhóm nút hành động luôn ghim ở đáy cột
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self.btn_primary = QPushButton(" ▶  Chạy xử lý AI")
+        # 09) Điều khiển xử lý ghim đáy (2 nút ngang: Tạm dừng/Chạy | Mở Preview + nút dừng nhỏ)
+        ctl_row = QHBoxLayout()
+        ctl_row.setSpacing(6)
+        self.btn_primary = QPushButton(" ▶  Bắt đầu xử lý AI")
         self.btn_primary.setFixedHeight(36)
         self.btn_primary.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_primary.clicked.connect(self._on_primary_clicked)
 
+        self.btn_open_preview = QPushButton(" ↗  Mở Preview")
+        self.btn_open_preview.setFixedHeight(36)
+        self.btn_open_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_preview.setStyleSheet(
+            "QPushButton { background-color: #15161C; border: 1.5px solid #FF1744; border-radius: 9px; "
+            "color: #F5F6FA; font-size: 12px; font-weight: 700; padding: 0 10px; }"
+            "QPushButton:hover { background-color: #2A111A; color: #FFFFFF; }"
+        )
+        self.btn_open_preview.clicked.connect(self.preview_play_requested.emit)
+
         self.btn_stop = QPushButton("■")
-        self.btn_stop.setFixedSize(36, 36)
+        self.btn_stop.setFixedSize(34, 36)
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_stop.setToolTip("Dừng tác vụ AI đang chạy")
+        self.btn_stop.setToolTip("Hủy tác vụ AI đang chạy")
         self.btn_stop.setStyleSheet(
-            "QPushButton { background-color: #1D1F28; border: 1px solid #292B34; border-radius: 8px; "
-            "color: #F5F6FA; font-size: 13px; }"
-            "QPushButton:hover { border-color: #FF1744; background-color: #2C1219; }"
+            "QPushButton { background-color: #1B1C24; border: 1px solid #2A2B35; border-radius: 9px; color: #F5F6FA; font-size: 12px; }"
+            "QPushButton:hover { border-color: #FF1744; background-color: #2A121B; }"
             "QPushButton:disabled { color: #525563; }"
         )
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop_requested.emit)
 
-        btn_row.addWidget(self.btn_primary, 1)
-        btn_row.addWidget(self.btn_stop)
-        root.addLayout(btn_row)
+        ctl_row.addWidget(self.btn_primary, 1)
+        ctl_row.addWidget(self.btn_open_preview, 1)
+        ctl_row.addWidget(self.btn_stop)
+        root.addLayout(ctl_row)
+
+        # 10) Nút Render video ghim sát đáy (khóa xám khi chưa sẵn sàng / còn lỗi bắt buộc; sáng đỏ khi sẵn sàng)
+        self.btn_render_video = QPushButton(" 🔒  Render video")
+        self.btn_render_video.setFixedHeight(38)
+        self.btn_render_video.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_render_video.clicked.connect(self._on_render_clicked)
+        root.addWidget(self.btn_render_video)
 
         self._apply_button_style()
+
+    def _toggle_qa_drawer(self) -> None:
+        vis = not self._qa_drawer.isVisible()
+        self._qa_drawer.setVisible(vis)
+        self.btn_toggle_qa.setText(("▾ " if vis else "▸ ") + "Chi tiết kiểm định AI & công cụ sửa nhanh")
+
+    def _on_render_clicked(self) -> None:
+        if not self._render_unlocked:
+            QMessageBox.information(
+                self,
+                "Render video đang khóa",
+                "Vui lòng hoàn tất Công đoạn 01–06 và xử lý hết các lỗi bắt buộc trước khi Render video.",
+            )
+            return
+        self.render_requested.emit()
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self._reduced_motion = bool(enabled)
@@ -704,18 +995,34 @@ class AIProcessingCard(QFrame):
             if self._anim_timer.isActive():
                 self._anim_timer.stop()
             self.hotline_banner.set_anim_state(self._anim_elapsed_s, False)
+            for row in self._stage_rows.values():
+                row.spectrum.set_anim(self._anim_elapsed_s, False)
 
     def _on_anim_tick(self) -> None:
         now = time.monotonic()
         if self._last_tick_mono > 0:
-            # Giới hạn dt để khi resume sau tạm dừng KHÔNG chạy bù khoảng thời gian đã dừng
             dt = min(0.06, max(0.0, now - self._last_tick_mono))
             self._anim_elapsed_s += dt
         self._last_tick_mono = now
-        st = self.controller.state
-        pct = st.percent if st.total > 0 else (None if st.mode == "running" else 0)
-        self.ring.set_state(pct, self._anim_elapsed_s, st.mode)
+
+        # Nội suy tiến độ mượt giữa các giá trị thực tế (§11.5)
+        if self._target_pct is not None:
+            diff = self._target_pct - self._display_pct
+            if abs(diff) < 0.25:
+                self._display_pct = self._target_pct
+            else:
+                self._display_pct += diff * 0.22
+            shown_pct: float | None = self._display_pct
+            self.hbar.setValue(int(round(self._display_pct)))
+        else:
+            shown_pct = None
+
+        st_mode = self.controller.state.mode
+        self.ring.set_state(shown_pct, self._anim_elapsed_s, st_mode)
         self.hotline_banner.set_anim_state(self._anim_elapsed_s, True)
+        for code, row in self._stage_rows.items():
+            if self._step_states.get(code) in ("active", "running", "retrying", "preparing"):
+                row.spectrum.set_anim(self._anim_elapsed_s, True)
 
     def hideEvent(self, event) -> None:  # type: ignore[override]
         super().hideEvent(event)
@@ -727,47 +1034,45 @@ class AIProcessingCard(QFrame):
 
     def _apply_button_style(self) -> None:
         if self._running:
-            label = " ▶  Tiếp tục" if self._paused else " ❚❚  Tạm dừng"
-            self.btn_primary.setText(label)
+            self.btn_primary.setText(" ▶  Tiếp tục" if self._paused else " ❚❚  Tạm dừng")
             self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #1F1217; border: 1px solid #FF1744; border-radius: 8px; "
-                "color: #F5F6FA; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #2E151E; }"
+                "QPushButton { background-color: #15161C; border: 1px solid #3A3D4D; border-radius: 9px; "
+                "color: #F5F6FA; font-size: 12px; font-weight: 700; }"
+                "QPushButton:hover { border-color: #FF1744; background-color: #241118; }"
             )
             self.btn_stop.setEnabled(True)
         elif self._ui_state == "partial_error":
             err_n = self._audit_summary.error_count if self._audit_summary else 0
             self.btn_primary.setText(f" ↻  Chạy lại {err_n} lỗi" if err_n > 0 else " ↻  Chạy lại lỗi")
             self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #B45309; border: 1px solid #F59E0B; border-radius: 8px; "
-                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
+                "QPushButton { background-color: #B45309; border: 1px solid #FFB84D; border-radius: 9px; "
+                "color: #FFFFFF; font-size: 12px; font-weight: 700; }"
                 "QPushButton:hover { background-color: #D97706; }"
-            )
-            self.btn_stop.setEnabled(False)
-        elif self._ui_state == "preview_error":
-            self.btn_primary.setText(" ↻  Mở lại Preview")
-            self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #0E7490; border: 1px solid #22D3EE; border-radius: 8px; "
-                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #0891B2; }"
-            )
-            self.btn_stop.setEnabled(False)
-        elif self._ui_state in ("review", "complete"):
-            self.btn_primary.setText(" ▶  Xem trước lồng tiếng")
-            self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #059669; border: 1px solid #26D7A0; border-radius: 8px; "
-                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #10B981; }"
             )
             self.btn_stop.setEnabled(False)
         else:
             self.btn_primary.setText(" ▶  Chạy xử lý AI")
             self.btn_primary.setStyleSheet(
-                "QPushButton { background-color: #FF1744; border: 1px solid #FF4565; border-radius: 8px; "
-                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #FF4565; }"
+                "QPushButton { background-color: #FF1744; border: 1px solid #FF365F; border-radius: 9px; "
+                "color: #FFFFFF; font-size: 12px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #FF365F; }"
             )
             self.btn_stop.setEnabled(False)
+
+        if self._render_unlocked and not self._running:
+            self.btn_render_video.setText(" 🎬  Render video")
+            self.btn_render_video.setStyleSheet(
+                "QPushButton { background-color: #FF1744; border: 1px solid #FF365F; border-radius: 9px; "
+                "color: #FFFFFF; font-size: 12.5px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #FF365F; }"
+            )
+        else:
+            self.btn_render_video.setText(" 🔒  Render video")
+            self.btn_render_video.setStyleSheet(
+                "QPushButton { background-color: #1B1C24; border: 1px solid #2A2B35; border-radius: 9px; "
+                "color: #7D8090; font-size: 12.5px; font-weight: 700; }"
+                "QPushButton:hover { border-color: #3E4152; }"
+            )
 
     def _on_primary_clicked(self) -> None:
         if self._running:
@@ -778,34 +1083,33 @@ class AIProcessingCard(QFrame):
             self.pause_toggled.emit(self._paused)
         elif self._ui_state == "partial_error":
             self.retry_failed_requested.emit()
-        elif self._ui_state == "preview_error":
-            self.reinit_preview_requested.emit()
-        elif self._ui_state in ("review", "complete"):
-            self.preview_play_requested.emit()
         else:
             self.run_requested.emit()
-
-    def _toggle_ring_compact(self) -> None:
-        self._ring_collapsed = not self._ring_collapsed
-        self.ring.setVisible(not self._ring_collapsed)
-        self.btn_toggle_ring.setText("Hiện vòng" if self._ring_collapsed else "Thu gọn vòng")
 
     def set_reopen_review_visible(self, visible: bool) -> None:
         self.btn_reopen_review.setVisible(bool(visible))
 
     def set_video_summary(self, info_text: str) -> None:
-        self.lbl_video_meta.setText(info_text or "Video: Chưa có")
+        raw = (info_text or "").strip()
+        self.lbl_video_meta.setText(raw or "Video: Chưa có")
+        if not raw or "chưa có" in raw.lower():
+            self.lbl_video_name.setText("Chưa chọn video")
+            self.lbl_video_stats.setText("00:00 · 0 câu")
+            return
+        # Tách gọn tên file và thông số cho hàng tiêu đề giống ảnh tham chiếu (S01E431.mp4 | 00:55 · 28 câu · 4 vai)
+        clean = raw.replace("Video:", "").strip()
+        parts = [p.strip() for p in clean.split("·") if p.strip()]
+        if parts:
+            self.lbl_video_name.setText(parts[0])
+            self.lbl_video_stats.setText(" · ".join(parts[1:]) if len(parts) > 1 else "")
 
     def set_preview_audio_status(self, ready: bool, detail: str) -> None:
         self._preview_ready = bool(ready)
         self._preview_ready_msg = detail or ("Đã nạp" if ready else "Chưa nạp")
-        col = "#26D7A0" if ready else "#FFB84D"
+        col = "#28D7A3" if ready else "#FFB84D"
         ico = "✔" if ready else "⚠"
         self.lbl_preview_audio_status.setText(f"{ico} Preview giọng AI: {self._preview_ready_msg}")
-        self.lbl_preview_audio_status.setStyleSheet(f"color: {col}; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
-        if not ready and self._ui_state == "review":
-            self._ui_state = "preview_error"
-            self._apply_button_style()
+        self.lbl_preview_audio_status.setStyleSheet(f"color: {col}; font-size: 10px; font-weight: 600; border: none; background: transparent;")
 
     def ignored_issue_ids(self) -> set[str]:
         return set(self._ignored_issue_ids)
@@ -823,28 +1127,23 @@ class AIProcessingCard(QFrame):
     def set_active_model_label(self, text: str) -> None:
         self.lbl_active_model.setText(text or "Model OpenAI: gpt-4.1")
 
-    def _on_quality_mode_changed(self) -> None:
-        mode = self.current_quality_mode()
-        self.quality_mode_changed.emit(mode)
-
     def set_audit_summary(self, summary: CueAuditSummary) -> None:
-        """Cập nhật bảng thống kê 10 chỉ số & danh sách lỗi thực tế (không bao giờ báo giả 100% khi còn lỗi)."""
+        """Cập nhật bảng 10 chỉ số kiểm định thực tế và danh sách câu cần xử lý."""
         self._audit_summary = summary
         if summary.total <= 0:
             self.lbl_health_summary.setText("Kiểm định: Chưa có câu thoại")
-            self.lbl_health_summary.setStyleSheet("color: #A9ACB8; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
+            self.lbl_health_summary.setStyleSheet("color: #A0A3B1; font-size: 10px; font-weight: 600; border: none; background: transparent;")
         else:
-            col = "#FF4565" if summary.error_count > 0 else ("#FFB84D" if summary.warning_count > 0 else "#26D7A0")
+            col = "#FF455D" if summary.error_count > 0 else ("#FFB84D" if summary.warning_count > 0 else "#28D7A3")
             self.lbl_health_summary.setText(summary.status_line)
-            self.lbl_health_summary.setStyleSheet(f"color: {col}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+            self.lbl_health_summary.setStyleSheet(f"color: {col}; font-size: 10px; font-weight: 700; border: none; background: transparent;")
 
-        # Cập nhật đủ 10 thông số kiểm định trực tiếp (§13)
         def _set_m(k: str, val: str, bad: bool = False, warn: bool = False) -> None:
             lb = self._qa_metric_labels.get(k)
             if lb is None:
                 return
             lb.setText(val)
-            c = "#FF4565" if bad else ("#FFB84D" if warn else "#26D7A0" if k in ("tr_ok", "voiced", "s1_cov") else "#F5F6FA")
+            c = "#FF455D" if bad else ("#FFB84D" if warn else "#28D7A3" if k in ("tr_ok", "voiced", "s1_cov") else "#F5F6FA")
             lb.setStyleSheet(f"color: {c}; font-family: Consolas, monospace; font-size: 10px; font-weight: 700; border: none; background: transparent;")
 
         _set_m("total_src", str(summary.total_source_subtitles))
@@ -858,9 +1157,13 @@ class AIProcessingCard(QFrame):
         _set_m("overlap", str(summary.overlap_count), warn=summary.overlap_count > 0)
         _set_m("s1_cov", f"{summary.s1_coverage_pct:.1f}%", bad=summary.s1_coverage_pct < 100.0 and summary.total_source_subtitles > 0)
 
-        self.btn_retry_all_errors.setVisible(summary.error_count > 0)
-        if summary.error_count > 0:
-            self.btn_retry_all_errors.setText(f" ↻  Chạy lại {summary.error_count} câu lỗi")
+        active_issue_cues = len({it.cue_id for it in summary.issues if not it.ignored and it.issue_id not in self._confirmed_issue_ids})
+        self.lbl_issues_title.setText(
+            f"{active_issue_cues} câu cần xử lý" if active_issue_cues > 0 else "0 câu cần xử lý"
+        )
+        self.btn_retry_all_errors.setVisible(active_issue_cues > 0)
+        if active_issue_cues > 0:
+            self.btn_retry_all_errors.setText(f" ↻  Chạy lại {active_issue_cues} câu lỗi")
         self._rebuild_issue_cards()
 
     def _clear_issues_layout(self) -> None:
@@ -875,15 +1178,14 @@ class AIProcessingCard(QFrame):
         summary = self._audit_summary
         if summary is None or not summary.issues:
             if summary is not None and summary.total > 0:
-                ok_lbl = QLabel("✔ Tất cả câu thoại và audio hợp lệ — không có lỗi cần xử lý.")
+                ok_lbl = QLabel("✔ Tất cả câu thoại và giọng lồng đều đạt chuẩn.")
                 ok_lbl.setWordWrap(True)
-                ok_lbl.setStyleSheet("color: #26D7A0; font-size: 10.5px; padding: 4px; background: rgba(38,215,160,0.08); border-radius: 6px;")
+                ok_lbl.setStyleSheet("color: #28D7A3; font-size: 11px; padding: 5px 8px; background: rgba(40,215,163,0.08); border-radius: 7px; border: none;")
                 self._issues_list_layout.addWidget(ok_lbl)
             return
 
         flt = str(self.cmb_issue_filter.currentData() or "all")
         kw = self.edt_issue_search.text().strip().lower()
-        step_vn = {"stt": "Tách", "translate": "Dịch", "tts": "Lồng tiếng", "sync": "Đồng bộ", "preview": "Preview"}
 
         shown = 0
         for iss in summary.issues:
@@ -894,77 +1196,89 @@ class AIProcessingCard(QFrame):
             if kw and kw not in (f"{iss.reason} {iss.source_text} {iss.translated_text} {iss.speaker_id} {iss.code}").lower():
                 continue
 
-            card = QFrame()
-            border_c = "#52525B" if iss.ignored else ("#FF4565" if iss.severity == "error" else "#FFB84D")
-            card.setStyleSheet(
-                f"QFrame {{ background-color: #111218; border: 1px solid {border_c}; border-radius: 7px; }}"
+            is_confirmed = iss.issue_id in self._confirmed_issue_ids
+            # Thẻ gọn 1 hàng theo đúng ảnh tham chiếu: [Câu 08]  00:14  |  Thiếu ý   >
+            row_card = QFrame()
+            row_card.setCursor(Qt.CursorShape.PointingHandCursor)
+            b_col = "#28D7A3" if is_confirmed else ("#3F1E28" if iss.severity == "error" else "#3B311E")
+            row_card.setStyleSheet(
+                f"QFrame {{ background-color: #1B1C24; border: 1px solid {b_col}; border-radius: 8px; }}"
+                "QFrame:hover { border-color: #FF1744; background-color: #23161E; }"
             )
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(7, 5, 7, 5)
-            cl.setSpacing(3)
+            rl = QHBoxLayout(row_card)
+            rl.setContentsMargins(7, 5, 7, 5)
+            rl.setSpacing(6)
+
+            badge = QLabel(f"Câu {iss.index + 1:02d}")
+            badge.setStyleSheet(
+                "color: #F5F6FA; font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; "
+                "padding: 2px 7px; background-color: #36131E; border: 1px solid rgba(255,23,68,0.4); border-radius: 6px;"
+            )
 
             mm, ss = divmod(max(0, iss.start_ms // 1000), 60)
-            tag_col = "#A1A1AA" if iss.ignored else ("#FF4565" if iss.severity == "error" else "#FFB84D")
-            tag_txt = "ĐÃ BỎ QUA" if iss.ignored else ("LỖI" if iss.severity == "error" else "CẢNH BÁO")
-            hdr = QLabel(
-                f"<b style='color:{tag_col};'>[{tag_txt}]</b> "
-                f"<span style='color:#F5F6FA;'>Câu #{iss.index + 1}</span> · "
-                f"<span style='color:#22D3EE;'>{mm:02d}:{ss:02d}</span> · "
-                f"<span style='color:#A9ACB8;'>{step_vn.get(iss.step, iss.step)}</span>"
-                + (" · <span style='color:#C084FC;'>Sửa tay</span>" if iss.manual_edited else "")
-            )
-            hdr.setWordWrap(True)
-            hdr.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
-            cl.addWidget(hdr)
+            ts_lbl = QLabel(f"{mm:02d}:{ss:02d}")
+            ts_lbl.setStyleSheet("color: #A0A3B1; font-family: Consolas, monospace; font-size: 10.5px; border: none; background: transparent;")
 
-            rsn = QLabel(iss.reason)
-            rsn.setWordWrap(True)
-            rsn.setStyleSheet("color: #D4D4DC; font-size: 10px; border: none; background: transparent;")
-            cl.addWidget(rsn)
+            div = QLabel("|")
+            div.setStyleSheet("color: #3A3D4D; border: none; background: transparent;")
 
-            act_row = QHBoxLayout()
-            act_row.setSpacing(3)
-            mini_qss = (
-                "QPushButton { font-size: 9.5px; padding: 1px 5px; min-height: 20px; "
-                "background: #1B1D27; border: 1px solid #2E3140; border-radius: 4px; color: #F5F6FA; }"
-                "QPushButton:hover { border-color: #FF1744; background: #2A1620; }"
+            desc_lbl = QLabel(("✔ " if is_confirmed else "") + iss.short_label)
+            desc_lbl.setStyleSheet(
+                f"color: {'#28D7A3' if is_confirmed else '#F5F6FA'}; font-size: 11px; font-weight: 500; border: none; background: transparent;"
             )
 
-            b_go = QPushButton("Đi tới")
-            b_go.setStyleSheet(mini_qss)
-            b_go.clicked.connect(lambda _=False, i=iss.index, ms=iss.start_ms: self.issue_goto_requested.emit(i, ms))
+            btn_retry_one = QPushButton("↻")
+            btn_retry_one.setFixedSize(20, 20)
+            btn_retry_one.setToolTip("Chạy lại riêng câu này")
+            btn_retry_one.setStyleSheet(
+                "QPushButton { background: transparent; border: none; color: #A0A3B1; font-size: 12px; font-weight: 700; }"
+                "QPushButton:hover { color: #FF1744; }"
+            )
+            btn_retry_one.clicked.connect(lambda _=False, i=iss.index: self.issue_retry_requested.emit(i))
 
-            b_play = QPushButton("Nghe")
-            b_play.setStyleSheet(mini_qss)
-            b_play.clicked.connect(lambda _=False, i=iss.index: self.issue_preview_requested.emit(i))
+            btn_ok_one = QPushButton("✓")
+            btn_ok_one.setFixedSize(20, 20)
+            btn_ok_one.setToolTip("Xác nhận đã kiểm tra câu này")
+            btn_ok_one.setStyleSheet(
+                "QPushButton { background: transparent; border: none; color: #28D7A3; font-size: 12px; font-weight: 700; }"
+                "QPushButton:hover { color: #FFFFFF; }"
+            )
+            btn_ok_one.clicked.connect(lambda _=False, iid=iss.issue_id: self._toggle_confirm_issue(iid))
 
-            b_edit = QPushButton("Sửa")
-            b_edit.setStyleSheet(mini_qss)
-            b_edit.clicked.connect(lambda _=False, i=iss.index: self.issue_edit_requested.emit(i))
+            chev = QLabel("›")
+            chev.setStyleSheet("color: #A0A3B1; font-size: 15px; font-weight: 700; border: none; background: transparent;")
 
-            b_retry = QPushButton("Chạy lại")
-            b_retry.setStyleSheet(mini_qss)
-            b_retry.clicked.connect(lambda _=False, i=iss.index: self.issue_retry_requested.emit(i))
+            rl.addWidget(badge)
+            rl.addWidget(ts_lbl)
+            rl.addWidget(div)
+            rl.addWidget(desc_lbl, 1)
+            rl.addWidget(btn_retry_one)
+            rl.addWidget(btn_ok_one)
+            rl.addWidget(chev)
 
-            b_ign = QPushButton("Khôi phục" if iss.ignored else "Bỏ qua")
-            b_ign.setStyleSheet(mini_qss)
-            b_ign.clicked.connect(lambda _=False, iid=iss.issue_id: self._toggle_ignore_issue(iid))
+            row_card.setToolTip(f"{iss.reason}\nHướng xử lý: {iss.fix_hint}\nNhấn để nhảy Preview tới đúng câu & chỉnh sửa ngay.")
+            row_card.mousePressEvent = (  # type: ignore[method-assign]
+                lambda _ev, i=iss.index, ms=iss.start_ms: (
+                    self.issue_goto_requested.emit(i, ms),
+                    self.issue_edit_requested.emit(i),
+                )
+            )
 
-            b_log = QPushButton("Log")
-            b_log.setStyleSheet(mini_qss)
-            b_log.clicked.connect(lambda _=False, item=iss: self._show_issue_log(item))
-
-            for b in (b_go, b_play, b_edit, b_retry, b_ign, b_log):
-                act_row.addWidget(b)
-            cl.addLayout(act_row)
-
-            self._issues_list_layout.addWidget(card)
+            self._issues_list_layout.addWidget(row_card)
             shown += 1
-            if shown >= 40:
-                more = QLabel(f"... và {len(summary.issues) - shown} vấn đề khác (dùng ô lọc để thu hẹp).")
-                more.setStyleSheet("color: #A9ACB8; font-size: 10px;")
+            if shown >= 30:
+                more = QLabel(f"... và {len(summary.issues) - shown} câu khác (dùng ô lọc trong Chi tiết kiểm định).")
+                more.setStyleSheet("color: #A0A3B1; font-size: 10px; border: none; background: transparent;")
                 self._issues_list_layout.addWidget(more)
                 break
+
+    def _toggle_confirm_issue(self, issue_id: str) -> None:
+        if issue_id in self._confirmed_issue_ids:
+            self._confirmed_issue_ids.remove(issue_id)
+        else:
+            self._confirmed_issue_ids.add(issue_id)
+        if self._audit_summary is not None:
+            self.set_audit_summary(self._audit_summary)
 
     def _toggle_ignore_issue(self, issue_id: str) -> None:
         if issue_id in self._ignored_issue_ids:
@@ -973,77 +1287,67 @@ class AIProcessingCard(QFrame):
             self._ignored_issue_ids.add(issue_id)
         self.reaudit_requested.emit()
 
-    def _show_issue_log(self, iss: CueIssue) -> None:
-        lines = [
-            f"Câu #{iss.index + 1} (ID: {iss.cue_id}) · Bước: {iss.step} · Mã: {iss.code}",
-            f"Mốc: {iss.start_ms} ms → {iss.end_ms} ms · Nhân vật: {iss.speaker_id} · Giọng: {iss.voice_id or 'Chưa có'}",
-            f"Nguyên nhân: {iss.reason}",
-            f"Hướng xử lý: {iss.fix_hint}",
-            f"Chữ gốc: {iss.source_text or '(Trống)'}",
-            f"Bản dịch: {iss.translated_text or '(Trống)'}",
-        ]
-        if iss.tech_log:
-            lines.append(f"\nChi tiết kỹ thuật (đã lọc khóa):\n{sanitize_log_text(iss.tech_log)}")
-        QMessageBox.information(self, f"Chi tiết vấn đề — Câu #{iss.index + 1}", "\n".join(lines))
-
-    def _toggle_collapse(self) -> None:
-        self._collapsed = not self._collapsed
-        self._scroll_area.setVisible(not self._collapsed)
-        self.btn_collapse.setText("⌃" if self._collapsed else "⌄")
-        self._sync_anim_timer()
-        self.collapse_toggled.emit(self._collapsed)
-
     # ------------------------------------------------------------------
-    # §6.2 STRUCTURED EVENT API + BACKWARD-COMPATIBLE METHODS
+    # API 7 CÔNG ĐOẠN & TƯƠNG THÍCH NGƯỢC TOÀN BỘ CALLER CŨ
     # ------------------------------------------------------------------
     def bind_session(self, video_id: str, generation: int) -> None:
         self.controller.bind(video_id, generation)
         self._anim_elapsed_s = 0.0
+        self._display_pct = 0.0
+        self._target_pct = 0.0
+        self._confirmed_issue_ids.clear()
         self._sync_anim_timer()
 
+    def set_stage_status(self, stage_idx: int, status: str, percent: int, detail: str = "") -> None:
+        """Cập nhật trực tiếp 1 trong 7 công đoạn theo thời gian thực từ worker nền."""
+        if 0 <= stage_idx < len(SEVEN_STAGES):
+            code = SEVEN_STAGES[stage_idx][0]
+            for i, (c_i, _, _, _) in enumerate(SEVEN_STAGES):
+                if i < stage_idx and self._step_states.get(c_i) in ("pending", "running", "active", "retrying"):
+                    self.set_step_state(c_i, "done")
+            self.set_step_state(code, status, detail=detail)
+            # Không hiển thị 100% toàn bộ video trước khi Công đoạn 07 Render hoàn thành (§11.3)
+            shown_pct = min(96, int(percent)) if stage_idx < 6 else min(100, int(percent))
+            self._target_pct = float(shown_pct)
+            if not self._running and status in ("running", "active", "retrying", "preparing"):
+                self._running = True
+                self.controller.state.mode = "retrying" if status == "retrying" else "running"
+                self._apply_button_style()
+                self._sync_anim_timer()
+            if detail:
+                self.lbl_detail.setText(detail)
+                self.lbl_stage_counter.setText(detail[:46])
+
     def apply_progress_event(self, event: dict[str, Any]) -> bool:
-        """Nhận sự kiện chuẩn {videoId, epoch, seq, stage, mode, done, total, unit}."""
         if not self.controller.update(event):
             return False
         st = self.controller.state
-        stage_key = self.STEPS[st.stage][0]
-        stage_name = self.STEPS[st.stage][1]
-        self._running = st.mode in ("running", "paused")
+        idx = min(st.stage, len(SEVEN_STAGES) - 1)
+        stage_name = SEVEN_STAGES[idx][2]
+        self._running = st.mode in ("running", "paused", "retrying", "preparing")
         self._paused = st.mode == "paused"
 
-        order = [k for k, _, _ in self.STEPS]
-        for i, k in enumerate(order):
+        for i, (k, _, _, _) in enumerate(SEVEN_STAGES):
             if st.mode == "complete":
                 self.set_step_state(k, "done")
             elif st.mode == "review":
-                self.set_step_state(k, "done" if i < 3 else "pending")
-            elif i < st.stage:
+                self.set_step_state(k, "done" if i < 6 else "pending")
+            elif i < idx:
                 self.set_step_state(k, "done")
-            elif i == st.stage:
-                self.set_step_state(k, "error" if st.mode == "error" else "active")
+            elif i == idx:
+                self.set_step_state(k, "failed" if st.mode == "error" else ("retrying" if st.mode == "retrying" else "running"))
             else:
                 self.set_step_state(k, "pending")
 
         pct = st.percent
+        if pct is not None and idx < 6 and st.mode != "complete":
+            pct = min(96, pct)
+        self._target_pct = None if pct is None else float(pct)
+        self._display_pct = 0.0 if pct is None else float(pct)
         self.ring.set_state(pct, self._anim_elapsed_s, st.mode)
         self.hbar.setValue(0 if pct is None else pct)
         self.lbl_stage_counter.setText(f"{stage_name} · {st.done} / {st.total} {st.unit}")
         self.lbl_count.setText(f"{st.done} / {st.total} {st.unit}")
-
-        badge_map = {
-            "running": ("Đang chạy", "#FF1744"),
-            "paused": ("Tạm dừng", "#FFB84D"),
-            "error": ("Lỗi", "#FFB84D"),
-            "review": ("Sẵn sàng chỉnh sửa", "#26D7A0"),
-            "complete": ("Hoàn tất", "#26D7A0"),
-            "idle": ("Sẵn sàng", "#A9ACB8"),
-        }
-        btxt, bcol = badge_map.get(st.mode, ("Sẵn sàng", "#A9ACB8"))
-        self.lbl_mode_badge.setText(btxt)
-        self.lbl_mode_badge.setStyleSheet(
-            f"color: {bcol}; font-size: 10.5px; font-weight: 700; padding: 2px 7px; "
-            f"background-color: #1D1F28; border: 1px solid {bcol}; border-radius: 8px;"
-        )
         if st.detail:
             self.lbl_detail.setText(st.detail)
         self._apply_button_style()
@@ -1053,35 +1357,29 @@ class AIProcessingCard(QFrame):
     def start_pipeline(self, total_cues: int = 0) -> None:
         self._running = True
         self._paused = False
+        self._render_unlocked = False
         self._started_at = time.monotonic()
+        self._target_pct = None if total_cues <= 0 else 2.0
+        self._display_pct = 0.0
         self.controller.state.mode = "running"
-        for k in self._step_states:
-            self._step_states[k] = "pending"
-        self.set_step_state("stt", "active")
-        self.ring.set_state(None if total_cues <= 0 else 0.0, self._anim_elapsed_s, "running")
-        self.hbar.setValue(0)
-        self.lbl_count.setText(f"0 / {max(0, int(total_cues))} câu")
-        self.lbl_stage_counter.setText(f"Tách phụ đề · 0 / {max(0, int(total_cues))} câu")
-        self.lbl_eta.setText("Đang ước tính")
-        self.lbl_mode_badge.setText("Đang chạy")
-        self.lbl_detail.setText("Đang khởi chạy quy trình AI 4 bước...")
+        for code, _, _, _ in SEVEN_STAGES:
+            self._stage_rows[code]._logs.clear()
+            self.set_step_state(code, "pending")
+        self.set_step_state("read_video", "running", detail="Đang đọc video...")
+        self.ring.set_state(None if total_cues <= 0 else 2.0, self._anim_elapsed_s, "running")
+        self.hbar.setValue(2)
+        self.lbl_stage_counter.setText("01 · Đang đọc video...")
+        self.lbl_mode_badge.setText("Đang xử lý")
+        self.lbl_detail.setText("Đang chạy quy trình AI 7 công đoạn...")
         self._apply_button_style()
         self._sync_anim_timer()
 
-    def set_step_state(self, step_key: str, state: str, _sub_ratio: float = 0.0) -> None:
-        if step_key not in self._step_dots:
+    def set_step_state(self, step_key: str, state: str, _sub_ratio: float = 0.0, detail: str = "") -> None:
+        key = _LEGACY_STEP_ALIAS.get(step_key, step_key)
+        if key not in self._stage_rows:
             return
-        self._step_states[step_key] = state
-        self._step_dots[step_key].set_state(state)
-        lbl = self._step_labels[step_key]
-        if state == "done":
-            lbl.setStyleSheet("color: #F5F6FA; font-size: 12.5px; font-weight: 600; background: transparent;")
-        elif state == "active":
-            lbl.setStyleSheet("color: #FFFFFF; font-size: 12.5px; font-weight: 700; background: transparent;")
-        elif state == "error":
-            lbl.setStyleSheet("color: #FFB84D; font-size: 12.5px; font-weight: 700; background: transparent;")
-        else:
-            lbl.setStyleSheet("color: #71717A; font-size: 12.5px; font-weight: 500; background: transparent;")
+        self._step_states[key] = state
+        self._stage_rows[key].set_state(state, detail=detail)
 
     def update_live_progress(
         self,
@@ -1092,20 +1390,24 @@ class AIProcessingCard(QFrame):
         total_items: int = 0,
         detail: str = "",
     ) -> None:
-        order = [k for k, _, _ in self.STEPS]
+        key = _LEGACY_STEP_ALIAS.get(step_key, step_key)
+        order = [c for c, _, _, _ in SEVEN_STAGES]
         stage_name = "Xử lý AI"
-        if step_key in order:
-            idx = order.index(step_key)
-            stage_name = self.STEPS[idx][1]
+        idx = 0
+        if key in order:
+            idx = order.index(key)
+            stage_name = SEVEN_STAGES[idx][2]
             for i, k in enumerate(order):
                 if i < idx:
                     self.set_step_state(k, "done")
                 elif i == idx:
-                    self.set_step_state(k, "active")
+                    self.set_step_state(k, "running", detail=detail)
                 else:
                     self.set_step_state(k, "pending")
 
         pct = max(0.0, min(100.0, float(percent)))
+        if idx < 6:
+            pct = min(96.0, pct)
         if not self._running and pct < 100.0:
             self._running = True
             self._started_at = self._started_at or time.monotonic()
@@ -1113,22 +1415,22 @@ class AIProcessingCard(QFrame):
             self._apply_button_style()
             self._sync_anim_timer()
 
+        self._target_pct = pct
         self.controller.state.done = done_items
         self.controller.state.total = total_items
         self.ring.set_state(pct if total_items > 0 or pct > 0 else None, self._anim_elapsed_s, "paused" if self._paused else "running")
         self.hbar.setValue(int(round(pct)))
         if total_items > 0:
-            self.lbl_count.setText(f"{done_items} / {total_items} câu")
-            self.lbl_stage_counter.setText(f"{stage_name} · {done_items} / {total_items} câu")
+            if key == "translate":
+                self.lbl_stage_counter.setText(f"Đã dịch {done_items} / {total_items} câu")
+            elif key == "review_translation":
+                self.lbl_stage_counter.setText(f"Đã kiểm duyệt {done_items} / {total_items} câu")
+            elif key == "dubbing":
+                self.lbl_stage_counter.setText(f"Đã tạo giọng {done_items} / {total_items} câu")
+            else:
+                self.lbl_stage_counter.setText(f"{stage_name} · {done_items} / {total_items} câu")
         else:
             self.lbl_stage_counter.setText(f"{stage_name} · {int(round(pct))}%")
-        if self._started_at > 0 and pct > 3.0 and pct < 100.0:
-            elapsed = max(0.1, time.monotonic() - self._started_at)
-            rem = int(round(elapsed * (100.0 - pct) / pct))
-            mm, ss = divmod(max(0, rem), 60)
-            self.lbl_eta.setText(f"Còn {mm:02d}:{ss:02d}")
-        else:
-            self.lbl_eta.setText("Đang ước tính")
         if detail:
             self.lbl_detail.setText(detail)
 
@@ -1140,7 +1442,7 @@ class AIProcessingCard(QFrame):
         preview_ready: bool = True,
         preview_msg: str = "",
     ) -> None:
-        """Trạng thái sau TTS: kiểm tra kết quả thực tế (không báo giả 100% khi còn lỗi hoặc Preview chưa có tiếng)."""
+        """Sau Công đoạn 06: hiển thị đúng tỷ lệ câu đạt (KHÔNG báo giả 100% hoàn tất video khi chưa Render!)."""
         self._running = False
         self._paused = False
         if audit_summary is not None:
@@ -1154,46 +1456,44 @@ class AIProcessingCard(QFrame):
         ok_cnt = audit_summary.ok_count if audit_summary is not None else total_cues
         tot = audit_summary.total if audit_summary is not None else total_cues
 
+        for c in ("read_video", "extract_sub"):
+            self.set_step_state(c, "done")
+
         if mandatory_errs > 0:
             self._ui_state = "partial_error"
-            self.controller.state.mode = "error"
-            self.set_step_state("stt", "done")
-            self.set_step_state("translate", "error" if (miss_tr + zh_left) > 0 else "done")
-            self.set_step_state("tts", "error" if err_cnt > (miss_tr + zh_left) else "pending")
+            self._render_unlocked = False
+            self.controller.state.mode = "needs_check"
+            self.set_step_state("translate", "needs_check" if (miss_tr + zh_left) > 0 else "done")
+            self.set_step_state("review_translation", "needs_check" if (miss_tr + zh_left) > 0 else "done")
+            self.set_step_state("dubbing", "done")
+            self.set_step_state("retry_errors", "needs_check", detail=f"Còn {mandatory_errs} câu cần xử lý thủ công.")
             self.set_step_state("render", "pending")
             pct = round((ok_cnt / max(1, tot)) * 100.0, 1) if tot > 0 else 0.0
-            self.ring.set_state(pct, self._anim_elapsed_s, "error")
+            self._target_pct = pct
+            self._display_pct = pct
+            self.ring.set_state(pct, self._anim_elapsed_s, "needs_check")
             self.hbar.setValue(int(round(pct)))
-            self.lbl_count.setText(f"{ok_cnt} / {tot} câu")
-            self.lbl_stage_counter.setText(f"Đã xử lý {tot}/{tot} · {ok_cnt} OK · {mandatory_errs} lỗi")
-            self.lbl_mode_badge.setText(f"Có {mandatory_errs} lỗi")
-            self.lbl_eta.setText(f"Cần xử lý {mandatory_errs} câu")
-            self.lbl_detail.setText("Còn câu thiếu bản dịch / sót chữ Trung hoặc lỗi giọng — bấm [Dịch bù câu thiếu] hoặc [Chạy lại].")
-        elif not preview_ready:
-            self._ui_state = "preview_error"
-            self.controller.state.mode = "error"
-            for k in ("stt", "translate", "tts"):
-                self.set_step_state(k, "done")
-            self.set_step_state("render", "pending")
-            self.ring.set_state(100.0, self._anim_elapsed_s, "error")
-            self.hbar.setValue(100)
-            self.lbl_mode_badge.setText("Preview lỗi")
-            self.lbl_eta.setText("Cần mở lại Preview")
-            self.lbl_detail.setText(preview_msg or "Không nạp được giọng AI vào Preview. Bấm 'Mở lại Preview' mà không cần chạy lại AI.")
+            self.lbl_stage_counter.setText(f"{ok_cnt} / {tot} câu đạt")
+            self.lbl_mode_badge.setText(f"{mandatory_errs} lỗi")
+            self.lbl_detail.setText("Còn lỗi bắt buộc — hãy sửa trực tiếp hoặc bấm [Chạy lại] trước khi Render.")
         else:
             self._ui_state = "review"
+            self._render_unlocked = bool(preview_ready)
             self.controller.state.mode = "review"
-            for k in ("stt", "translate", "tts"):
-                self.set_step_state(k, "done")
+            for c in ("translate", "review_translation", "dubbing"):
+                self.set_step_state(c, "done")
+            warn_n = audit_summary.warning_count if audit_summary is not None else 0
+            self.set_step_state("retry_errors", "done_warning" if warn_n > 0 else "done")
             self.set_step_state("render", "pending")
-            self.ring.set_state(100.0, self._anim_elapsed_s, "review")
-            self.hbar.setValue(100)
-            if tot > 0:
-                self.lbl_count.setText(f"{ok_cnt} / {tot} câu")
-                self.lbl_stage_counter.setText(f"Lồng tiếng · {ok_cnt} / {tot} câu đạt")
-            self.lbl_mode_badge.setText("Sẵn sàng chỉnh sửa")
-            self.lbl_eta.setText("Sẵn sàng chỉnh sửa")
-            self.lbl_detail.setText("Đã kiểm định audio & bàn giao về Preview. Bấm 'Xem trước lồng tiếng' hoặc chỉnh sửa rồi 'Xuất video'.")
+            # Trước Render: hiển thị đúng tỷ lệ chuẩn bị / độ phủ (tối đa 96% đến khi Render xong, hoặc tỷ lệ đạt thực tế)
+            prep_pct = min(96.0, round((ok_cnt / max(1, tot)) * 100.0, 1)) if tot > 0 else 95.0
+            self._target_pct = prep_pct
+            self._display_pct = prep_pct
+            self.ring.set_state(prep_pct, self._anim_elapsed_s, "review")
+            self.hbar.setValue(int(round(prep_pct)))
+            self.lbl_stage_counter.setText(f"{ok_cnt} / {tot} câu đạt · Sẵn sàng Render" if tot > 0 else "Sẵn sàng mở Preview")
+            self.lbl_mode_badge.setText("Sẵn sàng Preview")
+            self.lbl_detail.setText("Đã bàn giao đầy đủ về Preview chính. Chỉnh sửa tùy ý rồi bấm [Render video].")
         self._apply_button_style()
         self._sync_anim_timer()
 
@@ -1203,17 +1503,20 @@ class AIProcessingCard(QFrame):
         self._ui_state = "complete" if ok else "idle"
         self.controller.state.mode = "complete" if ok else "error"
         if ok:
-            for k, _, _ in self.STEPS:
-                self.set_step_state(k, "done")
+            self._render_unlocked = True
+            for code, _, _, _ in SEVEN_STAGES:
+                self.set_step_state(code, "done")
+            self._target_pct = 100.0
+            self._display_pct = 100.0
             self.ring.set_state(100.0, self._anim_elapsed_s, "complete")
             self.hbar.setValue(100)
+            self.lbl_stage_counter.setText("Hoàn tất Render 100%")
             self.lbl_mode_badge.setText("Hoàn tất")
-            self.lbl_eta.setText("Hoàn tất")
-            self.lbl_detail.setText(detail or "Đã hoàn thành xử lý AI.")
+            self.lbl_detail.setText(detail or "Đã hoàn thành Render video.")
         else:
-            self.ring.set_state(self.ring._percent, self._anim_elapsed_s, "error")
+            self._render_unlocked = False
+            self.ring.set_state(self._display_pct, self._anim_elapsed_s, "error")
             self.lbl_mode_badge.setText("Đã dừng")
-            self.lbl_eta.setText("Đã dừng")
             self.lbl_detail.setText(detail or "Quy trình AI đã dừng.")
         self._apply_button_style()
         self._sync_anim_timer()

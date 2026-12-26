@@ -292,30 +292,29 @@ class TTSView(QWidget):
 
         self.right_column_wrap = QFrame()
         self.right_column_wrap.setObjectName("DM_RightTabbedColumn")
-        self.right_column_wrap.setMinimumWidth(240)
-        self.right_column_wrap.setMaximumWidth(640)
+        self.right_column_wrap.setMinimumWidth(300)
+        self.right_column_wrap.setMaximumWidth(440)
         self.right_column_wrap.setStyleSheet(
-            "QFrame#DM_RightTabbedColumn { background-color: #101117; border: 1px solid #252734; border-radius: 12px; }"
+            "QFrame#DM_RightTabbedColumn { background-color: #0C0D12; border: 1px solid #2A2B35; border-radius: 12px; }"
         )
         rc_lay = QVBoxLayout(self.right_column_wrap)
-        rc_lay.setContentsMargins(6, 6, 6, 6)
-        rc_lay.setSpacing(6)
+        rc_lay.setContentsMargins(4, 4, 4, 4)
+        rc_lay.setSpacing(4)
 
         tab_bar = QHBoxLayout()
         tab_bar.setContentsMargins(2, 0, 2, 0)
-        tab_bar.setSpacing(6)
-        self.btn_right_tab_ai = QPushButton(" Xử lý AI")
-        self.btn_right_tab_ai.setIcon(make_svg_icon("sparkles", "#FFFFFF", 14))
+        tab_bar.setSpacing(4)
+        self.btn_right_tab_ai = QPushButton("Xử lý AI")
         self.btn_right_tab_ai.setCheckable(True)
         self.btn_right_tab_ai.setChecked(True)
-        self.btn_right_tab_ai.setFixedHeight(32)
+        self.btn_right_tab_ai.setFixedHeight(34)
         self.btn_right_tab_ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_right_tab_ai.clicked.connect(self.show_right_ai_panel)
 
         self.btn_right_tab_assistant = QPushButton(" Trợ lý AI")
-        self.btn_right_tab_assistant.setIcon(make_svg_icon("bot", "#E4E4EC", 14))
+        self.btn_right_tab_assistant.setIcon(make_svg_icon("bot", "#E4E4EC", 16))
         self.btn_right_tab_assistant.setCheckable(True)
-        self.btn_right_tab_assistant.setFixedHeight(32)
+        self.btn_right_tab_assistant.setFixedHeight(34)
         self.btn_right_tab_assistant.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_right_tab_assistant.clicked.connect(self.show_right_assistant_panel)
 
@@ -463,13 +462,13 @@ class TTSView(QWidget):
         self.btn_right_tab_ai.setChecked(not is_assist)
         self.btn_right_tab_assistant.setChecked(is_assist)
         act_qss = (
-            "QPushButton { background-color: rgba(255, 23, 68, 0.16); color: #FFFFFF; "
-            "border: none; border-bottom: 2px solid #FF1744; border-radius: 6px; font-size: 12.5px; font-weight: 700; }"
+            "QPushButton { background-color: transparent; color: #F5F6FA; "
+            "border: none; border-bottom: 2.5px solid #FF1744; border-radius: 0px; font-size: 13px; font-weight: 700; }"
         )
         idle_qss = (
-            "QPushButton { background-color: transparent; color: #A9ACB8; "
-            "border: none; border-bottom: 2px solid transparent; border-radius: 6px; font-size: 12.5px; font-weight: 600; }"
-            "QPushButton:hover { background-color: rgba(255,255,255,0.05); color: #FFFFFF; }"
+            "QPushButton { background-color: transparent; color: #A0A3B1; "
+            "border: none; border-bottom: 1px solid #2A2B35; border-radius: 0px; font-size: 13px; font-weight: 600; }"
+            "QPushButton:hover { color: #F5F6FA; }"
         )
         self.btn_right_tab_ai.setStyleSheet(idle_qss if is_assist else act_qss)
         self.btn_right_tab_assistant.setStyleSheet(act_qss if is_assist else idle_qss)

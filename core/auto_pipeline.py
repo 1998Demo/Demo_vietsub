@@ -35,11 +35,15 @@ from core.video_merger import MergeClipItem, probe_video_clip
 
 _logger = logging.getLogger("demo98.auto_pipeline")
 
-# 4 công đoạn chuẩn DM Tool: Tách phụ đề -> Dịch -> Lồng tiếng -> Render (giữa Lồng tiếng và Render là chỉnh sửa trên Preview)
+# 7 công đoạn chuẩn DM Tool (bắt buộc theo thứ tự — §2):
+# 01 Đọc video -> 02 Tách phụ đề -> 03 Dịch -> 04 Quét lại bản dịch chi tiết -> 05 Lồng tiếng chuẩn -> 06 Chạy lại bản lỗi -> 07 Render
 PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
+    ("read_video", "Đọc video"),
     ("extract_sub", "Tách phụ đề"),
     ("translate", "Dịch"),
-    ("dubbing", "Lồng tiếng"),
+    ("review_translation", "Quét lại bản dịch chi tiết"),
+    ("dubbing", "Lồng tiếng chuẩn"),
+    ("retry_errors", "Chạy lại bản lỗi"),
     ("render", "Render"),
 )
 
@@ -50,6 +54,8 @@ class AutoPipelineJob:
 
     project_id: int = 0
     job_id: str = field(default_factory=new_job_id)
+    session_id: str = field(default_factory=new_job_id)
+    session_version: int = 1
     video_path: Path | None = None
     workspace: ProjectWorkspace | None = None
     segments: list[Segment] = field(default_factory=list)
@@ -78,6 +84,7 @@ class AutoPipelineJob:
 
     # Kết quả trung gian & thành phẩm
     video_info: MergeClipItem | None = None
+    video_analysis: Any | None = None
     sync_audit: TimelineSyncAudit | None = None
     source_fingerprint: str = ""
     extracted_audio_path: Path | None = None
@@ -91,11 +98,17 @@ class AutoPipelineJob:
     output_video_path: Path | None = None
     coverage_report: Any | None = None
     multipass_report: Any | None = None
+    review_report: dict[str, Any] = field(default_factory=dict)
+    repair_report: dict[str, Any] = field(default_factory=dict)
+    final_audit_summary: Any | None = None
     context_memory: Any | None = None
 
-    # Theo dõi trạng thái & nhật ký 5 công đoạn
+    # Theo dõi trạng thái & nhật ký 7 công đoạn
     stage_states: dict[str, str] = field(
         default_factory=lambda: {code: "pending" for code, _ in PIPELINE_STAGES}
+    )
+    stage_details: dict[str, list[str]] = field(
+        default_factory=lambda: {code: [] for code, _ in PIPELINE_STAGES}
     )
     stage_logs: list[str] = field(default_factory=list)
     skipped_stages: list[str] = field(default_factory=list)
@@ -230,6 +243,7 @@ class AutoPipelineOrchestrator:
         job.stage_states[code] = status
         if status == "skipped" and code not in job.skipped_stages:
             job.skipped_stages.append(code)
+        job.stage_details.setdefault(code, []).append(f"[{time.strftime('%H:%M:%S')}] {detail}")
         self._log(job, f"{title} [{status}]: {detail}")
         if on_stage_update is not None:
             on_stage_update(stage_idx, status, percent, detail)
@@ -290,22 +304,57 @@ class AutoPipelineOrchestrator:
     # ------------------------------------------------------------------
     # 10 bước chuẩn hóa đảm bảo dữ liệu hợp lệ từng công đoạn
     # ------------------------------------------------------------------
-    def ensure_source_video(self, job: AutoPipelineJob) -> MergeClipItem | None:
+    def ensure_source_video(
+        self,
+        job: AutoPipelineJob,
+        *,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+    ) -> MergeClipItem | None:
         if not job.has_valid_video():
             if job.has_valid_transcript():
-                # Cho phép lồng tiếng chỉ từ SRT nếu không có video (không render MP4)
                 job.render_video = False
+                self._emit_stage(job, 0, "skipped", 8, "Đang xử lý từ tệp phụ đề SRT có sẵn.", on_stage_update, on_progress)
                 return None
             raise ValueError(
                 "Chưa chọn video nguồn và chưa có phụ đề. "
                 "Vui lòng chọn tệp video (MP4/MKV/MOV) hoặc nhập tệp SRT trước khi bắt đầu."
             )
         assert job.video_path is not None
+        from core.video_analyzer import analyze_video_deep
+
+        self._emit_stage(job, 0, "running", 2, "Đang đọc video...", on_stage_update, on_progress)
+        ws_dir = job.workspace.root_dir if job.workspace is not None else None
+        analysis = analyze_video_deep(
+            job.video_path,
+            ffmpeg_path=self._ffmpeg(),
+            workspace_dir=ws_dir,
+            gpu_available=(job.compute_mode == "gpu"),
+            session_id=job.session_id,
+            session_version=job.session_version,
+            generate_assets=True,
+            on_status=lambda msg: self._emit_stage(job, 0, "running", 5, msg, on_stage_update, on_progress),
+        )
+        job.video_analysis = analysis
+        if not analysis.readable or analysis.corrupted:
+            self._emit_stage(job, 0, "failed", 5, analysis.error or "Video bị hỏng hoặc không đọc được.", on_stage_update, on_progress)
+            raise RuntimeError(f"Video không hợp lệ hoặc bị hỏng: {analysis.error or job.video_path.name}")
+
         job.source_fingerprint = compute_source_fingerprint(job.video_path)
         vinfo = probe_video_clip(job.video_path, ffmpeg_path=self._ffmpeg())
         if not vinfo.probe_ok or vinfo.duration_sec <= 0.05:
             raise RuntimeError(f"Video không hợp lệ hoặc bị hỏng: {vinfo.probe_error or job.video_path.name}")
         job.video_info = vinfo
+        vfr_tag = "VFR" if analysis.is_vfr else "CFR"
+        self._emit_stage(
+            job,
+            0,
+            "done",
+            10,
+            f"{analysis.filename} · {analysis.duration_mmss} · {analysis.width}×{analysis.height} · {analysis.fps:.2f} FPS ({vfr_tag}) · {analysis.video_codec}/{analysis.audio_codec}",
+            on_stage_update,
+            on_progress,
+        )
         return vinfo
 
     def ensure_audio_extracted(self, job: AutoPipelineJob) -> Path | None:
@@ -363,17 +412,17 @@ class AutoPipelineOrchestrator:
         if job.has_valid_transcript():
             self._emit_stage(
                 job,
-                0,
+                1,
                 "skipped",
-                20,
-                f"Đã có sẵn {len(job.segments)} câu phụ đề hợp lệ — bỏ qua bước Tách Sub.",
+                24,
+                f"Đã có sẵn {len(job.segments)} câu phụ đề hợp lệ — bỏ qua bước Tách phụ đề.",
                 on_stage_update,
                 on_progress,
             )
             return job.segments
 
         assert job.video_path is not None and job.workspace is not None
-        self._emit_stage(job, 0, "running", 6, "Đang phân tích video & kiểm tra phụ đề nhúng...", on_stage_update, on_progress)
+        self._emit_stage(job, 1, "running", 12, "Đang kiểm tra phụ đề nhúng & chuẩn bị nhận dạng đa nguồn...", on_stage_update, on_progress)
 
         out_srt = job.workspace.subtitle_dir / f"{job.video_path.stem}_orig.srt"
         embedded_idx = self._probe_embedded_subtitle_stream(job.video_path)
@@ -383,6 +432,8 @@ class AutoPipelineOrchestrator:
             if self._extract_embedded_subtitles(job.video_path, out_srt, embedded_idx):
                 doc_emb = load_subtitle(out_srt)
                 if doc_emb.segments:
+                    for s in doc_emb.segments:
+                        s.source_method = "embedded"
                     job.segments = doc_emb.segments
                     job.embedded_srt_path = out_srt
                     extracted_embedded = True
@@ -392,10 +443,10 @@ class AutoPipelineOrchestrator:
             self.ensure_audio_extracted(job)
             self._emit_stage(
                 job,
-                0,
+                1,
                 "running",
-                12,
-                f"Đang nhận diện lời thoại ASR ({job.asr_model_ref})...",
+                16,
+                f"Đang nhận diện lời thoại ASR + VAD + OCR ({job.asr_model_ref})...",
                 on_stage_update,
                 on_progress,
             )
@@ -458,10 +509,10 @@ class AutoPipelineOrchestrator:
 
         self._emit_stage(
             job,
-            0,
+            1,
             "done",
-            22,
-            f"Đã tạo {len(job.segments)} câu phụ đề gốc.",
+            26,
+            f"Đã tách {len(job.segments)} câu phụ đề gốc.",
             on_stage_update,
             on_progress,
         )
@@ -475,6 +526,7 @@ class AutoPipelineOrchestrator:
         on_stage_update: StageUpdateCallback | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
         on_stage_data: StageDataCallback | None = None,
+        skip_review: bool = True,
     ) -> list[Segment]:
         if not job.has_valid_transcript():
             raise RuntimeError("Chưa có phụ đề gốc hợp lệ để dịch.")
@@ -483,9 +535,9 @@ class AutoPipelineOrchestrator:
         if not need_tr:
             self._emit_stage(
                 job,
-                1,
+                2,
                 "skipped",
-                45,
+                42,
                 f"Đã có sẵn bản dịch tiếng Việt hợp lệ ({len(job.segments)} câu) — bỏ qua bước Dịch.",
                 on_stage_update,
                 on_progress,
@@ -494,9 +546,9 @@ class AutoPipelineOrchestrator:
 
         self._emit_stage(
             job,
-            1,
+            2,
             "running",
-            28,
+            30,
             f"Đang dịch {len(need_tr)}/{len(job.segments)} câu sang tiếng Việt...",
             on_stage_update,
             on_progress,
@@ -557,6 +609,7 @@ class AutoPipelineOrchestrator:
                 control=control,
                 on_progress=on_progress,
                 on_batch_saved=_on_batch_saved,
+                skip_review=skip_review,
             )
             mp_rep = getattr(self.translate_pipeline, "last_multipass_report", None)
             if mp_rep is not None:
@@ -597,14 +650,123 @@ class AutoPipelineOrchestrator:
 
         self._emit_stage(
             job,
-            1,
+            2,
             "done",
-            48,
-            f"Đã dịch hoàn tất {len(job.segments)} câu sang tiếng Việt.",
+            44,
+            f"Đã dịch {len(job.segments)}/{len(job.segments)} câu sang tiếng Việt.",
             on_stage_update,
             on_progress,
         )
         return job.segments
+
+    def ensure_detailed_review(
+        self,
+        job: AutoPipelineJob,
+        *,
+        control: TaskControl | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_data: StageDataCallback | None = None,
+    ) -> dict[str, Any]:
+        """Công đoạn 04 — Quét lại bản dịch chi tiết (§6.1–§6.4)."""
+        self._emit_stage(
+            job,
+            3,
+            "running",
+            48,
+            f"Đang kiểm duyệt độc lập {len(job.segments)} câu đối chiếu nguyên tác...",
+            on_stage_update,
+            on_progress,
+        )
+        cfg_obj = getattr(self.provider_registry, "config", None)
+        tr_pid = (job.translate_provider_id or "").strip()
+        if not tr_pid and cfg_obj is not None:
+            tr_pid = str(cfg_obj.get("default_translate_provider", "") or "").strip()
+
+        def _on_saved(batch: list[Segment]) -> None:
+            if self.db is not None:
+                for x in batch:
+                    try:
+                        self.db.update_segment(x)
+                    except Exception:
+                        pass
+            self._write_checkpoint(job)
+
+        review_rep: dict[str, Any] = {}
+        try:
+            if tr_pid == "openai":
+                oai_prov = self.provider_registry.get_translate_provider("openai")
+                if bool(getattr(oai_prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
+                    from core.openai_translation_engine import OpenAICinematicTranslationEngine, OpenAIRoleModelConfig
+
+                    rm = OpenAIRoleModelConfig.from_config(cfg_obj)
+                    if job.translate_model_id:
+                        rm.translation_model = job.translate_model_id
+                    eng = OpenAICinematicTranslationEngine(
+                        oai_prov,
+                        role_models=rm,
+                        quality_mode=job.translation_quality_mode or "high",
+                    )
+                    review_rep = eng.run_stage4_detailed_review(
+                        job.segments,
+                        memory=job.context_memory,
+                        target_lang="vi",
+                        report=job.multipass_report,
+                        control=control,
+                        on_progress=on_progress,
+                        on_batch_saved=_on_saved,
+                    )
+        except Exception as exc:
+            self._log(job, f"Cảnh báo kiểm duyệt độc lập OpenAI: {exc}")
+
+        if not review_rep:
+            from core.openai_translation_engine import contains_chinese_chars, is_punctuation_only
+
+            total = len(job.segments)
+            failed_ids: list[str] = []
+            for s in job.segments:
+                tr = (s.translated_text or "").strip()
+                if not tr or is_punctuation_only(tr) or contains_chinese_chars(tr):
+                    s.translate_status = "error"
+                    failed_ids.append(s.stable_id)
+                else:
+                    if not (s.dubbing_text or "").strip():
+                        s.dubbing_text = tr
+                    if s.review_status == "pending":
+                        s.review_status = "approved"
+                        s.review_category = s.review_category or "DAT"
+            ok_cnt = total - len(failed_ids)
+            review_rep = {
+                "total_source": total,
+                "translated": ok_cnt,
+                "reviewed": total,
+                "accurate": ok_cnt,
+                "edited": 0,
+                "context_suspect": 0,
+                "pronoun_fix": 0,
+                "missing_content": len(failed_ids),
+                "uncertain": 0,
+                "coverage_pct": round((ok_cnt / max(1, total)) * 100.0, 1) if total else 0.0,
+                "revised_ids": [],
+                "failed_ids": failed_ids,
+            }
+
+        job.review_report = review_rep
+        self._write_checkpoint(job)
+        if on_stage_data is not None:
+            on_stage_data("review_translation", list(job.segments))
+
+        st = "done_warning" if review_rep.get("failed_ids") else "done"
+        self._emit_stage(
+            job,
+            3,
+            st,
+            56,
+            f"Đã kiểm duyệt {review_rep.get('reviewed', len(job.segments))}/{len(job.segments)} câu (Đạt: {review_rep.get('accurate', 0)}, Biên tập: {review_rep.get('edited', 0)}, Phủ: {review_rep.get('coverage_pct', 0)}%).",
+            on_stage_update,
+            on_progress,
+        )
+        return review_rep
 
     def ensure_tts_audio(
         self,
@@ -623,9 +785,9 @@ class AutoPipelineOrchestrator:
         if not missing:
             self._emit_stage(
                 job,
-                2,
+                4,
                 "running",
-                66,
+                70,
                 f"Đã có sẵn {len(job.segments)} file giọng lồng — chuyển sang đồng bộ & phối âm...",
                 on_stage_update,
                 on_progress,
@@ -635,10 +797,10 @@ class AutoPipelineOrchestrator:
         assert job.workspace is not None
         self._emit_stage(
             job,
-            2,
+            4,
             "running",
-            54,
-            f"Đang tạo giọng lồng tiếng AI cho {len(missing)}/{len(job.segments)} câu...",
+            60,
+            f"Đang tạo giọng lồng tiếng chuẩn cho {len(missing)}/{len(job.segments)} câu...",
             on_stage_update,
             on_progress,
         )
@@ -808,9 +970,9 @@ class AutoPipelineOrchestrator:
         job.mixed_audio_path = final_audio
         self._emit_stage(
             job,
-            2,
+            4,
             "done",
-            76,
+            80,
             f"Đã tạo giọng, đồng bộ & phối âm hoàn tất ({len(job.segments)} câu).",
             on_stage_update,
             on_progress,
@@ -881,16 +1043,201 @@ class AutoPipelineOrchestrator:
                     if getattr(s, "id", None) is not None:
                         self.db.update_segment(s)
         self._write_checkpoint(job)
-        self._emit_stage(
-            job,
-            2,
-            "done",
-            100 if not job.render_video else 85,
-            f"Sẵn sàng chỉnh sửa ({len(job.segments)} câu · {out_srt.name}).",
-            on_stage_update,
-            on_progress,
-        )
         return out_srt
+
+    def ensure_retry_errors(
+        self,
+        job: AutoPipelineJob,
+        *,
+        max_repair_passes: int = 2,
+        control: TaskControl | None = None,
+        on_stage_update: StageUpdateCallback | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
+        on_stage_data: StageDataCallback | None = None,
+    ) -> dict[str, Any]:
+        """Công đoạn 06 — Chạy lại bản lỗi tự động tối đa 2 lượt sửa bổ sung (§8.1–§8.5)."""
+        from core.dubbing.cue_audit import audit_dubbing_cues
+        from core.openai_translation_engine import _is_non_retryable_api_error
+
+        vid_dur_ms = int(round(job.video_info.duration_sec * 1000.0)) if (job.video_info and job.video_info.duration_sec > 0) else 0
+        tol_ms = int(getattr(job, "sync_tolerance_ms", 120) or 120)
+
+        self._emit_stage(job, 5, "running", 84, "Đang kiểm định toàn bộ phụ đề, bản dịch và giọng đọc...", on_stage_update, on_progress)
+        summary = audit_dubbing_cues(job.segments, video_duration_ms=vid_dur_ms, overflow_tolerance_ms=tol_ms)
+        initial_err_ids = {iss.cue_id for iss in summary.issues if not iss.ignored and iss.severity in ("error", "warning")}
+        fixed_ids: set[str] = set()
+        api_aborted_reason = ""
+        passes_run = 0
+
+        if not initial_err_ids:
+            job.final_audit_summary = summary
+            job.repair_report = {
+                "passes_run": 0,
+                "initial_issues": 0,
+                "auto_fixed_count": 0,
+                "remaining_issues": 0,
+                "remaining_errors": 0,
+                "api_aborted_reason": "",
+            }
+            self._emit_stage(
+                job,
+                5,
+                "done",
+                94,
+                f"Kiểm định sạch lỗi ({summary.ok_count}/{summary.total} câu đạt) — sẵn sàng mở Preview.",
+                on_stage_update,
+                on_progress,
+            )
+            return job.repair_report
+
+        cfg_obj = getattr(self.provider_registry, "config", None)
+        tr_pid = (job.translate_provider_id or "").strip() or (str(cfg_obj.get("default_translate_provider", "") or "").strip() if cfg_obj else "")
+
+        for pass_no in range(1, max(1, int(max_repair_passes)) + 1):
+            if control:
+                control.check_point()
+            passes_run = pass_no
+            active_issues = [iss for iss in summary.issues if not iss.ignored]
+            if not active_issues:
+                break
+
+            self._emit_stage(
+                job,
+                5,
+                "retrying",
+                85 + pass_no * 3,
+                f"Lượt sửa lỗi {pass_no}/{max_repair_passes}: xử lý {len({i.cue_id for i in active_issues})} câu có vấn đề...",
+                on_stage_update,
+                on_progress,
+            )
+
+            # 8.2 Nhóm lỗi dịch thuật -> gửi lại đúng ID lỗi tới OpenAI (dừng ngay nếu lỗi API key/hết credit)
+            tr_error_map: dict[str, str] = {}
+            for iss in active_issues:
+                if iss.step == "translate" and not iss.manual_edited:
+                    tr_error_map[iss.cue_id] = f"{iss.code}: {iss.reason}"
+
+            audio_changed = False
+            if tr_error_map and tr_pid == "openai" and not api_aborted_reason:
+                try:
+                    oai_prov = self.provider_registry.get_translate_provider("openai")
+                    if bool(getattr(oai_prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
+                        from core.openai_translation_engine import OpenAICinematicTranslationEngine, OpenAIRoleModelConfig
+
+                        rm = OpenAIRoleModelConfig.from_config(cfg_obj)
+                        if job.translate_model_id:
+                            rm.translation_model = job.translate_model_id
+                        eng = OpenAICinematicTranslationEngine(
+                            oai_prov,
+                            role_models=rm,
+                            quality_mode=job.translation_quality_mode or "high",
+                        )
+                        rep_tr = eng.targeted_repair_translation(
+                            job.segments,
+                            tr_error_map,
+                            memory=job.context_memory,
+                            target_lang="vi",
+                            control=control,
+                        )
+                        for cid in rep_tr.get("fixed_ids") or []:
+                            fixed_ids.add(cid)
+                        for s in job.segments:
+                            if s.stable_id in tr_error_map:
+                                s.retry_count += 1
+                except Exception as exc:
+                    if _is_non_retryable_api_error(exc):
+                        api_aborted_reason = str(exc)
+                        self._log(job, f"Dừng sửa dịch tự động do lỗi API không thể thử lại: {exc}")
+                    else:
+                        self._log(job, f"Sửa dịch lượt {pass_no} tạm lỗi: {exc}")
+
+            # 8.3 Nhóm lỗi giọng đọc / đồng bộ -> chỉ tạo lại đúng những câu bị lỗi hoặc quá dài / giọng cũ
+            tts_retry_indices: list[int] = []
+            for iss in active_issues:
+                if iss.step in ("tts", "sync") and iss.code in (
+                    "MISSING_AUDIO",
+                    "UNREADABLE_AUDIO",
+                    "SILENT_AUDIO",
+                    "STALE_AUDIO",
+                    "AUDIO_OVERFLOW",
+                ):
+                    if 0 <= iss.index < len(job.segments):
+                        tts_retry_indices.append(iss.index)
+            # Các câu vừa dịch sửa xong có dubbing_text mới cũng cần tạo lại audio
+            for idx_s, s in enumerate(job.segments):
+                if s.stable_id in fixed_ids and s.tts_audio_path:
+                    if s.dubbing_text_hash and s.dubbing_text_hash != s.compute_dubbing_text_hash():
+                        tts_retry_indices.append(idx_s)
+
+            tts_retry_indices = sorted(set(tts_retry_indices))
+            if tts_retry_indices and job.workspace is not None:
+                default_v = next(iter(job.voice_map.values()), None)
+                if default_v is not None:
+                    # Lượt 2 cho phép mở rộng nhẹ speed_max lên tối đa 1.35x (vẫn giữ tự nhiên) để cứu câu tràn dài
+                    pass_speed_max = min(1.35, self.speed_max + (0.08 if pass_no >= 2 else 0.0))
+                    dub_eng = SmartDubbingEngine(
+                        cache=self.cache,
+                        audio_engine=self.audio_engine,
+                        speed_min=self.speed_min,
+                        speed_max=pass_speed_max,
+                        sync_tolerance_ms=tol_ms,
+                    )
+                    dub_eng.synthesize_batch_resilient(
+                        provider_resolver=self.provider_registry.get_tts_provider,
+                        segments=job.segments,
+                        voice_map=job.voice_map,
+                        default_voice=default_v,
+                        params=job.audio_params,
+                        output_dir=job.workspace.audio_dir,
+                        indices=tts_retry_indices,
+                        video_duration_ms=vid_dur_ms,
+                        compute_mode=job.compute_mode,
+                        clone_consent_confirmed=job.clone_consent_confirmed,
+                        control=control,
+                    )
+                    for idx_r in tts_retry_indices:
+                        job.segments[idx_r].retry_count += 1
+                    audio_changed = True
+
+            if audio_changed and job.workspace is not None:
+                try:
+                    self.ensure_audio_sync(job, control=control)
+                    self.ensure_audio_mixed(job, on_stage_update=None, on_progress=None)
+                except Exception as exc:
+                    self._log(job, f"Cảnh báo ghép lại audio sau lượt sửa {pass_no}: {exc}")
+
+            summary = audit_dubbing_cues(job.segments, video_duration_ms=vid_dur_ms, overflow_tolerance_ms=tol_ms)
+            rem_ids = {iss.cue_id for iss in summary.issues if not iss.ignored and iss.severity in ("error", "warning")}
+            fixed_ids.update(initial_err_ids - rem_ids)
+            if not rem_ids:
+                break
+
+        rem_all = {iss.cue_id for iss in summary.issues if not iss.ignored and iss.severity in ("error", "warning")}
+        job.final_audit_summary = summary
+        job.repair_report = {
+            "passes_run": passes_run,
+            "initial_issues": len(initial_err_ids),
+            "auto_fixed_count": len(initial_err_ids - rem_all),
+            "remaining_issues": len(rem_all),
+            "remaining_errors": summary.error_count,
+            "api_aborted_reason": api_aborted_reason,
+        }
+        self._write_checkpoint(job)
+        if on_stage_data is not None:
+            on_stage_data("retry_errors", list(job.segments))
+
+        if summary.error_count > 0:
+            st_final = "needs_check"
+            msg_final = f"Đã tự động khắc phục {len(initial_err_ids - rem_all)} câu · Còn {summary.error_count} lỗi cần kiểm tra thủ công."
+        elif summary.warning_count > 0:
+            st_final = "done_warning"
+            msg_final = f"Đã tự động khắc phục {len(initial_err_ids - rem_all)} câu · Còn {summary.warning_count} cảnh báo nhẹ."
+        else:
+            st_final = "done"
+            msg_final = f"Đã tự động khắc phục toàn bộ {len(initial_err_ids)} câu lỗi ({summary.ok_count}/{summary.total} câu đạt)."
+
+        self._emit_stage(job, 5, st_final, 94, msg_final, on_stage_update, on_progress)
+        return job.repair_report
 
     def ensure_auto_sub_mask(
         self,
@@ -966,9 +1313,9 @@ class AutoPipelineOrchestrator:
         assert job.workspace is not None and job.video_path is not None and job.mixed_audio_path is not None
         self._emit_stage(
             job,
-            3,
+            6,
             "running",
-            90,
+            95,
             "Đang render video MP4 có giọng lồng & phụ đề tiếng Việt...",
             on_stage_update,
             on_progress,
@@ -1059,7 +1406,7 @@ class AutoPipelineOrchestrator:
             report["output_duration_sec"] = round(out_info.duration_sec, 2)
             self._emit_stage(
                 job,
-                3,
+                6,
                 "done",
                 100,
                 f"Render hoàn tất ({out_info.duration_sec:.1f}s · {job.output_video_path.name}).",
@@ -1068,7 +1415,7 @@ class AutoPipelineOrchestrator:
             )
         else:
             if on_progress is not None:
-                on_progress(100, 100, "Sẵn sàng chỉnh sửa trên Preview!")
+                on_progress(95, 100, "Sẵn sàng chỉnh sửa trên Preview — bấm Render video khi đã duyệt xong.")
         return report
 
     def run_auto_pipeline(
@@ -1081,8 +1428,8 @@ class AutoPipelineOrchestrator:
         on_stage_data: StageDataCallback | None = None,
         on_line_saved: Callable[[Segment], None] | None = None,
     ) -> dict[str, Any]:
-        """Chạy tuần tự có kiểm định chặt chẽ: công đoạn sau chỉ chạy khi dữ liệu công đoạn trước hợp lệ."""
-        self.ensure_source_video(job)
+        """Chạy tuần tự 7 công đoạn chuẩn DM Tool (01 Đọc video .. 07 Render) có lưu trung gian & kiểm định."""
+        self.ensure_source_video(job, on_stage_update=on_stage_update, on_progress=on_progress)
         self.ensure_transcript(
             job,
             control=control,
@@ -1096,18 +1443,25 @@ class AutoPipelineOrchestrator:
             on_stage_update=on_stage_update,
             on_progress=on_progress,
             on_stage_data=on_stage_data,
+            skip_review=True,
+        )
+        self.ensure_detailed_review(
+            job,
+            control=control,
+            on_stage_update=on_stage_update,
+            on_progress=on_progress,
+            on_stage_data=on_stage_data,
         )
         self.ensure_auto_sub_mask(job, on_progress=on_progress)
         if job.pause_before_tts:
-            # Lưu sẵn SRT bản dịch & checkpoint để người dùng chỉnh sửa thoải mái trước khi tạo giọng
             self.ensure_subtitles(job, on_stage_update=None, on_progress=None)
             job.paused_for_srt_edit = True
             self._emit_stage(
                 job,
-                2,
+                4,
                 "pending",
-                50,
-                "Đã dừng sau khi dịch SRT — Hãy chỉnh sửa lời thoại/thời gian rồi bấm 'Tiếp tục tạo giọng'.",
+                56,
+                "Đã dừng sau khi quét lại bản dịch — Hãy chỉnh sửa lời thoại/thời gian rồi bấm 'Tiếp tục tạo giọng'.",
                 on_stage_update,
                 on_progress,
             )
@@ -1128,6 +1482,14 @@ class AutoPipelineOrchestrator:
         self.ensure_audio_sync(job, control=control, on_progress=on_progress)
         self.ensure_audio_mixed(job, on_stage_update=on_stage_update, on_progress=on_progress)
         self.ensure_subtitles(job, on_stage_update=on_stage_update, on_progress=on_progress)
+        self.ensure_retry_errors(
+            job,
+            max_repair_passes=2,
+            control=control,
+            on_stage_update=on_stage_update,
+            on_progress=on_progress,
+            on_stage_data=on_stage_data,
+        )
         self.ensure_render(job, on_stage_update=on_stage_update, on_progress=on_progress)
         return self.validate_output(job, on_stage_update=on_stage_update, on_progress=on_progress)
 

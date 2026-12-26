@@ -105,10 +105,12 @@ class HVSubMainWindow(QMainWindow):
 
     _browser_closed_signal = Signal()
     _pipeline_stage_data_signal = Signal(str, str, list)  # (job_token, stage_code, segments)
+    _pipeline_stage_update_signal = Signal(str, int, str, int, str)  # (job_token, stage_idx, status, percent, detail)
 
     def __init__(self, root_dir: Path | None = None) -> None:
         super().__init__()
         self._pipeline_stage_data_signal.connect(self._on_pipeline_stage_data)
+        self._pipeline_stage_update_signal.connect(self._on_pipeline_stage_update)
         self._active_pipeline_dialog: QDialog | None = None
         brand = get_branding()
         self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
@@ -435,6 +437,7 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.ai_card.reopen_review_requested.connect(
             lambda: self.navigate_to_route(HandoffCoordinator.TARGET_ROUTE_ID)
         )
+        self.tts_view.ai_card.render_requested.connect(self._open_pro_export_dialog)
         self.review_view.retry_failed_requested.connect(
             lambda: self._run_smart_dubbing(self.tts_view.current_audio_params(), only_failed=True)
         )
@@ -899,8 +902,37 @@ class HVSubMainWindow(QMainWindow):
             message=f"Đang sử dụng bố cục: {WORKSPACE_PRESETS.get(st.preset_id, ('Mặc định',))[0]}.",
         )
 
+    def _on_pipeline_stage_update(self, job_token: str, stage_idx: int, status: str, percent: int, detail: str) -> None:
+        """Nhận cập nhật thời gian thực của từng công đoạn trong 7 bước; tự động chặn kết quả của phiên video cũ."""
+        if job_token != self._active_project_token:
+            return
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            self.tts_view.ai_card.set_stage_status(stage_idx, status, percent, detail)
+
     def _open_pro_export_dialog(self) -> None:
-        dlg = ExportVideoDialog(default_out_dir=self.config.root_dir / "exports", parent=self)
+        vid_p = getattr(self.tts_view, "_video_path", None) if hasattr(self, "tts_view") else None
+        dub_p = getattr(self.tts_view, "_merged_audio_path", None) if hasattr(self, "tts_view") else None
+        vid_dur_ms = int(getattr(self.tts_view, "_video_duration_ms", 0) or 0) if hasattr(self, "tts_view") else 0
+        out_dir_raw = str(self.config.get("final_video_dir", "") or "").strip()
+        out_dir = Path(out_dir_raw) if out_dir_raw else (self.config.root_dir / "exports")
+        dlg = ExportVideoDialog(
+            input_video=vid_p if (vid_p and Path(vid_p).is_file()) else None,
+            dub_audio_path=dub_p if (dub_p and Path(dub_p).is_file()) else None,
+            default_out_dir=out_dir,
+            segments=list(self.current_segments),
+            video_duration_ms=vid_dur_ms,
+            parent=self,
+        )
+        if hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"):
+            dlg.render_progress_changed.connect(
+                lambda pct, msg: self.tts_view.ai_card.set_stage_status(6, "running", pct, msg)
+            )
+            dlg.render_finished.connect(
+                lambda rep: self.tts_view.ai_card.finish_pipeline(
+                    ok=bool(getattr(rep, "ok", False)),
+                    detail=(f"Render hoàn tất: {Path(rep.output_path).name}" if getattr(rep, "ok", False) else str(getattr(rep, "error", "Render lỗi"))),
+                )
+            )
         dlg.exec()
 
     def _open_notifications_popup(self) -> None:
@@ -1922,6 +1954,7 @@ class HVSubMainWindow(QMainWindow):
                 pass
 
         def _on_stage_update(idx: int, st: str, pct: int, msg: str) -> None:
+            self._pipeline_stage_update_signal.emit(job_token, int(idx), str(st), int(pct), str(msg))
             if dlg is not None:
                 dlg.stage_signal.emit(idx, st, pct, msg)
 

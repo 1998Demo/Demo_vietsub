@@ -607,6 +607,12 @@ class SmartDubbingEngine:
         segment.tts_duration_ms = final_dur_ms
         segment.tts_speed_applied = round(applied_speed * params.speed, 2)
         segment.duration_warning = warning
+        segment.aligned_start_ms = int(segment.start_ms)
+        segment.aligned_end_ms = int(segment.start_ms + final_dur_ms) if final_dur_ms > 0 else int(segment.end_ms)
+        segment.start_drift_ms = 0
+        segment.end_drift_ms = int(drift_ms)
+        if hasattr(segment, "compute_dubbing_text_hash"):
+            segment.dubbing_text_hash = segment.compute_dubbing_text_hash()
         return segment
 
     def synthesize_batch_resilient(

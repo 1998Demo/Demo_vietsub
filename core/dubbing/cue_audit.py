@@ -47,6 +47,37 @@ class CueIssue:
     attempts: int = 1
     ignored: bool = False
     manual_edited: bool = False
+    confirmed_checked: bool = False
+    error_group: str = ""  # subtitle | translation | audio
+
+    @property
+    def short_label(self) -> str:
+        """Nhãn ngắn gọn hiển thị trực tiếp trên danh sách lỗi (VD: 'Thiếu ý', 'Giọng dài 320 ms')."""
+        code = (self.code or "").upper()
+        if code == "AUDIO_OVERFLOW":
+            m = re.search(r"\+(\d+)\s*ms", self.reason or "")
+            return f"Giọng dài {m.group(1)} ms" if m else "Giọng quá dài"
+        if code in ("EMPTY_TRANSLATION", "THIEU_NOI_DUNG"):
+            return "Thiếu bản dịch"
+        if code == "CHINESE_REMAINING":
+            return "Sót chữ Trung"
+        if code == "CONTEXT_SUSPECT":
+            return "Thiếu ý / Ngữ cảnh"
+        if code == "PRONOUN_CHECK":
+            return "Sai xưng hô"
+        if code in ("MISSING_AUDIO", "UNREADABLE_AUDIO"):
+            return "Thiếu / Lỗi giọng"
+        if code == "SILENT_AUDIO":
+            return "Giọng rỗng"
+        if code == "STALE_AUDIO":
+            return "Giọng cũ sai lời"
+        if code == "TIMING_OVERLAP":
+            return "Chồng tiếng"
+        if code == "EXCEEDS_VIDEO_END":
+            return "Vượt cuối video"
+        if code == "EMPTY_SOURCE":
+            return "Thiếu phụ đề gốc"
+        return (self.reason or code)[:34]
 
 
 @dataclass
@@ -238,6 +269,17 @@ def audit_dubbing_cues(
             summary.pronoun_check_count += 1
             _add("translate", "warning", "PRONOUN_CHECK", "Cần kiểm tra lại cách xưng hô giữa các nhân vật.", "Bấm [Kiểm tra xưng hô] hoặc chỉnh trực tiếp trên bảng nhân vật.")
 
+        def _group_for(step_name: str) -> str:
+            if step_name == "stt":
+                return "subtitle"
+            if step_name == "translate":
+                return "translation"
+            return "audio"
+
+        # Kiểm tra giọng cũ không khớp lời đọc mới (STALE_AUDIO §8.3)
+        saved_hash = str(getattr(c, "dubbing_text_hash", "") or "").strip()
+        cur_hash = c.compute_dubbing_text_hash() if hasattr(c, "compute_dubbing_text_hash") else ""
+
         if not cue_blocked:
             readable, real_dur_ms, rms, wav_err = inspect_wav_health(audio_path)
             if not readable:
@@ -251,6 +293,14 @@ def audit_dubbing_cues(
                     tech=wav_err or err_msg,
                 )
             else:
+                if saved_hash and cur_hash and saved_hash != cur_hash:
+                    _add(
+                        "tts",
+                        "error",
+                        "STALE_AUDIO",
+                        "Giọng đọc hiện tại là bản cũ, không còn khớp với lời đọc đã chỉnh sửa.",
+                        "Bấm [Tạo lại giọng] cho câu này để đồng bộ lời đọc mới.",
+                    )
                 summary.valid_audio_count += 1
                 if summary.first_voiced_cue_index < 0:
                     summary.first_voiced_cue_index = idx

@@ -341,7 +341,7 @@ class VideoSRTExtractor:
 
             def _filter_hallucinations(raw_items: list[tuple[int, int, str, float, float]]) -> list[Segment]:
                 """Lọc ảo giác Whisper trên nhạc nền/im lặng NHƯNG tuyệt đối bảo toàn câu thoại ngắn (<1s) và câu lặp thật khác thời điểm."""
-                cleaned: list[tuple[int, int, str]] = []
+                cleaned: list[tuple[int, int, str, float]] = []
                 i = 0
                 n = len(raw_items)
                 while i < n:
@@ -370,11 +370,13 @@ class VideoSRTExtractor:
                     dur_ms = e_ms - s_ms
                     if len(key) <= 12 and dur_ms > 6000:
                         s_ms = max(s_ms, e_ms - 2600)
-                    cleaned.append((s_ms, e_ms, txt))
+                    import math as _m
+                    conf = round(max(0.05, min(1.0, _m.exp(max(-4.0, min(0.0, avg_lp))) * (1.0 - min(0.85, max(0.0, no_sp))))), 3)
+                    cleaned.append((s_ms, e_ms, txt, conf))
                     i += 1
 
                 out_segs: list[Segment] = []
-                for idx, (s_ms, e_ms, txt) in enumerate(cleaned, start=1):
+                for idx, (s_ms, e_ms, txt, conf) in enumerate(cleaned, start=1):
                     out_segs.append(
                         Segment(
                             index=idx,
@@ -382,6 +384,8 @@ class VideoSRTExtractor:
                             end_ms=e_ms,
                             speaker_id="NV1",
                             source_text=txt,
+                            source_method="asr",
+                            confidence=conf,
                         )
                     )
                 return out_segs
@@ -466,7 +470,11 @@ class VideoSRTExtractor:
                         rem_gaps = detect_uncovered_speech_gaps(wav_tmp, merged, video_duration_ms=total_ms)
 
                 cov.uncovered_gaps = rem_gaps
+                cov.suspected_gap_count = len(gaps)
                 cov.final_segment_count = len(merged)
+                cov.asr_count = sum(1 for s in merged if getattr(s, "source_method", "asr") in ("asr", "vad_gap_recovery"))
+                cov.ocr_count = sum(1 for s in merged if getattr(s, "source_method", "") == "ocr")
+                cov.manual_check_count = len(rem_gaps) + sum(1 for s in merged if float(getattr(s, "confidence", 1.0)) < 0.45)
                 cov.short_cues_preserved = sum(
                     1 for s in merged if (s.end_ms - s.start_ms) < 1000 and is_meaningful_short_utterance(s.source_text)
                 )

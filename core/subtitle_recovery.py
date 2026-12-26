@@ -80,20 +80,35 @@ class SourceCoverageReport:
     video_duration_ms: int = 0
     initial_segment_count: int = 0
     final_segment_count: int = 0
+    asr_count: int = 0
+    ocr_count: int = 0
+    embedded_count: int = 0
+    suspected_gap_count: int = 0
     recovered_vad_count: int = 0
     recovered_ocr_count: int = 0
+    manual_check_count: int = 0
     short_cues_preserved: int = 0
     uncovered_gaps: list[SpeechGap] = field(default_factory=list)
     ocr_cross_checked: bool = False
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def recovered_total(self) -> int:
+        return int(self.recovered_vad_count) + int(self.recovered_ocr_count)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "video_duration_ms": self.video_duration_ms,
             "initial_segment_count": self.initial_segment_count,
             "final_segment_count": self.final_segment_count,
+            "asr_count": self.asr_count,
+            "ocr_count": self.ocr_count,
+            "embedded_count": self.embedded_count,
+            "suspected_gap_count": self.suspected_gap_count,
             "recovered_vad_count": self.recovered_vad_count,
             "recovered_ocr_count": self.recovered_ocr_count,
+            "recovered_total": self.recovered_total,
+            "manual_check_count": self.manual_check_count,
             "short_cues_preserved": self.short_cues_preserved,
             "uncovered_gap_count": len(self.uncovered_gaps),
             "ocr_cross_checked": self.ocr_cross_checked,
@@ -420,12 +435,42 @@ def recover_onscreen_subtitles_ocr(
                             end_ms=gap.end_ms,
                             speaker_id="NV1",
                             source_text=joined,
+                            source_method="ocr",
+                            confidence=0.82,
                             ass_meta={"source_method": "ocr_gap_recovery"},
                         )
                     )
             except Exception:
                 continue
     return recovered
+
+
+def rescan_single_time_window(
+    whisper_model: Any,
+    wav_16k_path: Path,
+    existing_segments: list[Segment],
+    *,
+    start_ms: int,
+    end_ms: int,
+    pad_ms: int = 400,
+    language: str | None = None,
+    video_path: Path | None = None,
+    ffmpeg_path: str = "ffmpeg",
+) -> list[Segment]:
+    """Quét lại đúng 1 vùng thời gian nghi bỏ sót / lỗi (Công đoạn 06 — không quét lại toàn bộ video)."""
+    win_s = max(0, int(start_ms) - int(pad_ms))
+    win_e = max(win_s + 500, int(end_ms) + int(pad_ms))
+    gap = SpeechGap(start_ms=win_s, end_ms=win_e, rms_norm=0.5, reason="targeted_rescan")
+    found = recover_missing_speech_with_whisper(
+        whisper_model,
+        wav_16k_path,
+        existing_segments,
+        [gap],
+        language=language,
+    )
+    if not found and video_path is not None and Path(video_path).is_file():
+        found = recover_onscreen_subtitles_ocr(video_path, [gap], ffmpeg_path=ffmpeg_path)
+    return found
 
 
 def merge_and_reindex_segments(

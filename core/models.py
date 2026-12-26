@@ -72,11 +72,26 @@ class Segment:
     cue_id: str = ""
     dubbing_text: str = ""
     listener_id: str = ""
+    source_method: str = "asr"         # embedded | asr | ocr | vad_gap_recovery | manual
+    confidence: float = 1.0            # Độ tin cậy nhận dạng (0.0..1.0)
+    retry_count: int = 0               # Số lần đã tự động thử lại ở Công đoạn 06
+    review_category: str = ""          # DAT | CAN_BIEN_TAP | SAI_NGHIA | THIEU_NOI_DUNG | CHUA_DU_NGU_CANH
+    dubbing_text_hash: str = ""        # Hash của dubbing_text lúc tạo file audio (phát hiện giọng cũ sai chữ mới)
+    aligned_start_ms: int = 0
+    aligned_end_ms: int = 0
+    start_drift_ms: int = 0
+    end_drift_ms: int = 0
     translate_status: str = "pending"  # pending | ok | warning | error | manual
     review_status: str = "pending"     # pending | approved | revised | flagged | manual
     tts_status: str = "pending"        # pending | ok | warning | error
     manual_edited: bool = False
     quality_flags: list[str] = field(default_factory=list)
+
+    def compute_dubbing_text_hash(self) -> str:
+        import hashlib
+
+        txt = self.effective_dubbing_text.strip()
+        return hashlib.sha1(txt.encode("utf-8", errors="ignore")).hexdigest()[:12] if txt else ""
 
     def __post_init__(self) -> None:
         if not self.cue_id:

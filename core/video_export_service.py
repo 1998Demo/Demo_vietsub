@@ -136,6 +136,89 @@ class VideoExportService:
             )
         return (len(errors) == 0), errors, warnings
 
+    def preflight_render_check(
+        self,
+        opts: ExportOptions,
+        *,
+        segments: list | None = None,
+        video_duration_ms: int = 0,
+        min_free_mb: int = 150,
+    ) -> tuple[bool, list[str], list[str]]:
+        """Kiểm tra tiền Render đầy đủ 10 tiêu chí (§10):
+        1. Video nguồn còn tồn tại
+        2. Tất cả ID phụ đề hợp lệ
+        3. Không còn câu bắt buộc chưa dịch / sót chữ Trung
+        4. Không còn giọng đọc bắt buộc bị thiếu
+        5. Không có audio bị hỏng / rỗng
+        6. Không sử dụng giọng đọc cũ sai nội dung (STALE_AUDIO)
+        7. Không có lỗi timestamp nghiêm trọng
+        8. Không có lỗi chồng tiếng ngoài dự kiến
+        9. Đủ dung lượng ổ đĩa đích
+        10. Bộ mã hóa hoạt động được
+        """
+        ok_base, errors, warnings = self.preflight_validate(opts)
+
+        # 9. Kiểm tra dung lượng ổ đĩa
+        try:
+            out_dir = Path(opts.output_path).parent
+            check_dir = out_dir if out_dir.exists() else Path.cwd()
+            free_mb = shutil.disk_usage(str(check_dir)).free / (1024 * 1024)
+            if free_mb < min_free_mb:
+                errors.append(f"Dung lượng ổ đĩa trống không đủ ({free_mb:.0f} MB < {min_free_mb} MB tối thiểu).")
+        except Exception:
+            pass
+
+        # 10. Kiểm tra bộ mã hóa FFmpeg
+        try:
+            enc = self.detect_best_video_encoder(opts.video_codec, allow_gpu=opts.use_gpu)
+            if not enc:
+                errors.append("Không tìm thấy bộ mã hóa video khả dụng (FFmpeg).")
+        except Exception as exc:
+            errors.append(f"Bộ mã hóa video không sẵn sàng: {exc}")
+
+        # 2..8. Kiểm tra toàn bộ câu phụ đề & giọng đọc thực tế qua cue_audit
+        if segments:
+            from core.dubbing.cue_audit import audit_dubbing_cues
+
+            seen_ids: set[str] = set()
+            dup_id_cnt = 0
+            bad_ts_cnt = 0
+            for s in segments:
+                cid = getattr(s, "stable_id", getattr(s, "cue_id", ""))
+                if not cid:
+                    dup_id_cnt += 1
+                elif cid in seen_ids:
+                    dup_id_cnt += 1
+                else:
+                    seen_ids.add(cid)
+                st_ms = int(getattr(s, "start_ms", 0) or 0)
+                en_ms = int(getattr(s, "end_ms", 0) or 0)
+                if en_ms <= st_ms:
+                    bad_ts_cnt += 1
+
+            if dup_id_cnt > 0:
+                errors.append(f"Có {dup_id_cnt} câu phụ đề bị thiếu hoặc trùng ID.")
+            if bad_ts_cnt > 0:
+                errors.append(f"Có {bad_ts_cnt} câu có lỗi timestamp nghiêm trọng (end_ms <= start_ms).")
+
+            summ = audit_dubbing_cues(segments, video_duration_ms=video_duration_ms)
+            if summ.missing_translation_count > 0:
+                errors.append(f"Còn {summ.missing_translation_count} câu bắt buộc chưa có bản dịch.")
+            if summ.chinese_remaining_count > 0:
+                errors.append(f"Còn {summ.chinese_remaining_count} câu vẫn còn sót chữ tiếng Trung.")
+            stale_cnt = sum(1 for it in summ.issues if not it.ignored and it.code == "STALE_AUDIO")
+            if stale_cnt > 0:
+                errors.append(f"Có {stale_cnt} câu đang dùng giọng đọc cũ không khớp lời thoại mới.")
+            miss_audio_cnt = sum(1 for it in summ.issues if not it.ignored and it.code in ("MISSING_AUDIO", "UNREADABLE_AUDIO"))
+            if miss_audio_cnt > 0:
+                errors.append(f"Có {miss_audio_cnt} câu bị thiếu hoặc hỏng tệp âm thanh giọng đọc.")
+            if summ.overlap_count > 0:
+                warnings.append(f"Phát hiện {summ.overlap_count} vị trí chồng tiếng giữa các câu cùng nhân vật.")
+            if summ.timing_drift_count > 0:
+                warnings.append(f"Có {summ.timing_drift_count} câu bị lệch thời lượng vượt ngưỡng ±120 ms.")
+
+        return (len(errors) == 0), errors, warnings
+
     @staticmethod
     def normalize_export_filename(
         raw_name: str,
@@ -212,6 +295,8 @@ class VideoExportService:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             **no_window_kwargs(),
         )

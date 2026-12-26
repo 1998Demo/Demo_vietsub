@@ -3,8 +3,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-VALID_STAGES = (0, 1, 2, 3)  # 0=Tách phụ đề, 1=Dịch, 2=Lồng tiếng, 3=Render
-VALID_MODES = ("idle", "running", "paused", "error", "review", "complete")
+VALID_STAGES = (0, 1, 2, 3, 4, 5, 6)  # 01 Đọc video .. 07 Render (tương thích ngược 0..3)
+VALID_MODES = ("idle", "preparing", "running", "paused", "error", "warning", "needs_check", "retrying", "review", "complete", "cancelled")
+STAGE_STATUS_LABELS: dict[str, str] = {
+    "pending": "Chờ xử lý",
+    "preparing": "Đang chuẩn bị",
+    "running": "Đang xử lý",
+    "active": "Đang xử lý",
+    "paused": "Tạm dừng",
+    "done": "Đã hoàn thành",
+    "done_warning": "Hoàn thành có cảnh báo",
+    "needs_check": "Cần kiểm tra",
+    "retrying": "Đang thử lại",
+    "failed": "Thất bại",
+    "error": "Thất bại",
+    "cancelled": "Đã hủy",
+    "skipped": "Đã hoàn thành",
+}
 
 
 @dataclass

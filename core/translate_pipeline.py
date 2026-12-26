@@ -202,6 +202,7 @@ class TranslatePipeline:
         on_progress: Callable[[int, int, str], None] | None = None,
         on_batch_saved: Callable[[list[Segment]], None] | None = None,
         on_segment_translated: Callable[[Segment], None] | None = None,
+        skip_review: bool = False,
     ) -> list[Segment]:
         glossary_list = glossary or []
         pronoun_list = pronouns or []
@@ -259,6 +260,7 @@ class TranslatePipeline:
                 on_progress=on_progress,
                 on_batch_saved=on_batch_saved,
                 on_segment_translated=on_segment_translated,
+                skip_review=skip_review,
             )
             return segments
 
