@@ -11,8 +11,13 @@ def hint(w,description):
     def show():
         nonlocal tip
         if not w.winfo_exists():return
-        tip=tk.Toplevel(w);tip.overrideredirect(True)
-        tk.Label(tip,text=description,bg='#0e1016',fg='#f2f4fe',padx=8,pady=4).pack()
+        root=w.winfo_toplevel()
+        tm=getattr(root,'_theme_manager',None)
+        bg=tm.get('tooltip_bg','#32302F') if tm else '#32302F'
+        fg=tm.get('tooltip_fg','#E2CCA9') if tm else '#E2CCA9'
+        bd=tm.get('popup_border','#504945') if tm else '#504945'
+        tip=tk.Toplevel(w);tip.overrideredirect(True);tip.configure(bg=bd)
+        tk.Label(tip,text=description,bg=bg,fg=fg,padx=8,pady=4,font=('Segoe UI',-11)).pack(padx=1,pady=1)
         tip.update_idletasks()
         x=min(w.winfo_rootx(),w.winfo_screenwidth()-tip.winfo_reqwidth()-6)
         y=w.winfo_rooty()+w.winfo_height()+4
