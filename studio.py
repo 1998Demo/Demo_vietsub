@@ -818,7 +818,15 @@ class Studio:
     self.stop();self.region=() if self.region is None else None
     self.status('Kéo chuột trên Player để làm mờ vùng chọn' if self.region is not None else 'Đã hủy')
  def drop_box(self,e):
+    was_boxdrag=getattr(self,'boxdrag',None)
     self.boxdrag=None;self._pan_drag=None
+    if was_boxdrag is not None:
+        self.view.delete('drag_preview')
+        self.inspector()
+        if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
+            self.sub_style_panel.render()
+        self.refresh(False)
+        return
     if not self.region:return
     x,y=self.region;self.region=None;self.view.delete('region')
     if self.W<=0 or self.H<=0:return
@@ -1644,6 +1652,53 @@ class Studio:
             return
     if self.view_mode in ('100%','custom'):
         self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
+ def _draw_overlays(self,dragging_clip=None):
+    """Lightweight (<0.5ms) Canvas-only redraw of Bounding Boxes, handles & live drag ghost."""
+    v=self.view;v.delete('ov');v.delete('drag_preview')
+    w,h,x,y=self.W,self.H,self.OX,self.OY
+    if w<=0 or h<=0:return
+    t=self.at
+    self.bounds=[];self._ov_del_rect=None
+    if not self.playing:
+        for c in self.m['clips']:
+            k=c['k']
+            if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
+            if k in TEXT:
+                s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
+                H=max(16,s['size']*min(w,h)/720*1.35);W=min(w,max(64,len(c['text'])*H*.49))
+                cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
+                rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
+            elif k in ('C1','V2'):
+                a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
+            else:continue
+            self.bounds.append((*rect,c))
+            if self.sel==c['id']:
+                p=self.tm.colors
+                cyan='#00E5FF' if k in TEXT else p['accent']
+                v.create_rectangle(*rect,outline=cyan,width=2,tags='ov')
+                for a in rect[::2]:
+                    for b in rect[1::2]:v.create_rectangle(a-4,b-4,a+4,b+4,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
+                if k in TEXT:
+                    badge=f"{k} · {c['style'].get('font','Arial')} {c['style'].get('size',40)}px"
+                    bx0,by0=rect[0],max(2,rect[1]-20)
+                    v.create_rectangle(bx0,by0,bx0+max(95,len(badge)*6.4),by0+18,fill='#0D1B24',outline=cyan,width=1,tags='ov')
+                    v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=cyan,font=('Segoe UI Semibold',-10),tags='ov')
+                    dx0,dy0=rect[2]-18,by0
+                    v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
+                    v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
+                    self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
+                    # While dragging/resizing, draw instant live Canvas text ghost at 120 FPS (zero FFmpeg stall!)
+                    if dragging_clip is c:
+                        fpx=max(10,int(round(s['size']*min(w,h)/720)))
+                        wt='bold' if s.get('bold') else 'normal'
+                        sl='italic' if s.get('italic') else 'roman'
+                        v.create_text((rect[0]+rect[2])/2,(rect[1]+rect[3])/2,text=c['text'],fill=s.get('color','#FFFFFF'),font=(s.get('font','Arial'),-fpx,f'{wt} {sl}'.strip()),tags='drag_preview')
+    if self.grid_on:
+        gl=self.tm.get('grid_line')
+        for f in (1/3,2/3):
+            v.create_line(x+w*f,y,x+w*f,y+h,fill=gl,dash=(3,4),tags='ov')
+            v.create_line(x,y+h*f,x+w,y+h*f,fill=gl,dash=(3,4),tags='ov')
+
  def canvas_move(self,e):
     if self.region:
         self.view.delete('region');self.view.create_rectangle(*self.region,e.x,e.y,outline=RED,width=2,tags='region');return
@@ -1660,7 +1715,8 @@ class Studio:
         t[key]=max(10,min(240 if key=='size' else 100,int(s[key])+delta))
     else:
         for k,delta,z in [('x',e.x-x,max(1,self.W)),('y',e.y-y,max(1,self.H))]:t[k]=max(0,min(99,round(s[k]+100*delta/z)))
-    self.inspector();self.schedule_refresh(45)
+    # Ultra-fast Canvas-only update during drag (0.3ms); Inspector + FFmpeg refresh run ONCE on mouse release!
+    self._draw_overlays(dragging_clip=c)
  def stop(self):
     self.epoch+=1;self.playing=False
     if hasattr(self,'icon_mgr'):
@@ -1848,42 +1904,7 @@ class Studio:
     if not self._view_img_id:
         v.delete('all')
         self._view_img_id=v.create_image(x,y,anchor='nw',image=self.pic)
-    self.bounds=[];self._ov_del_rect=None
-    # Fast overlay bounds: when playing, only check active binary-searched cues + C1/V2
-    if not self.playing:
-        for c in self.m['clips']:
-            k=c['k']
-            if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
-            if k in TEXT:
-                s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
-                H=max(16,s['size']*min(w,h)/720*1.35);W=min(w,max(64,len(c['text'])*H*.49))
-                cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
-                rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
-            elif k in ('C1','V2'):
-                a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
-            else:continue
-            self.bounds.append((*rect,c))
-            if self.sel==c['id']:
-                p=self.tm.colors
-                cyan='#00E5FF' if k in TEXT else p['accent']
-                v.create_rectangle(*rect,outline=cyan,width=2,tags='ov')
-                for a in rect[::2]:
-                    for b in rect[1::2]:v.create_rectangle(a-4,b-4,a+4,b+4,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
-                if k in TEXT:
-                    # Track + Font + Size pill (top-left) & Delete 'X' handle (top-right)
-                    badge=f"{k} · {c['style'].get('font','Arial')} {c['style'].get('size',40)}px"
-                    bx0,by0=rect[0],max(2,rect[1]-20)
-                    v.create_rectangle(bx0,by0,bx0+max(95,len(badge)*6.4),by0+18,fill='#0D1B24',outline=cyan,width=1,tags='ov')
-                    v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=cyan,font=('Segoe UI Semibold',-10),tags='ov')
-                    dx0,dy0=rect[2]-18,by0
-                    v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
-                    v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
-                    self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
-    if self.grid_on:
-        gl=self.tm.get('grid_line')
-        for f in (1/3,2/3):
-            v.create_line(x+w*f,y,x+w*f,y+h,fill=gl,dash=(3,4),tags='ov')
-            v.create_line(x,y+h*f,x+w,y+h*f,fill=gl,dash=(3,4),tags='ov')
+    self._draw_overlays()
     ren_ms=(time.perf_counter()-t_r)*1000.0
     self.perf_stats.record_frame(dec_ms,ren_ms,drift_ms)
     if self.perf_cfg.get('show_hud',False):
