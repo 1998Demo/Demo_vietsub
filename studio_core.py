@@ -1,0 +1,271 @@
+"""Shared timeline model, FFmpeg graph and explicit AI jobs for DM Studio."""
+import json, math, os, re, tempfile, subprocess, wave, uuid, shutil
+from pathlib import Path
+from fractions import Fraction
+from urllib.request import Request,urlopen
+from urllib.error import HTTPError
+import lettering as L, engine as E, channels, dialogue
+from copy import deepcopy
+
+TRACKS={'T1':'Text','S1':'Chữ gốc','S2':'Bản dịch','V2':'Lớp phủ','C1':'Che sub','F1':'Bộ lọc','V1':'Video','A1':'Giọng AI','A2':'Âm gốc','A3':'Nhạc nền'}
+TEXT={'T1':'title','S1':'source','S2':'subtitle'}
+def uid():return uuid.uuid4().hex[:12]
+def clip(k,a,b,text='',**kw):
+    style=L.default(TEXT.get(k,'title'))
+    style.update(enabled=True)
+    if k=='S2':style.update(color='#FFE344',size=48,outline=3)
+    c=dict(id=uid(),k=k,a=int(a),b=int(b),text=text,style=style,vol=100,speed=1.,offset=0,role='A',dub='',pair='',x=15,y=76,w=70,h=13,power=0,opacity=100)
+    c.update(kw)
+    return c
+def probe(path):
+    j=json.loads(L.run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(path)],timeout=20))
+    v=next((s for s in j['streams'] if s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic')),None)
+    audio=next((s for s in j['streams'] if s['codec_type']=='audio'),{})
+    dur=round(float((v or {}).get('duration') or j['format'].get('duration',0))*1000)
+    w,h=L.dimensions(path) if v else (0,0)
+    fps=(v or {}).get('avg_frame_rate','0/1')
+    return dict(file=str(Path(path).resolve()),dur=dur,w=w,h=h,fps=float(Fraction(fps)) if fps!='0/0' else 0,codec=(v or {}).get('codec_name',''),audio=audio.get('codec_name',''))
+def new(path):
+    m=probe(path)
+    if not m['w'] or not m['dur']:raise ValueError('Cần video có thời lượng hợp lệ')
+    m.update(clips=[clip('V1',0,m['dur'],Path(path).name)],hidden=['S1'],locked=[],context='')
+    if m['audio']:m['clips'].append(clip('A2',0,m['dur'],'Âm gốc',file=m['file']))
+    return m
+def rows(data):
+    result=[]
+    for r in data['rows']:
+        p=uid()
+        for k,key in [('S1','source'),('S2','subtitle')]:
+            if not r.get(key):continue
+            c=clip(k,r['start'],r['end'],r[key],role=r.get('speaker','A'),pair=p,dub=r.get('dub','') if k=='S2' else '')
+            c['manual']=bool(r.get('manual',False))
+            c['style'].update(data.get('styles',{}).get(key,{}))
+            result.append(c)
+    return result
+def subtitles(m,k):
+    return sorted([x for x in m['clips'] if x['k']==k],key=lambda x:x['a'])
+def ass(m):
+    headers={}; events=[];template=''
+    for c in sorted(m['clips'],key=lambda x: {'S1':0,'S2':1,'T1':2}.get(x['k'],3)):
+        k=c['k']
+        if k not in TEXT or k in m['hidden'] or not c['text'].strip():continue
+        key=TEXT[k];s=dict(c['style'],enabled=True)
+        name='s'+str(len(headers))
+        row={key:c['text'],'start':c['a'],'end':c['b']}
+        data={'rows':[row],'title':row,'styles':{key:s}}
+        part=L.script(data,(m['w'],m['h']))
+        template=part.partition('\nStyle: ')[0]+'\n'
+        for line in part.splitlines():
+            if line.startswith('Style: '):headers[name]=line.replace('Style: '+key+',','Style: '+name+',')
+            if line.startswith('Dialogue: '):events.append(line.replace(','+key+',',','+name+',',1))
+    if not events:return ''
+    return template+'\n'.join(headers.values())+'\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'+'\n'.join(events)+'\n'
+def inside(c):return f"enable='gte(t,{c['a']/1000})*lt(t,{c['b']/1000})'"
+def base():return ['ffmpeg','-nostdin','-v','error','-filter_complex_threads','2']
+def transform(c,W,H):
+    z=L.number(c.get('zoom',100),100,250)/100
+    result=''
+    if z>1:
+        w=max(2,round(W/z/2)*2);h=max(2,round(H/z/2)*2)
+        x=round((W-w)*L.number(c.get('panx',50),0,100)/100)
+        y=round((H-h)*L.number(c.get('pany',50),0,100)/100)
+        result+=f',crop={w}:{h}:{x}:{y},scale={W}:{H},setsar=1'
+    if c.get('mirror'):result+=',hflip'
+    light=L.number(c.get('light',0),-80,80)
+    contrast=L.number(c.get('contrast',100),0,200)
+    sat=L.number(c.get('sat',100),0,250)
+    if (light,contrast,sat)!=(0,100,100):
+        result+=f',eq=brightness={light/100}:contrast={contrast/100}:saturation={sat/100}'
+    return result
+
+def video(m,d,start=0,size=None,fps=None):
+    args=base()+['-ss',str(start/1000),'-i',m['file']]
+    w,h=m['w'],m['h']
+    scale=min(size[0]/w,size[1]/h) if size else 1
+    W,H=[max(2,round(z*scale/2)*2) for z in (w,h)]
+    g=f'[0:v:0]setpts=PTS-STARTPTS+{start}/1000/TB,scale={W}:{H},setsar=1'
+    n=0
+    clips=subtitles(m,'V1')
+    if len(clips)!=1 or (clips[0]['a'],clips[0]['b'],clips[0]['offset'])!=(0,m['dur'],0):
+        g+=',drawbox=color=black:t=fill'
+        for c in clips:
+            if c['b']<=start:continue
+            a=max(start,c['a']);pos=c['offset']+a-c['a']
+            if pos>=m['dur']:continue
+            n+=1
+            args+=['-ss',str(pos/1000),'-t',str((c['b']-a)/1000),'-i',m['file']]
+            g+=f"[bgv{n}];[{n}:v:0]scale={W}:{H},setsar=1{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
+    else:g+=transform(clips[0],W,H)
+    if fps:g+=f',fps={fps}'
+    for k in ['F1','C1','V2']:
+        if k in m['hidden']:continue
+        for i,c in enumerate(subtitles(m,k)):
+            if c['b']<=start:continue
+            x,y,r,t=[round(c[key]*z/100) for key,z in zip('xywh',(W,H,W,H))]
+            en=inside(c)
+            if k=='F1':
+                g+=f",eq=brightness={c['power']/100}:contrast={c.get('contrast',100)/100}:saturation={c.get('sat',100)/100}:{en}"
+                if c.get('lut'):
+                    shutil.copyfile(c['lut'],Path(d,f'l{i}.cube'))
+                    g+=f',lut3d=l{i}.cube:{en}'
+            if k=='C1':
+                if c.get('blur') and min(W-x,H-y,r,t)>6:
+                    sigma=L.number(c.get('sigma',12),1,50)
+                    g+=f',split[bg{i}][src{i}];[src{i}]crop={min(W-x,r)}:{min(H-y,t)}:{x}:{y},gblur=sigma={sigma}[mask{i}];[bg{i}][mask{i}]overlay={x}:{y}:{en}'
+                else:g+=f",drawbox=x={x}:y={y}:w={r}:h={t}:color=black@{c['opacity']/100}:t=fill:{en}"
+            if k=='V2':
+                n+=1
+                args+=['-i',c['file']]
+                g+=f"[base{n}];[{n}:v]scale={max(2,r)}:-2,format=rgba,colorchannelmixer=aa={c['opacity']/100}[logo{n}];[base{n}][logo{n}]overlay={x}:{y}:{en}"
+    sub=ass(m)
+    if sub:
+        Path(d,'text.ass').write_text(sub,encoding='utf8')
+        g+=','+L.font_filter(d)
+    g+=',setpts=PTS-STARTPTS[v]'
+    return args,g,W,H
+def mix(m,d,start=0):
+    active=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in m['hidden'] and c['b']>start and c['vol']]
+    if not active:return None
+    args=base(); graph=[]; labels=[]
+    for i,c in enumerate(active):
+        speed=float(c['speed'])
+        offset=(c['offset']+max(0,start-c['a'])*speed)/1000
+        length=(min(c['b'],m['dur'])-max(start,c['a']))/1000
+        if length<=0:raise ValueError('Audio ngoài video')
+        args+=['-ss',str(offset),'-i',c['file']]
+        total=(c['b']-c['a'])/1000
+        elapsed=max(0,start-c['a'])/1000
+        fx=''
+        fi=min(total,L.number(c.get('fadein',0),0,5000)/1000)
+        fo=min(total,L.number(c.get('fadeout',0),0,5000)/1000)
+        if fi or fo:
+            fx=f',asetpts=PTS+{elapsed}/TB'
+            if fi:fx+=f',afade=t=in:st=0:d={fi}'
+            if fo:fx+=f',afade=t=out:st={total-fo}:d={fo}'
+            fx+=',asetpts=PTS-STARTPTS'
+        graph.append(f"[{i}:a:0]aresample=44100,asetpts=PTS-STARTPTS,atempo={speed},atrim=duration={length},volume={c['vol']/100}{fx},adelay={max(0,c['a']-start)}:all=1[a{i}]")
+        labels.append(f'[a{i}]')
+    graph.append(''.join(labels)+f"amix=inputs={len(active)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(m['dur']-start)/1000}[out]")
+    p=Path(d,'mix.wav')
+    Path(d,'mix.txt').write_text(';'.join(graph),encoding='utf8')
+    L.run(args+['-/filter_complex','mix.txt','-map','[out]','-ac','2',str(p)],d)
+    return p
+def export(m,dest,res=0,fps=None,crf=19):
+    if Path(dest).exists():raise ValueError('Chọn tên đầu ra mới')
+    if 'V1' in m['hidden']:raise ValueError('Bật V1 trước khi xuất')
+    if 'S2' not in m['hidden'] and any(bad(c['text']) for c in subtitles(m,'S2')):raise ValueError('Kiểm tra câu S2 trống hoặc chứa JSON')
+    if 'A1' not in m['hidden'] and any(c.get('obsolete') or c['b']>m['dur'] for c in subtitles(m,'A1')):raise ValueError('Kiểm tra giọng cũ hoặc vượt thời lượng')
+    with tempfile.TemporaryDirectory() as d:
+        args,g,*_=video(m,d,size=(res,res*10) if res and m['w']<m['h'] else (res*10,res) if res else None,fps=fps)
+        sound=mix(m,d)
+        if sound:
+            index=args.count('-i');args+=['-i',str(sound)]
+        args+=['-filter_complex',g,'-map','[v]']
+        if sound:args+=['-map',f'{index}:a','-c:a','aac']
+        out=Path(d,'output.mp4')
+        L.run(args+['-c:v','libx264','-crf',str(crf),'-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart',str(out)],d)
+        checked=probe(out)
+        if not checked['w'] or (sound and not checked['audio']):raise ValueError('Kiểm tra MP4 thất bại')
+        with open(dest,'xb') as f, out.open('rb') as src:shutil.copyfileobj(src,f)
+    return checked
+def bad(s):
+    return not isinstance(s,str) or not s.strip() or bool(re.search(r'^\s*[\[{]|"(items|translated_text|dubbing_text|cue_id)"\s*:|^\s*'+'```',s))
+def ask(provider,model,key,system,payload):
+    if not key or not re.fullmatch(r'[A-Za-z0-9_.-]+',model):raise ValueError('Kiểm tra key và ID model')
+    text=json.dumps(payload,ensure_ascii=False)
+    headers={'Content-Type':'application/json'}
+    if provider=='Gemini':
+        url='https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent'
+        headers['x-goog-api-key']=key
+        body=dict(system_instruction={'parts':[dict(text=system)]},contents=[dict(parts=[dict(text=text)])],generationConfig=dict(responseMimeType='application/json'))
+    else:
+        url='https://api.openai.com/v1/chat/completions'
+        headers['Authorization']='Bearer '+key
+        body=dict(model=model,response_format={'type':'json_object'},messages=[dict(role='system',content=system),dict(role='user',content=text)])
+    try:
+        with urlopen(Request(url,json.dumps(body).encode(),headers),timeout=90) as r:j=json.load(r)
+    except HTTPError as e:raise ValueError(f'{provider} HTTP {e.code} · kiểm tra model, quyền, hạn mức hoặc tốc độ. Đã dừng.') from None
+    try:
+        raw=j['candidates'][0]['content']['parts'][-1]['text'] if provider=='Gemini' else j['choices'][0]['message']['content']
+        return json.loads(raw)
+    except (KeyError,IndexError,ValueError,TypeError):raise ValueError('Phản hồi không hợp lệ. Giữ nguyên dữ liệu.') from None
+def collect(j,targets):
+    items=j.get('lines',j.get('items',[])) if isinstance(j,dict) else []
+    ok={};seen=set()
+    for row in items if isinstance(items,list) else []:
+        if not isinstance(row,dict):continue
+        i=row.get('id')
+        if not isinstance(i,str) or i not in targets:continue
+        if i in seen:ok.pop(i,None);continue
+        seen.add(i)
+        s=row.get('subtitle',row.get('translated_text'))
+        a=row.get('dub',row.get('dubbing_text',s))
+        if not any(bad(v) or dialogue.invalid(v,'') for v in [s,a]):ok[i]=(s.strip(),a.strip())
+    return ok
+def tts(targets,k,voice,out,log):
+    out.mkdir(parents=True,exist_ok=True)
+    jobs=[]
+    for i,c in enumerate(targets,1):
+        s=c['dub'] or c['text']
+        if bad(s) or dialogue.invalid(s,''):raise ValueError('Lời đọc không hợp lệ tại '+E.stamp(c['a']))
+        jobs.append(dict(id=i,text=s,voice=voice))
+    import hashlib
+    cache=out.parent/'cache'/k
+    cache.mkdir(parents=True,exist_ok=True)
+    paths={};missing=[]
+    for job in jobs:
+        key=hashlib.sha256((voice+'\0'+job['text']).encode()).hexdigest()
+        paths[job['id']]=cached=cache/(key+'.wav')
+        if cached.exists():
+            shutil.copyfile(cached,out/('%04d.wav'%job['id']))
+        else:missing.append(job)
+    if missing:
+        channels.generate(k,missing,out,log)
+        for j in missing:
+            tmp=cache/(uid()+'.part')
+            shutil.copyfile(out/('%04d.wav'%j['id']),tmp)
+            tmp.replace(paths[j['id']])
+    log(f'Đang căn thời gian · {len(jobs)-len(missing)} câu từ bộ nhớ đệm')
+    result=[]
+    for j,c in zip(jobs,targets):
+        p=out/("%04d.wav"%j['id'])
+        a=E.trim(E.pcm(p.read_bytes()))
+        if not a:raise ValueError('Giọng trống')
+        a,_=E.fit(a,c['b']-c['a'])
+        with wave.open(str(p),'wb') as w:
+            w.setparams((1,2,E.RATE,0,'NONE',''));w.writeframes(a.tobytes())
+        result.append(clip('A1',c['a'],c['a']+round(len(a)/E.N),j['text'],file=str(p.resolve()),pair=c['pair'],role=c['role']))
+    return result
+
+def ocr(m,lang,cancel,log):
+    if not re.fullmatch('[A-Za-z_+0-9]+',lang):raise ValueError('Mã ngôn ngữ Tesseract không hợp lệ')
+    if not shutil.which('tesseract'):raise ValueError('Cài Tesseract và gói ngôn ngữ trước khi dùng OCR')
+    result=[]
+    with tempfile.TemporaryDirectory() as d:
+        L.run(base()+['-i',m['file'],'-vf','fps=3,crop=iw:ih*0.36:0:ih*0.64,scale=960:-2','%07d.png'],d)
+        for i,p in enumerate(sorted(Path(d).glob('*.png'))):
+            if cancel.is_set():break
+            if i%10==0:log('OCR • '+E.stamp(round(i*1000/3)))
+            text=L.run(['tesseract',str(p),'stdout','-l',lang,'--psm','6'],timeout=15).decode('utf8').strip()
+            if not text:continue
+            a=round(i*1000/3);b=min(round((i+1)*1000/3),m['dur'])
+            if result and result[-1]['source']==text and result[-1]['end']==a:result[-1]['end']=b
+            elif b>a:result.append(dict(source=text,start=a,end=b))
+    return result
+
+def join(files,dest):
+    meta=[probe(x) for x in files]
+    w,h=[meta[0][key]//2*2 for key in ('w','h')]
+    args=base();filters=[];labels=''
+    for i,x in enumerate(meta):
+        args+=['-i',x['file']]
+        filters.append(f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v{i}]")
+        sound=f"[{i}:a:0]aresample=44100,aformat=channel_layouts=stereo,apad" if x['audio'] else "anullsrc=r=44100:cl=stereo"
+        filters.append(f"{sound},atrim=duration={x['dur']/1000},asetpts=PTS-STARTPTS[a{i}]")
+        labels+=f'[v{i}][a{i}]'
+    filters.append(labels+f'concat=n={len(files)}:v=1:a=1[v][a]')
+    with tempfile.TemporaryDirectory() as d:
+        tmp=Path(d,'joined.mp4')
+        L.run(args+['-filter_complex',';'.join(filters),'-map','[v]','-map','[a]','-c:v','libx264','-preset','veryfast','-c:a','aac',str(tmp)])
+        with open(dest,'xb') as out,tmp.open('rb') as src:shutil.copyfileobj(src,out)
+    return 'Ghép xong'
