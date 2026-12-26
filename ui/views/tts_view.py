@@ -2176,6 +2176,27 @@ class TTSView(QWidget):
     def current_video_id(self) -> str:
         return self._current_video_id
 
+    def pause_all_media(self) -> None:
+        """Tạm dừng toàn bộ trình phát video/audio của Lồng tiếng AI (chống xung đột khi chuyển sang Review Phim AI)."""
+        try:
+            self.video_player.pause()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "source_video_panel"):
+                self.source_video_panel.pause()
+        except Exception:
+            pass
+        try:
+            self.dub_syncer.stop_dub_audio()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_cue_player"):
+                self._cue_player.stop()
+        except Exception:
+            pass
+
     def _populate_timeline_from_cues(self, cues: list[AutoTrackCue]) -> None:
         tl = self.video_player.tracks_widget
         # Xóa sạch clip cũ của video trước để tuyệt đối không còn dư clip kéo dài vượt thời lượng video hiện tại!
@@ -2198,9 +2219,11 @@ class TTSView(QWidget):
                     cue.orig_end_ms = vid_dur_ms
             clean_cues.append(cue)
             if (cue.translated_text or cue.source_text or "").strip():
-                tl.upsert_subtitle_cue(cue)
+                tl.upsert_subtitle_cue(cue, defer_redraw=True)
             if cue.has_valid_audio():
-                tl.upsert_audio_cue(cue)
+                tl.upsert_audio_cue(cue, defer_redraw=True)
+        if hasattr(tl, "finish_batch_update"):
+            tl.finish_batch_update()
         self._refresh_preview_subtitles_and_audio(clean_cues)
         if hasattr(self, "dual_sub_bar") and self._segments:
             self.dual_sub_bar.load_cue(0, self._segments[0].source_text, self._segments[0].translated_text)

@@ -98,6 +98,7 @@ class VideoTimelinePlayer(QWidget):
         self._in_ms: int = 0
         self._out_ms: int = 0
         self._seeking: bool = False
+        self._pending_seek_ms: int | None = None
         self._video_ratio: float = self.DEFAULT_VIDEO_RATIO
         self._applying_split: bool = False
 
@@ -313,6 +314,7 @@ class VideoTimelinePlayer(QWidget):
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
         self.player.playbackStateChanged.connect(self._on_playback_state_changed)
+        self.player.mediaStatusChanged.connect(self._on_media_status_changed)
 
     def _apply_timeline_theme(self) -> None:
         slider_qss = (
@@ -418,10 +420,20 @@ class VideoTimelinePlayer(QWidget):
         p = Path(path)
         if not p.is_file():
             return
+        resolved = p.resolve()
+        same_video = (
+            self._video_path is not None
+            and self._video_path.resolve() == resolved
+            and self.player.mediaStatus() not in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.InvalidMedia)
+        )
         self._video_path = p
         self._in_ms = 0
         self._out_ms = 0
-        self.player.setSource(QUrl.fromLocalFile(str(p.resolve())))
+        self._pending_seek_ms = None
+        if not same_video:
+            if self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+                self.player.stop()
+            self.player.setSource(QUrl.fromLocalFile(str(resolved)))
         if auto_play:
             self.player.play()
         else:
@@ -429,7 +441,12 @@ class VideoTimelinePlayer(QWidget):
         self.tracks_widget.load_video_clip(p.name, self._duration_ms or 30_000, video_path=p)
         self._update_trim_label()
 
+    def pause(self) -> None:
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+
     def stop(self) -> None:
+        self._pending_seek_ms = None
         self.player.stop()
 
     def toggle_play(self) -> None:
@@ -443,8 +460,24 @@ class VideoTimelinePlayer(QWidget):
         self.player.setPlaybackRate(r)
         self.tracks_widget.set_video_speed(r)
 
+    def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            if self._pending_seek_ms is not None:
+                target = max(0, int(self._pending_seek_ms))
+                if self._duration_ms > 0:
+                    target = min(self._duration_ms, target)
+                self._pending_seek_ms = None
+                self.player.setPosition(target)
+
     def seek_ms(self, ms: int) -> None:
         clamped = max(0, min(self._duration_ms or ms, int(ms)))
+        # Tránh gọi setPosition ngay lúc FFmpeg decoder đang LoadingMedia (nguyên nhân treo C++ mutex trên Windows)
+        if self.player.mediaStatus() in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.LoadingMedia):
+            self._pending_seek_ms = clamped
+            self.video_canvas.set_time_ms(clamped)
+            self.tracks_widget.set_playhead_ms(clamped)
+            return
+        self._pending_seek_ms = None
         self.player.setPosition(clamped)
 
     def seek_relative(self, delta_ms: int) -> None:

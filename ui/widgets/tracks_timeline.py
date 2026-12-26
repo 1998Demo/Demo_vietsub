@@ -2514,7 +2514,7 @@ class TracksTimelineWidget(QWidget):
         self.canvas.sync_size()
         return tr
 
-    def upsert_subtitle_cue(self, cue: AutoTrackCue) -> TimelineClip:
+    def upsert_subtitle_cue(self, cue: AutoTrackCue, *, defer_redraw: bool = False) -> TimelineClip:
         """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong (tách riêng Chữ gốc & Bản dịch)."""
         tr_vi = self._ensure_auto_track("SUB_VI", "S", "Bản dịch")
         clip_id = f"sub_{cue.cue_id}"
@@ -2584,12 +2584,13 @@ class TracksTimelineWidget(QWidget):
 
         if clip.end_ms + 2000 > self.canvas.duration_ms:
             self.canvas.duration_ms = clip.end_ms + 2000
-            self.canvas.sync_size()
-        else:
+            if not defer_redraw:
+                self.canvas.sync_size()
+        elif not defer_redraw:
             self.canvas.update()
         return clip
 
-    def upsert_audio_cue(self, cue: AutoTrackCue) -> TimelineClip | None:
+    def upsert_audio_cue(self, cue: AutoTrackCue, *, defer_redraw: bool = False) -> TimelineClip | None:
         """Tạo hoặc cập nhật tăng dần Audio Clip + Waveform thực tế ngay khi TTS tạo xong 1 câu."""
         if not cue.audio_path:
             return None
@@ -2652,10 +2653,16 @@ class TracksTimelineWidget(QWidget):
 
         if clip.end_ms + 2000 > self.canvas.duration_ms:
             self.canvas.duration_ms = clip.end_ms + 2000
-            self.canvas.sync_size()
-        else:
+            if not defer_redraw:
+                self.canvas.sync_size()
+        elif not defer_redraw:
             self.canvas.update()
         return clip
+
+    def finish_batch_update(self) -> None:
+        """Hoàn tất nạp hàng loạt clip phụ đề/giọng lồng: chỉ tính lại kích thước & vẽ lại 1 lần duy nhất."""
+        self.canvas.sync_size()
+        self.canvas.update()
 
     def set_merged_audio_clip(self, wav_path: str | Path | None, duration_ms: int = 0, error_msg: str = "") -> TimelineClip | None:
         """Hiển thị đúng 1 clip WAV tổng trên track A1 (DUB_AI) khi chỉ có file WAV trộn, không tạo giả N clip."""
@@ -2735,8 +2742,10 @@ class TracksTimelineWidget(QWidget):
             self.canvas.sync_size()
         else:
             self._ensure_auto_track("SUB_ORIG", "S", "Chữ gốc")
-            for c in cues or []:
-                self.upsert_subtitle_cue(c)
+            if cues:
+                for c in cues:
+                    self.upsert_subtitle_cue(c, defer_redraw=True)
+                self.finish_batch_update()
 
     def select_cue(self, cue_id: str, move_playhead: bool = False) -> None:
         self.canvas.linked_cue_id = cue_id

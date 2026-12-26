@@ -532,9 +532,15 @@ class SourceVideoComparisonPanel(QFrame):
         self._meta_labels["size"].setText(_fmt_size_bytes(meta.size_bytes))
         self.lbl_time.setText(f"{_fmt_hms(self.player.position())} / {_fmt_hms(self._duration_ms)}")
 
+    def pause(self) -> None:
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+
     def sync_from_preview(self, preview_pos_ms: int, is_playing: bool | None = None, *, force_seek: bool = False) -> None:
         """Đồng bộ vị trí & trạng thái phát từ Preview chính sang khung Video gốc (có tiết lưu tránh khóa decoder)."""
         if not self._sync_enabled or self._video_path is None:
+            return
+        if self.player.mediaStatus() in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.LoadingMedia):
             return
         self._internal_sync_guard = True
         try:

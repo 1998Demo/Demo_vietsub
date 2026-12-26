@@ -1070,6 +1070,17 @@ class ReviewView(QWidget):
             self.lbl_dub_handoff_status.setText(f"⚠ Chưa nạp được audio lồng ({msg}) — Bấm 'Nạp lại audio'.")
             self.lbl_dub_handoff_status.setStyleSheet("color: #FFB84D; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
 
+    def pause_all_media(self) -> None:
+        """Tạm dừng toàn bộ trình phát video/audio của Review Phim AI khi rời tab."""
+        try:
+            self.video_player.pause()
+        except Exception:
+            pass
+        try:
+            self.dub_syncer.stop_dub_audio()
+        except Exception:
+            pass
+
     def load_dubbing_session(self, session: DubbingHandoffSession) -> None:
         """Nhận bàn giao toàn bộ phiên lồng tiếng từ Xử lý AI vào Review phim AI (không tạo phiên trống, không hỏi lưu dự án)."""
         self._dub_session = session
@@ -1116,17 +1127,13 @@ class ReviewView(QWidget):
                 c.align_subtitle_to_audio_tail()
         self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
         tw.clear_auto_tracks()
-        tw.set_show_original_subtitle_track(True, cues)
-        for c in cues:
-            tw.upsert_subtitle_cue(c)
-
-        # Khởi tạo track A1 (Giọng lồng tiếng) ngay lập tức bên dưới V1:
-        # - Có audio từng câu hợp lệ -> tạo từng clip thật theo cue_id & timestamp
-        # - Chỉ có WAV tổng -> tạo đúng 1 clip theo thời lượng WAV (không tạo giả 25 clip)
+        # Bật track S1 trước (không nạp lặp 2 lần!), rồi nạp toàn bộ S1 + S2 + A1 trong 1 vòng lặp duy nhất (defer_redraw)
+        tw.set_show_original_subtitle_track(True, [])
         per_cue_audio_added = 0
         for c in cues:
+            tw.upsert_subtitle_cue(c, defer_redraw=True)
             if getattr(c, "audio_path", "") and Path(str(c.audio_path)).is_file():
-                if tw.upsert_audio_cue(c) is not None:
+                if tw.upsert_audio_cue(c, defer_redraw=True) is not None:
                     per_cue_audio_added += 1
         if per_cue_audio_added == 0:
             dur_ms = max(0, int(self.video_player.duration_ms()))
@@ -1134,6 +1141,8 @@ class ReviewView(QWidget):
                 tw.set_merged_audio_clip(session.dubbed_audio_path, duration_ms=dur_ms)
             else:
                 tw.set_merged_audio_clip(None, error_msg="Chưa có tệp WAV")
+        elif hasattr(tw, "finish_batch_update"):
+            tw.finish_batch_update()
 
         self._attach_session_audio(session)
 
@@ -1185,12 +1194,14 @@ class ReviewView(QWidget):
         self.video_player.video_canvas.set_subtitle_cues(list(cues or session.segments))
         per_cue = 0
         for c in cues:
-            tw.upsert_subtitle_cue(c)
+            tw.upsert_subtitle_cue(c, defer_redraw=True)
             if getattr(c, "audio_path", "") and Path(str(c.audio_path)).is_file():
-                if tw.upsert_audio_cue(c) is not None:
+                if tw.upsert_audio_cue(c, defer_redraw=True) is not None:
                     per_cue += 1
         if per_cue == 0 and session.dubbed_audio_path and Path(session.dubbed_audio_path).is_file():
             tw.set_merged_audio_clip(session.dubbed_audio_path, duration_ms=max(0, int(self.video_player.duration_ms())))
+        elif hasattr(tw, "finish_batch_update"):
+            tw.finish_batch_update()
         self._attach_session_audio(session)
 
     def _find_session_cue_by_id(self, cue_id: str):

@@ -946,10 +946,11 @@ class TextStudioPanel(QWidget):
         self.font_combo.blockSignals(True)
         self.font_combo.clear()
         fams = self.font_manager.filter_fonts(query=query)[:200]
-        for fam in fams:
+        for idx, fam in enumerate(fams):
             self.font_combo.addItem(fam, fam)
-            idx = self.font_combo.count() - 1
-            self.font_combo.setItemData(idx, QFont(fam, 10), Qt.ItemDataRole.FontRole)
+            # Chỉ gắn mẫu QFont trực tiếp cho 40 font đầu/đang lọc để tránh chậm 5-10s lúc khởi động 2 TextStudioPanel
+            if query or idx < 40:
+                self.font_combo.setItemData(idx, QFont(fam, 10), Qt.ItemDataRole.FontRole)
         if cur:
             fi = self.font_combo.findData(cur)
             if fi >= 0:

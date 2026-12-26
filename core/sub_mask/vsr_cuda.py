@@ -22,6 +22,28 @@ def find_sttn_model(project_root: Path | None = None) -> Path | None:
     return p if p.is_file() else None
 
 
+def _has_nvidia_gpu_fast() -> bool:
+    """Kiểm tra nhanh GPU NVIDIA không cần import torch (tránh treo khởi động 20s trên UI Thread)."""
+    import ctypes
+    import importlib.util
+    import sys
+
+    if "torch" in sys.modules:
+        try:
+            return bool(sys.modules["torch"].cuda.is_available())
+        except Exception:
+            return False
+    if importlib.util.find_spec("torch") is None:
+        return False
+    if sys.platform == "win32":
+        try:
+            ctypes.WinDLL("nvcuda.dll")
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def is_cuda_available() -> bool:
     try:
         import torch
@@ -32,18 +54,22 @@ def is_cuda_available() -> bool:
 
 
 def get_sttn_model_status(project_root: Path | None = None) -> tuple[bool, str]:
+    import sys
+
     p = find_sttn_model(project_root)
     if p is None:
         return False, "Chưa cài vsr-sttn-auto-cuda (tải trong Kho Model)"
-    if not is_cuda_available():
+    if "torch" in sys.modules:
+        if not is_cuda_available():
+            return False, f"Đã có {p.name} nhưng cần card NVIDIA CUDA + PyTorch CUDA"
+        try:
+            gpu_name = sys.modules["torch"].cuda.get_device_name(0)
+            return True, f"VSR STTN Auto CUDA ({gpu_name})"
+        except Exception:
+            return True, f"VSR STTN Auto CUDA ({p.name})"
+    if not _has_nvidia_gpu_fast():
         return False, f"Đã có {p.name} nhưng cần card NVIDIA CUDA + PyTorch CUDA"
-    try:
-        import torch
-
-        gpu_name = torch.cuda.get_device_name(0)
-        return True, f"VSR STTN Auto CUDA ({gpu_name})"
-    except Exception:
-        return True, f"VSR STTN Auto CUDA ({p.name})"
+    return True, f"VSR STTN Auto CUDA ({p.name})"
 
 
 def _build_sttn_network():

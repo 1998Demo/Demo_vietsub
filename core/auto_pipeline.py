@@ -796,9 +796,12 @@ class AutoPipelineOrchestrator:
         export_subtitle(doc, out_srt, use_translated=True)
         job.output_srt_path = out_srt
         if self.db is not None and int(job.project_id or 0) > 0:
-            for s in job.segments:
-                if getattr(s, "id", None) is not None:
-                    self.db.update_segment(s)
+            if hasattr(self.db, "update_segments_batch"):
+                self.db.update_segments_batch(job.segments)
+            else:
+                for s in job.segments:
+                    if getattr(s, "id", None) is not None:
+                        self.db.update_segment(s)
         self._write_checkpoint(job)
         self._emit_stage(
             job,

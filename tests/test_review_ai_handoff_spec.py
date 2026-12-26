@@ -140,3 +140,102 @@ def test_review_ai_handoff_25_cues_a1_s2_edit_undo_redo_and_1366x768(qapp, tmp_p
     shot_path = Path(r"C:\Users\Admin\.gemini\antigravity\brain\d0c297fb-8f77-40f1-b3c4-a907d0b44045\review_timeline_a1.png")
     tw.grab().save(str(shot_path))
     assert shot_path.is_file() and shot_path.stat().st_size > 1000
+
+
+def test_handoff_anti_freeze_guards(tmp_path, qapp):
+    """Kiểm định chống treo khi bàn giao sang Review Phim AI & khởi động nhanh."""
+    import sys
+    from PySide6.QtMultimedia import QMediaPlayer
+    from core.database import Database
+    from core.models import Project, Segment
+    from core.sub_mask.vsr_cuda import get_sttn_model_status
+    from ui.widgets.video_player import VideoTimelinePlayer
+
+    # 1. VideoTimelinePlayer.seek_ms phải xếp hàng _pending_seek_ms khi chưa nạp media (không gọi setPosition sớm)
+    vp = VideoTimelinePlayer()
+    assert vp.player.mediaStatus() == QMediaPlayer.MediaStatus.NoMedia
+    vp.seek_ms(12500)
+    assert vp._pending_seek_ms == 12500
+    assert vp.video_canvas._time_ms == 12500
+
+    # 2. Database WAL + update_segments_batch cập nhật toàn bộ câu trong 1 giao dịch duy nhất
+    db = Database(tmp_path / "wal_test.db")
+    proj = db.create_project(Project(name="wal_test", source_path=""))
+    assert proj.id is not None
+    segs = [Segment(index=i + 1, start_ms=i * 1000, end_ms=(i + 1) * 1000, source_text=f"src {i}", translated_text="") for i in range(10)]
+    segs = db.replace_segments(proj.id, segs)
+    for s in segs:
+        s.translated_text = f"vi {s.index}"
+    db.update_segments_batch(segs)
+    reloaded = db.list_segments(proj.id)
+    assert [s.translated_text for s in reloaded] == [f"vi {i + 1}" for i in range(10)]
+
+    # 3. Kiểm tra model STTN không ép import torch trên UI Thread khi khởi động
+    was_loaded = "torch" in sys.modules
+    get_sttn_model_status(tmp_path)
+    if not was_loaded:
+        assert "torch" not in sys.modules
+
+
+
+def test_anti_freeze_handoff_safe_seek_wal_and_no_eager_torch(tmp_path: Path, qapp) -> None:
+    """Chống treo khi chuyển từ Lồng tiếng AI -> Review Phim AI:
+    1) seek_ms lúc LoadingMedia/NoMedia không gọi setPosition trực tiếp (xếp _pending_seek_ms an toàn).
+    2) Database bật WAL + update_segments_batch trong 1 transaction.
+    3) get_sttn_model_status() không eager import torch trên UI Thread.
+    4) defer_redraw + finish_batch_update nạp 60 cue S1/S2/A1 dưới 1 giây.
+    """
+    import sys
+    import time
+    from core.database import Database
+    from core.models import Project
+    from core.sub_mask.vsr_cuda import get_sttn_model_status
+    from ui.widgets.video_player import VideoTimelinePlayer
+
+    # 1. Safe seek when media is not loaded yet
+    vp = VideoTimelinePlayer()
+    vp.seek_ms(4500)
+    assert vp._pending_seek_ms == 4500
+    vp.close()
+
+    # 2. WAL + batch update
+    db = Database(tmp_path / "test_wal.db")
+    proj = db.create_project(Project(name="wal_test", source_path="", source_format="srt"))
+    assert proj.id is not None
+    segs = [Segment(index=i, start_ms=i * 1000, end_ms=i * 1000 + 800, source_text=f"s{i}", translated_text=f"t{i}") for i in range(1, 33)]
+    db.replace_segments(proj.id, segs)
+    for s in segs:
+        s.translated_text = f"updated_{s.index}"
+    db.update_segments_batch(segs)
+    reloaded = db.list_segments(proj.id)
+    assert len(reloaded) == 32 and reloaded[0].translated_text == "updated_1"
+
+    # 3. No eager torch import
+    had_torch = "torch" in sys.modules
+    _ok, _msg = get_sttn_model_status(tmp_path)
+    if not had_torch:
+        assert "torch" not in sys.modules
+
+    # 4. Fast batched timeline insert (60 cues)
+    tw = VideoTimelinePlayer().tracks_widget
+    t0 = time.perf_counter()
+    tw.set_show_original_subtitle_track(True, [])
+    for i in range(1, 61):
+        c = AutoTrackCue(
+            cue_id=f"c-{i:03d}",
+            video_id="vid_perf",
+            index=i,
+            speaker_id="NV1",
+            orig_start_ms=(i - 1) * 1000,
+            orig_end_ms=(i - 1) * 1000 + 900,
+            sub_start_ms=(i - 1) * 1000,
+            sub_end_ms=(i - 1) * 1000 + 900,
+            source_text=f"src {i}",
+            translated_text=f"vi {i}",
+        )
+        tw.upsert_subtitle_cue(c, defer_redraw=True)
+    tw.finish_batch_update()
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.5, f"Batched 60-cue insert too slow: {elapsed:.2f}s"
+    assert len(tw._find_track("SUB_VI").clips) == 60
+    assert len(tw._find_track("SUB_ORIG").clips) == 60

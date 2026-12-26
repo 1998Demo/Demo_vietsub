@@ -28,13 +28,19 @@ class Database:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            try:
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
+            except sqlite3.Error:
+                pass
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS projects (
@@ -234,6 +240,34 @@ class Database:
             )
             for row in rows
         ]
+
+    def update_segments_batch(self, segments: list[Segment]) -> None:
+        rows = [
+            (
+                seg.speaker_id,
+                seg.source_text,
+                seg.translated_text,
+                seg.tts_audio_path,
+                seg.tts_duration_ms,
+                seg.tts_speed_applied,
+                seg.duration_warning,
+                seg.id,
+            )
+            for seg in segments
+            if seg.id is not None
+        ]
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                UPDATE segments
+                SET speaker_id = ?, source_text = ?, translated_text = ?,
+                    tts_audio_path = ?, tts_duration_ms = ?, tts_speed_applied = ?, duration_warning = ?
+                WHERE id = ?
+                """,
+                rows,
+            )
 
     def update_segment(self, seg: Segment) -> None:
         if seg.id is None:

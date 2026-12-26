@@ -951,6 +951,18 @@ class HVSubMainWindow(QMainWindow):
             self.review_view.update_dubbing_session_inplace(session)
             return False, reason
         if should_switch:
+            # Tạm dừng bộ phát video/audio của Lồng tiếng AI TRƯỚC khi mở cùng file HEVC/WAV sang Review Phim AI
+            # (tránh xung đột 3 QMediaPlayer giải mã song song gây treo cứng giao diện trên Windows!)
+            if hasattr(self.tts_view, "pause_all_media"):
+                self.tts_view.pause_all_media()
+            # Chia sẻ cache waveform đã trích xuất để ReviewView không phải đọc lại hàng chục file WAV trên UI Thread
+            try:
+                src_cache = getattr(self.tts_view.video_player.tracks_widget, "_waveform_cache", None)
+                dst_cache = getattr(self.review_view.video_player.tracks_widget, "_waveform_cache", None)
+                if isinstance(src_cache, dict) and isinstance(dst_cache, dict) and src_cache:
+                    dst_cache.update(src_cache)
+            except Exception:
+                pass
             self.review_view.load_dubbing_session(session)
             if hasattr(self.tts_view, "ai_card"):
                 self.tts_view.ai_card.set_reopen_review_visible(True)
@@ -960,6 +972,13 @@ class HVSubMainWindow(QMainWindow):
 
     def switch_page(self, index: int) -> None:
         prev_idx = self.stack.currentIndex()
+        if prev_idx != index:
+            # Tạm dừng trình phát của trang rời đi để tránh tranh chấp bộ giải mã HEVC/WASAPI
+            prev_w = self.stack.currentWidget()
+            if prev_w is self.tts_view and hasattr(self.tts_view, "pause_all_media"):
+                self.tts_view.pause_all_media()
+            elif prev_w is self.review_view and hasattr(self.review_view, "pause_all_media"):
+                self.review_view.pause_all_media()
         self.stack.setCurrentIndex(index)
         tok = get_theme_manager().tokens()
         page_to_sidebar = {
@@ -979,10 +998,17 @@ class HVSubMainWindow(QMainWindow):
         self._sidebar.set_active_item(sb_id)
         self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>{brand.app_name} · {label}</b>")
 
-        # Chuyển module mượt 250ms EaseOut khi hiệu ứng giao diện đang bật
+        # Chuyển module mượt 250ms EaseOut CHỈ cho trang nhẹ (tuyệt đối KHÔNG gắn QGraphicsOpacityEffect lên
+        # các trang chứa VideoPlayer/QVideoSink/Timeline nặng vì ép render software toàn cửa sổ gây đơ máy!)
         ap = get_theme_manager().appearance()
-        if prev_idx != index and ap.bg_motion_enabled and (not ap.reduced_motion):
-            target = self.stack.currentWidget()
+        target = self.stack.currentWidget()
+        heavy_video_pages = {
+            getattr(self, "tts_view", None),
+            getattr(self, "review_view", None),
+            getattr(self, "video_merge_view", None),
+            getattr(self, "video_cut_view", None),
+        }
+        if prev_idx != index and ap.bg_motion_enabled and (not ap.reduced_motion) and target not in heavy_video_pages:
             if target is not None and target.isVisible():
                 eff = QGraphicsOpacityEffect(target)
                 eff.setOpacity(0.15)
@@ -1615,6 +1641,10 @@ class HVSubMainWindow(QMainWindow):
             self.lbl_active_project.setText(
                 f"Dự án: <b>{self.current_project.name}</b> ({len(self.current_segments)} dòng)"
             )
+        # Ở bước 'dubbing', từng câu đã được stream trực tiếp lên Timeline qua _on_line_saved và sắp vào _done() ngay ->
+        # bỏ qua dựng lại toàn bộ QTableWidget/Timeline thừa để tránh nghẽn UI Thread ngay trước khi bàn giao sang Review!
+        if stage_code == "dubbing":
+            return
         self.translate_view.set_segments(self.current_segments)
         self.tts_view.set_data(self.current_segments, self.current_voice_map)
 
@@ -1755,11 +1785,6 @@ class HVSubMainWindow(QMainWindow):
                 self.tts_view._switch_center_mode(1)
             # Kiểm định thực tế từng câu & xác nhận Preview đã nạp audio trước khi báo Sẵn sàng
             summary, prev_ok, prev_msg = self.tts_view.run_full_cue_audit()
-            # Đặt playhead tại câu lỗi đầu tiên (nếu có), nếu không thì câu đầu có giọng
-            if summary.first_error_cue_index >= 0 and summary.first_error_cue_index < len(self.current_segments):
-                self.tts_view.video_player.seek_ms(max(0, int(self.current_segments[summary.first_error_cue_index].start_ms)))
-            elif summary.first_voiced_cue_index >= 0 and summary.first_voiced_cue_index < len(self.current_segments):
-                self.tts_view.video_player.seek_ms(max(0, int(self.current_segments[summary.first_voiced_cue_index].start_ms)))
             if hasattr(self.tts_view, "ai_card"):
                 if done_job.render_video and done_job.output_video_path:
                     self.tts_view.ai_card.finish_pipeline(ok=True, detail=f"Hoàn tất Render: {done_job.output_video_path.name}")
@@ -1796,7 +1821,13 @@ class HVSubMainWindow(QMainWindow):
                 is_partial_retry=False,
                 cancelled=False,
             )
-            self.complete_dubbing_handoff(handoff_session)
+            switched, _reason = self.complete_dubbing_handoff(handoff_session)
+            # Chỉ tua playhead trên Lồng tiếng AI nếu không chuyển sang Review Phim AI (tránh tranh chấp seek HEVC)
+            if not switched:
+                if summary.first_error_cue_index >= 0 and summary.first_error_cue_index < len(self.current_segments):
+                    self.tts_view.video_player.seek_ms(max(0, int(self.current_segments[summary.first_error_cue_index].start_ms)))
+                elif summary.first_voiced_cue_index >= 0 and summary.first_voiced_cue_index < len(self.current_segments):
+                    self.tts_view.video_player.seek_ms(max(0, int(self.current_segments[summary.first_voiced_cue_index].start_ms)))
 
         def _failed(err: str):
             first_line = (err or "Lỗi không xác định").splitlines()[0]
@@ -2601,6 +2632,16 @@ class HVSubMainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self.review_view.save_queue_state()
         self.review_view.stop_playback()
+        if hasattr(self.review_view, "pause_all_media"):
+            self.review_view.pause_all_media()
+        if hasattr(self.tts_view, "pause_all_media"):
+            self.tts_view.pause_all_media()
+        try:
+            self.tts_view.video_player.stop()
+            if hasattr(self.tts_view, "source_video_panel"):
+                self.tts_view.source_video_panel.player.stop()
+        except Exception:
+            pass
         self.chrome_connector.close_all()
         if getattr(self, "_gemini_web_win", None) is not None:
             try:
