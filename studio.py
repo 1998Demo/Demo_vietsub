@@ -7,6 +7,7 @@ import playback_engine
 import export_dialog
 import timeline
 import timeline_context
+import stt_studio
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -829,7 +830,7 @@ class Studio:
         return
     self.media_panel=None
     label(box(p,bg='main_panel_bg'),name,'text_primary',11,True)
-    entries={'Phụ đề':[('Nhập SRT',self.import_sub),('Thêm phụ đề',lambda:self.add('S2')),('Thêm chữ gốc',lambda:self.add('S1')),('Thêm tiêu đề',lambda:self.add('T1'))]+[(a,lambda a=a:self.dialog(a)) for a in self.actions]+[('Xuất SRT / ASS',self.save_sub)],
+    entries={'Phụ đề':[('🎙 Bóc phụ đề (STT)...',lambda:stt_studio.open_manual_stt(self)),('Nhập SRT',self.import_sub),('Thêm phụ đề',lambda:self.add('S2')),('Thêm chữ gốc',lambda:self.add('S1')),('Thêm tiêu đề',lambda:self.add('T1'))]+[(a,lambda a=a:self.dialog(a)) for a in self.actions]+[('Xuất SRT / ASS',self.save_sub)],
         'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
         'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
     for title,fn in entries[name]:btn(p,title,fn,False,'top',anchor='w')
