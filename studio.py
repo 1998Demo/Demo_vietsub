@@ -192,12 +192,14 @@ class Studio:
         self.icon_mgr.bind(w,'rail_'+glyph,size='sidebar',circular=True,state_fn=lambda n=title:('active' if getattr(self,'page',None)==n else 'normal'),hover=True)
         w.glyph=glyph;w.pack(fill='x',pady=1,expand=True);self.railbuttons[title]=w
     def fitrail(e):
-        sz=self.icon_mgr.cfg.get('sidebar_size',32) if e.height>=540 else max(22,min(28,int(e.height/22)))
+        n=max(1,len(self.railbuttons))
         show_lbl=self.icon_mgr.cfg.get('show_labels',True) and e.height>=420
+        avail=max(20,(e.height-8)//n-(18 if show_lbl else 6))
+        sz=min(self.icon_mgr.cfg.get('sidebar_size',32),avail)
         for name,w in self.railbuttons.items():
             ph=self.icon_mgr.get('rail_'+w.glyph,size=sz,state='active' if getattr(self,'page',None)==name else 'normal',circular=True)
             w._icon_ref=ph
-            w.configure(image=ph,pady=2 if e.height>520 else 0,compound='top',text=name if show_lbl else '')
+            w.configure(image=ph,pady=1 if avail>=28 else 0,compound='top',text=name if show_lbl else '')
     rail.bind('<Configure>',fitrail)
     for name,w in self.railbuttons.items():icons.hint(w,name)
     self.work=tk.PanedWindow(upper,orient='horizontal',bg=self.tm.get('divider'),bd=0,sashwidth=4)
