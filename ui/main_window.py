@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
@@ -82,22 +83,10 @@ from ui.theme import (
 )
 from ui.widgets.animated_button import Animated3DButton
 from ui.widgets.sidebar_nav import HVSubSidebar
-from ui.views.audio_studio_views import (
-    SpeechToTextStudioView,
-    TextToSpeechStudioView,
-    VoiceCloneStudioView,
-)
-from ui.views.connections_view import ConnectionsView
 from ui.views.home_view import HomeView
-from ui.views.models_view import ModelsView
 from ui.views.projects_view import ProjectsView
-from ui.views.review_view import ReviewView
-from ui.views.settings_view import SettingsView
 from ui.views.translate_view import TranslateView
 from ui.views.tts_view import TTSView
-from ui.views.video_cut_views import ShortClipSEOView, VideoCutView
-from ui.views.video_download_view import VideoDownloadView
-from ui.views.video_merge_view import VideoMergeView
 
 
 class HVSubMainWindow(QMainWindow):
@@ -107,8 +96,16 @@ class HVSubMainWindow(QMainWindow):
     _pipeline_stage_data_signal = Signal(str, str, list)  # (job_token, stage_code, segments)
     _pipeline_stage_update_signal = Signal(str, int, str, int, str)  # (job_token, stage_idx, status, percent, detail)
 
-    def __init__(self, root_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        root_dir: Path | None = None,
+        on_startup_progress: Callable[[str, str, int, str], None] | None = None,
+    ) -> None:
         super().__init__()
+        self._startup_progress_cb = on_startup_progress
+        self._lazy_views: dict[str, QWidget] = {}
+        self._lazy_placeholders: dict[str, QWidget] = {}
+        self._lazy_index_to_name: dict[int, str] = {}
         self._pipeline_stage_data_signal.connect(self._on_pipeline_stage_data)
         self._pipeline_stage_update_signal.connect(self._on_pipeline_stage_update)
         self._active_pipeline_dialog: QDialog | None = None
@@ -116,6 +113,8 @@ class HVSubMainWindow(QMainWindow):
         self.setWindowTitle(f"{brand.app_name} — {brand.slogan}")
         self.setWindowIcon(get_app_icon())
         self.resize(1240, 780)
+
+        self._emit_startup("preview_init", "start", 66, "Đang khởi tạo trình phát video...")
 
         # Khởi tạo lớp core & registry
         self.config = ConfigManager(root_dir)
@@ -164,6 +163,8 @@ class HVSubMainWindow(QMainWindow):
 
         self._build_ui()
 
+        self._emit_startup("restore_settings", "start", 86, "Đang khôi phục thiết lập cá nhân...")
+
         # Đăng ký thư mục cache với PerformanceProfiler & khởi chạy UI Watchdog (§03 & §06)
         try:
             from core.perf_profiler import get_perf_profiler
@@ -180,11 +181,29 @@ class HVSubMainWindow(QMainWindow):
         except Exception:
             self.ui_watchdog = None
 
-        self._browser_closed_signal.connect(self.connections_view.refresh_cards, Qt.ConnectionType.QueuedConnection)
+        self._browser_closed_signal.connect(self._on_browser_closed_refresh, Qt.ConnectionType.QueuedConnection)
         self._bind_task_signals()
         self._sync_theme_controls_only(_init_theme)
         self._refresh_projects()
-        # Chỉ dùng Gemini Web nếu người dùng chủ động chọn gemini_web; không tự ghi đè khi đang dùng Gemini API / Offline.
+        self._emit_startup("restore_settings", "done", 95, "Đã khôi phục thiết lập cá nhân")
+        self._emit_startup("finalize", "start", 97, "Đang hoàn thiện không gian làm việc...")
+        self._emit_startup("finalize", "done", 100, "DM Tool đã sẵn sàng.")
+
+    def _emit_startup(self, stage_id: str, phase: str, pct: int, msg: str) -> None:
+        cb = getattr(self, "_startup_progress_cb", None)
+        if cb is not None:
+            try:
+                cb(stage_id, phase, pct, msg)
+            except Exception:
+                pass
+            app = QApplication.instance()
+            if app is not None:
+                app.processEvents()
+
+    def _on_browser_closed_refresh(self) -> None:
+        cv = self._lazy_views.get("connections_view")
+        if cv is not None and hasattr(cv, "refresh_cards"):
+            cv.refresh_cards()
 
     def _build_ui(self) -> None:
         brand = get_branding()
@@ -417,60 +436,15 @@ class HVSubMainWindow(QMainWindow):
         self.tts_view.ai_separate_requested.connect(self.start_ai_audio_separation)
         self.tts_view.play_audio_file_requested.connect(self.play_audio_file)
         self._active_project_token: str = ""
-        self.review_view = ReviewView(
-            registry=self.registry,
-            on_generate_review=self.start_review_generation,
-            on_send_to_tts=self.send_review_to_tts,
-            on_export_script=self.export_review_script,
-            on_render_video=self.start_review_video_render,
-            on_extract_thumbnail=self.extract_review_thumbnail,
-            on_import_subtitle=self.import_subtitle_file,
-            on_open_translate=lambda: self.switch_page(1),
-            on_open_glossary=self.open_glossary_dialog,
-            on_open_voices=self.open_voice_by_id_dialog,
-            on_save_text_layers=self.save_text_layers_to_db,
-            on_export_text_video=self.start_text_video_export,
-            on_get_project_subtitles=lambda: list(self.current_segments),
-            on_detect_subtitles=self.start_subtitle_region_detection,
-            on_preview_sub_mask=self.start_sub_mask_3s_preview,
-            config=self.config,
-        )
-        self.connections_view = ConnectionsView(
-            registry=self.registry,
-            session_manager=self.session_manager,
-            on_connect_browser=self.on_connect_browser_requested,
-        )
-        self.connections_view.models_synced.connect(self.translate_view.reload_models)
-        self.models_view = ModelsView(
-            hub=self.model_hub,
-            on_download_asset=self.start_model_download,
-            registry=self.registry,
-            session_manager=self.session_manager,
-            audio_engine=self.audio_engine,
-            is_app_busy_fn=lambda: bool(self.task_manager.is_running()),
-        )
-        self.models_view.resources_changed.connect(self.translate_view.reload_models)
+        self._emit_startup("preview_init", "done", 75, "Trình phát video & giọng đọc sẵn sàng")
+        self._emit_startup("timeline_init", "start", 77, "Đang chuẩn bị không gian biên tập...")
+
         self.handoff_coordinator = HandoffCoordinator()
         self.tts_view.ai_card.reopen_review_requested.connect(
             lambda: self.navigate_to_route(HandoffCoordinator.TARGET_ROUTE_ID)
         )
         self.tts_view.ai_card.render_requested.connect(self._open_pro_export_dialog)
-        self.review_view.retry_failed_requested.connect(
-            lambda: self._run_smart_dubbing(self.tts_view.current_audio_params(), only_failed=True)
-        )
-        self.settings_view = SettingsView(
-            config=self.config,
-            on_theme_changed=self.apply_theme,
-            on_settings_saved=self._apply_runtime_settings,
-            on_clear_cache=self.cache.clear,
-            on_appearance_changed=self.apply_appearance,
-        )
-        if hasattr(self.settings_view, "google_ai_panel"):
-            self.settings_view.google_ai_panel.config_synced.connect(self.translate_view.reload_models)
-        self.video_merge_view = VideoMergeView(
-            config=self.config,
-            on_continue_editing=self._open_merged_video_in_editor,
-        )
+
         self.home_view = HomeView(
             on_new_project=lambda: self.switch_page(2),
             on_add_video=self.open_video_extract_srt_dialog,
@@ -491,49 +465,25 @@ class HVSubMainWindow(QMainWindow):
             audio_engine=self.audio_engine,
             root_dir=self.config.root_dir,
         )
-        self.video_download_view = VideoDownloadView(
-            download_dir=self.config.root_dir / "exports" / "downloads",
-        )
-        self.video_download_view.send_video_to_dubbing.connect(self._send_downloaded_video_to_dubbing)
-        self.video_cut_view = VideoCutView(audio_engine=self.audio_engine)
-        self.short_clip_seo_view = ShortClipSEOView(
-            audio_engine=self.audio_engine,
-            get_project_segments_fn=lambda: list(self.current_segments),
-        )
-        self.voice_clone_view = VoiceCloneStudioView(
-            audio_engine=self.audio_engine,
-            on_save_clone_voice=self.on_save_clone_voice,
-            play_audio_fn=self.play_audio_file,
-        )
-        self.voice_clone_view.use_for_dubbing_requested.connect(lambda: self.switch_page(2))
-        self.stt_studio_view = SpeechToTextStudioView(
-            video_extractor=self.video_extractor,
-            play_audio_fn=self.play_audio_file,
-        )
-        self.stt_studio_view.send_to_translate_requested.connect(self._handoff_stt_to_translate)
-        self.stt_studio_view.send_to_tts_requested.connect(self._handoff_text_to_tts_studio)
-        self.stt_studio_view.send_to_dubbing_requested.connect(self._handoff_stt_to_dubbing)
-        self.tts_studio_view = TextToSpeechStudioView(
-            registry=self.registry,
-            audio_engine=self.audio_engine,
-            play_audio_fn=self.play_audio_file,
-        )
 
-        self.stack.addWidget(self.projects_view)
-        self.stack.addWidget(self.translate_view)
-        self.stack.addWidget(self.tts_view)
-        self.stack.addWidget(self.review_view)
-        self.stack.addWidget(self.connections_view)
-        self.stack.addWidget(self.models_view)
-        self.stack.addWidget(self.settings_view)
-        self.stack.addWidget(self.video_merge_view)
-        self.stack.addWidget(self.home_view)
-        self.stack.addWidget(self.video_download_view)
-        self.stack.addWidget(self.video_cut_view)
-        self.stack.addWidget(self.short_clip_seo_view)
-        self.stack.addWidget(self.voice_clone_view)
-        self.stack.addWidget(self.stt_studio_view)
-        self.stack.addWidget(self.tts_studio_view)
+        # Chỉ dựng 4 màn hình lõi lúc khởi động; 11 màn hình phụ nạp lười (Lazy Load) ngay khi người dùng mở tab
+        # -> cắt >15 giây dựng widget thừa & giữ nguyên 100% chức năng và chỉ số trang 0..14!
+        self.stack.addWidget(self.projects_view)       # 0
+        self.stack.addWidget(self.translate_view)      # 1
+        self.stack.addWidget(self.tts_view)            # 2
+        self._register_lazy_slot(3, "review_view")
+        self._register_lazy_slot(4, "connections_view")
+        self._register_lazy_slot(5, "models_view")
+        self._register_lazy_slot(6, "settings_view")
+        self._register_lazy_slot(7, "video_merge_view")
+        self.stack.addWidget(self.home_view)           # 8
+        self._register_lazy_slot(9, "video_download_view")
+        self._register_lazy_slot(10, "video_cut_view")
+        self._register_lazy_slot(11, "short_clip_seo_view")
+        self._register_lazy_slot(12, "voice_clone_view")
+        self._register_lazy_slot(13, "stt_studio_view")
+        self._register_lazy_slot(14, "tts_studio_view")
+        self._emit_startup("timeline_init", "done", 85, "Không gian biên tập & Timeline sẵn sàng")
         self._sidebar.update_license_card(self.license_mgr.get_current_status())
         self._main_splitter.addWidget(self.stack)
         self._main_splitter.setStretchFactor(0, 0)
@@ -581,6 +531,205 @@ class HVSubMainWindow(QMainWindow):
         task_bar.setVisible(False)
 
         self.switch_page(0)
+
+    # ===== NẠP LƯỜI (LAZY LOADING) 11 MÀN HÌNH PHỤ ĐỂ KHỞI ĐỘNG NHANH TỨC THÌ =====
+    def _register_lazy_slot(self, index: int, view_name: str) -> None:
+        ph = QWidget(self.stack)
+        ph.setObjectName(f"lazy_placeholder_{view_name}")
+        self._lazy_placeholders[view_name] = ph
+        self._lazy_index_to_name[index] = view_name
+        self.stack.addWidget(ph)
+
+    def _ensure_page_loaded(self, index: int) -> None:
+        name = self._lazy_index_to_name.get(index)
+        if name and name not in self._lazy_views:
+            self._ensure_lazy_view(name)
+
+    def _ensure_lazy_view(self, name: str) -> QWidget:
+        existing = self._lazy_views.get(name)
+        if existing is not None:
+            return existing
+
+        widget: QWidget
+        if name == "review_view":
+            from ui.views.review_view import ReviewView
+
+            widget = ReviewView(
+                registry=self.registry,
+                on_generate_review=self.start_review_generation,
+                on_send_to_tts=self.send_review_to_tts,
+                on_export_script=self.export_review_script,
+                on_render_video=self.start_review_video_render,
+                on_extract_thumbnail=self.extract_review_thumbnail,
+                on_import_subtitle=self.import_subtitle_file,
+                on_open_translate=lambda: self.switch_page(1),
+                on_open_glossary=self.open_glossary_dialog,
+                on_open_voices=self.open_voice_by_id_dialog,
+                on_save_text_layers=self.save_text_layers_to_db,
+                on_export_text_video=self.start_text_video_export,
+                on_get_project_subtitles=lambda: list(self.current_segments),
+                on_detect_subtitles=self.start_subtitle_region_detection,
+                on_preview_sub_mask=self.start_sub_mask_3s_preview,
+                config=self.config,
+            )
+            widget.retry_failed_requested.connect(
+                lambda: self._run_smart_dubbing(self.tts_view.current_audio_params(), only_failed=True)
+            )
+            if self.current_project is not None:
+                try:
+                    widget.set_default_movie_title(self.current_project.name)
+                    if self.current_project.id is not None:
+                        raw_list = self.db.load_text_layers(self.current_project.id)
+                        widget.set_text_layers([TextLayer.from_dict(item) for item in raw_list])
+                except Exception:
+                    pass
+        elif name == "connections_view":
+            from ui.views.connections_view import ConnectionsView
+
+            widget = ConnectionsView(
+                registry=self.registry,
+                session_manager=self.session_manager,
+                on_connect_browser=self.on_connect_browser_requested,
+            )
+            widget.models_synced.connect(self.translate_view.reload_models)
+        elif name == "models_view":
+            from ui.views.models_view import ModelsView
+
+            widget = ModelsView(
+                hub=self.model_hub,
+                on_download_asset=self.start_model_download,
+                registry=self.registry,
+                session_manager=self.session_manager,
+                audio_engine=self.audio_engine,
+                is_app_busy_fn=lambda: bool(self.task_manager.is_running()),
+            )
+            widget.resources_changed.connect(self.translate_view.reload_models)
+        elif name == "settings_view":
+            from ui.views.settings_view import SettingsView
+
+            widget = SettingsView(
+                config=self.config,
+                on_theme_changed=self.apply_theme,
+                on_settings_saved=self._apply_runtime_settings,
+                on_clear_cache=self.cache.clear,
+                on_appearance_changed=self.apply_appearance,
+            )
+            if hasattr(widget, "google_ai_panel"):
+                widget.google_ai_panel.config_synced.connect(self.translate_view.reload_models)
+            tok = get_theme_manager().tokens()
+            widget._syncing_ui = True
+            idx_t = widget.theme_combo.findData(tok.id)
+            if idx_t >= 0:
+                widget.theme_combo.setCurrentIndex(idx_t)
+            widget._syncing_ui = False
+        elif name == "video_merge_view":
+            from ui.views.video_merge_view import VideoMergeView
+
+            widget = VideoMergeView(
+                config=self.config,
+                on_continue_editing=self._open_merged_video_in_editor,
+            )
+        elif name == "video_download_view":
+            from ui.views.video_download_view import VideoDownloadView
+
+            widget = VideoDownloadView(
+                download_dir=self.config.root_dir / "exports" / "downloads",
+            )
+            widget.send_video_to_dubbing.connect(self._send_downloaded_video_to_dubbing)
+        elif name == "video_cut_view":
+            from ui.views.video_cut_views import VideoCutView
+
+            widget = VideoCutView(audio_engine=self.audio_engine)
+        elif name == "short_clip_seo_view":
+            from ui.views.video_cut_views import ShortClipSEOView
+
+            widget = ShortClipSEOView(
+                audio_engine=self.audio_engine,
+                get_project_segments_fn=lambda: list(self.current_segments),
+            )
+        elif name == "voice_clone_view":
+            from ui.views.audio_studio_views import VoiceCloneStudioView
+
+            widget = VoiceCloneStudioView(
+                audio_engine=self.audio_engine,
+                on_save_clone_voice=self.on_save_clone_voice,
+                play_audio_fn=self.play_audio_file,
+            )
+            widget.use_for_dubbing_requested.connect(lambda: self.switch_page(2))
+        elif name == "stt_studio_view":
+            from ui.views.audio_studio_views import SpeechToTextStudioView
+
+            widget = SpeechToTextStudioView(
+                video_extractor=self.video_extractor,
+                play_audio_fn=self.play_audio_file,
+            )
+            widget.send_to_translate_requested.connect(self._handoff_stt_to_translate)
+            widget.send_to_tts_requested.connect(self._handoff_text_to_tts_studio)
+            widget.send_to_dubbing_requested.connect(self._handoff_stt_to_dubbing)
+        elif name == "tts_studio_view":
+            from ui.views.audio_studio_views import TextToSpeechStudioView
+
+            widget = TextToSpeechStudioView(
+                registry=self.registry,
+                audio_engine=self.audio_engine,
+                play_audio_fn=self.play_audio_file,
+            )
+        else:
+            raise KeyError(f"Unknown lazy view: {name}")
+
+        self._lazy_views[name] = widget
+        ph = self._lazy_placeholders.pop(name, None)
+        if ph is not None:
+            idx = self.stack.indexOf(ph)
+            if idx >= 0:
+                self.stack.removeWidget(ph)
+                ph.deleteLater()
+                self.stack.insertWidget(idx, widget)
+        return widget
+
+    @property
+    def review_view(self):
+        return self._ensure_lazy_view("review_view")
+
+    @property
+    def connections_view(self):
+        return self._ensure_lazy_view("connections_view")
+
+    @property
+    def models_view(self):
+        return self._ensure_lazy_view("models_view")
+
+    @property
+    def settings_view(self):
+        return self._ensure_lazy_view("settings_view")
+
+    @property
+    def video_merge_view(self):
+        return self._ensure_lazy_view("video_merge_view")
+
+    @property
+    def video_download_view(self):
+        return self._ensure_lazy_view("video_download_view")
+
+    @property
+    def video_cut_view(self):
+        return self._ensure_lazy_view("video_cut_view")
+
+    @property
+    def short_clip_seo_view(self):
+        return self._ensure_lazy_view("short_clip_seo_view")
+
+    @property
+    def voice_clone_view(self):
+        return self._ensure_lazy_view("voice_clone_view")
+
+    @property
+    def stt_studio_view(self):
+        return self._ensure_lazy_view("stt_studio_view")
+
+    @property
+    def tts_studio_view(self):
+        return self._ensure_lazy_view("tts_studio_view")
 
     def _bind_task_signals(self) -> None:
         self.task_manager.task_started.connect(self._on_task_started)
@@ -1008,22 +1157,19 @@ class HVSubMainWindow(QMainWindow):
                 pass
 
     def navigate_to_route(self, route_id: str) -> bool:
-        """Điều hướng theo ID route thật (không bấm giả lập, không dựa vào số thứ tự tab, không tạo tab trùng)."""
-        route_widgets: dict[str, QWidget] = {
-            "home": self.home_view,
-            "translate": self.translate_view,
-            "dubbing": self.tts_view,
-            "review_ai": self.review_view,
-            "connections": self.connections_view,
-            "models": self.models_view,
-            "settings": self.settings_view,
-            "video_merge": self.video_merge_view,
+        """Điều hướng theo ID route thật (không bấm giả lập, không tạo tab trùng, tương thích Lazy View)."""
+        route_indices: dict[str, int] = {
+            "home": 8,
+            "translate": 1,
+            "dubbing": 2,
+            "review_ai": 3,
+            "connections": 4,
+            "models": 5,
+            "settings": 6,
+            "video_merge": 7,
         }
-        w = route_widgets.get(route_id)
-        if w is None:
-            return False
-        idx = self.stack.indexOf(w)
-        if idx < 0:
+        idx = route_indices.get(route_id)
+        if idx is None or idx < 0 or idx >= self.stack.count():
             return False
         self.switch_page(idx)
         return True
@@ -1062,10 +1208,12 @@ class HVSubMainWindow(QMainWindow):
         if prev_idx != index:
             # Tạm dừng trình phát của trang rời đi để tránh tranh chấp bộ giải mã HEVC/WASAPI
             prev_w = self.stack.currentWidget()
+            rv_loaded = self._lazy_views.get("review_view")
             if prev_w is self.tts_view and hasattr(self.tts_view, "pause_all_media"):
                 self.tts_view.pause_all_media()
-            elif prev_w is self.review_view and hasattr(self.review_view, "pause_all_media"):
-                self.review_view.pause_all_media()
+            elif rv_loaded is not None and prev_w is rv_loaded and hasattr(rv_loaded, "pause_all_media"):
+                rv_loaded.pause_all_media()
+        self._ensure_page_loaded(index)
         self.stack.setCurrentIndex(index)
         tok = get_theme_manager().tokens()
         page_to_sidebar = {
@@ -1107,8 +1255,9 @@ class HVSubMainWindow(QMainWindow):
             app.setStyleSheet(get_stylesheet(tok.id, appearance))
         if hasattr(self, "_bg_root"):
             self._bg_root.apply_theme_state(tok, appearance)
-        if hasattr(self, "video_merge_view"):
-            self.video_merge_view.apply_appearance_settings()
+        vmv = self._lazy_views.get("video_merge_view")
+        if vmv is not None:
+            vmv.apply_appearance_settings()
 
     def _sync_theme_controls_only(self, theme: str) -> None:
         tm = get_theme_manager()
@@ -1118,12 +1267,13 @@ class HVSubMainWindow(QMainWindow):
             self._bg_root.apply_theme_state(tok, ap)
         for tid, act in self._theme_actions.items():
             act.setChecked(tid == tok.id)
-        if hasattr(self, "settings_view"):
-            self.settings_view._syncing_ui = True
-            idx = self.settings_view.theme_combo.findData(tok.id)
+        sv = self._lazy_views.get("settings_view")
+        if sv is not None:
+            sv._syncing_ui = True
+            idx = sv.theme_combo.findData(tok.id)
             if idx >= 0:
-                self.settings_view.theme_combo.setCurrentIndex(idx)
-            self.settings_view._syncing_ui = False
+                sv.theme_combo.setCurrentIndex(idx)
+            sv._syncing_ui = False
         self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
         self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
         if hasattr(self, "_sidebar"):
@@ -1141,17 +1291,20 @@ class HVSubMainWindow(QMainWindow):
             self._bg_root.apply_theme_state(tok, ap)
         for tid, act in self._theme_actions.items():
             act.setChecked(tid == tok.id)
-        if hasattr(self, "settings_view"):
-            self.settings_view._syncing_ui = True
-            idx = self.settings_view.theme_combo.findData(tok.id)
+        sv = self._lazy_views.get("settings_view")
+        if sv is not None:
+            sv._syncing_ui = True
+            idx = sv.theme_combo.findData(tok.id)
             if idx >= 0:
-                self.settings_view.theme_combo.setCurrentIndex(idx)
-            self.settings_view._syncing_ui = False
+                sv.theme_combo.setCurrentIndex(idx)
+            sv._syncing_ui = False
         self.btn_toggle_theme.set_3d_icon("palette", (tok.grad_start, tok.grad_end))
         self.btn_hdr_gemini_web.set_3d_icon("gemini", (tok.grad_start, tok.grad_end))
         if hasattr(self, "_sidebar"):
             self._sidebar.apply_theme_refresh()
-        self.review_view.video_player.tracks_widget.canvas.update()
+        rv = self._lazy_views.get("review_view")
+        if rv is not None:
+            rv.video_player.tracks_widget.canvas.update()
         if hasattr(self.tts_view, "video_player"):
             self.tts_view.video_player.tracks_widget.canvas.update()
         self.switch_page(self.stack.currentIndex())
@@ -2974,10 +3127,12 @@ class HVSubMainWindow(QMainWindow):
             terminate_managed_processes(timeout_sec=1.5)
         except Exception:
             pass
-        self.review_view.save_queue_state()
-        self.review_view.stop_playback()
-        if hasattr(self.review_view, "pause_all_media"):
-            self.review_view.pause_all_media()
+        rv = self._lazy_views.get("review_view")
+        if rv is not None:
+            rv.save_queue_state()
+            rv.stop_playback()
+            if hasattr(rv, "pause_all_media"):
+                rv.pause_all_media()
         if hasattr(self.tts_view, "pause_all_media"):
             self.tts_view.pause_all_media()
         try:

@@ -113,9 +113,140 @@ class LicenseManager:
         self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=4.0)
         conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 3000")
+            conn.execute("PRAGMA journal_mode = WAL")
+        except Exception:
+            pass
         return conn
+
+    def verify_account_and_license(
+        self,
+        *,
+        server_verify_url: str = "",
+        connect_timeout: float = 3.0,
+        read_timeout: float = 5.0,
+        max_retries: int = 1,
+        cancel_event: Any | None = None,
+        on_waiting_server: Any | None = None,
+    ) -> dict[str, Any]:
+        """Xác minh tài khoản & bản quyền an toàn ở luồng nền (§IV):
+        - Luôn đọc trạng thái hợp lệ từ cơ sở dữ liệu bản quyền (KHÔNG bỏ qua hay tự cấp đăng nhập).
+        - Nếu có máy chủ xác thực từ xa (server_verify_url), dùng timeout rõ ràng + retry giới hạn cho lỗi mạng tạm thời,
+          KHÔNG retry lỗi sai tài khoản / hết hạn / khóa tài khoản, và hỗ trợ hủy an toàn.
+        """
+        import time
+
+        t0 = time.perf_counter()
+        snap = self.get_current_status()
+        result: dict[str, Any] = {
+            "ok": True,
+            "state": "local_guest",  # verified | expired | locked | local_guest | timeout | offline | error
+            "snapshot": snap,
+            "badge": "Chế độ cục bộ",
+            "detail": "Chưa đăng nhập tài khoản — chế độ cục bộ.",
+            "network_latency_ms": None,
+            "can_proceed": True,
+            "error": "",
+        }
+
+        if snap.signed_in and snap.is_locked:
+            result.update(
+                ok=False,
+                state="locked",
+                badge="Tài khoản tạm khóa",
+                detail="Tài khoản đang bị tạm khóa. Vui lòng liên hệ hỗ trợ Demo98.",
+                can_proceed=False,
+                error="Tài khoản đang bị tạm khóa.",
+            )
+            return result
+
+        if snap.signed_in and snap.is_expired and snap.plan_id:
+            result.update(
+                ok=True,
+                state="expired",
+                badge="Bản quyền hết hạn",
+                detail=f"{snap.plan_name} đã hết hạn — Vui lòng gia hạn trong mục Tài khoản.",
+                can_proceed=True,
+            )
+        elif snap.signed_in and snap.verified:
+            result.update(
+                ok=True,
+                state="verified",
+                badge=f"{snap.plan_name} · Đã xác minh",
+                detail=f"{snap.full_name} · {snap.plan_name} ({snap.countdown_text})",
+                can_proceed=True,
+            )
+
+        url = (server_verify_url or "").strip()
+        if not url:
+            return result
+
+        # Xác minh máy chủ từ xa nếu được cấu hình (có connect/read timeout, giới hạn retry, cho phép hủy)
+        import httpx
+
+        if on_waiting_server is not None:
+            try:
+                on_waiting_server("Đang chờ máy chủ xác thực...")
+            except Exception:
+                pass
+
+        last_exc: Exception | None = None
+        for attempt in range(max(1, int(max_retries) + 1)):
+            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                result.update(ok=False, state="cancelled", can_proceed=False, error="Đã hủy xác minh.")
+                return result
+            try:
+                t_net = time.perf_counter()
+                with httpx.Client(timeout=httpx.Timeout(connect=connect_timeout, read=read_timeout, write=3.0, pool=3.0)) as cli:
+                    resp = cli.get(url)
+                net_ms = round((time.perf_counter() - t_net) * 1000.0, 1)
+                result["network_latency_ms"] = net_ms
+                if resp.status_code in (401, 403):
+                    # KHÔNG retry lỗi xác thực / hết quyền
+                    result.update(
+                        ok=False,
+                        state="auth_failed",
+                        badge="Xác thực thất bại",
+                        detail=f"Máy chủ từ chối xác thực (HTTP {resp.status_code}).",
+                        can_proceed=False,
+                        error=f"Xác thực tài khoản thất bại (HTTP {resp.status_code}).",
+                    )
+                    return result
+                if resp.status_code == 200:
+                    return result
+                last_exc = RuntimeError(f"HTTP {resp.status_code}")
+            except httpx.TimeoutException as exc:
+                last_exc = exc
+                if attempt >= max_retries:
+                    result.update(
+                        ok=False,
+                        state="timeout",
+                        badge="Quá thời gian chờ",
+                        detail="Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra kết nối mạng.",
+                        can_proceed=False,
+                        error="Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra kết nối mạng.",
+                    )
+                    return result
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_retries:
+                    result.update(
+                        ok=False,
+                        state="offline",
+                        badge="Mất kết nối máy chủ",
+                        detail="Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra kết nối mạng.",
+                        can_proceed=False,
+                        error=f"Không thể kết nối máy chủ xác thực: {exc}",
+                    )
+                    return result
+            time.sleep(0.35)
+
+        if last_exc is not None:
+            result.update(ok=False, state="error", can_proceed=False, error=str(last_exc))
+        return result
 
     def _init_db(self) -> None:
         with self._conn() as c:

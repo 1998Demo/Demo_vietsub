@@ -19,8 +19,9 @@ logger = logging.getLogger("dm_tool.ui_watchdog")
 _SECRET_PATTERNS = [
     re.compile(r"(sk-[A-Za-z0-9_\-]{12,})"),
     re.compile(r"(AIza[0-9A-Za-z\-_]{16,})"),
+    re.compile(r"(gh[pousr]_[A-Za-z0-9_]{12,})"),
     re.compile(r"(Bearer\s+[A-Za-z0-9\-_.~+/]+=*)", re.IGNORECASE),
-    re.compile(r"(api[_-]?key\s*[:=]\s*['\"]?[^'\"\s,;]+)", re.IGNORECASE),
+    re.compile(r"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|license[_-]?key|secret)\s*[:=]\s*['\"]?[^'\"\s,;]+)", re.IGNORECASE),
     re.compile(r"(cookie\s*[:=]\s*['\"]?[^'\"\n]+)", re.IGNORECASE),
     re.compile(r"(password\s*[:=]\s*['\"]?[^'\"\s,;]+)", re.IGNORECASE),
 ]

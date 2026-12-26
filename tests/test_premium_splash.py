@@ -36,7 +36,7 @@ def test_1_splash_10_consecutive_launches_and_p95_benchmark():
     for _ in range(10):
         t0 = time.perf_counter()
         sp = Demo98LauncherSplash(app_version="2.4.0")
-        assert sp.width() == 620 and sp.height() == 360
+        assert sp.width() == Demo98LauncherSplash.SPLASH_W and sp.height() == Demo98LauncherSplash.SPLASH_H
         sp.set_progress(15, "Đang đọc cấu hình...")
         sp.show()
         app.processEvents()
@@ -64,7 +64,7 @@ def test_2_frame0_solid_opaque_620x360_and_all_elements_visible():
 
     pix = sp.grab()
     img = pix.toImage()
-    assert img.width() == 620 and img.height() == 360
+    assert img.width() == Demo98LauncherSplash.SPLASH_W and img.height() == Demo98LauncherSplash.SPLASH_H
 
     for px, py in [(310, 180), (120, 120), (500, 220), (310, 320)]:
         c = img.pixelColor(px, py)
