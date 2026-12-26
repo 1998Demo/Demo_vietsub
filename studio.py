@@ -1095,12 +1095,14 @@ class Studio:
     rows=[x for x in C.rows(data) if 0<=x['a']<x['b'] and x['a']<self.m['dur']]
     for x in rows:x['b']=min(x['b'],self.m['dur'])
     if len(rows)<len(C.rows(data)) and not mb.askyesno('Kiểm tra thời gian','Có câu ngoài video. Chỉ nhập các câu trong thời lượng?'):return
+    src_sub=str(Path(p).resolve())
     for c in rows:
         if c['k'] in self.m['locked']:raise ValueError('Track đã khóa')
+        c['source_sub_file']=src_sub
         if c['k']=='S2':
             peer=next((x for x in subtitles(self.m,'S1') if x['a']==c['a'] and x['b']==c['b']),None)
             if peer:c['pair']=peer['pair']
-    self.mark();self.m['clips']+=rows;self.m['context']=data.get('context',self.m['context'])
+    self.mark();self.m['clips']+=rows;self.m['source_sub_file']=src_sub;self.m['context']=data.get('context',self.m['context'])
     if rows:self.choose(rows[0],True)
  def save(self):
     if not self.m['file']:return self.status('Chưa có video để lưu phiên')

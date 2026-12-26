@@ -1184,6 +1184,144 @@ class TimelineActionEngine:
         self.ui.status('Đã mở vị trí tệp: ' + p.name)
         return True
 
+    # ── SUBTITLE-SPECIFIC ACTIONS (§07-§19) ──────────────────────────────
+    def subtitle_index_1based(self, c):
+        if not c or c['k'] not in TEXT:
+            return 1
+        trk_cues = subtitles(self.ui.m, c['k'])
+        for idx, x in enumerate(trk_cues, 1):
+            if x['id'] == c['id']:
+                return idx
+        return 1
+
+    def snap_subtitle_to_playhead(self, target_clip):
+        """Shift cue(s) start time to current Playhead (NOT language translation!).
+        Respects Link/Unlink with A1 audio, prevents negative timestamps or overlap."""
+        if not target_clip or target_clip['k'] not in TEXT:
+            return False
+        m = self.ui.m
+        locked = set(m.get('locked', []))
+        if target_clip['k'] in locked:
+            self.ui.status('Track phụ đề đang bị khóa')
+            return False
+
+        sel = [c for c in self._editable_clips() if c['k'] == target_clip['k']]
+        if target_clip not in sel:
+            sel = [target_clip]
+        sel.sort(key=lambda x: x['a'])
+
+        at = max(0, int(self.ui.at))
+        delta = at - sel[0]['a']
+        if delta == 0:
+            self.ui.status('Đầu phụ đề đã khớp đúng vị trí Playhead')
+            return True
+
+        sel_ids = {c['id'] for c in sel}
+        # Validate non-negative and check collision with non-selected cues on same track
+        for c in sel:
+            na, nb = c['a'] + delta, c['b'] + delta
+            if na < 0 or nb <= na:
+                self.ui.status('Không thể dịch chuyển vì mốc thời gian âm')
+                return False
+            coll = _has_collision(m, c['k'], na, nb, ignore_ids=sel_ids)
+            if coll is not None:
+                self.ui.status(f'Không thể dịch chuyển: bị chồng lấn với phụ đề tại {E.stamp(coll["a"])}')
+                return False
+
+        self.ui.mark()
+        linked_moved = 0
+        linked_unmoved = 0
+        for c in sel:
+            c['a'] += delta
+            c['b'] += delta
+            self._ensure_dur(c['b'])
+            if c.get('pair'):
+                for ac in m['clips']:
+                    if ac['k'] == 'A1' and ac.get('pair') == c['pair']:
+                        if self.ui.link and 'A1' not in locked:
+                            ac['a'] = max(0, ac['a'] + delta)
+                            ac['b'] = max(ac['a'] + 40, ac['b'] + delta)
+                            self._ensure_dur(ac['b'])
+                            linked_moved += 1
+                        else:
+                            linked_unmoved += 1
+
+        self.bump_revision()
+        self.ui.update()
+        if linked_unmoved:
+            self.ui.status(f'Đã dịch {len(sel)} phụ đề tới {E.stamp(at)} (⚠ {linked_unmoved} audio A1 chưa liên kết — kiểm tra đồng bộ)')
+        elif linked_moved:
+            self.ui.status(f'Đã dịch {len(sel)} phụ đề + {linked_moved} giọng A1 khớp đầu tại {E.stamp(at)}')
+        else:
+            self.ui.status(f'Đã dịch {len(sel)} phụ đề khớp đầu tại {E.stamp(at)}')
+        return True
+
+    def open_translate_subtitle_dialog(self, target_clip):
+        import subtitle_dialogs
+        return subtitle_dialogs.open_translate_subtitle_dialog(self.ui, target_clip)
+
+    def open_tts_subtitle_dialog(self, target_clip):
+        import subtitle_dialogs
+        return subtitle_dialogs.open_tts_subtitle_dialog(self.ui, target_clip)
+
+    def open_summary_characters_dialog(self, target_clip):
+        import subtitle_dialogs
+        return subtitle_dialogs.open_summary_characters_dialog(self.ui, target_clip)
+
+    def reveal_subtitle_file(self, target_clip, interactive=True):
+        raw = (target_clip.get('source_sub_file') if target_clip else '') or self.ui.m.get('source_sub_file', '')
+        p = Path(raw) if raw else None
+        if not p or not p.is_file():
+            self.ui.status('Phụ đề chưa được xuất thành tệp')
+            if interactive and mb.askyesno(
+                'Phụ đề chưa được xuất thành tệp',
+                'Phụ đề này được tạo trực tiếp trên Timeline (STT/AI) và chưa có tệp SRT/ASS trên ổ đĩa.\n\nBạn có muốn xuất ra tệp SRT / ASS ngay không?',
+                parent=self.ui.r,
+            ):
+                self.ui.save_sub()
+            return False
+        if os.name == 'nt':
+            subprocess.Popen(['explorer', '/select,', str(p.resolve())])
+        else:
+            subprocess.Popen(['xdg-open', str(p.resolve().parent)])
+        self.ui.status('Đã mở vị trí tệp phụ đề: ' + p.name)
+        return True
+
+    def delete_subtitle_clip(self, target_clip, delete_linked_audio=None, interactive=True):
+        m = self.ui.m
+        locked = set(m.get('locked', []))
+        targets = [c for c in self._editable_clips() if c['k'] in TEXT]
+        if not targets and target_clip and target_clip['k'] not in locked:
+            targets = [target_clip]
+        if not targets:
+            self.ui.status('Track phụ đề đang bị khóa')
+            return 0
+
+        pairs = {c.get('pair') for c in targets if c.get('pair')}
+        linked_a1 = [x for x in m['clips'] if x['k'] == 'A1' and x.get('pair') in pairs and 'A1' not in locked]
+        if linked_a1 and delete_linked_audio is None:
+            if interactive:
+                delete_linked_audio = mb.askyesno(
+                    'Audio AI liên kết',
+                    f'Có {len(linked_a1)} clip giọng lồng tiếng A1 liên kết với phụ đề này.\n\nXóa luôn Audio AI liên kết? (Chọn No để giữ lại Audio A1)',
+                    parent=self.ui.r,
+                )
+            else:
+                delete_linked_audio = bool(self.ui.link)
+
+        self.ui.mark()
+        for c in targets:
+            if c in m['clips']:
+                m['clips'].remove(c)
+        if delete_linked_audio:
+            for ac in linked_a1:
+                if ac in m['clips']:
+                    m['clips'].remove(ac)
+        self.bump_revision()
+        self.ui.choose(None)
+        self.ui.status(f'Đã xóa {len(targets)} dòng phụ đề (Ctrl+Z để hoàn tác)')
+        return len(targets)
+
     # ── 21. DELETE SELECTED CLIPS (Delete) ───────────────────────────────
     def delete_selected(self, target_clip=None):
         m = self.ui.m
@@ -1270,8 +1408,58 @@ class TimelineContextMenu:
             self._tip_win = tw
         self._tip_after = self.ui.r.after(320, show)
 
+    def _build_subtitle_items(self, c, track_k):
+        """Return exact 12 Subtitle Context Menu actions matching Master Prompt §02."""
+        eng = self.engine
+        m = self.ui.m
+        locked = track_k in m.get('locked', [])
+        has_cb = bool(eng.clipboard)
+        has_aud = bool(m.get('audio'))
+        sub_file = (c.get('source_sub_file') if c else '') or m.get('source_sub_file', '')
+        has_sub_file = bool(sub_file and Path(sub_file).is_file())
+
+        return [
+            # Group 1: Copy / Paste
+            ('⎘', 'Sao chép phụ đề', 'Ctrl+C', True, '', eng.copy_selected, False),
+            ('📋', 'Dán tại Playhead', 'Ctrl+V', has_cb and not locked,
+             'Clipboard đang trống' if not has_cb else ('Track đang khóa' if locked else ''),
+             eng.paste_at_playhead, False),
+            None,
+            # Group 2: AI Subtitle Operations
+            ('🌐', 'Dịch phụ đề...', '', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.open_translate_subtitle_dialog(c), False),
+            ('🎙', 'Lồng tiếng phụ đề...', '', True, '', lambda: eng.open_tts_subtitle_dialog(c), False),
+            ('👥', 'Phân tách Nam/Nữ...', '', has_aud,
+             'Video không có âm thanh gốc để phân tách người nói' if not has_aud else '',
+             lambda: eng.open_speaker_dialog(c), False),
+            ('📝', 'Tóm tắt & Liệt kê nhân vật...', '', True, '',
+             lambda: eng.open_summary_characters_dialog(c), False),
+            None,
+            # Group 3: Timing, Duplicate & Batch Selection
+            ('⇥', 'Dịch phụ đề khớp đầu tới Playhead', '', not locked,
+             'Dịch chuyển mốc thời gian đầu câu tới Playhead (không phải dịch ngôn ngữ)',
+             lambda: eng.snap_subtitle_to_playhead(c), False),
+            ('⧉', 'Nhân đôi dòng phụ đề này', '', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.duplicate_clip(c), False),
+            ('☰', f'Chọn tất cả phụ đề trên {track_k}', '', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.select_all_on_track(track_k), False),
+            ('▣', 'Chọn toàn bộ Timeline', 'Ctrl+A', bool(m.get('clips')),
+             'Timeline chưa có clip' if not m.get('clips') else '', eng.select_all_timeline, False),
+            None,
+            # Group 4: Reveal Subtitle Source File
+            ('📁', 'Mở vị trí tệp phụ đề', '', True,
+             'Mở tệp SRT/ASS nguồn hoặc xuất tệp nếu phụ đề tạo từ STT' if not has_sub_file else '',
+             lambda: eng.reveal_subtitle_file(c), False),
+            None,
+            # Group 5: Delete Subtitle (Danger)
+            ('🗑', 'Xóa phụ đề này', 'Delete', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.delete_subtitle_clip(c), True),
+        ]
+
     def _build_items(self, c, track_k):
-        """Return ordered list of menu specs (or None for separator)."""
+        """Return ordered list of menu specs (12 items for Subtitle clips, 21 items for Video clips)."""
+        if c is not None and c['k'] in TEXT:
+            return self._build_subtitle_items(c, track_k or c['k'])
         eng = self.engine
         m = self.ui.m
         locked = track_k in m.get('locked', [])
@@ -1383,9 +1571,12 @@ class TimelineContextMenu:
         inner = tk.Frame(win, bg=m_bg, padx=4, pady=4)
         inner.pack(fill='both', expand=True, padx=1, pady=1)
 
-        # Header showing source filename or multi-selection count
+        # Header showing Subtitle #<N> for subtitle clips, or source filename for video/audio
         sel_n = len(self.ui.ids)
-        if target_clip:
+        if target_clip and target_clip['k'] in TEXT:
+            idx = self.engine.subtitle_index_1based(target_clip)
+            hdr_text = f'Phụ đề #{idx}  ({sel_n} câu)' if sel_n > 1 else f'Phụ đề #{idx}'
+        elif target_clip:
             src_name = Path(target_clip.get('file') or self.ui.m.get('file') or target_clip.get('text', 'Clip')).name
             hdr_text = f'{src_name}  ({sel_n} clip)' if sel_n > 1 else src_name
         else:
