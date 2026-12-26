@@ -18,6 +18,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import wave
+try:
+    import requests as _requests
+    from requests.adapters import HTTPAdapter as _HTTPAdapter
+except Exception:
+    _requests = None; _HTTPAdapter = None
 
 BASE_URL = 'https://generativelanguage.googleapis.com'
 DM_DIR = Path.home() / '.dm_editor'
@@ -403,6 +408,13 @@ class GeminiProvider:
         self.max_retries = max_retries
         self.usage_stats = {'requests': 0, 'input_tokens': 0, 'output_tokens': 0}
         self._cancel_events = {}
+        self._session = None
+        if _requests is not None:
+            s = _requests.Session()
+            ad = _HTTPAdapter(pool_connections=4, pool_maxsize=8)
+            s.mount('https://', ad)
+            s.mount('http://', ad)
+            self._session = s
 
     def set_api_key(self, key):
         self._api_key = (key or '').strip()
@@ -429,12 +441,26 @@ class GeminiProvider:
             req = Request(url, data=data, headers=headers, method=method)
             try:
                 self.usage_stats['requests'] += 1
-                with urlopen(req, timeout=timeout) as resp:
-                    payload = json.loads(resp.read().decode('utf-8'))
+                if self._session is not None:
+                    resp = self._session.request(method, url, headers=headers, data=data, timeout=timeout)
+                    if resp.status_code >= 400:
+                        last_err = classify_http_error(resp.status_code, resp.text, resp.headers.get('Retry-After', ''), self._api_key)
+                        if not last_err.retryable or attempt >= self.max_retries:
+                            raise last_err
+                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.6 + random.uniform(0.05, 0.25))
+                        time.sleep(min(10.0, delay))
+                        continue
+                    payload = resp.json()
+                else:
+                    req = Request(url, data=data, headers=headers, method=method)
+                    with urlopen(req, timeout=timeout) as resp:
+                        payload = json.loads(resp.read().decode('utf-8'))
                 um = payload.get('usageMetadata') or {}
                 self.usage_stats['input_tokens'] += int(um.get('promptTokenCount') or 0)
                 self.usage_stats['output_tokens'] += int(um.get('candidatesTokenCount') or 0)
                 return payload
+            except GeminiAPIError:
+                raise
             except HTTPError as he:
                 body_err = ''
                 try:

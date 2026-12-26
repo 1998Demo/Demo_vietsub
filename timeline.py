@@ -163,11 +163,6 @@ def wave(t, values, a, b, y, h, factor, offset=0, speed=1, color='#b1f4ce',
 
 
 def chip(t, a, b, y, h, color, edge):
-    r = min(4, (b - a) / 2)
-    u = y + 4
-    v = y + h - 4
-    t.create_polygon(
-        a + r, u, b - r, u, b, u, b, u + r, b, v - r, b, v, b - r, v,
-        a + r, v, a, v, a, v - r, a, u + r, a, u,
-        fill=color, outline=edge, smooth=True, splinesteps=5,
-    )
+    u = y + 3
+    v = y + h - 3
+    t.create_rectangle(a, u, b, v, fill=color, outline=edge, width=1)

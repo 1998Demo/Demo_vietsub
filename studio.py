@@ -11,6 +11,7 @@ import stt_studio
 import font_manager
 import gemini_provider
 import gemini_settings_dialog
+import performance_engine
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -171,6 +172,10 @@ class Studio:
     self.hw_accel=playback_engine.HardwareAccelerator()
     self.proxy_mgr=playback_engine.ProxyManager(self)
     self.perf_stats=playback_engine.PerfStats()
+    self.ai_scheduler=performance_engine.SmartAIScheduler()
+    self.resource_mgr=performance_engine.SmartResourceManager(self)
+    self.auto_hyst=performance_engine.AutoQualityHysteresis()
+    self._draw_timer=None;self._edit_refresh_timer=None;self._cue_index_rev=-1
     self.tl_actions=timeline_context.TimelineActionEngine(self)
     self.tl_menu=timeline_context.TimelineContextMenu(self,self.tl_actions)
     self._view_img_id=None
@@ -267,7 +272,8 @@ class Studio:
         btn(tools,title,fn,False,'right').configure(font=('Segoe UI',-11))
     self.perf_btn=btn(tools,'⚡ Hiệu suất',lambda:playback_engine.open_performance_dialog(self),False,'right')
     self.perf_btn.configure(font=('Segoe UI',-10))
-    icons.hint(self.perf_btn,'Cài đặt Hiệu suất, GPU Decode, Proxy & HUD')
+    self.perf_btn.bind('<Button-3>',lambda _e:performance_engine.open_performance_monitor(self))
+    icons.hint(self.perf_btn,'Cài đặt Hiệu suất, GPU Decode, Proxy & HUD (Chuột phải: Mở Monitor)')
     self.preview_qual_var=tk.StringVar(value=self.perf_cfg.get('preview_quality','Auto'))
     self.preview_qual_cb=ttk.Combobox(tools,textvariable=self.preview_qual_var,values=list(playback_engine.PREVIEW_QUALITIES),state='readonly',width=5)
     self.preview_qual_cb.pack(side='right',padx=(2,4),pady=4)
@@ -524,11 +530,27 @@ class Studio:
     if self.m.get('file'):self.refresh(self.playing)
 
  def _rebuild_cue_index(self):
+    cur_rev=(self.tl_actions.revision if hasattr(self,'tl_actions') else 0,len(self.m.get('clips',[])))
+    if getattr(self,'_cue_index_rev',None)==cur_rev and self._cue_index:return
+    self._cue_index_rev=cur_rev
     idx={}
     for k in ('S1','S2','T1'):
         rows=sorted([c for c in self.m.get('clips',[]) if c['k']==k],key=lambda x:x['a'])
         idx[k]=([c['a'] for c in rows],rows)
     self._cue_index=idx
+
+ def schedule_draw(self):
+    if getattr(self,'_draw_timer',None):return
+    self._draw_timer=self.r.after(16,self._flush_draw)
+
+ def _flush_draw(self):
+    self._draw_timer=None
+    self.draw()
+
+ def schedule_refresh(self,delay_ms=70):
+    if getattr(self,'_edit_refresh_timer',None):
+        self.r.after_cancel(self._edit_refresh_timer)
+    self._edit_refresh_timer=self.r.after(delay_ms,lambda:(setattr(self,'_edit_refresh_timer',None),self.refresh(False)))
 
  def _active_cue(self,k,t):
     pair=self._cue_index.get(k)
@@ -723,9 +745,10 @@ class Studio:
  def status(self,s):self.state.config(text=str(s)[:126])
  def close(self):
     self.stop()
+    if hasattr(self,'ai_scheduler'):self.ai_scheduler.shutdown()
     if hasattr(self,'media_mgr'):self.media_mgr.shutdown()
     if hasattr(self,'proxy_mgr'):self.proxy_mgr.cancel()
-    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None),getattr(self,"_view_cfg_timer",None)):
+    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None),getattr(self,"_view_cfg_timer",None),getattr(self,"_draw_timer",None),getattr(self,"_edit_refresh_timer",None)):
         if token:self.r.after_cancel(token)
     self.r.destroy()
  def switch(self,k):
@@ -983,7 +1006,7 @@ class Studio:
                 if getattr(self,'dubfield',None) and self.dubfield[0] is c:self.dubfield[1].set('')
             for a in subtitles(self.m,'A1'):
                 if a['pair']==c['pair']:a['obsolete']=True
-    self.draw();self.refresh()
+    self.schedule_draw();self.schedule_refresh(65)
  def make(self,k,text='',**kw):
     self.mark();a=min(self.at,self.m['dur']-1)
     other=self.row('S1' if k=='S2' else 'S2') if k in ('S1','S2') else None
@@ -1065,6 +1088,7 @@ class Studio:
     self.reset_view_zoom()
     self.header.update_project_info(self.project_name,cw,ch,m['fps'])
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
+    if hasattr(self,'resource_mgr'):self.resource_mgr.trim_idle_caches(keep_file=p)
     self.register(p)
     self.update();self.status('Đã nạp '+name)
     def thumbs():
@@ -1535,7 +1559,7 @@ class Studio:
         lo,hi=timeline.TRACK_HEIGHT_BOUNDS.get(k,timeline.TRACK_HEIGHT_BOUNDS['default'])
         self.tracks_collapsed=False
         self.track_heights[k]=max(lo,min(hi,int(h0+dy)))
-        self.draw()
+        self.schedule_draw()
         return
     if not self.drag:return
     x=self.tl.canvasx(e.x)
@@ -1556,7 +1580,7 @@ class Studio:
             c['a']=max(0,min(b-1,a+d))
             if c['k'].startswith('A') or c['k']=='V1':c['offset']=max(0,o+round((c['a']-a)*c['speed']))
         if mode=='b':c['b']=min(self.m['dur'],max(a+1,b+d))
-    self.draw()
+    self.schedule_draw()
  def release(self,e):
     if getattr(self,'_track_resize',None):
         k=self._track_resize[0];self._track_resize=None
@@ -1629,6 +1653,8 @@ class Studio:
     else:self.refresh(True)
     self.perf_stats.last_play_response_ms=(time.perf_counter()-t0)*1000.0
  def refresh(self,play=False,fast_seek=False):
+    if getattr(self,'_edit_refresh_timer',None):
+        self.r.after_cancel(self._edit_refresh_timer);self._edit_refresh_timer=None
     self.stop()
     if not self.m['file']:
         self._view_img_id=None
@@ -1862,9 +1888,13 @@ class Studio:
     if not self.m['file']:return
     p=fd.asksaveasfilename(defaultextension='.png')
     if not p:return
-    with tempfile.TemporaryDirectory() as d:
-        args,g,*_=C.video(self.m,d,self.at)
-        L.run(args+['-filter_complex',g,'-map','[v]','-frames:v','1','-n',p],d)
+    m_snap=deepcopy(self.m);at_snap=self.at
+    self.status('Đang chụp khung hình…')
+    def work():
+        with tempfile.TemporaryDirectory() as d:
+            args,g,*_=C.video(m_snap,d,at_snap)
+            L.run(args+['-filter_complex',g,'-map','[v]','-frames:v','1','-n',p],d)
+    self.job(work,lambda _:self.status('Đã lưu ảnh khung hình: '+Path(p).name))
  def export(self):
     if not self.m['file']:return self.status('Chọn video trước')
     if getattr(self,'export_win',None) and self.export_win.winfo_exists():
