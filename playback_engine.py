@@ -405,24 +405,91 @@ def can_fast_direct_audio(m):
     )
 
 
-def effective_preview_size(view_size, quality_mode, perf_mode, playing):
-    """Compute target preview frame (w, h) respecting Quality selector & Auto load adaptation."""
-    vw, vh = max(16, int(view_size[0])), max(16, int(view_size[1]))
-    if not playing:
-        # When paused, always render crisp high-res frame for accurate editing!
-        return vw, vh
-    scale = QUALITY_SCALES.get(quality_mode, 1.0)
-    if quality_mode == 'Auto':
-        if perf_mode == 'Ưu tiên mượt':
-            scale = 0.5
+def compute_display_rect(viewport_w, viewport_h, canvas_w, canvas_h,
+                         view_mode='fit', view_zoom=1.0, pan_x=0.0, pan_y=0.0):
+    """Compute exact display rectangle (display_w, display_h, offset_x, offset_y, scale)
+    inside the Player viewport, strictly separated from Preview decode resolution.
+
+    - Fit-to-View ('fit'): scale = min(viewport_w / canvas_w, viewport_h / canvas_h),
+      NEVER capped at 1.0 so the video always fills maximum available height/width.
+    - '100%': 1:1 logical canvas pixels (independent of Preview Quality).
+    - 'custom': fit_scale * clamp(view_zoom, 0.25, 3.0) with pan offsets.
+    """
+    vw = max(16, int(viewport_w))
+    vh = max(16, int(viewport_h))
+    cw = max(2, int(canvas_w))
+    ch = max(2, int(canvas_h))
+
+    fit_scale = min(vw / cw, vh / ch)
+    if view_mode == '100%':
+        scale = 1.0
+    elif view_mode == 'custom':
+        z = max(0.25, min(3.0, float(view_zoom or 1.0)))
+        scale = fit_scale * z
+    else:
+        scale = fit_scale
+
+    disp_w = max(2, int(round(cw * scale)))
+    disp_h = max(2, int(round(ch * scale)))
+    px = float(pan_x) if view_mode in ('100%', 'custom') else 0.0
+    py = float(pan_y) if view_mode in ('100%', 'custom') else 0.0
+    off_x = (vw - disp_w) / 2.0 + px
+    off_y = (vh - disp_h) / 2.0 + py
+    return {
+        'viewport_w': vw,
+        'viewport_h': vh,
+        'canvas_w': cw,
+        'canvas_h': ch,
+        'display_w': disp_w,
+        'display_h': disp_h,
+        'offset_x': off_x,
+        'offset_y': off_y,
+        'scale': scale,
+        'fit_scale': fit_scale,
+    }
+
+
+def compute_decode_size(display_w, display_h, canvas_w, canvas_h,
+                        quality_mode='Auto', perf_mode='Tự động', playing=False):
+    """Compute FFmpeg decode resolution (dec_w, dec_h) strictly for detail/performance.
+    Changing Preview Quality (Full / 1/2 / 1/4 / 1/8 / Auto) ONLY reduces decode pixels;
+    the frame is ALWAYS upscaled back to (display_w, display_h) on screen."""
+    dw = max(16, int(display_w))
+    dh = max(16, int(display_h))
+    cw = max(16, int(canvas_w))
+    ch = max(16, int(canvas_h))
+
+    # Base target is the displayed size, capped at logical canvas size so we don't over-decode
+    base_scale = min(1.0, min(cw / dw, ch / dh)) if (dw > cw or dh > ch) else 1.0
+    bw = max(16, int(round(dw * base_scale)))
+    bh = max(16, int(round(dh * base_scale)))
+
+    if quality_mode == 'Full':
+        q_scale = 1.0
+    elif quality_mode in ('1/2', '1/4', '1/8'):
+        q_scale = QUALITY_SCALES[quality_mode]
+    else:
+        # Auto mode: full crisp detail when paused; adaptive cap when playing
+        if not playing:
+            q_scale = 1.0
+        elif perf_mode == 'Ưu tiên mượt':
+            q_scale = 0.5
         elif perf_mode == 'Cân bằng':
-            scale = 0.75
+            q_scale = 0.75
         elif perf_mode == 'Chất lượng cao':
-            scale = 1.0
+            q_scale = 1.0
         else:
-            # Tự động: cap preview decode cleanly at <= 960px long edge during playback
-            scale = min(1.0, 960.0 / max(vw, vh)) if max(vw, vh) > 960 else 1.0
-    return max(64, int(vw * scale)), max(64, int(vh * scale))
+            q_scale = min(1.0, 960.0 / max(bw, bh)) if max(bw, bh) > 960 else 1.0
+
+    dec_w = max(64, int(round(bw * q_scale / 2.0)) * 2)
+    dec_h = max(64, int(round(bh * q_scale / 2.0)) * 2)
+    return dec_w, dec_h
+
+
+def effective_preview_size(view_size, quality_mode, perf_mode, playing):
+    """Backward-compatible wrapper returning decode target size."""
+    vw, vh = max(16, int(view_size[0])), max(16, int(view_size[1]))
+    return compute_decode_size(vw, vh, vw * 4, vh * 4, quality_mode, perf_mode, playing)
 
 
 def open_performance_dialog(ui):

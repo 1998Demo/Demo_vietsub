@@ -62,7 +62,8 @@ class SmartExportDialog(tk.Toplevel):
         self._tab_btns = {}
         self._tab_frames = {}
         self._preset_btns = {}
-        self._aspect_ratio = (ui.m.get('w') or 1920) / max(1, ui.m.get('h') or 1080)
+        cw, ch = C.canvas_dims(ui.m) if ui.m.get('file') else (int(ui.canvas_cfg.get('w', 1920)), int(ui.canvas_cfg.get('h', 1080)))
+        self._aspect_ratio = cw / max(1, ch)
 
         self._init_vars()
         self._build_top_header()
@@ -85,11 +86,13 @@ class SmartExportDialog(tk.Toplevel):
         self.v_name = tk.StringVar(value=base_stem + '_DM')
         self.v_dir = tk.StringVar(value=default_dir)
         self.v_container = tk.StringVar(value='MP4')
+        cw, ch = C.canvas_dims(m) if m.get('file') else (int(self.ui.canvas_cfg.get('w', 1920)), int(self.ui.canvas_cfg.get('h', 1080)))
+        fit_init = {'fit': 'Fit', 'fill': 'Fill', 'blur_bg': 'Blur Background'}.get(m.get('canvas_fit', 'fit'), 'Fit')
         self.v_res_preset = tk.StringVar(value='Giữ nguyên theo Timeline')
-        self.v_w = tk.StringVar(value=str(m.get('w') or 1920))
-        self.v_h = tk.StringVar(value=str(m.get('h') or 1080))
+        self.v_w = tk.StringVar(value=str(cw))
+        self.v_h = tk.StringVar(value=str(ch))
         self.v_lock_ar = tk.BooleanVar(value=True)
-        self.v_fit = tk.StringVar(value='Fit')
+        self.v_fit = tk.StringVar(value=fit_init)
         self.v_fps = tk.StringVar(value='Auto theo Timeline')
         self.v_fps_mode = tk.StringVar(value='CFR')
         self.v_vcodec = tk.StringVar(value='H.264 / AVC')

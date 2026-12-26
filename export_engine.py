@@ -276,8 +276,11 @@ def _has_visual_edits(m, cfg, start_ms, end_ms):
         return True, 'Xuất vùng In/Out tùy chỉnh.'
     if (c0.get('zoom', 100), c0.get('mirror', False), c0.get('light', 0), c0.get('contrast', 100), c0.get('sat', 100)) != (100, False, 0, 100, 100):
         return True, 'Video có chỉnh khung hình hoặc màu sắc.'
-    if cfg.width and cfg.height and (cfg.width, cfg.height) != (m['w'], m['h']):
-        return True, f'Thay đổi độ phân giải sang {cfg.width}×{cfg.height}.'
+    cw, ch = C.canvas_dims(m)
+    tw = cfg.width if cfg.width else cw
+    th = cfg.height if cfg.height else ch
+    if (tw, th) != (m['w'], m['h']):
+        return True, f'Thay đổi khung hình / độ phân giải sang {tw}×{th}.'
     if cfg.fps_label not in ('Auto theo Timeline', 'Theo video nguồn'):
         return True, f'Chuyển đổi FPS sang {cfg.fps_label}.'
     for k in ('F1', 'C1', 'V2'):
@@ -305,8 +308,9 @@ def plan_render(m, cfg, probe):
     end_ms = cfg.out_ms if (cfg.range_mode != 'Toàn bộ Timeline' and cfg.out_ms > start_ms) else m.get('dur', 0)
     dur_ms = max(100, end_ms - start_ms)
 
-    tw = cfg.width if cfg.width > 0 else (m.get('w') or 1920)
-    th = cfg.height if cfg.height > 0 else (m.get('h') or 1080)
+    cw, ch = C.canvas_dims(m)
+    tw = cfg.width if cfg.width > 0 else cw
+    th = cfg.height if cfg.height > 0 else ch
     tw, th = max(2, tw // 2 * 2), max(2, th // 2 * 2)
 
     src_fps = float(m.get('fps') or 30.0)
@@ -661,15 +665,15 @@ class ExportJobRunner:
                         else:
                             cmd += ['-i', self.m['file'], '-c:v', 'copy', '-an']
                     else:
-                        # Tier 4 / Tier 5 Full Render (uses ORIGINAL full-resolution source, NEVER Proxy!)
+                        # Tier 4 / Tier 5 Full Render (uses ORIGINAL full-resolution source, NEVER Proxy or Preview Quality!)
                         fps_arg = None if self.cfg.fps_label in ('Auto theo Timeline', 'Theo video nguồn') else plan.target_fps
-                        args, g, _w, _h = C.video(self.m, d, start=start_ms, size=(plan.target_w, plan.target_h), fps=fps_arg)
-                        # Enforce exact target canvas with Fit/Fill/Blur BG if user changed aspect
-                        if self.cfg.width and self.cfg.height:
-                            if self.cfg.fit_mode == 'Fit':
-                                g = g.replace(',setpts=PTS-STARTPTS[v]', f',scale={plan.target_w}:{plan.target_h}:force_original_aspect_ratio=decrease,pad={plan.target_w}:{plan.target_h}:(ow-iw)/2:(oh-ih)/2:black,setpts=PTS-STARTPTS[v]')
-                            elif self.cfg.fit_mode in ('Fill', 'Crop'):
-                                g = g.replace(',setpts=PTS-STARTPTS[v]', f',scale={plan.target_w}:{plan.target_h}:force_original_aspect_ratio=increase,crop={plan.target_w}:{plan.target_h},setpts=PTS-STARTPTS[v]')
+                        export_m = deepcopy(self.m)
+                        export_m['canvas_w'] = plan.target_w
+                        export_m['canvas_h'] = plan.target_h
+                        fit_map = {'Fit': 'fit', 'Fill': 'fill', 'Crop': 'fill', 'Blur Background': 'blur_bg'}
+                        if self.cfg.fit_mode in fit_map:
+                            export_m['canvas_fit'] = fit_map[self.cfg.fit_mode]
+                        args, g, _w, _h = C.video(export_m, d, start=start_ms, size=(plan.target_w, plan.target_h), fps=fps_arg)
                         Path(d, 'graph.txt').write_text(g, encoding='utf8')
                         sound = None if self.cfg.audio_mode == 'Chỉ xuất video' else C.mix(self.m, d, start_ms)
                         cmd = args + (['-i', str(sound)] if sound else [])

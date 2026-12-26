@@ -25,10 +25,29 @@ def probe(path):
     w,h=L.dimensions(path) if v else (0,0)
     fps=(v or {}).get('avg_frame_rate','0/1')
     return dict(file=str(Path(path).resolve()),dur=dur,w=w,h=h,fps=float(Fraction(fps)) if fps!='0/0' else 0,codec=(v or {}).get('codec_name',''),audio=audio.get('codec_name',''))
+CANVAS_PRESETS={'9:16':(1080,1920),'16:9':(1920,1080)}
+def canvas_dims(m):
+    cw=int(m.get('canvas_w') or 0);ch=int(m.get('canvas_h') or 0)
+    if cw>=2 and ch>=2:return cw,ch
+    aspect=m.get('canvas_aspect')
+    if aspect in CANVAS_PRESETS:return CANVAS_PRESETS[aspect]
+    w=int(m.get('w') or 1920);h=int(m.get('h') or 1080)
+    return (1080,1920) if h>w else (1920,1080)
+def set_canvas_aspect(m,aspect):
+    if aspect not in CANVAS_PRESETS:return
+    cw,ch=CANVAS_PRESETS[aspect]
+    m['canvas_aspect']=aspect;m['canvas_w']=cw;m['canvas_h']=ch
 def new(path):
     m=probe(path)
     if not m['w'] or not m['dur']:raise ValueError('Cần video có thời lượng hợp lệ')
-    m.update(clips=[clip('V1',0,m['dur'],Path(path).name)],hidden=['S1'],locked=[],context='')
+    aspect='9:16' if m['h']>m['w'] else '16:9'
+    cw,ch=CANVAS_PRESETS[aspect]
+    m.update(
+        clips=[clip('V1',0,m['dur'],Path(path).name)],
+        hidden=['S1'],locked=[],context='',
+        canvas_aspect=aspect,canvas_w=cw,canvas_h=ch,
+        canvas_fit='fit',canvas_bg='#000000',
+    )
     if m['audio']:m['clips'].append(clip('A2',0,m['dur'],'Âm gốc',file=m['file']))
     return m
 def rows(data):
@@ -53,7 +72,7 @@ def ass(m):
         name='s'+str(len(headers))
         row={key:c['text'],'start':c['a'],'end':c['b']}
         data={'rows':[row],'title':row,'styles':{key:s}}
-        part=L.script(data,(m['w'],m['h']))
+        part=L.script(data,canvas_dims(m))
         template=part.partition('\nStyle: ')[0]+'\n'
         for line in part.splitlines():
             if line.startswith('Style: '):headers[name]=line.replace('Style: '+key+',','Style: '+name+',')
@@ -78,15 +97,36 @@ def transform(c,W,H):
         result+=f',eq=brightness={light/100}:contrast={contrast/100}:saturation={sat/100}'
     return result
 
+def _fit_to_canvas_filter(src_w,src_h,W,H,fit_mode='fit',bg_hex='#000000',tag='src0'):
+    """Map source (src_w x src_h) into canvas (W x H) preserving aspect ratio without stretching."""
+    same_ar=src_w>0 and src_h>0 and abs((src_w/src_h)-(W/H))<0.015
+    if same_ar:
+        return f'scale={W}:{H},setsar=1'
+    if fit_mode=='fill':
+        return f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1'
+    if fit_mode=='blur_bg':
+        return (
+            f'split[{tag}_b][{tag}_f];'
+            f'[{tag}_b]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=22,setsar=1[{tag}_bg];'
+            f'[{tag}_f]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[{tag}_fg];'
+            f'[{tag}_bg][{tag}_fg]overlay=(W-w)/2:(H-h)/2'
+        )
+    col=(bg_hex or '#000000').lstrip('#')
+    if len(col)!=6:col='000000'
+    return f'scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{col},setsar=1'
+
 def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False):
     src_file=source_override or m['file']
     seek_flags=['-noaccurate_seek'] if fast_seek else []
     hw_flags=list(hwaccel_args) if hwaccel_args else []
     args=base()+hw_flags+seek_flags+['-ss',str(start/1000),'-i',src_file]
-    w,h=m['w'],m['h']
-    scale=min(size[0]/w,size[1]/h) if size else 1
-    W,H=[max(2,round(z*scale/2)*2) for z in (w,h)]
-    g=f'[0:v:0]setpts=PTS-STARTPTS+{start}/1000/TB,scale={W}:{H},setsar=1'
+    cw,ch=canvas_dims(m)
+    scale=min(size[0]/cw,size[1]/ch) if size else 1.0
+    W,H=[max(2,round(z*scale/2)*2) for z in (cw,ch)]
+    fit_mode=m.get('canvas_fit','fit')
+    bg_hex=m.get('canvas_bg','#000000')
+    fit_flt=_fit_to_canvas_filter(m.get('w',cw),m.get('h',ch),W,H,fit_mode,bg_hex,'c0')
+    g=f'[0:v:0]setpts=PTS-STARTPTS+{start}/1000/TB,{fit_flt}'
     n=0
     clips=subtitles(m,'V1')
     if len(clips)!=1 or (clips[0]['a'],clips[0]['b'],clips[0]['offset'])!=(0,m['dur'],0):
@@ -97,7 +137,8 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
             if pos>=m['dur']:continue
             n+=1
             args+=hw_flags+['-ss',str(pos/1000),'-t',str((c['b']-a)/1000),'-i',src_file]
-            g+=f"[bgv{n}];[{n}:v:0]scale={W}:{H},setsar=1{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
+            pfit=_fit_to_canvas_filter(m.get('w',cw),m.get('h',ch),W,H,fit_mode,bg_hex,f'c{n}')
+            g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
     else:g+=transform(clips[0],W,H)
     if fps:g+=f',fps={fps}'
     for k in ['F1','C1','V2']:

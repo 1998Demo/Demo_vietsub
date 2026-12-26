@@ -14,6 +14,10 @@ import json,time,threading,queue,subprocess,tempfile,os,sys,math,shutil
 from copy import deepcopy
 import studio_core as C
 from studio_core import L,E,TRACKS,TEXT,clip,subtitles
+try:
+    from PIL import Image as _PILImage, ImageTk as _PILImageTk
+except Exception:
+    _PILImage = None; _PILImageTk = None
 
 globals().update(themes.palette(themes.DEFAULT,{}))
 colors=dict(zip(TRACKS,['#205b99','#a75b1c','#7540aa','#a34170','#944052','#524391','#28567c','#147458','#355368','#2d6f71']))
@@ -135,6 +139,13 @@ class Studio:
     self._user_sash=False
     self.project_name='Untitled Project'
     self.canvas_cfg={'ratio':'16:9','w':1920,'h':1080,'fps':30,'mode':'Fit'}
+    self.view_mode='fit'
+    self.view_zoom=1.0
+    self.view_pan=[0.0,0.0]
+    self.OX=0.0;self.OY=0.0;self.W=0;self.H=0
+    self._last_frame=None
+    self._pan_drag=None
+    self._aspect_btns={}
     self.recent_sessions=[]
     self.tts_view=None
     self.media_mgr=media_library.MediaManager(self)
@@ -243,6 +254,15 @@ class Studio:
     self.preview_qual_cb.pack(side='right',padx=(2,4),pady=4)
     self.preview_qual_var.trace_add('write',self._on_preview_quality_change)
     icons.hint(self.preview_qual_cb,'Chất lượng xem trước (Auto / Full / 1/2 / 1/4 / 1/8)')
+    self._aspect_seg=tk.Frame(tools,bg=self.tm.get('input_bg'),highlightthickness=1,highlightbackground=self.tm.get('border_secondary'))
+    self.tm.register(self._aspect_seg,bg='input_bg',highlightbackground='border_secondary')
+    self._aspect_seg.pack(side='right',padx=(4,4),pady=3)
+    for asp,lbl,tip in [('9:16','▯ 9:16','Khung hình dọc (9:16 · 1080×1920)'),('16:9','▭ 16:9','Khung hình ngang (16:9 · 1920×1080)')]:
+        b=tk.Button(self._aspect_seg,text=lbl,command=lambda a=asp:self.set_canvas_aspect(a),bd=0,relief='flat',highlightthickness=0,padx=7,pady=2,cursor='hand2',font=('Segoe UI Semibold',-10))
+        b.pack(side='left')
+        icons.hint(b,tip)
+        self._aspect_btns[asp]=b
+    self._refresh_aspect_buttons()
     self.preview_banner=tk.Frame(self.center,bg=self.tm.get('accent_bg'),padx=8,pady=4)
     self.tm.register(self.preview_banner,bg='accent_bg')
     self.preview_banner_lbl=tk.Label(self.preview_banner,text='',bg=self.tm.get('accent_bg'),fg=self.tm.get('accent'),font=('Segoe UI Semibold',-11))
@@ -254,6 +274,15 @@ class Studio:
     self.panel('Media')
     trans=box(self.center,'bottom',bg='toolbar_bg')
     self.time=label(trans,'00:00 / 00:00','accent',9,True)
+    self.view_mode_var=tk.StringVar(value='Vừa khung')
+    self.view_mode_cb=ttk.Combobox(trans,textvariable=self.view_mode_var,values=['Vừa khung','Lấp đầy','Nền Blur','100%','Tùy chỉnh'],state='readonly',width=11)
+    self.view_mode_cb.pack(side='left',padx=(6,2),pady=4)
+    self.view_mode_var.trace_add('write',self._on_view_mode_change)
+    icons.hint(self.view_mode_cb,'Chế độ hiển thị khung hình & tỷ lệ xem trước')
+    self.view_zoom_btn=tk.Button(trans,text='Fit',command=self.reset_view_zoom,bg=self.tm.get('input_bg'),fg=self.tm.get('text_secondary'),activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),bd=0,relief='flat',padx=6,pady=2,cursor='hand2',font=('Segoe UI',-10))
+    self.tm.register(self.view_zoom_btn,bg='input_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
+    self.view_zoom_btn.pack(side='left',padx=(2,4),pady=4)
+    icons.hint(self.view_zoom_btn,'Nhấn để đặt lại về Vừa khung · Cuộn chuột trên Player để Zoom 25%–300%')
     controls=tk.Frame(trans,bg=self.tm.get('toolbar_bg'));controls._bg_role='toolbar_bg';self.tm.register(controls,bg='toolbar_bg')
     controls.place(relx=.5,rely=.5,anchor='center')
     btn(controls,'|‹',lambda:self.seek(0))
@@ -269,7 +298,10 @@ class Studio:
     r.bind('<Escape>',lambda e:r.attributes('-fullscreen',False))
     self.view=tk.Canvas(self.center,bg=self.tm.get('preview_bg'),highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
     self.tm.register(self.view,bg='preview_bg')
-    self.view.bind('<Configure>',lambda e:self.refresh());self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move)
+    self.view.bind('<Configure>',self._on_view_configure);self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move)
+    self.view.bind('<MouseWheel>',self._on_view_wheel)
+    self.view.bind('<Button-2>',self._on_pan_start);self.view.bind('<B2-Motion>',self._on_pan_move);self.view.bind('<ButtonRelease-2>',self._on_pan_end)
+    self.view.bind('<Double-Button-1>',lambda e:self.reset_view_zoom() if self.view_mode!='fit' else None)
     self.compact=True
     self.view.bind('<ButtonRelease-1>',self.drop_box)
     bar=box(lower,bg='timeline_toolbar')
@@ -321,6 +353,130 @@ class Studio:
     ]:
         r.bind('<'+key+'>',lambda e,fn=fn,kn=key:_global_key(e,fn,kn))
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+
+ def _current_canvas_dims(self):
+    if self.m.get('file'):
+        return C.canvas_dims(self.m)
+    return int(self.canvas_cfg.get('w',1920)),int(self.canvas_cfg.get('h',1080))
+
+ def _refresh_aspect_buttons(self):
+    active=self.m.get('canvas_aspect') if self.m.get('file') else self.canvas_cfg.get('ratio','16:9')
+    if active not in ('9:16','16:9'):
+        cw,ch=self._current_canvas_dims()
+        active='9:16' if ch>cw else '16:9'
+    for asp,b in getattr(self,'_aspect_btns',{}).items():
+        if asp==active:
+            self.tm.rebind(b,bg='accent',fg='active_button_text',activebackground='accent_hover',activeforeground='active_button_text')
+        else:
+            self.tm.rebind(b,bg='input_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
+
+ def set_canvas_aspect(self,aspect):
+    if aspect not in C.CANVAS_PRESETS:return
+    cw,ch=C.CANVAS_PRESETS[aspect]
+    self.canvas_cfg.update(ratio=aspect,w=cw,h=ch)
+    was_playing=self.playing
+    if self.m.get('file'):
+        C.set_canvas_aspect(self.m,aspect)
+        self._last_frame=None
+    self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    self._sync_view_mode_ui()
+    self._refresh_aspect_buttons()
+    fps=self.m.get('fps') or self.canvas_cfg.get('fps',30)
+    self.header.update_project_info(self.project_name,cw,ch,fps)
+    self.status(f'Khung hình {aspect}  •  {cw} × {ch}')
+    self.refresh(was_playing)
+
+ def _sync_view_mode_ui(self):
+    if not hasattr(self,'view_zoom_btn'):return
+    if self.view_mode=='100%':
+        self.view_zoom_btn.config(text='100%')
+    elif self.view_mode=='custom':
+        self.view_zoom_btn.config(text=f'{round(self.view_zoom*100)}%')
+    else:
+        fit=self.m.get('canvas_fit','fit')
+        self.view_zoom_btn.config(text='Fill' if fit=='fill' else ('Blur' if fit=='blur_bg' else 'Fit'))
+
+ def reset_view_zoom(self):
+    self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    fit=self.m.get('canvas_fit','fit')
+    lbl='Lấp đầy' if fit=='fill' else ('Nền Blur' if fit=='blur_bg' else 'Vừa khung')
+    self._syncing_vm=True
+    try:self.view_mode_var.set(lbl)
+    finally:self._syncing_vm=False
+    self._sync_view_mode_ui()
+    if self._last_frame and not self.playing:
+        self._repaint_cached_frame()
+    else:
+        self.refresh(self.playing)
+
+ def _on_view_mode_change(self,*_):
+    if getattr(self,'_syncing_vm',False):return
+    val=self.view_mode_var.get()
+    was_playing=self.playing
+    need_redecode=False
+    if val=='Vừa khung':
+        if self.m.get('canvas_fit','fit')!='fit':
+            self.m['canvas_fit']='fit';self.canvas_cfg['mode']='Fit';self._last_frame=None;need_redecode=True
+        self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    elif val=='Lấp đầy':
+        if self.m.get('canvas_fit','fit')!='fill':
+            self.m['canvas_fit']='fill';self.canvas_cfg['mode']='Fill';self._last_frame=None;need_redecode=True
+        self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    elif val=='Nền Blur':
+        if self.m.get('canvas_fit','fit')!='blur_bg':
+            self.m['canvas_fit']='blur_bg';self.canvas_cfg['mode']='Blur Background';self._last_frame=None;need_redecode=True
+        self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    elif val=='100%':
+        self.view_mode='100%';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    elif val=='Tùy chỉnh':
+        self.view_mode='custom'
+        if abs(self.view_zoom-1.0)<0.01:self.view_zoom=1.25
+    self._sync_view_mode_ui()
+    if not need_redecode and self._last_frame and not was_playing:
+        self._repaint_cached_frame()
+    else:
+        self.refresh(was_playing)
+
+ def _on_view_wheel(self,e):
+    if not self.m.get('file'):return
+    factor=1.12 if e.delta>0 else 1/1.12
+    if self.view_mode!='custom':
+        self.view_mode='custom';self.view_zoom=1.0
+        self._syncing_vm=True
+        try:self.view_mode_var.set('Tùy chỉnh')
+        finally:self._syncing_vm=False
+    self.view_zoom=max(0.25,min(3.0,self.view_zoom*factor))
+    self._sync_view_mode_ui()
+    if self._last_frame and not self.playing:
+        self._repaint_cached_frame()
+
+ def _on_pan_start(self,e):
+    if self.view_mode in ('100%','custom'):
+        self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
+
+ def _on_pan_move(self,e):
+    if not self._pan_drag:return
+    sx,sy,px,py=self._pan_drag
+    self.view_pan=[px+(e.x-sx),py+(e.y-sy)]
+    if self._last_frame and not self.playing:
+        self._repaint_cached_frame()
+
+ def _on_pan_end(self,_e):
+    self._pan_drag=None
+
+ def _on_view_configure(self,_e):
+    if not self.m.get('file'):
+        self.refresh();return
+    if self._last_frame and not self.playing:
+        self._repaint_cached_frame()
+    if getattr(self,'_view_cfg_timer',None):
+        self.r.after_cancel(self._view_cfg_timer)
+    self._view_cfg_timer=self.r.after(140,lambda:(setattr(self,'_view_cfg_timer',None),self.refresh(self.playing)))
+
+ def _repaint_cached_frame(self):
+    if not self._last_frame:return
+    data,dw,dh,t=self._last_frame
+    self.paint(data,dw,dh,t,0.0,0.0)
 
  def _on_preview_quality_change(self,*_):
     q=self.preview_qual_var.get()
@@ -542,7 +698,7 @@ class Studio:
     self.stop()
     if hasattr(self,'media_mgr'):self.media_mgr.shutdown()
     if hasattr(self,'proxy_mgr'):self.proxy_mgr.cancel()
-    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None)):
+    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None),getattr(self,"_view_cfg_timer",None)):
         if token:self.r.after_cancel(token)
     self.r.destroy()
  def switch(self,k):
@@ -566,12 +722,13 @@ class Studio:
     self.stop();self.region=() if self.region is None else None
     self.status('Kéo chuột trên Player để làm mờ vùng chọn' if self.region is not None else 'Đã hủy')
  def drop_box(self,e):
-    self.boxdrag=None
+    self.boxdrag=None;self._pan_drag=None
     if not self.region:return
     x,y=self.region;self.region=None;self.view.delete('region')
-    def pos(a,b,d,size):
-        return sorted(max(0,min(100,round((p-(d-size)/2)*100/size))) for p in (a,b))
-    l,r=pos(x,e.x,self.view.winfo_width(),self.W);t,b=pos(y,e.y,self.view.winfo_height(),self.H)
+    if self.W<=0 or self.H<=0:return
+    def pos(a,b,off,size):
+        return sorted(max(0,min(100,round((p-off)*100/size))) for p in (a,b))
+    l,r=pos(x,e.x,self.OX,self.W);t,b=pos(y,e.y,self.OY,self.H)
     if r-l>1 and b-t>1:self.choose(self.make('C1','Blur',x=l,y=t,w=r-l,h=b-t,blur=True))
  def kind(self,p):
     ext=Path(p).suffix.lower()
@@ -802,9 +959,17 @@ class Studio:
     self.setproject(C.new(p))
  def setproject(self,m):
     self.region=None;self.bounds=[];self.stop();self.m=m;self.undo=[];self.redo=[];self.at=0;self.sel=None;self.ids.clear()
+    self._last_frame=None;self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
     p=m['file'];name=Path(p).name
     self.project_name=Path(p).stem
-    self.header.update_project_info(self.project_name,m['w'],m['h'],m['fps'])
+    cw,ch=C.canvas_dims(m)
+    asp=m.get('canvas_aspect') or ('9:16' if ch>cw else '16:9')
+    m.setdefault('canvas_aspect',asp);m.setdefault('canvas_w',cw);m.setdefault('canvas_h',ch)
+    m.setdefault('canvas_fit','fit');m.setdefault('canvas_bg','#000000')
+    self.canvas_cfg.update(ratio=asp,w=cw,h=ch,fps=m['fps'],mode='Fit')
+    self._refresh_aspect_buttons()
+    self.reset_view_zoom()
+    self.header.update_project_info(self.project_name,cw,ch,m['fps'])
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
     self.register(p)
     self.update();self.status('Đã nạp '+name)
@@ -1193,7 +1358,7 @@ class Studio:
         self.form();self.refresh(False)
     self.perf_stats.last_seek_response_ms=(time.perf_counter()-t0)*1000.0
  def canvas_down(self,e):
-    self.view.focus_set();self.boxdrag=None
+    self.view.focus_set();self.boxdrag=None;self._pan_drag=None
     if self.region is not None:
         self.region=(e.x,e.y);return
     for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
@@ -1203,9 +1368,13 @@ class Studio:
                 s=c['style'] if c['k'] in TEXT else c
                 self.boxdrag=(c,e.x,e.y,s.copy(),abs(e.x-r)<9)
             return
+    if self.view_mode in ('100%','custom'):
+        self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
  def canvas_move(self,e):
     if self.region:
         self.view.delete('region');self.view.create_rectangle(*self.region,e.x,e.y,outline=RED,width=2,tags='region');return
+    if self._pan_drag:
+        return self._on_pan_move(e)
     if not getattr(self,'boxdrag',None):return
     c,x,y,s,resize=self.boxdrag;self.mark((c['id'],'drag'))
     t=c['style'] if c['k'] in TEXT else c
@@ -1234,24 +1403,29 @@ class Studio:
     if not self.m['file']:
         self._view_img_id=None
         self.view.delete('all');p=self.tm.colors
-        x=self.view.winfo_width()/2;y=self.view.winfo_height()/2
-        w=max(1,min(x-22,(y-20)*16/9));h=w*9/16
-        self.view.create_rectangle(x-w,y-h,x+w,y+h,fill=p['preview_empty_bg'],outline=p['border_secondary'])
-        self.view.create_text(x,y,text='Không có Video tại vị trí Playhead',fill=p['text_muted'],font=('Segoe UI',-13))
+        vw=max(100,self.view.winfo_width());vh=max(100,self.view.winfo_height())
+        cw,ch=self._current_canvas_dims()
+        geom=playback_engine.compute_display_rect(vw-24,vh-24,cw,ch,'fit')
+        x0=(vw-geom['display_w'])/2;y0=(vh-geom['display_h'])/2
+        self.view.create_rectangle(x0,y0,x0+geom['display_w'],y0+geom['display_h'],fill=p['preview_empty_bg'],outline=p['border_secondary'])
+        self.view.create_text(vw/2,vh/2,text=f'Không có Video tại vị trí Playhead\n({cw} × {ch})',justify='center',fill=p['text_muted'],font=('Segoe UI',-13))
         return
     self.playing=play
     if hasattr(self,'icon_mgr'):
         ph=self.icon_mgr.get('pause' if play else 'play',size=30,circular=True)
         self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
-    delay_ms=10 if (play or fast_seek) else 40
+    delay_ms=10 if (play or fast_seek) else 30
     self.timer=self.r.after(delay_ms,lambda fs=fast_seek:self.decode(fast_seek=fs))
  def decode(self,fast_seek=False):
     self.timer=None
     if 'V1' in self.m['hidden']:self._view_img_id=None;self.view.delete('all');self.stop();return
     ep=self.epoch;play=self.playing;m=deepcopy(self.m);start=self.at
-    raw_size=(max(10,self.view.winfo_width()-4),max(10,self.view.winfo_height()-4))
-    size=playback_engine.effective_preview_size(
-        raw_size,self.perf_cfg.get('preview_quality','Auto'),self.perf_cfg.get('mode','Tự động'),play
+    vw=max(16,self.view.winfo_width());vh=max(16,self.view.winfo_height())
+    cw,ch=C.canvas_dims(m)
+    geom=playback_engine.compute_display_rect(vw,vh,cw,ch,self.view_mode,self.view_zoom,self.view_pan[0],self.view_pan[1])
+    size=playback_engine.compute_decode_size(
+        geom['display_w'],geom['display_h'],cw,ch,
+        self.perf_cfg.get('preview_quality','Auto'),self.perf_cfg.get('mode','Tự động'),play
     )
     play_fps=max(10.0,min(60.0,float(m.get('fps') or 30.0)))
     proxy_src=self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
@@ -1370,10 +1544,18 @@ class Studio:
         self.stop();self.form()
         if s:self.status(s)
         else:self.at=0;self.form();self.head();self.refresh()
- def paint(self,data,w,h,t,dec_ms=0.0,drift_ms=0.0):
+ def paint(self,data,dec_w,dec_h,t,dec_ms=0.0,drift_ms=0.0):
     t_r=time.perf_counter()
-    self.at=t;self.W=w;self.H=h;self.pic=ppm(data,w,h)
-    v=self.view;x=(v.winfo_width()-w)/2;y=(v.winfo_height()-h)/2
+    self._last_frame=(data,dec_w,dec_h,t)
+    v=self.view
+    vw=max(16,v.winfo_width());vh=max(16,v.winfo_height())
+    cw,ch=self._current_canvas_dims()
+    geom=playback_engine.compute_display_rect(vw,vh,cw,ch,self.view_mode,self.view_zoom,self.view_pan[0],self.view_pan[1])
+    w=geom['display_w'];h=geom['display_h']
+    x=geom['offset_x'];y=geom['offset_y']
+    self.at=t;self.W=w;self.H=h;self.OX=x;self.OY=y
+    self.last_decode_size=(dec_w,dec_h)
+    self.pic=render_photo(data,dec_w,dec_h,w,h)
     if self._view_img_id:
         try:
             v.coords(self._view_img_id,x,y)
@@ -1602,3 +1784,13 @@ class Studio:
     go=btn(foot,'Bắt đầu '+op.lower(),start,True,'right')
 def ppm(raw,w,h):
     return tk.PhotoImage(data=f'P6\n{w} {h}\n255\n'.encode()+raw,format='ppm')
+
+def render_photo(raw,dec_w,dec_h,disp_w,disp_h):
+    """Convert decoded RGB24 frame (dec_w x dec_h) into Tk PhotoImage at exact (disp_w x disp_h).
+    Strictly decouples Preview Quality decode resolution from on-screen display size."""
+    if _PILImage is not None and _PILImageTk is not None:
+        img=_PILImage.frombytes('RGB',(dec_w,dec_h),raw)
+        if dec_w!=disp_w or dec_h!=disp_h:
+            img=img.resize((max(2,int(disp_w)),max(2,int(disp_h))),_PILImage.BILINEAR)
+        return _PILImageTk.PhotoImage(img)
+    return ppm(raw,dec_w,dec_h)

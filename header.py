@@ -1228,8 +1228,18 @@ class HeaderBar(tk.Frame):
             w_val, h_val = int(parts[0]), int(parts[1])
             fps_val = float(fps_v.get())
             self.ui.canvas_cfg.update(ratio=ratio_v.get(), w=w_val, h=h_val, fps=fps_val, mode=mode_v.get())
-            self.update_project_info(w=self.ui.m['w'] or w_val, h=self.ui.m['h'] or h_val, fps=self.ui.m['fps'] if self.ui.m['file'] else fps_val)
+            if self.ui.m.get('file'):
+                self.ui.m['canvas_aspect'] = ratio_v.get()
+                self.ui.m['canvas_w'] = w_val
+                self.ui.m['canvas_h'] = h_val
+                self.ui.m['canvas_fit'] = {'Fit': 'fit', 'Fill': 'fill', 'Blur Background': 'blur_bg'}.get(mode_v.get(), 'fit')
+                self.ui._last_frame = None
+            if hasattr(self.ui, '_refresh_aspect_buttons'):
+                self.ui._refresh_aspect_buttons()
+            self.update_project_info(w=w_val, h=h_val, fps=self.ui.m['fps'] if self.ui.m['file'] else fps_val)
             self.ui.status(f'Canvas: {w_val}×{h_val} · {int(fps_val)}fps ({mode_v.get()})')
+            if self.ui.m.get('file'):
+                self.ui.refresh(self.ui.playing)
             win.destroy()
 
         tk.Button(foot, text='Hủy', command=win.destroy, bg=p['card_bg'], fg=p['text_primary'],
