@@ -139,6 +139,10 @@ class AutoPipelineJob:
     def has_valid_translation(self) -> bool:
         return self.has_valid_transcript() and len(self.untranslated_indices()) == 0
 
+    def valid_translated_indices(self) -> list[int]:
+        bad = set(self.untranslated_indices())
+        return [i for i in range(len(self.segments)) if i not in bad]
+
     def missing_tts_indices(self) -> list[int]:
         out: list[int] = []
         for i, s in enumerate(self.segments):
@@ -616,9 +620,42 @@ class AutoPipelineOrchestrator:
                 job.multipass_report = mp_rep
                 job.context_memory = mp_rep.memory
         except Exception as primary_exc:
+            # Lưu lại toàn bộ câu đã dịch hợp lệ trước khi dừng (không xóa kết quả đã đạt · §02/§09)
+            self._write_checkpoint(job)
+            if on_stage_data is not None:
+                on_stage_data("translate", list(job.segments))
+
+            done_cnt = len(job.valid_translated_indices())
+            tot_cnt = len(job.segments)
+            miss_cnt = max(0, tot_cnt - done_cnt)
+            is_quota = bool(getattr(primary_exc, "is_quota_exhausted", False))
+            if is_quota:
+                for idx_m in job.untranslated_indices():
+                    if not job.segments[idx_m].manual_edited:
+                        job.segments[idx_m].translate_status = "waiting_api"
+                self._emit_stage(
+                    job,
+                    2,
+                    "paused",
+                    min(42, 30 + int((done_cnt / max(1, tot_cnt)) * 12)),
+                    f"Tạm dừng – OpenAI API không đủ hạn mức (Đã dịch {done_cnt}/{tot_cnt} · Còn thiếu {miss_cnt} câu).",
+                    on_stage_update,
+                    on_progress,
+                )
+                raise
+
             # Nếu người dùng chọn OpenAI API (Chất lượng cao/Chuyên sâu), KHÔNG tự âm thầm chuyển sang Google Translate
             # khi gặp lỗi API key / model / quyền truy cập / hạn mức (§9 & §11)!
             if tr_pid == "openai":
+                self._emit_stage(
+                    job,
+                    2,
+                    "error",
+                    min(42, 30 + int((done_cnt / max(1, tot_cnt)) * 12)),
+                    f"Dịch thuật tạm dừng ({done_cnt}/{tot_cnt} câu đạt · Còn thiếu {miss_cnt} câu): {str(primary_exc)[:120]}",
+                    on_stage_update,
+                    on_progress,
+                )
                 raise
             remaining = job.untranslated_indices()
             if remaining and tr_pid != "google_translate":
@@ -640,8 +677,18 @@ class AutoPipelineOrchestrator:
 
         if not job.has_valid_translation():
             still_missing = len(job.untranslated_indices())
+            done_cnt = len(job.segments) - still_missing
+            self._emit_stage(
+                job,
+                2,
+                "error",
+                min(42, 30 + int((done_cnt / max(1, len(job.segments))) * 12)),
+                f"Chưa hoàn thành dịch: {done_cnt}/{len(job.segments)} câu hợp lệ · Còn thiếu {still_missing} câu.",
+                on_stage_update,
+                on_progress,
+            )
             raise RuntimeError(
-                f"Công đoạn dịch thuật chưa hoàn tất ({still_missing} câu vẫn chưa có bản dịch tiếng Việt)."
+                f"Công đoạn dịch thuật chưa hoàn tất (Đã dịch {done_cnt}/{len(job.segments)} câu · Còn thiếu {still_missing} câu chưa có bản dịch tiếng Việt)."
             )
 
         self._write_checkpoint(job)
@@ -668,7 +715,22 @@ class AutoPipelineOrchestrator:
         on_progress: Callable[[int, int, str], None] | None = None,
         on_stage_data: StageDataCallback | None = None,
     ) -> dict[str, Any]:
-        """Công đoạn 04 — Quét lại bản dịch chi tiết (§6.1–§6.4)."""
+        """Công đoạn 04 — Quét lại bản dịch chi tiết (§6.1–§6.4 & §13).
+        KHÔNG được đánh dấu hoàn thành nếu chưa có bản dịch tiếng Việt hợp lệ để kiểm duyệt!"""
+        if not job.has_valid_translation():
+            miss = len(job.untranslated_indices())
+            ok_c = len(job.segments) - miss
+            self._emit_stage(
+                job,
+                3,
+                "error",
+                46,
+                f"Chưa thể kiểm duyệt: mới có {ok_c}/{len(job.segments)} câu dịch hợp lệ (còn thiếu {miss} câu).",
+                on_stage_update,
+                on_progress,
+            )
+            raise RuntimeError(f"Chưa thể quét lại bản dịch vì còn {miss}/{len(job.segments)} câu chưa dịch hợp lệ.")
+
         self._emit_stage(
             job,
             3,
@@ -717,6 +779,18 @@ class AutoPipelineOrchestrator:
                         on_batch_saved=_on_saved,
                     )
         except Exception as exc:
+            # Nếu OpenAI hết credit / lỗi hạn mức / lỗi xác thực -> TẠM DỪNG sạch, KHÔNG nuốt lỗi thành tích xanh!
+            if bool(getattr(exc, "is_quota_exhausted", False)) or getattr(exc, "rate_kind", "") in ("invalid_key", "permission_denied", "unknown_429"):
+                self._emit_stage(
+                    job,
+                    3,
+                    "paused",
+                    50,
+                    "Tạm dừng – OpenAI API không đủ hạn mức ở bước Kiểm duyệt (đã giữ nguyên toàn bộ bản dịch).",
+                    on_stage_update,
+                    on_progress,
+                )
+                raise
             self._log(job, f"Cảnh báo kiểm duyệt độc lập OpenAI: {exc}")
 
         if not review_rep:
@@ -778,17 +852,33 @@ class AutoPipelineOrchestrator:
         on_line_saved: Callable[[Segment], None] | None = None,
         on_stage_data: StageDataCallback | None = None,
     ) -> list[Segment]:
-        if not job.has_valid_translation():
-            raise RuntimeError("Chưa có bản dịch hợp lệ để tạo giọng lồng tiếng.")
+        # Chỉ tổng hợp giọng cho các câu đã có bản dịch tiếng Việt hợp lệ — TUYỆT ĐỐI không đưa tiếng Trung vào TTS Việt (§06)
+        valid_tr_set = set(job.valid_translated_indices())
+        if not valid_tr_set:
+            self._emit_stage(
+                job,
+                4,
+                "error",
+                58,
+                f"Đã tạo giọng 0/{len(job.segments)} câu — Chưa có bản dịch tiếng Việt hợp lệ để lồng tiếng.",
+                on_stage_update,
+                on_progress,
+            )
+            raise RuntimeError("Chưa có bản dịch tiếng Việt hợp lệ để tạo giọng lồng tiếng.")
 
-        missing = job.missing_tts_indices()
+        missing_all = job.missing_tts_indices()
+        missing = [i for i in missing_all if i in valid_tr_set]
+        for i in missing_all:
+            if i not in valid_tr_set:
+                job.segments[i].tts_status = "waiting_translation"
+
         if not missing:
             self._emit_stage(
                 job,
                 4,
                 "running",
                 70,
-                f"Đã có sẵn {len(job.segments)} file giọng lồng — chuyển sang đồng bộ & phối âm...",
+                f"Đã có sẵn {len(valid_tr_set)}/{len(job.segments)} file giọng lồng — chuyển sang đồng bộ & phối âm...",
                 on_stage_update,
                 on_progress,
             )
@@ -852,16 +942,25 @@ class AutoPipelineOrchestrator:
             sync_tolerance_ms=int(getattr(job, "sync_tolerance_ms", 120) or 120),
         )
 
-        # Lượt 5 (§8, §12): Khi câu đọc vượt ngưỡng ±120ms, ưu tiên dùng OpenAI tối ưu riêng dubbing_text trước khi tăng tốc!
+        # Tách biệt hoàn toàn TTS cục bộ khỏi OpenAI API (§06 & §07):
+        # Khi người dùng dùng engine TTS cục bộ (Piper / Local V1 / Kokoro / VieNeu / OmniVoice...),
+        # KHÔNG tự ý gọi OpenAI GPT-4.1 trong bước tạo giọng trừ khi người dùng chủ động bật
+        # 'openai_dubbing_shorten_enabled' VÀ OpenAI không ở trạng thái hết credit!
+        _LOCAL_TTS_PIDS = {"local_v1", "local_v2", "piper", "kokoro", "vieneu_v3", "omnivoice", "vits_vi", "zerotts", "mock_tts"}
+        used_tts_pids = {v.provider_id for v in job.voice_map.values() if v.provider_id} or {default_voice.provider_id}
+        is_pure_local_tts = all(pid in _LOCAL_TTS_PIDS for pid in used_tts_pids)
+
         shorten_fn = None
         try:
+            cfg_obj = getattr(self.provider_registry, "config", None)
+            allow_oai_shorten = bool(cfg_obj.get("openai_dubbing_shorten_enabled", False)) if cfg_obj is not None else False
             tr_pid_now = (job.translate_provider_id or "").strip()
-            if tr_pid_now == "openai":
+            if (not is_pure_local_tts or allow_oai_shorten) and tr_pid_now == "openai":
                 oai_prov = self.provider_registry.get_translate_provider("openai")
-                if bool(getattr(oai_prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
+                quota_dead = bool(hasattr(oai_prov, "is_quota_exhausted_for_current_key") and oai_prov.is_quota_exhausted_for_current_key())
+                if (not quota_dead) and bool(getattr(oai_prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
                     from core.openai_translation_engine import OpenAICinematicTranslationEngine, OpenAIRoleModelConfig
 
-                    cfg_obj = getattr(self.provider_registry, "config", None)
                     p5_eng = OpenAICinematicTranslationEngine(
                         oai_prov,
                         role_models=OpenAIRoleModelConfig.from_config(cfg_obj),
@@ -869,6 +968,8 @@ class AutoPipelineOrchestrator:
                     )
 
                     def _shorten_p5(seg_in: Segment, target_ms: int, actual_ms: int) -> str | None:
+                        if hasattr(oai_prov, "is_quota_exhausted_for_current_key") and oai_prov.is_quota_exhausted_for_current_key():
+                            return None
                         return p5_eng.optimize_dubbing_text_for_duration(
                             seg_in,
                             target_ms,
@@ -913,6 +1014,15 @@ class AutoPipelineOrchestrator:
             if s.tts_audio_path and Path(s.tts_audio_path).is_file() and Path(s.tts_audio_path).stat().st_size >= 128
         ]
         if not valid_clips:
+            self._emit_stage(
+                job,
+                4,
+                "error",
+                62,
+                f"Đã tạo giọng 0/{len(job.segments)} câu — Không tạo được file âm thanh lồng tiếng hợp lệ.",
+                on_stage_update,
+                on_progress,
+            )
             raise RuntimeError("Không tạo được file âm thanh lồng tiếng TTS hợp lệ nào.")
 
         if on_stage_data is not None:
@@ -968,12 +1078,20 @@ class AutoPipelineOrchestrator:
             normalize=True,
         )
         job.mixed_audio_path = final_audio
+        missing_tts = len(job.missing_tts_indices())
+        voiced_cnt = len(job.segments) - missing_tts
+        stage5_status = "done" if (voiced_cnt > 0 and missing_tts == 0) else ("done_warning" if voiced_cnt > 0 else "error")
+        stage5_msg = (
+            f"Đã tạo giọng, đồng bộ & phối âm hoàn tất ({voiced_cnt}/{len(job.segments)} câu)."
+            if missing_tts == 0
+            else f"Đã tạo giọng {voiced_cnt}/{len(job.segments)} câu · Còn thiếu {missing_tts} câu."
+        )
         self._emit_stage(
             job,
             4,
-            "done",
+            stage5_status,
             80,
-            f"Đã tạo giọng, đồng bộ & phối âm hoàn tất ({len(job.segments)} câu).",
+            stage5_msg,
             on_stage_update,
             on_progress,
         )

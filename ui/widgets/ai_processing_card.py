@@ -1103,6 +1103,54 @@ class AIProcessingCard(QFrame):
             self.lbl_video_name.setText(parts[0])
             self.lbl_video_stats.setText(" · ".join(parts[1:]) if len(parts) > 1 else "")
 
+    def set_video_context(
+        self,
+        filename: str,
+        duration_ms: int = 0,
+        cue_count: int = 0,
+        speaker_count: int = 0,
+    ) -> None:
+        """Đồng bộ trực tiếp tên video, thời lượng & số câu thực tế từ phiên đang mở (§03)."""
+        name = (filename or "").strip()
+        if not name:
+            self.lbl_video_name.setText("Chưa chọn video")
+            self.lbl_video_stats.setText("00:00 · 0 câu")
+            return
+        self.lbl_video_name.setText(name)
+        mm, ss = divmod(max(0, int(round(max(0, int(duration_ms)) / 1000.0))), 60)
+        stats_parts = [f"{mm:02d}:{ss:02d}", f"{max(0, int(cue_count))} câu"]
+        if speaker_count > 0:
+            stats_parts.append(f"{speaker_count} vai")
+        self.lbl_video_stats.setText(" · ".join(stats_parts))
+
+    def pause_for_api_error(
+        self,
+        detail: str,
+        *,
+        stage_code: str = "translate",
+        is_quota: bool = True,
+        done_count: int = 0,
+        total_count: int = 0,
+    ) -> None:
+        """Tạm dừng an toàn khi OpenAI hết credit/lỗi API: dừng vòng quay, giữ nguyên kết quả đã đạt (§02 & §14)."""
+        self._running = False
+        self._paused = True
+        self._render_unlocked = False
+        self.controller.state.mode = "paused" if is_quota else "error"
+        self.set_step_state(stage_code, "paused" if is_quota else "failed", detail=detail)
+        pct = min(96.0, max(0.0, float(self._display_pct)))
+        self._target_pct = pct
+        self.ring.set_state(pct, self._anim_elapsed_s, "paused" if is_quota else "error")
+        self.hbar.setValue(int(round(pct)))
+        headline = "Tạm dừng – OpenAI API không đủ hạn mức." if is_quota else "Tạm dừng xử lý AI"
+        self.lbl_mode_badge.setText("Tạm dừng" if is_quota else "Cần xử lý")
+        self.lbl_stage_counter.setText(
+            f"Đã xong {done_count}/{total_count} câu" if total_count > 0 else headline
+        )
+        self.lbl_detail.setText(detail or headline)
+        self._apply_button_style()
+        self._sync_anim_timer()
+
     def set_preview_audio_status(self, ready: bool, detail: str) -> None:
         self._preview_ready = bool(ready)
         self._preview_ready_msg = detail or ("Đã nạp" if ready else "Chưa nạp")
@@ -1299,18 +1347,24 @@ class AIProcessingCard(QFrame):
         self._sync_anim_timer()
 
     def set_stage_status(self, stage_idx: int, status: str, percent: int, detail: str = "") -> None:
-        """Cập nhật trực tiếp 1 trong 7 công đoạn theo thời gian thực từ worker nền."""
+        """Cập nhật trực tiếp 1 trong 7 công đoạn theo thời gian thực từ worker nền.
+        TUYỆT ĐỐI không tự gán tích xanh 'done' cho các công đoạn trước đó khi chưa được xác thực đầu ra (§04 & §13)!"""
         if 0 <= stage_idx < len(SEVEN_STAGES):
             code = SEVEN_STAGES[stage_idx][0]
-            for i, (c_i, _, _, _) in enumerate(SEVEN_STAGES):
-                if i < stage_idx and self._step_states.get(c_i) in ("pending", "running", "active", "retrying"):
-                    self.set_step_state(c_i, "done")
             self.set_step_state(code, status, detail=detail)
             # Không hiển thị 100% toàn bộ video trước khi Công đoạn 07 Render hoàn thành (§11.3)
             shown_pct = min(96, int(percent)) if stage_idx < 6 else min(100, int(percent))
             self._target_pct = float(shown_pct)
-            if not self._running and status in ("running", "active", "retrying", "preparing"):
+            if status in ("paused", "failed", "error", "cancelled"):
+                self._running = False
+                self._paused = status == "paused"
+                self.controller.state.mode = "paused" if status == "paused" else "error"
+                self.ring.set_state(float(shown_pct), self._anim_elapsed_s, self.controller.state.mode)
+                self._apply_button_style()
+                self._sync_anim_timer()
+            elif not self._running and status in ("running", "active", "retrying", "preparing"):
                 self._running = True
+                self._paused = False
                 self.controller.state.mode = "retrying" if status == "retrying" else "running"
                 self._apply_button_style()
                 self._sync_anim_timer()

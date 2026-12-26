@@ -244,7 +244,14 @@ class AutoTrackCue:
 
 
 def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> list[SyncIssue]:
-    """Phát hiện 6 loại lỗi đồng bộ trên toàn Timeline và gắn cảnh báo trực tiếp vào từng Cue."""
+    """Phát hiện lỗi đồng bộ thực tế vs trạng thái chờ xử lý trên toàn Timeline (§11).
+
+    Phân biệt rõ:
+    - Trạng thái chờ: 'waiting_translation' (chưa dịch), 'waiting_api' (đang chờ API), 'waiting_tts' (chưa tạo giọng)
+      -> severity='info', KHÔNG bị tính là 'cảnh báo lệch khẩu hình/đồng bộ'!
+    - Lỗi đồng bộ thực tế (CHỈ tính khi đã có file âm thanh hợp lệ):
+      'missing_audio_file', 'tts_longer_than_sub', 'exceeds_video', 'overlap'.
+    """
     issues: list[SyncIssue] = []
     for c in cues:
         c.warnings = []
@@ -252,24 +259,25 @@ def detect_sync_issues(cues: list[AutoTrackCue], video_duration_ms: int = 0) -> 
     ordered = sorted(cues, key=lambda x: (x.effective_audio_start_ms, x.index))
 
     for i, c in enumerate(ordered):
-        # 1. Câu chưa được dịch
+        # 1. Câu chưa được dịch / đang chờ API (trạng thái chờ severity='info', KHÔNG phải lỗi lệch đồng bộ)
         if (c.source_text or "").strip() and not (c.translated_text or "").strip():
-            msg = f"Câu #{c.index} chưa được dịch"
-            c.warnings.append(msg)
-            issues.append(SyncIssue(c.cue_id, c.index, "untranslated", "warning", msg))
+            st_tr = str(getattr(c, "translate_status", "pending") or "pending")
+            if st_tr == "waiting_api":
+                issues.append(SyncIssue(c.cue_id, c.index, "waiting_api", "info", f"Câu #{c.index} đang chờ API dịch"))
+            else:
+                issues.append(SyncIssue(c.cue_id, c.index, "untranslated", "info", f"Câu #{c.index} chưa dịch"))
+            continue
 
-        # 2. File âm thanh bị thiếu hoặc câu chưa tạo giọng
+        # 2. File âm thanh bị hỏng/mất vs Chưa tạo giọng
         if c.audio_path:
             if not c.has_valid_audio():
                 msg = f"Câu #{c.index}: File âm thanh bị thiếu hoặc hỏng"
                 c.warnings.append(msg)
                 issues.append(SyncIssue(c.cue_id, c.index, "missing_audio_file", "error", msg))
         elif (c.translated_text or "").strip():
-            msg = f"Câu #{c.index} chưa tạo giọng đọc"
-            c.warnings.append(msg)
-            issues.append(SyncIssue(c.cue_id, c.index, "missing_tts", "warning", msg))
+            issues.append(SyncIssue(c.cue_id, c.index, "missing_tts", "info", f"Câu #{c.index} đang chờ tạo giọng"))
 
-        # 3. Giọng đọc dài hơn khung thời gian khả dụng (tôn trọng khoảng lặng tự nhiên trước câu kế tiếp)
+        # 3. CHỈ đo lệch thời gian & chồng tiếng sau khi đã có file âm thanh hợp lệ (§11)
         if c.has_valid_audio() and c.audio_duration_ms > 0:
             nxt_cue = ordered[i + 1] if (i + 1 < len(ordered)) else None
             allowed_end_ms = c.sub_end_ms

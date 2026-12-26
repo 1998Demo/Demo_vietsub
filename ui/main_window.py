@@ -2076,10 +2076,83 @@ class HVSubMainWindow(QMainWindow):
 
         def _failed(err: str):
             first_line = (err or "Lỗi không xác định").splitlines()[0]
+            # Bảo toàn mọi câu đã dịch/đã tách trong job dù API dừng giữa chừng (§02/§09)
+            if self._active_project_token == job_token and getattr(job, "segments", None):
+                self.current_segments = list(job.segments)
+                self.tts_view.set_data(self.current_segments, dict(job.voice_map))
+            if hasattr(self.tts_view, "_sync_ai_card_video_header"):
+                self.tts_view._sync_ai_card_video_header()
+
+            # Đọc thông tin lỗi chi tiết đã phân loại từ OpenAI provider (nếu có)
+            oai_err = None
+            try:
+                p_oai = self.registry.get_translate_provider("openai")
+                oai_err = getattr(p_oai, "last_error", None)
+            except Exception:
+                oai_err = None
+
+            low_err = (err or "").lower()
+            is_quota = bool(
+                (oai_err is not None and getattr(oai_err, "is_quota_exhausted", False))
+                or any(k in low_err for k in ("no credits remaining", "insufficient_quota", "credit balance", "billing", "hết hạn mức", "không đủ hạn mức"))
+            )
+            is_api_err = is_quota or ("http 429" in low_err) or ("http 401" in low_err) or ("http 403" in low_err) or ("openai" in low_err)
+
+            done_cnt = len(job.valid_translated_indices()) if getattr(job, "segments", None) else 0
+            tot_cnt = len(job.segments) if getattr(job, "segments", None) else 0
+            pend_cnt = max(0, tot_cnt - done_cnt)
+
             if hasattr(self.tts_view, "ai_card"):
-                self.tts_view.ai_card.finish_pipeline(ok=False, detail=first_line)
+                if is_api_err:
+                    self.tts_view.ai_card.pause_for_api_error(
+                        "Tạm dừng – OpenAI API không đủ hạn mức." if is_quota else first_line,
+                        stage_code=(oai_err.stage if oai_err and oai_err.stage else "translate"),
+                        is_quota=is_quota,
+                        done_count=done_cnt,
+                        total_count=tot_cnt,
+                    )
+                else:
+                    self.tts_view.ai_card.finish_pipeline(ok=False, detail=first_line)
             if dlg is not None:
-                dlg.failed_signal.emit(first_line)
+                dlg.failed_signal.emit("Tạm dừng – OpenAI API không đủ hạn mức." if is_quota else first_line)
+
+            if is_api_err:
+                from ui.dialogs.ai_api_error_dialog import AIAPIErrorDialog
+
+                def _resume_unfinished() -> None:
+                    try:
+                        p_oai2 = self.registry.get_translate_provider("openai")
+                        if hasattr(p_oai2, "reset_quota_circuit_breaker"):
+                            p_oai2.reset_quota_circuit_breaker()
+                    except Exception:
+                        pass
+                    if video_path and Path(video_path).is_file():
+                        self.start_auto_dub_pipeline(Path(video_path))
+
+                stage_map = {
+                    "translate": "03 · Dịch",
+                    "review_translation": "04 · Quét lại bản dịch chi tiết",
+                    "dubbing": "05 · Lồng tiếng chuẩn",
+                }
+                st_code = oai_err.stage if (oai_err and oai_err.stage) else "translate"
+                AIAPIErrorDialog.show_deduplicated(
+                    self,
+                    session_key=str(job_token),
+                    provider_name=(oai_err.provider_name if oai_err else "OpenAI API"),
+                    model_id=(oai_err.model_id if (oai_err and oai_err.model_id) else (job.translate_model_id or "gpt-4.1")),
+                    error_code=(f"HTTP {oai_err.http_status} ({oai_err.error_code or oai_err.rate_kind})" if oai_err else "HTTP 429"),
+                    rate_kind=(oai_err.rate_kind if oai_err else ("quota_exhausted" if is_quota else "api_error")),
+                    stage_label=stage_map.get(st_code, st_code),
+                    completed_count=done_cnt,
+                    pending_count=pend_cnt,
+                    summary_vi=(oai_err.user_summary_vi() if oai_err else first_line),
+                    technical_detail=(json.dumps(oai_err.to_diagnostic_dict(), ensure_ascii=False, indent=2) if oai_err else err),
+                    masked_key=(oai_err.masked_key if oai_err else ""),
+                    timestamp=(oai_err.timestamp if oai_err else ""),
+                    on_change_key=lambda: self.navigate_to_route("connections"),
+                    on_change_provider=lambda: self.navigate_to_route("translate"),
+                    on_resume=_resume_unfinished,
+                )
 
         def _cancelled(_name: str):
             if hasattr(self.tts_view, "ai_card"):

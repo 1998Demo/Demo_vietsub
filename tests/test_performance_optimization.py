@@ -198,8 +198,11 @@ def test_openai_connection_pooling_cache_and_offline_timeout():
     prov_off = OpenAICompatibleTranslateProvider(
         spec, secrets=_FakeSecrets(), http_client=httpx.Client(transport=httpx.MockTransport(_fail_handler))
     )
-    with pytest.raises(httpx.ConnectTimeout):
+    from providers.translate.openai_compat import OpenAIAPIError
+
+    with pytest.raises(OpenAIAPIError) as exc_net:
         prov_off.call_structured_json(model_id="gpt-4.1", system_prompt="sys", user_prompt="unique_req")
+    assert exc_net.value.rate_kind == "network"
 
 
 def test_stage01_ffprobe_cache_speedup():

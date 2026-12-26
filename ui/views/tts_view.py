@@ -386,6 +386,7 @@ class TTSView(QWidget):
 
         # P0: Đồng bộ phát giọng lồng AI, VU Meter & khung đối chiếu Video gốc trực tiếp theo VideoTimelinePlayer
         self.video_player.player.positionChanged.connect(self._on_video_pos_sync_dub)
+        self.video_player.player.durationChanged.connect(lambda _d: self._sync_ai_card_video_header())
         self.video_player.player.playbackStateChanged.connect(self._on_preview_playback_state_changed)
         self.dub_syncer.vu_levels_updated.connect(self._on_vu_levels_updated)
         if hasattr(self.dub_syncer, "player_error"):
@@ -2321,7 +2322,8 @@ class TTSView(QWidget):
             self.table.setItem(r, 2, it_time)
 
             self.table.setItem(r, 3, QTableWidgetItem(seg.speaker_id))
-            self.table.setItem(r, 4, QTableWidgetItem((seg.translated_text or seg.source_text).strip()))
+            # Tách biệt S1/S2 (§05): KHÔNG sao chép nguyên văn chữ Trung sang cột Bản dịch khi chưa dịch!
+            self.table.setItem(r, 4, QTableWidgetItem((seg.translated_text or "").strip()))
 
             vcfg = self._voice_map.get(seg.speaker_id)
             v_str = f"{vcfg.provider_id} / {vcfg.voice_id}" if vcfg else "Mặc định"
@@ -2420,6 +2422,28 @@ class TTSView(QWidget):
         self._refresh_preview_subtitles_and_audio(clean_cues)
         if hasattr(self, "dual_sub_bar") and self._segments:
             self.dual_sub_bar.load_cue(0, self._segments[0].source_text, self._segments[0].translated_text)
+        self._sync_ai_card_video_header()
+
+    def _sync_ai_card_video_header(self) -> None:
+        """Đồng bộ nguồn dữ liệu phiên duy nhất giữa Video gốc · Preview · Timeline · Xử lý AI (§03)."""
+        if not hasattr(self, "ai_card"):
+            return
+        vpath = self._video_path
+        if vpath is None or not Path(vpath).is_file():
+            self.ai_card.set_video_context("", 0, 0, 0)
+            return
+        dur_ms = int(self.video_player.duration_ms() or 0)
+        if dur_ms <= 0 and hasattr(self, "source_video_panel"):
+            dur_ms = int(getattr(self.source_video_panel, "_duration_ms", 0) or 0)
+        cues = self.tracks_bridge.store.get_cues(self._current_video_id) if self._current_video_id else []
+        cue_cnt = max(len(self._segments), len(cues))
+        if cues:
+            spks = {str(c.speaker_id or "NV1") for c in cues}
+        elif self._segments:
+            spks = {str(s.speaker_id or "NV1") for s in self._segments}
+        else:
+            spks = set()
+        self.ai_card.set_video_context(Path(vpath).name, dur_ms, cue_cnt, len(spks))
 
     def _on_dual_source_edited(self, row_idx: int, new_src: str) -> None:
         """Sửa thủ công Chữ gốc: cập nhật riêng track Chữ gốc và bảng dữ liệu, KHÔNG ghi đè Bản dịch."""
@@ -2601,15 +2625,25 @@ class TTSView(QWidget):
         if video_id != self._current_video_id:
             return
         self._sync_issues = list(issues)
-        n = len(self._sync_issues)
-        if n == 0:
+        # Phân biệt lỗi đồng bộ thực tế vs trạng thái chờ tạo giọng/chờ dịch (§11)
+        real_sync = [it for it in self._sync_issues if it.code in ("overlap", "tts_longer_than_sub", "exceeds_video", "missing_audio_file")]
+        wait_tts = [it for it in self._sync_issues if it.code in ("missing_tts", "waiting_tts")]
+        wait_tr = [it for it in self._sync_issues if it.code in ("untranslated", "waiting_translation", "waiting_api")]
+
+        if real_sync:
+            has_err = any(it.severity == "error" for it in real_sync)
+            col = "#EF4444" if has_err else "#F59E0B"
+            self.btn_sync_issues.setText(f"⚠ {len(real_sync)} cảnh báo đồng bộ")
+            self.btn_sync_issues.setStyleSheet(f"QPushButton {{ color: {col}; border: 1px solid {col}; border-radius: 5px; padding: 2px 8px; font-weight: 600; }}")
+        elif wait_tts:
+            self.btn_sync_issues.setText(f"● {len(wait_tts)} câu đang chờ tạo giọng")
+            self.btn_sync_issues.setStyleSheet("QPushButton { color: #38BDF8; border: 1px solid #1E3A5F; border-radius: 5px; padding: 2px 8px; font-weight: 600; }")
+        elif wait_tr:
+            self.btn_sync_issues.setText(f"● {len(wait_tr)} câu đang chờ dịch")
+            self.btn_sync_issues.setStyleSheet("QPushButton { color: #F59E0B; border: 1px solid #4A3718; border-radius: 5px; padding: 2px 8px; font-weight: 600; }")
+        else:
             self.btn_sync_issues.setText("● 0 cảnh báo")
             self.btn_sync_issues.setStyleSheet("QPushButton { color: #22C55E; border: 1px solid #2b2d38; border-radius: 5px; padding: 2px 8px; }")
-        else:
-            has_err = any(it.severity == "error" for it in self._sync_issues)
-            col = "#EF4444" if has_err else "#F59E0B"
-            self.btn_sync_issues.setText(f"⚠ {n} cảnh báo đồng bộ")
-            self.btn_sync_issues.setStyleSheet(f"QPushButton {{ color: {col}; border: 1px solid {col}; border-radius: 5px; padding: 2px 8px; font-weight: 600; }}")
 
     def _find_segment_row_by_cue(self, cue_id: str) -> int:
         for r, seg in enumerate(self._segments):
@@ -3054,6 +3088,7 @@ class TTSView(QWidget):
             self._populate_timeline_from_cues(cues)
             self._refresh_solo_speakers(cues)
             self._refresh_dirty_badge()
+        self._sync_ai_card_video_header()
 
     def _toggle_solo_ai_voice(self, checked: bool) -> None:
         if checked:

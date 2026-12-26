@@ -2650,10 +2650,13 @@ class TracksTimelineWidget(QWidget):
         return tr
 
     def upsert_subtitle_cue(self, cue: AutoTrackCue, *, defer_redraw: bool = False) -> TimelineClip:
-        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch ngay khi dịch xong (tách riêng Chữ gốc & Bản dịch)."""
+        """Tạo hoặc cập nhật tăng dần Subtitle Clip cho 1 câu dịch (tách riêng S1 Chữ gốc & S2 Bản dịch · §05).
+        TUYỆT ĐỐI không sao chép chữ Trung (S1) vào nhãn S2 khi câu chưa được dịch!"""
         tr_vi = self._ensure_auto_track("SUB_VI", "S", "Bản dịch")
+        self._ensure_auto_track("DUB_AI", "A", "Giọng lồng AI")
         clip_id = f"sub_{cue.cue_id}"
-        label = (cue.translated_text or cue.source_text or f"Câu #{cue.index}").strip()
+        tr_clean = (cue.translated_text or "").strip()
+        label = tr_clean if tr_clean else "[Chưa dịch]"
         clip = next((c for c in tr_vi.clips if c.clip_id == clip_id), None)
         if clip is None:
             clip = TimelineClip(

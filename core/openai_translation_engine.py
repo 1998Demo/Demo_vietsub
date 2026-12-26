@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
 import time
 from collections import Counter
@@ -848,17 +849,40 @@ class OpenAICinematicTranslationEngine:
         json_schema: dict[str, Any],
         temperature: float = 0.2,
         image_data_urls: list[str] | None = None,
+        stage: str = "translate",
+        cue_id: str = "",
     ) -> dict[str, Any]:
         if hasattr(self.provider, "call_structured_json"):
-            return self.provider.call_structured_json(
-                model_id=model_id,
-                system_prompt=system_prompt,
-                user_prompt=user_payload,
-                json_schema=json_schema,
-                temperature=temperature,
-                image_data_urls=image_data_urls,
-            )
+            try:
+                return self.provider.call_structured_json(
+                    model_id=model_id,
+                    system_prompt=system_prompt,
+                    user_prompt=user_payload,
+                    json_schema=json_schema,
+                    temperature=temperature,
+                    image_data_urls=image_data_urls,
+                    stage=stage,
+                    cue_id=cue_id,
+                )
+            except TypeError:
+                # Tương thích ngược các mock/provider chưa nhận stage/cue_id
+                return self.provider.call_structured_json(
+                    model_id=model_id,
+                    system_prompt=system_prompt,
+                    user_prompt=user_payload,
+                    json_schema=json_schema,
+                    temperature=temperature,
+                    image_data_urls=image_data_urls,
+                )
         raise RuntimeError("Provider hiện tại chưa hỗ trợ gọi OpenAI Structured Outputs.")
+
+    @staticmethod
+    def _sleep_cancellable(seconds: float, control: TaskControl | None = None) -> None:
+        end_t = time.monotonic() + max(0.0, float(seconds))
+        while time.monotonic() < end_t:
+            if control is not None:
+                control.check_point()
+            time.sleep(min(0.15, max(0.01, end_t - time.monotonic())))
 
     def _sample_vision_frames(self, video_path: Path | None, max_frames: int = 3) -> list[str]:
         """Lấy 2-3 khung hình đại diện (base64 JPEG nhỏ) cho chế độ Chuyên sâu khi người dùng bật Vision."""
@@ -1323,9 +1347,23 @@ class OpenAICinematicTranslationEngine:
                         retry_hint=(last_errors if attempt > 1 else None),
                     )
                 except Exception as exc:
+                    # Phân loại 3 nhánh HTTP 429 (§02):
+                    # - Case A (quota_exhausted) / Case C (unknown_429) / Auth -> DỪNG NGAY LẬP TỨC, bảo toàn câu đã dịch!
+                    # - Case B (rate_limit) -> tôn trọng Retry-After + Exponential Backoff có jitter, cho phép hủy!
                     if _is_non_retryable_api_error(exc) or attempt >= self.max_attempts:
+                        for rem_s in pending_segs:
+                            if not (rem_s.translated_text or "").strip():
+                                rem_s.translate_status = "waiting_api"
                         raise
-                    time.sleep(1.5 * attempt)
+                    retry_after = float(getattr(exc, "retry_after_sec", 0.0) or 0.0)
+                    wait_s = retry_after if retry_after > 0 else min(20.0, (1.5 * (2 ** (attempt - 1))) + random.uniform(0.2, 0.9))
+                    if on_progress:
+                        on_progress(
+                            done,
+                            total,
+                            f"OpenAI đang giới hạn tốc độ — chờ {wait_s:.1f}s trước khi thử lại nhóm câu lỗi ({attempt}/{self.max_attempts})...",
+                        )
+                    self._sleep_cancellable(wait_s, control)
                     continue
 
                 valid_map: dict[str, dict[str, Any]] = out["valid"]
