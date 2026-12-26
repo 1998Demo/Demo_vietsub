@@ -6,6 +6,7 @@ import media_library
 import playback_engine
 import export_dialog
 import timeline
+import timeline_context
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -154,6 +155,8 @@ class Studio:
     self.hw_accel=playback_engine.HardwareAccelerator()
     self.proxy_mgr=playback_engine.ProxyManager(self)
     self.perf_stats=playback_engine.PerfStats()
+    self.tl_actions=timeline_context.TimelineActionEngine(self)
+    self.tl_menu=timeline_context.TimelineContextMenu(self,self.tl_actions)
     self._view_img_id=None
     self._head_line_id=None;self._head_poly_id=None
     self._scrubbing=False;self._scrub_timer=None
@@ -334,15 +337,19 @@ class Studio:
         else:self.vertical=sc
         self.tl.configure(**{('x' if ori=='horizontal' else 'y')+'scrollcommand':sc.set})
     self.tl.pack(fill='both',expand=True)
-    for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release)]:
+    for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Button-3>',self.timeline_context_click)]:
         self.tl.bind(event,fn)
     def _global_key(e,fn,kname):
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
         if self.media_panel and str(e.widget).startswith(str(self.media_panel)) and kname in ('Delete','Control-z','Control-y'):return
         fn()
+        return 'break'
     for key,fn in [
         ('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),
-        ('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),
+        ('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-d',self.duplicate),
+        ('Control-c',lambda:self.tl_actions.copy_selected()),('Control-v',lambda:self.tl_actions.paste_at_playhead()),
+        ('Control-a',lambda:self.tl_actions.select_all_timeline()),
+        ('Control-n',self.new_session),
         ('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer),
         ('Left',lambda:self.seek(self.at-1000/max(1,self.m['fps']))),
         ('Right',lambda:self.seek(self.at+1000/max(1,self.m['fps']))),
@@ -1255,7 +1262,13 @@ class Studio:
                         t.create_image(x,y+2,anchor='nw',image=pics[min(len(pics)-1,idx)])
                 timeline.wave(t,self.wave.get(self.m['file']),a,b,y+28+max(2,(h-31)//2),max(2,(h-33)//2),self.factor,c['offset'],color=p['waveform_video'])
                 if b-a>90:
-                    name=c['text'][:min(28,int((b-a-12)/8))]
+                    tags=[]
+                    if c.get('compound'):tags.append('⊞')
+                    if c.get('freeze'):tags.append('❄')
+                    if c.get('muted'):tags.append('🔇')
+                    if abs(float(c.get('speed',1.0))-1.0)>=0.05:tags.append(f"{float(c.get('speed',1.0)):g}×")
+                    pfx=(' '.join(tags)+' ') if tags else ''
+                    name=(pfx+c['text'])[:min(30,int((b-a-12)/7.5))]
                     t.create_rectangle(a+1,y+2,a+10+len(name)*7,y+16,fill=p['clip_label_bg'],outline='')
                     t.create_text(a+5,y+9,text=name,anchor='w',fill=p['clip_label_fg'],font=('Arial',-10,'bold'))
             elif k.startswith('A'):
@@ -1292,13 +1305,32 @@ class Studio:
             return
     for a,b,z,q,c in reversed(self.hits):
         if a<=x<b and z<=y<q:
-            self.choose(c,True,bool(e.state&4))
+            if e.state&1:
+                self.ids.add(c['id']);self.sel=c['id'];self.draw();self.inspector()
+            else:
+                self.choose(c,True,bool(e.state&4))
             if c['k'] in self.m['locked']:return
             mode='a' if x-a<4 else 'b' if b-x<4 else 'move'
             group=[(v,v['a'],v['b'],v['offset']) for v in self.m['clips'] if v==c or (self.link and mode=='move' and c['pair'] and v['pair']==c['pair'])]
             if not any(v['k'] in self.m['locked'] for v,*_ in group):self.drag=(x,mode,group,False)
             return
     self.seek((x-120)/self.factor);self.drag='seek'
+ def timeline_context_click(self,e):
+    """Right-click on Timeline: identify exact (trackId, clipId), preserve Playhead & playback, show context menu."""
+    t=self.tl;x,y=t.canvasx(e.x),t.canvasy(e.y)
+    hit_clip=None;hit_track=''
+    for a,b,z,q,c in reversed(self.hits):
+        if a<=x<b and z<=y<q:
+            hit_clip=c;hit_track=c['k'];break
+    if not hit_track:
+        for ya,yb,k in self.lanes:
+            if ya<=y<yb:hit_track=k;break
+    if hit_clip is not None:
+        if hit_clip['id'] not in self.ids:
+            self.choose(hit_clip,True,False)
+        else:
+            self.sel=hit_clip['id']
+    self.tl_menu.show(e,hit_clip,hit_track)
  def move(self,e):
     if not self.drag:return
     x=self.tl.canvasx(e.x)
@@ -1329,22 +1361,11 @@ class Studio:
         self.refresh(False)
  def editable(self):return [c for c in self.m['clips'] if c['id'] in self.ids and c['k'] not in self.m['locked']]
  def delete(self):
-    self.mark()
-    for c in self.editable():self.m['clips'].remove(c)
-    self.choose(None)
+    return self.tl_actions.delete_selected()
  def duplicate(self):
-    self.mark()
-    for c in self.editable():
-        if c['b']>=self.m['dur']:continue
-        d=deepcopy(c);d.update(id=C.uid(),pair=C.uid(),a=c['b'],b=min(self.m['dur'],2*c['b']-c['a']));self.m['clips'].append(d)
-    self.update()
+    return self.tl_actions.duplicate_clip()
  def split(self):
-    self.mark();pairs={}
-    for c in self.editable():
-        if c['a']<self.at<c['b']:
-            d=deepcopy(c);d.update(id=C.uid(),pair=pairs.setdefault(c['pair'],C.uid()) if c['pair'] else C.uid(),a=self.at,offset=c['offset']+round((self.at-c['a'])*c['speed']))
-            c['b']=self.at;self.m['clips'].append(d)
-    self.update()
+    return self.tl_actions.split_at_playhead()
  def seek(self,ms,scrub=False):
     t0=time.perf_counter()
     self.at=max(0,min(self.m['dur']-1,round(ms)))

@@ -129,16 +129,32 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
     g=f'[0:v:0]setpts=PTS-STARTPTS+{start}/1000/TB,{fit_flt}'
     n=0
     clips=subtitles(m,'V1')
-    if len(clips)!=1 or (clips[0]['a'],clips[0]['b'],clips[0]['offset'])!=(0,m['dur'],0):
+    is_single_plain=(
+        len(clips)==1
+        and (clips[0]['a'],clips[0]['b'],clips[0]['offset'])==(0,m['dur'],0)
+        and abs(float(clips[0].get('speed',1.0))-1.0)<0.01
+        and not clips[0].get('freeze')
+    )
+    if not is_single_plain:
         g+=',drawbox=color=black:t=fill'
         for c in clips:
             if c['b']<=start:continue
-            a=max(start,c['a']);pos=c['offset']+a-c['a']
-            if pos>=m['dur']:continue
+            a=max(start,c['a']);dur_s=max(0.01,(c['b']-a)/1000)
+            spd=max(0.25,min(4.0,float(c.get('speed',1.0))))
             n+=1
-            args+=hw_flags+['-ss',str(pos/1000),'-t',str((c['b']-a)/1000),'-i',src_file]
-            pfit=_fit_to_canvas_filter(m.get('w',cw),m.get('h',ch),W,H,fit_mode,bg_hex,f'c{n}')
-            g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
+            if c.get('freeze') and c.get('freeze_img') and Path(c['freeze_img']).is_file():
+                args+=['-loop','1','-t',str(dur_s),'-i',c['freeze_img']]
+                pfit=_fit_to_canvas_filter(cw,ch,W,H,fit_mode,bg_hex,f'c{n}')
+                g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)},setpts=PTS-STARTPTS+{a}/1000/TB[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
+            else:
+                pos=c['offset']+round((a-c['a'])*spd)
+                if pos>=m['dur'] and not c.get('file'):continue
+                clip_src=c.get('file') or src_file
+                src_dur_s=dur_s*spd
+                args+=hw_flags+['-ss',str(pos/1000),'-t',str(src_dur_s),'-i',clip_src]
+                pfit=_fit_to_canvas_filter(m.get('w',cw),m.get('h',ch),W,H,fit_mode,bg_hex,f'c{n}')
+                spd_flt=f',setpts=(PTS-STARTPTS)/{spd:.4f}+{a}/1000/TB' if abs(spd-1.0)>=0.01 else f',setpts=PTS-STARTPTS+{a}/1000/TB'
+                g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)}{spd_flt}[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
     else:g+=transform(clips[0],W,H)
     if fps:g+=f',fps={fps}'
     for k in ['F1','C1','V2']:
@@ -168,7 +184,7 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
     g+=',setpts=PTS-STARTPTS[v]'
     return args,g,W,H
 def mix(m,d,start=0):
-    active=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in m['hidden'] and c['b']>start and c['vol']]
+    active=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in m['hidden'] and not c.get('muted') and c['b']>start and c['vol']]
     if not active:return None
     args=base(); graph=[]; labels=[]
     for i,c in enumerate(active):

@@ -389,10 +389,13 @@ class PerfStats:
 
 def can_fast_direct_audio(m):
     """Return True if audio is unmodified original video audio (skip slow mix.wav build!)."""
-    active = [c for c in m.get('clips', []) if c['k'].startswith('A') and c['k'] not in m.get('hidden', []) and c.get('vol', 100)]
+    active = [c for c in m.get('clips', []) if c['k'].startswith('A') and c['k'] not in m.get('hidden', []) and not c.get('muted') and c.get('vol', 100)]
     if len(active) != 1:
         return False
     c = active[0]
+    v1 = [x for x in m.get('clips', []) if x['k'] == 'V1']
+    if len(v1) != 1 or v1[0].get('muted') or v1[0].get('freeze') or abs(float(v1[0].get('speed', 1.0)) - 1.0) >= 0.01:
+        return False
     return (
         c['k'] == 'A2'
         and c.get('file') == m.get('file')
