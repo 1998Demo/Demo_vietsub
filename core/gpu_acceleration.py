@@ -10,11 +10,11 @@ from typing import Any
 from core.subprocess_utils import no_window_kwargs
 
 GPU_PERF_MODES: list[tuple[str, str]] = [
-    ("auto_perf", "Auto Performance (Mặc định)"),
-    ("balanced", "Balanced Mode (Cân bằng)"),
-    ("high_perf", "High Performance (Hiệu năng cao)"),
-    ("low_vram", "Low VRAM Mode (Tối ưu RTX 3050 4GB)"),
-    ("cpu_only", "CPU Only (Chỉ dùng CPU)"),
+    ("auto_perf", "Tự động (Tối ưu theo phần cứng)"),
+    ("balanced", "Cân bằng (Balanced)"),
+    ("high_perf", "Hiệu suất cao (High Performance)"),
+    ("low_vram", "Tiết kiệm tài nguyên / Low VRAM"),
+    ("cpu_only", "Chỉ dùng CPU (CPU Only)"),
 ]
 
 _NVENC_CHECK_CACHE: dict[str, tuple[bool, bool, bool]] = {}
@@ -82,8 +82,11 @@ class NvidiaTelemetry:
     nvenc_h264: bool = False
     nvenc_hevc: bool = False
     nvdec_cuda: bool = False
+    ct2_cuda_available: bool = False
     onnx_cuda_available: bool = False
+    onnx_directml_available: bool = False
     torch_cuda_available: bool = False
+    compute_capability: str = ""
     gui_render_backend: str = "Qt6 RHI / Direct3D 11 (Windows)"
     cpu_util_pct: float = 0.0
     ram_used_gb: float = 0.0
@@ -99,7 +102,7 @@ class NvidiaTelemetry:
 
     @property
     def cuda_runtime_ready(self) -> bool:
-        return self.onnx_cuda_available or self.torch_cuda_available or self.nvenc_h264
+        return self.ct2_cuda_available or self.onnx_cuda_available or self.torch_cuda_available or self.nvenc_h264
 
 
 @dataclass
@@ -160,17 +163,19 @@ def probe_nvidia_gpu_telemetry(ffmpeg_path: str = "ffmpeg", check_nvenc: bool = 
         gui_render_backend="Qt6 RHI / Direct3D 11 (Windows)" if platform.system() == "Windows" else "Qt6 OpenGL",
     )
 
-    # 1. Đọc nvidia-smi thật
+    # 1. Đọc nvidia-smi thật (kèm Compute Capability để nhận diện chuẩn RTX 5060 sm_120)
     if shutil.which("nvidia-smi"):
         try:
             proc = subprocess.run(
                 [
                     "nvidia-smi",
-                    "--query-gpu=name,driver_version,memory.total,memory.free,memory.used,utilization.gpu,temperature.gpu",
+                    "--query-gpu=name,driver_version,memory.total,memory.free,memory.used,utilization.gpu,temperature.gpu,compute_cap",
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 **no_window_kwargs(),
             )
@@ -189,6 +194,8 @@ def probe_nvidia_gpu_telemetry(ffmpeg_path: str = "ffmpeg", check_nvenc: bool = 
                         tel.temperature_c = int(float(parts[6]))
                     except ValueError:
                         tel.temperature_c = None
+                    if len(parts) >= 8:
+                        tel.compute_capability = parts[7]
         except Exception:
             pass
 
@@ -196,12 +203,22 @@ def probe_nvidia_gpu_telemetry(ffmpeg_path: str = "ffmpeg", check_nvenc: bool = 
     if check_nvenc and tel.has_nvidia:
         tel.nvenc_h264, tel.nvenc_hevc, tel.nvdec_cuda = _probe_nvenc_real(ffmpeg_path)
 
-    # 3. Kiểm tra ONNX Runtime CUDA Provider & PyTorch CUDA
+    # 3. Kiểm tra CTranslate2 CUDA (Faster-Whisper), ONNX Runtime CUDA/DirectML & PyTorch CUDA thực tế
+    if importlib.util.find_spec("ctranslate2") is not None:
+        try:
+            import ctranslate2
+
+            tel.ct2_cuda_available = int(ctranslate2.get_cuda_device_count()) > 0
+        except Exception:
+            tel.ct2_cuda_available = False
+
     if importlib.util.find_spec("onnxruntime") is not None:
         try:
             import onnxruntime as ort
 
-            tel.onnx_cuda_available = "CUDAExecutionProvider" in ort.get_available_providers()
+            provs = set(ort.get_available_providers())
+            tel.onnx_cuda_available = "CUDAExecutionProvider" in provs
+            tel.onnx_directml_available = "DmlExecutionProvider" in provs
         except Exception:
             pass
     # Chỉ kiểm tra torch.cuda nếu torch đã được nạp sẵn (không nạp DLL PyTorch nặng trên luồng giao diện)
@@ -214,17 +231,30 @@ def probe_nvidia_gpu_telemetry(ffmpeg_path: str = "ffmpeg", check_nvenc: bool = 
         except Exception:
             pass
 
-    # 4. Đọc CPU & RAM thực tế
-    if importlib.util.find_spec("psutil") is not None:
-        try:
-            import psutil  # type: ignore
+    # 4. Đọc CPU & RAM thực tế (ưu tiên Win32 native trong core.perf_profiler, không phụ thuộc psutil)
+    try:
+        from core.perf_profiler import get_perf_profiler, read_memory_stats
 
-            tel.cpu_util_pct = round(float(psutil.cpu_percent(interval=0.05)), 1)
-            vm = psutil.virtual_memory()
-            tel.ram_total_gb = round(vm.total / (1024**3), 1)
-            tel.ram_used_gb = round((vm.total - vm.available) / (1024**3), 1)
-        except Exception:
-            pass
+        mem = read_memory_stats()
+        if mem.get("ram_total_gb") is not None:
+            tel.ram_total_gb = round(float(mem["ram_total_gb"]), 1)
+        if mem.get("ram_used_gb") is not None:
+            tel.ram_used_gb = round(float(mem["ram_used_gb"]), 1)
+        snap = get_perf_profiler().snapshot(poll_gpu=False)
+        if snap.cpu_pct is not None:
+            tel.cpu_util_pct = round(float(snap.cpu_pct), 1)
+    except Exception:
+        pass
+    try:
+        from core.resource_manager.resource_governor import get_resource_governor
+
+        get_resource_governor().update_hardware_capabilities(
+            vram_total_mb=tel.vram_total_mb,
+            cuda_ct2_ready=tel.ct2_cuda_available,
+            nvenc_ready=tel.nvenc_h264,
+        )
+    except Exception:
+        pass
     return tel
 
 
@@ -252,37 +282,38 @@ def build_vram_optimized_profile(
     # Dành 750MB VRAM cho Windows DWM & giao diện Demo98 VietSub
     usable_mb = max(0, telemetry.vram_free_mb - 750)
     total_gb = telemetry.vram_total_gb
+    whisper_gpu_ok = bool(c.gpu_ai_accel and (telemetry.ct2_cuda_available or telemetry.torch_cuda_available))
 
     if mode == "low_vram" or total_gb <= 4.5:
         return VRAMOptimizationProfile(
-            profile_name="NVIDIA RTX 3050 – OPTIMIZED 4GB VRAM",
+            profile_name=f"Tiết kiệm VRAM ({telemetry.gpu_name})",
             safe_vram_budget_mb=min(usable_mb, 3200),
-            whisper_device="cuda" if telemetry.torch_cuda_available else "cpu",
+            whisper_device="cuda" if whisper_gpu_ok else "cpu",
             whisper_compute_type="int8_float16",
             llm_context_length=2048,
             batch_size=10,
             use_nvenc=telemetry.nvenc_h264 and c.gpu_nvenc_render,
             auto_unload_between_stages=True,
-            note="Giới hạn 1 model AI/lần, tự giải phóng VRAM giữa UVR → Whisper → Dịch → TTS → NVENC.",
+            note="Giới hạn 1 model AI/lần, tự giải phóng VRAM giữa các công đoạn.",
         )
 
     if mode == "high_perf" and total_gb >= 7.5:
         return VRAMOptimizationProfile(
-            profile_name=f"High Performance ({telemetry.gpu_name})",
+            profile_name=f"Hiệu suất cao ({telemetry.gpu_name})",
             safe_vram_budget_mb=usable_mb,
-            whisper_device="cuda" if telemetry.torch_cuda_available else "cpu",
+            whisper_device="cuda" if whisper_gpu_ok else "cpu",
             whisper_compute_type="float16",
             llm_context_length=4096,
             batch_size=20,
             use_nvenc=telemetry.nvenc_h264 and c.gpu_nvenc_render,
             auto_unload_between_stages=c.gpu_auto_unload,
-            note="Tận dụng tối đa NVENC + FP16 trên GPU >= 8GB VRAM.",
+            note="Tận dụng tối đa CTranslate2 CUDA FP16 + NVENC trên GPU >= 8GB VRAM.",
         )
 
     return VRAMOptimizationProfile(
-        profile_name=f"Auto / Balanced ({telemetry.gpu_name})",
+        profile_name=f"Tự động / Cân bằng ({telemetry.gpu_name})",
         safe_vram_budget_mb=usable_mb,
-        whisper_device="cuda" if telemetry.torch_cuda_available else "cpu",
+        whisper_device="cuda" if whisper_gpu_ok else "cpu",
         whisper_compute_type="float16" if total_gb >= 6.0 else "int8_float16",
         llm_context_length=4096 if total_gb >= 6.0 else 2048,
         batch_size=15,

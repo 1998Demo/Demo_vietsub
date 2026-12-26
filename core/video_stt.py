@@ -298,15 +298,35 @@ class VideoSRTExtractor:
             WhisperModel = self._get_whisper_cls()
 
             def _load_model(device: str) -> Any:
+                from core.perf_profiler import get_perf_profiler
+
+                prof = get_perf_profiler()
                 try:
                     if device == "gpu":
-                        try:
-                            return WhisperModel(resolved_ref, device="cuda", compute_type="int8_float16")
-                        except Exception as gpu_exc:
-                            if "vocabulary" in str(gpu_exc).lower():
-                                raise
-                            return WhisperModel(resolved_ref, device="cpu", compute_type="int8")
-                    return WhisperModel(resolved_ref, device="cpu", compute_type="int8")
+                        pref_type = "float16" if self.gpu_manager.vram_limit_gb >= 6.0 else "int8_float16"
+                        for ct in (pref_type, "int8_float16", "int8"):
+                            try:
+                                m = WhisperModel(resolved_ref, device="cuda", compute_type=ct)
+                                prof.set_runtime_state(
+                                    ai_engine=f"Faster-Whisper ({Path(resolved_ref).name})",
+                                    active_device=f"CUDA GPU ({ct})",
+                                )
+                                return m
+                            except Exception as gpu_exc:
+                                if "vocabulary" in str(gpu_exc).lower():
+                                    raise
+                        m = WhisperModel(resolved_ref, device="cpu", compute_type="int8")
+                        prof.set_runtime_state(
+                            ai_engine=f"Faster-Whisper ({Path(resolved_ref).name})",
+                            active_device="CPU (int8 fallback)",
+                        )
+                        return m
+                    m = WhisperModel(resolved_ref, device="cpu", compute_type="int8")
+                    prof.set_runtime_state(
+                        ai_engine=f"Faster-Whisper ({Path(resolved_ref).name})",
+                        active_device="CPU (int8)",
+                    )
+                    return m
                 except Exception as load_exc:
                     if "vocabulary" in str(load_exc).lower() or "model.bin" in str(load_exc).lower():
                         rep_err = ModelValidator().validate_whisper_dir(resolved_ref)

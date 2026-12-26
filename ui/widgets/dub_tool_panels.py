@@ -194,15 +194,28 @@ class ThumbnailStudioPanel(QWidget):
         if not ff:
             return
         out = Path(vpath).parent / f".hvsub_thumb_tmp_{Path(vpath).stem}.png"
-        subprocess.run(
-            [ff, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, sec):.2f}", "-i", str(vpath), "-frames:v", "1", str(out)],
-            capture_output=True,
-            check=False,
-            **no_window_kwargs(),
-        )
-        if out.is_file():
-            self._cfg.source_image = str(out)
-            self._sync_and_render()
+        # Chạy FFmpeg chụp khung hình ở luồng nền — không chặn UI Thread (§04)
+        import threading
+        from PySide6.QtCore import QTimer
+        from core.subprocess_utils import run_managed_subprocess
+
+        def _bg_capture() -> None:
+            try:
+                run_managed_subprocess(
+                    [ff, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, sec):.2f}", "-i", str(vpath), "-frames:v", "1", str(out)],
+                    label="thumb-capture",
+                    timeout=15.0,
+                    text=False,
+                )
+            except Exception:
+                return
+            if out.is_file():
+                def _apply() -> None:
+                    self._cfg.source_image = str(out)
+                    self._sync_and_render()
+                QTimer.singleShot(0, self, _apply)
+
+        threading.Thread(target=_bg_capture, name="dm-thumb-capture", daemon=True).start()
 
     def capture_at_playhead(self) -> None:
         if not self._get_video_info:

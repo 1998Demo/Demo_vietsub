@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import bisect
 import math
+import time
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
@@ -51,6 +53,7 @@ class VideoPreviewCanvas(QWidget):
     mask_undo_requested = Signal()
     mask_quick_action = Signal(str, str)  # (region_id, action: cycle_mode|blur_dec|blur_inc|toggle_lock|toggle_vis)
     frame_sampled = Signal(object)  # QImage mẫu cho lưới thumbnail 84 Preset & Scopes
+    raw_frame_ready = Signal(object)  # QImage thô trước hiệu ứng chia sẻ cho khung Video gốc (tránh giải mã 2 lần)
     subtitle_edited = Signal(int, str)  # (cue_index, new_text) khi nhấp đúp sửa trực tiếp phụ đề trên video
 
     # Tín hiệu chỉnh sửa trực tiếp phụ đề (kéo lên/xuống, sửa lời inline, tạo lại giọng, xuất MP4)
@@ -92,6 +95,10 @@ class VideoPreviewCanvas(QWidget):
         self._layers: list[TextLayer] = []
         self._selected_id: str = ""
         self._subtitle_cues: list[Any] = []
+        self._subtitle_starts_ms: list[int] = []
+        self._subtitle_sorted: bool = False
+        self._preview_quality: str = "auto"  # auto | full | half | quarter | proxy
+        self._last_frame_mono: float = 0.0
         self._last_subtitle_rect: QRectF = QRectF()
         self._last_subtitle_idx: int = -1
         self._inline_subtitle_idx: int = -1
@@ -262,9 +269,28 @@ class VideoPreviewCanvas(QWidget):
         self.update()
 
     def set_subtitle_cues(self, cues: list[Any]) -> None:
-        """Cập nhật danh sách phụ đề độc lập với TextLayer để hiển thị tức thì trên Video Preview."""
+        """Cập nhật danh sách phụ đề độc lập với TextLayer (kèm chỉ mục thời gian O(log N) cho 1.000+ câu)."""
         self._subtitle_cues = list(cues)
+        starts: list[int] = []
+        prev = -1
+        is_sorted = True
+        for c in self._subtitle_cues:
+            s = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)))
+            if s < prev:
+                is_sorted = False
+            prev = s
+            starts.append(s)
+        self._subtitle_starts_ms = starts
+        self._subtitle_sorted = is_sorted
         self.update()
+
+    def set_preview_quality(self, quality: str) -> None:
+        """Chọn chất lượng hiển thị Preview (auto|full|half|quarter|proxy) — KHÔNG ảnh hưởng Render gốc (§08)."""
+        q = str(quality or "auto").lower()
+        if q in ("auto", "full", "half", "quarter", "proxy"):
+            self._preview_quality = q
+            self._cache_key = None
+            self.update()
 
     def set_subtitle_style(self, style: Any) -> None:
         """Cập nhật cấu hình hiển thị phụ đề dịch S2 (hỗ trợ cả full TextLayer style & legacy dict)."""
@@ -440,7 +466,20 @@ class VideoPreviewCanvas(QWidget):
 
     def active_subtitle_index_at(self, time_ms: int | None = None) -> int:
         t = self._time_ms if time_ms is None else int(time_ms)
-        for idx, c in enumerate(self._subtitle_cues):
+        cues = self._subtitle_cues
+        if not cues:
+            return -1
+        if self._subtitle_sorted and len(self._subtitle_starts_ms) == len(cues):
+            pos = bisect.bisect_right(self._subtitle_starts_ms, t) - 1
+            # Quét lùi nhẹ tối đa 8 câu phòng trường hợp phụ đề chồng nhẹ thời gian
+            for idx in range(pos, max(-1, pos - 8), -1):
+                c = cues[idx]
+                s_ms = self._subtitle_starts_ms[idx]
+                e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)))
+                if s_ms <= t <= e_ms:
+                    return idx
+            return -1
+        for idx, c in enumerate(cues):
             s_ms = int(getattr(c, "sub_start_ms", getattr(c, "start_ms", 0)))
             e_ms = int(getattr(c, "sub_end_ms", getattr(c, "end_ms", 0)))
             if s_ms <= t <= e_ms:
@@ -789,6 +828,35 @@ class VideoPreviewCanvas(QWidget):
         img = frame.toImage()
         if img.isNull():
             return
+        # Ghi nhận FPS Preview & số frame bị rớt thực tế vào PerformanceProfiler (§03 & §08)
+        now_m = time.monotonic()
+        dropped = 0
+        if self._last_frame_mono > 0.0:
+            dt = now_m - self._last_frame_mono
+            if 0.11 < dt < 1.0:
+                dropped = max(0, int(round(dt / 0.0416)) - 1)
+        self._last_frame_mono = now_m
+        try:
+            from core.perf_profiler import get_perf_profiler
+            from core.resource_manager.resource_governor import get_resource_governor
+
+            get_perf_profiler().record_preview_frame(dropped=dropped)
+            scale = get_resource_governor().preview_scale_factor(system_under_load=(dropped >= 2))
+            if self._preview_quality == "full":
+                scale = 1.0
+            elif self._preview_quality == "half":
+                scale = 0.5
+            elif self._preview_quality in ("quarter", "proxy"):
+                scale = 0.25
+        except Exception:
+            scale = 1.0
+
+        # Thu nhỏ khung hiển thị Preview theo chế độ (1/2, 1/4, Proxy, Auto) — KHÔNG tác động Render gốc
+        if scale < 0.99 and img.width() > 360 and img.height() > 360:
+            tw = max(180, int(round(img.width() * scale)))
+            th = max(180, int(round(img.height() * scale)))
+            img = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+
         # Tách bản sao CPU định dạng RGB32/ARGB32_Premultiplied ổn định để tránh nhấp nháy khi GPU tái sử dụng buffer
         if img.format() != QImage.Format.Format_ARGB32_Premultiplied:
             img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
@@ -800,6 +868,7 @@ class VideoPreviewCanvas(QWidget):
         if not self._frame_sample_emitted:
             self._frame_sample_emitted = True
             self.frame_sampled.emit(img)
+        self.raw_frame_ready.emit(img)
         self.update()
 
     def _video_rect(self) -> QRectF:

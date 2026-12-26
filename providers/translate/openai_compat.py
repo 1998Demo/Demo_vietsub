@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -58,6 +61,20 @@ class OpenAICompatibleTranslateProvider(TranslateProvider):
         self.gpu_manager = gpu_manager
         self.config = config
         self._client = http_client
+        self._pooled_client: httpx.Client | None = None
+        self._pool_lock = threading.Lock()
+        self._resp_cache_lock = threading.Lock()
+        self._resp_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._resp_cache_max = 128
+
+    def close(self) -> None:
+        with self._pool_lock:
+            if self._pooled_client is not None:
+                try:
+                    self._pooled_client.close()
+                except Exception:
+                    pass
+                self._pooled_client = None
 
     @property
     def base_url(self) -> str:
@@ -80,9 +97,16 @@ class OpenAICompatibleTranslateProvider(TranslateProvider):
         return h
 
     def _client_ctx(self) -> tuple[httpx.Client, bool]:
+        """Tái sử dụng kết nối HTTP Keep-Alive (Connection Pooling + Timeout tách biệt connect/read · §15)."""
         if self._client is not None:
             return self._client, False
-        return httpx.Client(timeout=90.0), True
+        with self._pool_lock:
+            if self._pooled_client is None or self._pooled_client.is_closed:
+                self._pooled_client = httpx.Client(
+                    timeout=httpx.Timeout(connect=10.0, read=75.0, write=15.0, pool=10.0),
+                    limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=45.0),
+                )
+            return self._pooled_client, False
 
     def _filter_model_id(self, model_id: str) -> bool:
         return bool(model_id)
@@ -205,13 +229,31 @@ class OpenAICompatibleTranslateProvider(TranslateProvider):
         elif self.SUPPORTS_JSON_OBJECT_MODE:
             body["response_format"] = {"type": "json_object"}
 
+        # Cache kết quả theo (model + system_prompt + user_prompt + schema) tránh gửi trùng yêu cầu trả phí (§11/§15)
+        cache_key = ""
+        if not image_data_urls:
+            h_raw = f"{use_model}|{temperature:.2f}|{system_prompt}|{user_prompt}|{json.dumps(json_schema or {}, sort_keys=True)}"
+            cache_key = hashlib.sha256(h_raw.encode("utf-8", errors="ignore")).hexdigest()
+            with self._resp_cache_lock:
+                cached_res = self._resp_cache.get(cache_key)
+                if cached_res is not None:
+                    self._resp_cache.move_to_end(cache_key)
+                    return json.loads(json.dumps(cached_res))
+
         client, should_close = self._client_ctx()
+        t_req0 = time.perf_counter()
         try:
             resp = client.post(
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(api_key),
                 json=body,
             )
+            try:
+                from core.perf_profiler import get_perf_profiler
+
+                get_perf_profiler().record_api_latency((time.perf_counter() - t_req0) * 1000.0, stage="openai_api")
+            except Exception:
+                pass
             if resp.status_code >= 400:
                 code = resp.status_code
                 retry_after = 0.0
@@ -247,7 +289,13 @@ class OpenAICompatibleTranslateProvider(TranslateProvider):
         if msg.get("refusal"):
             raise OpenAIAPIError(f"{self.spec.name} ({use_model}) từ chối yêu cầu: {msg['refusal']}", retryable=False)
         content = str(msg.get("content", ""))
-        return _extract_json_dict(content)
+        parsed = _extract_json_dict(content)
+        if cache_key and isinstance(parsed, dict):
+            with self._resp_cache_lock:
+                self._resp_cache[cache_key] = json.loads(json.dumps(parsed))
+                while len(self._resp_cache) > self._resp_cache_max:
+                    self._resp_cache.popitem(last=False)
+        return parsed
 
     def translate(
         self,

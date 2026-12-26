@@ -1906,7 +1906,23 @@ class TracksTimelineWidget(QWidget):
 
     def _on_media_ready(self, path_str: str, media: object) -> None:
         if isinstance(media, TimelineMediaData):
-            self.canvas.media_by_path[path_str] = media
+            # Giới hạn LRU bộ nhớ Filmstrip/Waveform theo ResourceGovernor chống phình RAM khi đổi 20+ video (§12)
+            try:
+                from core.resource_manager.resource_governor import get_resource_governor
+
+                max_entries = max(2, int(get_resource_governor().current_policy().timeline_media_cache_entries))
+            except Exception:
+                max_entries = 4
+            store = self.canvas.media_by_path
+            if path_str in store:
+                store.pop(path_str, None)
+            store[path_str] = media
+            while len(store) > max_entries:
+                old_k = next(iter(store))
+                old_m = store.pop(old_k, None)
+                if isinstance(old_m, TimelineMediaData):
+                    old_m.thumbnails.clear()
+                    old_m.waveform_peaks.clear()
             self.canvas.update()
 
     def set_header_width(self, px: int) -> None:
@@ -1974,10 +1990,24 @@ class TracksTimelineWidget(QWidget):
         self.canvas.sync_size()
 
     def set_playhead_ms(self, pos_ms: int) -> None:
-        self.canvas.playhead_ms = max(0, int(pos_ms))
-        self.controller.current_time_sec = self.canvas.playhead_ms / 1000.0
+        old_ms = self.canvas.playhead_ms
+        new_ms = max(0, int(pos_ms))
+        if old_ms == new_ms:
+            return
+        old_x = self.canvas._ms_to_x(old_ms)
+        self.canvas.playhead_ms = new_ms
+        self.controller.current_time_sec = new_ms / 1000.0
         self._update_timecode_label()
-        self.canvas.update()
+        # Chỉ vẽ lại đúng 2 dải dọc hẹp của Playhead cũ & mới (tách lớp Playhead khỏi lớp Clip tĩnh · §09)
+        new_x = self.canvas._ms_to_x(new_ms)
+        h = self.canvas.height()
+        if abs(new_x - old_x) <= 40:
+            x0 = max(0, min(old_x, new_x) - 10)
+            w = abs(new_x - old_x) + 22
+            self.canvas.update(QRect(x0, 0, w, h))
+        else:
+            self.canvas.update(QRect(max(0, old_x - 10), 0, 22, h))
+            self.canvas.update(QRect(max(0, new_x - 10), 0, 22, h))
 
     def set_video_speed(self, speed: float) -> None:
         spd = max(0.25, min(4.0, float(speed)))

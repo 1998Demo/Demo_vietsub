@@ -106,6 +106,7 @@ class ModelsView(QWidget):
     resources_changed = Signal()
     _bg_prog_sig = Signal(int, int, str)
     _bg_done_sig = Signal(bool, object, str)
+    _inv_ready_sig = Signal(object)
 
     def __init__(
         self,
@@ -125,6 +126,8 @@ class ModelsView(QWidget):
         self._active_bg_on_done: Callable[[bool, Any, str], None] | None = None
         self._bg_prog_sig.connect(self._on_main_bg_progress, Qt.ConnectionType.QueuedConnection)
         self._bg_done_sig.connect(self._on_main_bg_done, Qt.ConnectionType.QueuedConnection)
+        self._inv_ready_sig.connect(self._apply_inventory_snapshot, Qt.ConnectionType.QueuedConnection)
+        self._inv_scanning: bool = False
         self.is_app_busy_fn = is_app_busy_fn
 
         self.manager = ResourceUpdateManager(
@@ -372,10 +375,9 @@ class ModelsView(QWidget):
         tm.theme_changed.connect(self._apply_module_theme)
         self._apply_module_theme(tm.tokens())
 
-        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
-            self.refresh_table()
-        else:
-            QTimer.singleShot(150, self.refresh_table)
+        # Lazy Loading (§07): không quét toàn bộ ổ đĩa/FFmpeg đồng bộ lúc khởi động ứng dụng;
+        # chỉ quét lần đầu khi người dùng mở trang Quản lý tài nguyên hoặc gọi refresh_table() trực tiếp.
+        self._initial_refreshed: bool = False
 
     def _build_more_menu(self) -> None:
         self._more_menu.clear()
@@ -425,6 +427,9 @@ class ModelsView(QWidget):
     # ------------------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if not getattr(self, "_initial_refreshed", False):
+            self._initial_refreshed = True
+            self.refresh_table_async()
         if self.tabs.currentIndex() == 0:
             self._hw_monitor.start()
 
@@ -1689,8 +1694,28 @@ class ModelsView(QWidget):
     # ------------------------------------------------------------------
     # NẠP DỮ LIỆU KIỂM KÊ THẬT VÀO DASHBOARD + 9 TAB
     # ------------------------------------------------------------------
+    def refresh_table_async(self) -> None:
+        """Quét kiểm kê hệ thống ở luồng nền — TUYỆT ĐỐI không chặn UI Thread khi chuyển sang tab Tài nguyên."""
+        if getattr(self, "_inv_scanning", False):
+            return
+        self._inv_scanning = True
+        import threading
+
+        def _bg() -> None:
+            try:
+                snap = self.manager.scan_inventory()
+                self._inv_ready_sig.emit(snap)
+            except Exception:
+                self._inv_scanning = False
+
+        threading.Thread(target=_bg, name="dm-inventory-scan", daemon=True).start()
+
     def refresh_table(self) -> None:
         snap = self.manager.scan_inventory()
+        self._apply_inventory_snapshot(snap)
+
+    def _apply_inventory_snapshot(self, snap: InventorySnapshot) -> None:
+        self._inv_scanning = False
         self._snapshot = snap
         hw = snap.hardware
         prof = str(self.cmb_profile.currentData() or "balanced")

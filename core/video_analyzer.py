@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
 import shutil
 import struct
 import subprocess
+import threading
 import uuid
 import wave
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +18,10 @@ from typing import Any
 from core.subprocess_utils import no_window_kwargs
 
 StatusCallback = Callable[[str], None]
+
+_ANALYZE_CACHE_LOCK = threading.Lock()
+_ANALYZE_CACHE: OrderedDict[tuple[str, int, int, bool], DeepVideoAnalysis] = OrderedDict()
+_ANALYZE_CACHE_MAX = 24
 
 
 @dataclass
@@ -265,14 +272,29 @@ def analyze_video_deep(
         return res
 
     try:
-        res.file_size_bytes = int(p.stat().st_size)
+        st = p.stat()
+        res.file_size_bytes = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
     except Exception:
         res.file_size_bytes = 0
+        mtime_ns = 0
 
     if res.file_size_bytes < 512:
         res.corrupted = True
         res.error = "Tệp video quá nhỏ hoặc rỗng."
         return res
+
+    # Cache metadata FFprobe theo (đường dẫn, dung lượng, mtime, generate_assets) (§11 Công đoạn 01)
+    cache_key = (str(p.resolve()), res.file_size_bytes, mtime_ns, bool(generate_assets))
+    with _ANALYZE_CACHE_LOCK:
+        cached = _ANALYZE_CACHE.get(cache_key)
+        if cached is not None:
+            _ANALYZE_CACHE.move_to_end(cache_key)
+            cloned = copy.deepcopy(cached)
+            cloned.session_id = session_id or uuid.uuid4().hex[:16]
+            cloned.session_version = int(session_version)
+            _emit("Đã nạp nhanh thông số video từ bộ nhớ đệm...")
+            return cloned
 
     # Kiểm tra dung lượng ổ đĩa tạm
     try:
@@ -481,5 +503,12 @@ def analyze_video_deep(
                         pass
             except Exception:
                 pass
+
+    if res.readable and not res.corrupted:
+        with _ANALYZE_CACHE_LOCK:
+            _ANALYZE_CACHE[cache_key] = copy.deepcopy(res)
+            _ANALYZE_CACHE.move_to_end(cache_key)
+            while len(_ANALYZE_CACHE) > _ANALYZE_CACHE_MAX:
+                _ANALYZE_CACHE.popitem(last=False)
 
     return res

@@ -35,6 +35,7 @@ from core.gpu_acceleration import (
 from core.resource_manager import load_app_version
 from ui.theme import ThemeAppearanceConfig, get_theme_manager
 from ui.widgets.google_ai_settings_panel import GoogleAISettingsPanel
+from ui.widgets.system_perf_panel import SystemPerformancePanel
 
 
 class _GPUProbeWorker(QObject):
@@ -167,6 +168,19 @@ class SettingsView(QWidget):
             gpu_grid.addWidget(cb, i // 3, i % 3)
         gpu_lay.addLayout(gpu_grid)
         layout.addWidget(grp_gpu)
+
+        # ===== 1B-2. BẢNG GIÁM SÁT HIỆU NĂNG HỆ THỐNG TRỰC TIẾP (THU GỌN · §16) =====
+        self.perf_panel = SystemPerformancePanel(
+            ffmpeg_path=str(self.config.get("ffmpeg_path", "ffmpeg")),
+            data_root=self.config.data_root,
+            on_clear_cache=self.on_clear_cache,
+            start_expanded=False,
+            compact=False,
+            parent=self,
+        )
+        self.perf_panel.resource_mode_changed.connect(lambda m: self.config.set("resource_perf_mode", m, save=True))
+        self.perf_panel.preview_quality_changed.connect(lambda q: self.config.set("preview_quality_mode", q, save=True))
+        layout.addWidget(self.perf_panel)
 
         # ===== 1C. TÀI KHOẢN GOOGLE & GEMINI AI (OAUTH 2.0 PKCE · API KEY MANAGER · AUTO DIAGNOSTIC) =====
         self.google_ai_panel = GoogleAISettingsPanel(self.config, parent=self)

@@ -124,7 +124,16 @@ class AutoTracksBridge(QObject):
         self.sync_issues_updated.emit(video_id, issues)
         return cue
 
-    def mark_translation_edited(self, video_id: str, cue_id: str, new_text: str, *, sync_dubbing_text: bool = False) -> AutoTrackCue | None:
+    def mark_translation_edited(
+        self,
+        video_id: str,
+        cue_id: str,
+        new_text: str,
+        *,
+        sync_dubbing_text: bool = False,
+        auto_save: bool = True,
+        run_audit: bool = True,
+    ) -> AutoTrackCue | None:
         """Đánh dấu câu thoại đã chỉnh sửa bản dịch -> bảo vệ trường translated_text (không khóa track khác)."""
         cue = self.store.get_cue(video_id, cue_id)
         if cue is None:
@@ -138,13 +147,21 @@ class AutoTracksBridge(QObject):
         cue.revision += 1
         if cue.has_valid_audio():
             cue.dirty_tts = True
-        self.store.upsert_cue(cue, auto_save=True)
-        issues = detect_sync_issues(self.store.get_cues(video_id), self.store.get_video_duration(video_id))
+        self.store.upsert_cue(cue, auto_save=auto_save)
         self.cue_updated.emit(video_id, cue)
-        self.sync_issues_updated.emit(video_id, issues)
+        if run_audit:
+            issues = detect_sync_issues(self.store.get_cues(video_id), self.store.get_video_duration(video_id))
+            self.sync_issues_updated.emit(video_id, issues)
         return cue
 
-    def update_cue_source_text(self, video_id: str, cue_id: str, new_text: str) -> AutoTrackCue | None:
+    def update_cue_source_text(
+        self,
+        video_id: str,
+        cue_id: str,
+        new_text: str,
+        *,
+        auto_save: bool = True,
+    ) -> AutoTrackCue | None:
         """Cập nhật nội dung phụ đề gốc (S1) độc lập, không ảnh hưởng bản dịch S2 hay giọng đọc."""
         cue = self.store.get_cue(video_id, cue_id)
         if cue is None:
@@ -152,7 +169,7 @@ class AutoTracksBridge(QObject):
         cue.source_text = new_text
         cue.mark_field_manual("source_text")
         cue.revision += 1
-        self.store.upsert_cue(cue, auto_save=True)
+        self.store.upsert_cue(cue, auto_save=auto_save)
         self.cue_updated.emit(video_id, cue)
         return cue
 
@@ -193,6 +210,7 @@ class AutoTracksBridge(QObject):
         selected_cue_ids: list[str] | None = None,
         speaker_id: str = "",
         auto_save: bool = True,
+        emit_updates: bool = True,
     ) -> list[AutoTrackCue]:
         """Áp dụng style theo phạm vi: current | selected | all_s2 | all_s1 | same_speaker.
         CHỈ thay đổi thuộc tính trình bày, KHÔNG bao giờ đổi nội dung, timestamp hay giọng đọc."""
@@ -229,8 +247,10 @@ class AutoTracksBridge(QObject):
 
         if auto_save:
             self.store.save_video_state(video_id)
-        for c in updated:
-            self.cue_updated.emit(video_id, c)
+        # Tránh phát 1.000 signal cue_updated liên tiếp khi đổi font/cỡ chữ toàn track (style không đổi vị trí Timeline)
+        if emit_updates and len(updated) <= 12:
+            for c in updated:
+                self.cue_updated.emit(video_id, c)
         return updated
 
     def update_cue_timing(

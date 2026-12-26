@@ -109,8 +109,22 @@ class VoiceLibraryManager:
             )
         return out
 
-    def list_all_voices(self) -> list[DubVoiceProfile]:
-        """Tổng hợp toàn bộ giọng đọc thật từ các engine đã cài đặt + giọng cá nhân đã lưu."""
+    _VOICES_CACHE: list[DubVoiceProfile] | None = None
+    _VOICES_CACHE_TS: float = 0.0
+
+    def invalidate_voices_cache(self) -> None:
+        VoiceLibraryManager._VOICES_CACHE = None
+        VoiceLibraryManager._VOICES_CACHE_TS = 0.0
+
+    def list_all_voices(self, force_refresh: bool = False) -> list[DubVoiceProfile]:
+        """Tổng hợp toàn bộ giọng đọc thật từ các engine đã cài đặt + giọng cá nhân (có cache 30s tránh quét lặp lúc khởi động)."""
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and VoiceLibraryManager._VOICES_CACHE is not None
+            and (now - VoiceLibraryManager._VOICES_CACHE_TS) < 30.0
+        ):
+            return list(VoiceLibraryManager._VOICES_CACHE)
         favs = self.load_favorites()
         profiles: list[DubVoiceProfile] = []
 
@@ -166,6 +180,8 @@ class VoiceLibraryManager:
             cv.is_favorite = cv.unique_key in favs
             profiles.append(cv)
 
+        VoiceLibraryManager._VOICES_CACHE = list(profiles)
+        VoiceLibraryManager._VOICES_CACHE_TS = time.monotonic()
         return profiles
 
     # --- Giọng cá nhân (Clone Voice Library) ---

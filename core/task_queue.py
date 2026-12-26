@@ -19,6 +19,12 @@ class TaskControl:
         self._pause_event = threading.Event()
         self._pause_event.set()  # Không tạm dừng mặc định
         self._cancel_event = threading.Event()
+        self._hook_lock = threading.Lock()
+        self._cancel_hooks: list[Callable[[], None]] = []
+
+    def register_cancel_hook(self, fn: Callable[[], None]) -> None:
+        with self._hook_lock:
+            self._cancel_hooks.append(fn)
 
     def pause(self) -> None:
         self._pause_event.clear()
@@ -29,6 +35,14 @@ class TaskControl:
     def cancel(self) -> None:
         self._cancel_event.set()
         self._pause_event.set()  # Đánh thức luồng nếu đang tạm dừng
+        with self._hook_lock:
+            hooks = list(self._cancel_hooks)
+            self._cancel_hooks.clear()
+        for fn in hooks:
+            try:
+                fn()
+            except Exception:
+                pass
 
     @property
     def is_paused(self) -> bool:
@@ -149,12 +163,24 @@ class BackgroundTaskManager(QObject):
         self._busy = False
         self._current_control = None
         self._active_worker = None
+        try:
+            from core.perf_profiler import get_perf_profiler
+
+            get_perf_profiler().set_runtime_state(active_workers=0, queued_tasks=0, active_module="Idle")
+        except Exception:
+            pass
         if self._active_signals is not None:
             self._active_signals.deleteLater()
             self._active_signals = None
 
     @Slot(str)
     def _on_worker_started(self, name: str) -> None:
+        try:
+            from core.perf_profiler import get_perf_profiler
+
+            get_perf_profiler().set_runtime_state(active_workers=1, queued_tasks=0, active_module=name)
+        except Exception:
+            pass
         self.task_started.emit(name)
 
     @Slot(int, int, str)
@@ -210,6 +236,12 @@ class BackgroundTaskManager(QObject):
     def cancel(self) -> None:
         if self._current_control:
             self._current_control.cancel()
+            try:
+                from core.subprocess_utils import terminate_managed_processes
+
+                terminate_managed_processes(timeout_sec=1.5)
+            except Exception:
+                pass
             self.pause_state_changed.emit(False)
 
     # Alias tương thích cho các hộp thoại tiến trình (Universal Processing Center)

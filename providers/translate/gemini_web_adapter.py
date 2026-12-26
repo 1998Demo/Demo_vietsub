@@ -140,23 +140,24 @@ class GeminiWebTranslateProvider(TranslateProvider):
         except Exception as exc:
             return {"ok": False, "code": "bridge_offline", "http_status": 502, "message": f"Mất kết nối Web Bridge: {exc}"}
 
-    def list_models(self) -> list[ModelInfo]:
-        try:
-            with httpx.Client(timeout=0.35) as cli:
-                r = cli.get(f"{self._base_url()}/api/models")
-                if r.status_code == 200:
-                    items = r.json().get("models") or []
-                    if items:
-                        return [
-                            ModelInfo(
-                                id=str(m.get("id", "gemini-web-active")),
-                                name=str(m.get("name", "Model đang chọn trên Google AI Studio")),
-                                description=str(m.get("description", "")),
-                            )
-                            for m in items
-                        ]
-        except Exception:
-            pass
+    def list_models(self, *, live_probe: bool = False) -> list[ModelInfo]:
+        if live_probe:
+            try:
+                with httpx.Client(timeout=0.35) as cli:
+                    r = cli.get(f"{self._base_url()}/api/models")
+                    if r.status_code == 200:
+                        items = r.json().get("models") or []
+                        if items:
+                            return [
+                                ModelInfo(
+                                    id=str(m.get("id", "gemini-web-active")),
+                                    name=str(m.get("name", "Model đang chọn trên Google AI Studio")),
+                                    description=str(m.get("description", "")),
+                                )
+                                for m in items
+                            ]
+            except Exception:
+                pass
         return [
             ModelInfo(
                 id="gemini-web-active",

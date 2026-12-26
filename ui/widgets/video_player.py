@@ -99,6 +99,11 @@ class VideoTimelinePlayer(QWidget):
         self._out_ms: int = 0
         self._seeking: bool = False
         self._pending_seek_ms: int | None = None
+        self._scrub_target_ms: int | None = None
+        self._scrub_seek_timer = QTimer(self)
+        self._scrub_seek_timer.setSingleShot(True)
+        self._scrub_seek_timer.setInterval(33)  # Tối đa ~30 seek/giây (latest-wins), không dồn lệnh tua (§09)
+        self._scrub_seek_timer.timeout.connect(self._flush_scrub_seek)
         self._video_ratio: float = self.DEFAULT_VIDEO_RATIO
         self._applying_split: bool = False
 
@@ -297,7 +302,7 @@ class VideoTimelinePlayer(QWidget):
         get_theme_manager().theme_changed.connect(lambda _t: self._style_play_button())
 
         self.tracks_widget = TracksTimelineWidget()
-        self.tracks_widget.playhead_seeked.connect(self.seek_ms)
+        self.tracks_widget.playhead_seeked.connect(lambda ms: self.seek_ms(ms, coalesce=True))
         self.tracks_widget.clip_volume_changed.connect(lambda vol: self.audio_output.setVolume(max(0.0, min(1.0, vol))))
         dock_layout.addWidget(self.tracks_widget, 1)
 
@@ -467,7 +472,17 @@ class VideoTimelinePlayer(QWidget):
                 self._pending_seek_ms = None
                 self.player.setPosition(target)
 
-    def seek_ms(self, ms: int) -> None:
+    def _flush_scrub_seek(self) -> None:
+        target = self._scrub_target_ms
+        self._scrub_target_ms = None
+        if target is None:
+            return
+        if self.player.mediaStatus() in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.LoadingMedia):
+            self._pending_seek_ms = target
+            return
+        self.player.setPosition(target)
+
+    def seek_ms(self, ms: int, *, coalesce: bool = False) -> None:
         clamped = max(0, min(self._duration_ms or ms, int(ms)))
         # Tránh gọi setPosition ngay lúc FFmpeg decoder đang LoadingMedia (nguyên nhân treo C++ mutex trên Windows)
         if self.player.mediaStatus() in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.LoadingMedia):
@@ -475,6 +490,16 @@ class VideoTimelinePlayer(QWidget):
             self.video_canvas.set_time_ms(clamped)
             self.tracks_widget.set_playhead_ms(clamped)
             return
+        if coalesce:
+            # Ưu tiên vị trí mới nhất (latest-wins) khi kéo playhead liên tục (§09)
+            self._scrub_target_ms = clamped
+            self.video_canvas.set_time_ms(clamped)
+            self.tracks_widget.set_playhead_ms(clamped)
+            if not self._scrub_seek_timer.isActive():
+                self._scrub_seek_timer.start()
+            return
+        self._scrub_seek_timer.stop()
+        self._scrub_target_ms = None
         self._pending_seek_ms = None
         self.player.setPosition(clamped)
 

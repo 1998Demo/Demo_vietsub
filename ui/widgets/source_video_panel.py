@@ -274,6 +274,13 @@ class SafeSinkVideoWidget(QWidget):
         self._frame_image = QImage()
         self.update()
 
+    def set_shared_image(self, img: QImage) -> None:
+        """Hiển thị khung hình thô chia sẻ trực tiếp từ Preview chính (không cần bộ giải mã thứ 2)."""
+        if img is not None and not img.isNull():
+            self._frame_image = img
+            if self.isVisible():
+                self.update()
+
     def _on_frame_changed(self, frame: QVideoFrame) -> None:
         if not frame.isValid():
             return
@@ -524,10 +531,21 @@ class SourceVideoComparisonPanel(QFrame):
         for lv in self._meta_labels.values():
             lv.setText("Đang đọc...")
 
-        self.player.setSource(QUrl.fromLocalFile(str(self._video_path.resolve())))
-        self.player.pause()
+        # Tối ưu bộ giải mã (§08 & §12): Khi đang bật Đồng bộ Preview (mặc định), KHÔNG mở QMediaPlayer thứ 2
+        # giải mã trùng 1080p/4K HEVC; chỉ giải phóng decoder cũ và dùng trực tiếp khung hình thô chia sẻ từ Preview!
+        self._secondary_player_loaded = False
+        if self._sync_enabled and self.audio_output.isMuted():
+            if self.player.source().isValid():
+                self.player.stop()
+                self.player.setSource(QUrl())
+            if hasattr(self.video_widget, "clear_frame"):
+                self.video_widget.clear_frame()
+        else:
+            self.player.setSource(QUrl.fromLocalFile(str(self._video_path.resolve())))
+            self.player.pause()
+            self._secondary_player_loaded = True
 
-        # Đọc metadata bằng ffprobe bất đồng bộ (bỏ qua kết quả cũ nếu đổi tệp liên tiếp)
+        # Đọc metadata bằng ffprobe bất đồng bộ (có cache theo tệp + bỏ qua kết quả cũ nếu đổi tệp liên tiếp)
         target = self._video_path
         ff = self._ffmpeg_path
 
@@ -539,6 +557,26 @@ class SourceVideoComparisonPanel(QFrame):
                 pass
 
         threading.Thread(target=_worker, name=f"dm-src-probe-{gen}", daemon=True).start()
+
+    def display_shared_frame(self, img: Any, pos_ms: int = -1, dur_ms: int = -1) -> None:
+        """Nhận trực tiếp khung hình gốc (trước hiệu ứng) từ Preview chính khi đang Đồng bộ -> 0 giải mã thừa."""
+        if not self._sync_enabled or not self.isVisible():
+            return
+        if img is not None and hasattr(self.video_widget, "set_shared_image"):
+            self.video_widget.set_shared_image(img)
+        if pos_ms >= 0 and not self._seeking:
+            dur = max(self._duration_ms, dur_ms)
+            self.lbl_time.setText(f"{_fmt_hms(pos_ms)} / {_fmt_hms(dur)}")
+            if dur > 0:
+                self.seek_slider.blockSignals(True)
+                self.seek_slider.setValue(int(round((pos_ms / dur) * 1000)))
+                self.seek_slider.blockSignals(False)
+
+    def _ensure_secondary_player_loaded(self) -> None:
+        if self._video_path is not None and self._video_path.is_file() and not getattr(self, "_secondary_player_loaded", False):
+            self.player.setSource(QUrl.fromLocalFile(str(self._video_path.resolve())))
+            self.player.pause()
+            self._secondary_player_loaded = True
 
     def _apply_metadata(self, gen: int, meta: SourceVideoMetadata) -> None:
         if gen != self._generation:
@@ -619,15 +657,25 @@ class SourceVideoComparisonPanel(QFrame):
     # ------------------------------------------------------------------
     def _on_sync_switch_toggled(self, checked: bool) -> None:
         self._sync_enabled = bool(checked)
+        if not self._sync_enabled:
+            self._ensure_secondary_player_loaded()
+        elif self.audio_output.isMuted() and self.player.source().isValid():
+            self.player.stop()
+            self.player.setSource(QUrl())
+            self._secondary_player_loaded = False
         self.sync_toggled.emit(self._sync_enabled)
 
     def _on_play_clicked(self) -> None:
         if self._video_path is None:
             return
-        want_play = self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
         if self._sync_enabled:
+            want_play = not getattr(self, "_shared_playing", False)
+            self._shared_playing = want_play
+            self.btn_play.setIcon(make_svg_icon("pause" if want_play else "play", _C_TEXT, 14))
             self.source_play_toggled.emit(want_play)
         else:
+            self._ensure_secondary_player_loaded()
+            want_play = self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
             if want_play:
                 self.player.play()
             else:
@@ -635,6 +683,8 @@ class SourceVideoComparisonPanel(QFrame):
 
     def _toggle_mute(self) -> None:
         new_muted = not self.audio_output.isMuted()
+        if not new_muted:
+            self._ensure_secondary_player_loaded()
         self.set_muted_silent(new_muted)
         if not new_muted:
             self.source_audio_activated.emit()

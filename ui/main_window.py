@@ -153,7 +153,7 @@ class HVSubMainWindow(QMainWindow):
         self.current_voice_map: dict[str, CharacterVoiceConfig] = {}
         self.clone_consent_confirmed: bool = False
 
-        # Áp dụng bảng màu & stylesheet sớm trước khi dựng cây widget để tránh re-polish toàn bộ UI 2 lần
+        # Áp dụng bảng màu & stylesheet sớm trước khi dựng cây widget để Qt chỉ polish 1 lần duy nhất
         get_theme_manager().set_appearance(ThemeAppearanceConfig.from_config(self.config))
         _init_theme = str(self.config.get("theme", "dark"))
         _init_tok = get_theme_manager().set_theme(_init_theme)
@@ -163,6 +163,23 @@ class HVSubMainWindow(QMainWindow):
             _app_inst.setStyleSheet(get_stylesheet(_init_tok.id, get_theme_manager().appearance()))
 
         self._build_ui()
+
+        # Đăng ký thư mục cache với PerformanceProfiler & khởi chạy UI Watchdog (§03 & §06)
+        try:
+            from core.perf_profiler import get_perf_profiler
+            from core.resource_manager.resource_governor import get_resource_governor
+            from core.ui_watchdog import UIWatchdog
+
+            prof = get_perf_profiler()
+            prof.register_cache_dir(self.config.data_root / "data" / "cache")
+            prof.register_cache_dir(self.config.data_root / "data" / "tts_cache")
+            get_resource_governor().set_mode(str(self.config.get("resource_perf_mode", "auto") or "auto"))
+            get_resource_governor().set_preview_quality(str(self.config.get("preview_quality_mode", "auto") or "auto"))
+            self.ui_watchdog = UIWatchdog(report_dir=self.config.data_root / "logs" / "freeze_reports", parent=self)
+            self.ui_watchdog.start()
+        except Exception:
+            self.ui_watchdog = None
+
         self._browser_closed_signal.connect(self.connections_view.refresh_cards, Qt.ConnectionType.QueuedConnection)
         self._bind_task_signals()
         self._sync_theme_controls_only(_init_theme)
@@ -1068,33 +1085,13 @@ class HVSubMainWindow(QMainWindow):
         self._sidebar.set_active_item(sb_id)
         self.lbl_header_mode.setText(f"<b style='font-size:14px; color:{tok.text_primary};'>{brand.app_name} · {label}</b>")
 
-        # Chuyển module mượt 250ms EaseOut CHỈ cho trang nhẹ (tuyệt đối KHÔNG gắn QGraphicsOpacityEffect lên
-        # các trang chứa VideoPlayer/QVideoSink/Timeline nặng vì ép render software toàn cửa sổ gây đơ máy!)
-        ap = get_theme_manager().appearance()
-        target = self.stack.currentWidget()
-        heavy_video_pages = {
-            getattr(self, "tts_view", None),
-            getattr(self, "review_view", None),
-            getattr(self, "video_merge_view", None),
-            getattr(self, "video_cut_view", None),
-        }
-        if prev_idx != index and ap.bg_motion_enabled and (not ap.reduced_motion) and target not in heavy_video_pages:
-            if target is not None and target.isVisible():
-                eff = QGraphicsOpacityEffect(target)
-                eff.setOpacity(0.15)
-                target.setGraphicsEffect(eff)
-                anim = QPropertyAnimation(eff, b"opacity", self)
-                anim.setDuration(250)
-                anim.setStartValue(0.15)
-                anim.setEndValue(1.0)
-                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        # Chuyển trang tức thì (không dùng QGraphicsOpacityEffect gây software-render stall >100ms khi chuyển tab)
+        try:
+            from core.perf_profiler import get_perf_profiler
 
-                def _clear_eff() -> None:
-                    target.setGraphicsEffect(None)
-
-                anim.finished.connect(_clear_eff)
-                self._page_fade_anim = anim
-                anim.start()
+            get_perf_profiler().set_runtime_state(active_module=f"Tab:{label}")
+        except Exception:
+            pass
 
     def _select_theme(self, theme_id: str) -> None:
         self.config.set("theme", theme_id)
@@ -2440,20 +2437,6 @@ class HVSubMainWindow(QMainWindow):
     def play_audio_file(self, path: Path) -> None:
         play_path = Path(path)
         if sys.platform == "win32":
-            if play_path.suffix.lower() != ".wav" and self.audio_engine.is_ffmpeg_available():
-                import subprocess
-
-                wav_tmp = Path(tempfile.gettempdir()) / f"{play_path.stem}_preview.wav"
-                ff = self.audio_engine._resolve_ffmpeg()
-                if ff:
-                    proc = subprocess.run(
-                        [ff, "-y", "-i", str(play_path), "-ar", "24000", "-ac", "1", str(wav_tmp)],
-                        capture_output=True,
-                        check=False,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                    if proc.returncode == 0 and wav_tmp.exists():
-                        play_path = wav_tmp
             if play_path.suffix.lower() == ".wav":
                 try:
                     import winsound
@@ -2462,6 +2445,31 @@ class HVSubMainWindow(QMainWindow):
                     return
                 except Exception:
                     pass
+            elif self.audio_engine.is_ffmpeg_available():
+                ff = self.audio_engine._resolve_ffmpeg()
+                if ff:
+                    # Chạy FFmpeg chuyển sang WAV ở luồng nền — TUYỆT ĐỐI không chặn UI Thread (§04)
+                    import threading
+                    from core.subprocess_utils import run_managed_subprocess
+
+                    def _convert_and_play() -> None:
+                        wav_tmp = Path(tempfile.gettempdir()) / f"{play_path.stem}_preview.wav"
+                        try:
+                            proc = run_managed_subprocess(
+                                [ff, "-y", "-i", str(play_path), "-ar", "24000", "-ac", "1", str(wav_tmp)],
+                                label="preview-wav",
+                                timeout=15.0,
+                                text=False,
+                            )
+                            if proc.returncode == 0 and wav_tmp.exists():
+                                import winsound
+
+                                winsound.PlaySound(str(wav_tmp), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                        except Exception:
+                            pass
+
+                    threading.Thread(target=_convert_and_play, name="dm-audio-preview", daemon=True).start()
+                    return
         QMessageBox.information(self, "Tệp âm thanh", f"Đã tạo âm thanh tại:\n{path}")
 
     # --- Review Phim AI (Độc lập hoàn toàn — không phụ thuộc dự án hay file SRT có sẵn) ---
@@ -2878,6 +2886,21 @@ class HVSubMainWindow(QMainWindow):
             QMessageBox.warning(self, f"Không thể mở Chrome — {spec.name}", str(exc))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if getattr(self, "ui_watchdog", None) is not None:
+            try:
+                self.ui_watchdog.stop()
+            except Exception:
+                pass
+        try:
+            self.task_manager.cancel()
+        except Exception:
+            pass
+        try:
+            from core.subprocess_utils import terminate_managed_processes
+
+            terminate_managed_processes(timeout_sec=1.5)
+        except Exception:
+            pass
         self.review_view.save_queue_state()
         self.review_view.stop_playback()
         if hasattr(self.review_view, "pause_all_media"):

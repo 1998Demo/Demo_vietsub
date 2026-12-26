@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -322,6 +322,23 @@ class TTSView(QWidget):
         tab_bar.addWidget(self.btn_right_tab_assistant, 1)
         rc_lay.addLayout(tab_bar)
         rc_lay.addWidget(self.right_context_stack, 1)
+        try:
+            from ui.widgets.system_perf_panel import SystemPerformancePanel
+
+            self.system_perf_panel = SystemPerformancePanel(
+                ffmpeg_path=self.audio_engine._resolve_ffmpeg() if hasattr(self.audio_engine, "_resolve_ffmpeg") else "ffmpeg",
+                start_expanded=False,
+                compact=True,
+                parent=self.right_column_wrap,
+            )
+            self.system_perf_panel.preview_quality_changed.connect(
+                lambda q: self.video_player.video_canvas.set_preview_quality(q)
+                if hasattr(self.video_player.video_canvas, "set_preview_quality")
+                else None
+            )
+            rc_lay.addWidget(self.system_perf_panel)
+        except Exception:
+            self.system_perf_panel = None
         self._refresh_right_tab_styles()
 
         self.tool_rail.tool_selected.connect(self._on_rail_tool_selected)
@@ -1523,6 +1540,13 @@ class TTSView(QWidget):
         self.overlay_panel.overlays_changed.connect(_on_overlays_changed)
 
         # 7. Đồng bộ thời gian phát cho các studio (KHÔNG ghi đè nội dung/style khi người dùng đang gõ!)
+        if hasattr(canvas, "raw_frame_ready") and hasattr(self, "source_video_panel"):
+            canvas.raw_frame_ready.connect(
+                lambda img: self.source_video_panel.display_shared_frame(
+                    img, self.video_player.current_position_ms(), self.video_player.duration_ms()
+                )
+            )
+
         def _sync_ctx(pos_ms: int, dur_ms: int) -> None:
             for p in (tp, mp, fp):
                 if hasattr(p, "set_playback_context"):
@@ -1563,7 +1587,8 @@ class TTSView(QWidget):
             pass
 
     def _on_subtitle_style_scoped(self, scope: str, track_kind: str, style_dict: dict) -> None:
-        """Áp dụng trực tiếp kiểu chữ (S2 hoặc S1) theo phạm vi chọn, lưu vào store & cập nhật Preview ngay lập tức."""
+        """Áp dụng trực tiếp kiểu chữ (S2 hoặc S1) theo phạm vi chọn — cập nhật Preview tức thì (<5ms),
+        debounce lưu đĩa JSON 350ms để kéo slider/đổi cỡ chữ mượt 60 FPS kể cả với 1.000 câu (§10)."""
         canvas = self.video_player.video_canvas
         is_orig = str(track_kind).upper() in ("S1", "SUB_ORIG")
         if is_orig:
@@ -1589,11 +1614,24 @@ class TTSView(QWidget):
                 cue_id=active_cid,
                 selected_cue_ids=selected_ids,
                 speaker_id=spk,
-                auto_save=True,
+                auto_save=False,
+                emit_updates=False,
             )
-            cues = self.tracks_bridge.store.get_cues(self._current_video_id)
-            canvas.set_subtitle_cues(cues)
+            if not getattr(canvas, "_subtitle_cues", None):
+                canvas.set_subtitle_cues(self.tracks_bridge.store.get_cues(self._current_video_id))
+            if not hasattr(self, "_style_save_timer"):
+                self._style_save_timer = QTimer(self)
+                self._style_save_timer.setSingleShot(True)
+                self._style_save_timer.timeout.connect(self._flush_pending_style_save)
+            self._style_save_timer.start(350)
         canvas.update()
+
+    def _flush_pending_style_save(self) -> None:
+        if self._current_video_id:
+            try:
+                self.tracks_bridge.store.save_video_state(self._current_video_id)
+            except Exception:
+                pass
 
     def _on_source_subtitle_text_edited(self, cue_id: str, new_src: str) -> None:
         clean = (new_src or "").strip()
@@ -2607,15 +2645,31 @@ class TTSView(QWidget):
                 locks=(cue.content_locked, cue.style_locked, cue.timing_locked),
             )
 
-    # --- Handlers cho 2 hàng chỉnh sửa trực tiếp Chữ gốc (S1) & Bản dịch (S2) dưới Preview (§06) ---
+    # --- Handlers cho 2 hàng chỉnh sửa trực tiếp Chữ gốc (S1) & Bản dịch (S2) dưới Preview (§06 & §10) ---
+    def _ensure_dual_bar_flush_timer(self) -> QTimer:
+        if not hasattr(self, "_dual_bar_flush_timer"):
+            self._dual_bar_flush_timer = QTimer(self)
+            self._dual_bar_flush_timer.setSingleShot(True)
+            self._dual_bar_flush_timer.timeout.connect(self._flush_dual_bar_edits)
+            self._pending_dual_tr: tuple[int, str, str] | None = None
+            self._pending_dual_src: tuple[int, str, str] | None = None
+        return self._dual_bar_flush_timer
+
     def _on_dual_bar_source_edited(self, row: int, new_text: str) -> None:
         if not (0 <= row < len(self._segments)):
             return
         seg = self._segments[row]
         seg.source_text = new_text
         cid = make_cue_id(seg.index, getattr(seg, "id", None))
-        self.tracks_bridge.update_cue_source_text(self._current_video_id, cid, new_text)
-        self._refresh_preview_subtitles_and_audio()
+        # Cập nhật tức thì trên RAM + Preview + Clip tương ứng (<2ms, KHÔNG ghi đĩa hay rebuild 1.000 câu mỗi phím!)
+        cue = self.tracks_bridge.update_cue_source_text(self._current_video_id, cid, new_text, auto_save=False)
+        if cue is not None:
+            self.video_player.tracks_widget.upsert_subtitle_cue(cue, defer_redraw=True)
+            self.video_player.tracks_widget.canvas.update()
+        self.video_player.video_canvas.update()
+        self._ensure_dual_bar_flush_timer()
+        self._pending_dual_src = (row, cid, new_text)
+        self._dual_bar_flush_timer.start(300)
 
     def _on_dual_bar_translation_edited(self, row: int, new_text: str) -> None:
         if not (0 <= row < len(self._segments)):
@@ -2625,15 +2679,40 @@ class TTSView(QWidget):
         seg.manual_edited = True
         seg.translate_status = "manual"
         cid = make_cue_id(seg.index, getattr(seg, "id", None))
-        self.tracks_bridge.mark_translation_edited(self._current_video_id, cid, new_text)
-        if hasattr(self, "table") and row < self.table.rowCount():
-            it = self.table.item(row, 4)
-            if it is not None:
-                self._suppress_edit = True
-                it.setText(new_text)
-                self._suppress_edit = False
-        self._refresh_preview_subtitles_and_audio()
-        self.segment_text_edited.emit(row, new_text)
+        # Cập nhật tức thì trên RAM + Preview + Clip tương ứng (<2ms, KHÔNG ghi JSON 1.000 câu hay SQLite trên từng ký tự!)
+        cue = self.tracks_bridge.mark_translation_edited(
+            self._current_video_id, cid, new_text, auto_save=False, run_audit=False
+        )
+        if cue is not None:
+            self.video_player.tracks_widget.upsert_subtitle_cue(cue, defer_redraw=True)
+            self.video_player.tracks_widget.canvas.update()
+        self.video_player.video_canvas.update()
+        self._ensure_dual_bar_flush_timer()
+        self._pending_dual_tr = (row, cid, new_text)
+        self._dual_bar_flush_timer.start(300)
+
+    def _flush_dual_bar_edits(self) -> None:
+        pending_tr = getattr(self, "_pending_dual_tr", None)
+        pending_src = getattr(self, "_pending_dual_src", None)
+        self._pending_dual_tr = None
+        self._pending_dual_src = None
+        if not (pending_tr or pending_src):
+            return
+        if self._current_video_id:
+            try:
+                self.tracks_bridge.store.save_video_state(self._current_video_id)
+            except Exception:
+                pass
+        if pending_tr is not None:
+            row, _cid, new_text = pending_tr
+            if hasattr(self, "table") and 0 <= row < self.table.rowCount():
+                it = self.table.item(row, 4)
+                if it is not None:
+                    self._suppress_edit = True
+                    it.setText(new_text)
+                    self._suppress_edit = False
+            self.segment_text_edited.emit(row, new_text)
+            self._refresh_dirty_badge()
 
     def _on_dual_bar_dubbing_synced(self, row: int, new_text: str) -> None:
         if not (0 <= row < len(self._segments)):
@@ -2942,6 +3021,11 @@ class TTSView(QWidget):
 
     def _load_video_into_preview(self, path: Path) -> None:
         self.reset_for_new_video(path)
+        self.video_player.video_canvas.clear_frame()
+        # Giới hạn cache waveform cũ khi chuyển qua nhiều video liên tiếp (§12)
+        wf_cache = getattr(self.video_player.tracks_widget, "_waveform_cache", None)
+        if isinstance(wf_cache, dict) and len(wf_cache) > 160:
+            wf_cache.clear()
         self.dub_syncer.set_baked_video_mode(False)
         self.dub_syncer.set_merged_dub_audio(None)
         self._video_path = path
