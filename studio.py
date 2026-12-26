@@ -14,6 +14,7 @@ import gemini_settings_dialog
 import chatgpt_oauth_provider
 import chatgpt_account_dialog
 import performance_engine
+import hardware_manager
 import subtitle_style_panel
 from bisect import bisect_right
 import tkinter as tk
@@ -181,6 +182,7 @@ class Studio:
     self.media_mgr=media_library.MediaManager(self)
     self.media_panel=None
     self.perf_cfg=playback_engine.load_perf_cfg()
+    self.hw_mgr=hardware_manager.HardwareManager(async_probe=True)
     self.hw_accel=playback_engine.HardwareAccelerator()
     self.proxy_mgr=playback_engine.ProxyManager(self)
     self.perf_stats=playback_engine.PerfStats()

@@ -12,6 +12,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog as fd, messagebox as mb
 
+import hardware_manager as HM
 import playback_engine as PE
 
 AI_QUEUES = ('stt', 'translation', 'review', 'tts', 'audio_sep')
@@ -123,18 +124,20 @@ class AutoQualityHysteresis:
         self._slow_streak = 0
         self._fast_streak = 0
 
-    def observe(self, real_fps, src_fps, drop_pct):
-        """Observe one playback window; step down after 3 slow windows, step up after 6 smooth windows."""
+    def observe(self, real_fps, src_fps, drop_pct, decode_ms=0.0, render_ms=0.0, vram_pressure=False, ram_pressure=False):
+        """Observe one playback window using decode time, render time, dropped frames & RAM/VRAM headroom (§09)."""
         if src_fps <= 0:
             return self.active_level
+        frame_budget_ms = 1000.0 / max(1.0, src_fps)
         ratio = real_fps / max(1.0, src_fps)
-        if ratio < 0.78 or drop_pct > 12.0:
+        over_budget = (decode_ms + render_ms) > (frame_budget_ms * 1.15)
+        if ratio < 0.78 or drop_pct > 12.0 or over_budget or (vram_pressure and drop_pct > 4.0) or ram_pressure:
             self._slow_streak += 1
             self._fast_streak = 0
             if self._slow_streak >= 3 and self.current_idx < len(self.LEVELS) - 1:
                 self.current_idx += 1
                 self._slow_streak = 0
-        elif ratio >= 0.94 and drop_pct < 2.0:
+        elif ratio >= 0.94 and drop_pct < 2.0 and not vram_pressure and not ram_pressure:
             self._fast_streak += 1
             self._slow_streak = 0
             if self._fast_streak >= 6 and self.current_idx > 0:
@@ -153,19 +156,43 @@ class SmartResourceManager:
         self.ram_warn_pct = 88
 
     def snapshot(self):
+        hw_mgr = getattr(self.ui, 'hw_mgr', None)
+        if hw_mgr is not None:
+            hw_mgr.refresh_ram_and_cpu()
+            hw_mgr.poll_nvidia_async(min_interval_s=2.0)
+            hs = hw_mgr.summary_dict()
+        else:
+            hs = {}
         ram = PE.get_system_ram_info()
         hw = getattr(self.ui, 'hw_accel', None)
         cache_mb = PE.dir_size_mb(PE.CACHE_ROOT) + PE.dir_size_mb(PE.PROXY_ROOT)
         sched = getattr(self.ui, 'ai_scheduler', None)
         ai_st = sched.stats() if sched else {'active_total': 0, 'pending_total': 0}
+        vb = hs.get('vram_budget', {})
+        rb = hs.get('ram_budget', {})
         return {
-            'ram_used_gb': round(ram[0], 2) if ram else 0.0,
-            'ram_total_gb': round(ram[1], 2) if ram else 0.0,
-            'ram_pct': ram[2] if ram else 0,
-            'gpu_name': hw.gpu_name if hw else 'N/A',
-            'gpu_util_pct': hw.gpu_util_pct if hw else None,
-            'vram_used_mb': hw.vram_used_mb if hw else 0,
-            'vram_total_mb': hw.vram_total_mb if hw else 0,
+            'mode': hs.get('mode', 'Điều phối tự động'),
+            'cpu_name': hs.get('cpu_name', 'CPU'),
+            'cpu_threads': hs.get('cpu_threads', 0),
+            'cpu_pct': hs.get('cpu_pct', 0.0),
+            'ram_used_gb': hs.get('ram_used_gb', round(ram[0], 2) if ram else 0.0),
+            'ram_total_gb': hs.get('ram_total_gb', round(ram[1], 2) if ram else 0.0),
+            'ram_pct': hs.get('ram_pct', ram[2] if ram else 0),
+            'ram_video_budget_mb': rb.get('video_cache_mb', 512),
+            'ram_tw_budget_mb': rb.get('thumb_wave_cache_mb', 256),
+            'ram_pressure': rb.get('ram_pressure', False),
+            'gpu_name': hs.get('gpu_name', hw.gpu_name if hw else 'N/A'),
+            'gpu_driver': hs.get('gpu_driver', ''),
+            'gpu_util_pct': hs.get('gpu_util_pct', hw.gpu_util_pct if hw else None),
+            'nvdec_util_pct': hs.get('nvdec_util_pct', 0),
+            'nvenc_util_pct': hs.get('nvenc_util_pct', 0),
+            'nvenc_encoders': hs.get('nvenc_encoders', []),
+            'nvdec_codecs': hs.get('nvdec_codecs', []),
+            'vram_used_mb': vb.get('vram_used_mb', hw.vram_used_mb if hw else 0),
+            'vram_total_mb': vb.get('vram_total_mb', hw.vram_total_mb if hw else 0),
+            'vram_free_mb': vb.get('vram_free_mb', 0),
+            'vram_reserve_mb': vb.get('player_reserve_mb', 0),
+            'vram_pressure': vb.get('vram_pressure', False),
             'disk_cache_mb': round(cache_mb, 1),
             'thumb_sources': len(getattr(self.ui, 'thumb_raw', {})),
             'wave_sources': len(getattr(self.ui, 'wave', {})),
@@ -223,7 +250,7 @@ def export_performance_report(ui, dest_path):
 
 
 def open_performance_monitor(ui):
-    """Compact live Performance Monitor panel with [Ẩn thống kê] & [Xuất báo cáo hiệu suất] (§17)."""
+    """Cài đặt → Hiệu suất & Phần cứng: Live NVIDIA/RAM/CPU telemetry + 4 Orchestration Modes (§11)."""
     existing = getattr(ui, 'perf_mon_win', None)
     if existing and existing.winfo_exists():
         existing.deiconify()
@@ -232,9 +259,9 @@ def open_performance_monitor(ui):
 
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Hiệu suất Monitor — DM Tool')
+    win.title('Cài đặt → Hiệu suất & Phần cứng (NVIDIA Smart) — DM Tool')
     win.transient(ui.r)
-    win.geometry('400x340')
+    win.geometry('540x480')
     win.resizable(False, False)
     ui.perf_mon_win = win
     ui.tm.register(win, bg='modal_bg')
@@ -242,11 +269,38 @@ def open_performance_monitor(ui):
 
     f = tk.Frame(win, bg=p['modal_bg'], padx=14, pady=12)
     f.pack(fill='both', expand=True)
-    tk.Label(f, text='⚡  Giám sát Hiệu suất Thực tế', bg=p['modal_bg'], fg=p['accent'],
-             font=('Segoe UI Semibold', -13)).pack(anchor='w', pady=(0, 8))
+    tk.Label(f, text='⚡  Hiệu suất & Phần cứng (NVIDIA Smart Performance)', bg=p['modal_bg'], fg=p['accent'],
+             font=('Segoe UI Semibold', -13)).pack(anchor='w', pady=(0, 6))
+
+    # 4 Orchestration Modes (§11)
+    mode_row = tk.Frame(f, bg=p['modal_bg'])
+    mode_row.pack(fill='x', pady=(0, 8))
+    mode_btns = {}
+    hw_mgr = getattr(ui, 'hw_mgr', None)
+
+    def _set_mode(m_name):
+        if hw_mgr is not None:
+            hw_mgr.set_mode(m_name)
+        for mk, mb_w in mode_btns.items():
+            mb_w.config(
+                bg=p['accent'] if mk == m_name else p['card_bg'],
+                fg=p['active_button_text'] if mk == m_name else p['text_primary'],
+            )
+        ui.status(f'Chế độ điều phối phần cứng: {m_name}')
+
+    cur_m = hw_mgr.mode if hw_mgr else 'Điều phối tự động'
+    for m_name in HM.ORCHESTRATION_MODES:
+        b = tk.Button(
+            mode_row, text=m_name, command=lambda mn=m_name: _set_mode(mn),
+            bg=p['accent'] if m_name == cur_m else p['card_bg'],
+            fg=p['active_button_text'] if m_name == cur_m else p['text_primary'],
+            bd=0, padx=8, pady=4, font=('Segoe UI Semibold', -10), cursor='hand2',
+        )
+        b.pack(side='left', padx=(0, 4))
+        mode_btns[m_name] = b
 
     info_lbl = tk.Label(f, text='', bg=p['secondary_panel_bg'], fg=p['text_primary'],
-                        font=('Consolas', -11), justify='left', anchor='nw', padx=10, pady=10)
+                        font=('Consolas', -10), justify='left', anchor='nw', padx=10, pady=10)
     info_lbl.pack(fill='both', expand=True)
 
     timer_id = [None]
@@ -256,22 +310,21 @@ def open_performance_monitor(ui):
             return
         st = ui.perf_stats
         rs = ui.resource_mgr.snapshot() if hasattr(ui, 'resource_mgr') else {}
-        gpu_s = f"{rs.get('gpu_util_pct')}% · {rs.get('vram_used_mb', 0)}/{rs.get('vram_total_mb', 0)} MiB" if rs.get('gpu_util_pct') is not None else 'N/A'
+        nvenc_list = ', '.join(rs.get('nvenc_encoders') or []) or 'CPU libx264'
         lines = [
-            f"FPS nguồn / Preview : {st.src_fps:.1f} / {st.real_fps:.1f} fps",
-            f"Dropped Frames      : {st.dropped_frames} ({st.drop_pct:.1f}%)",
-            f"Decode / Render     : {st.avg_decode_ms:.1f} ms / {st.avg_render_ms:.1f} ms",
-            f"A/V Sync Drift      : {st.av_drift_ms:+.1f} ms",
+            f"CPU                 : {rs.get('cpu_name', 'CPU')[:38]} ({rs.get('cpu_pct', 0):.0f}%)",
+            f"RAM (Budget động)   : {rs.get('ram_used_gb', 0):.2f} / {rs.get('ram_total_gb', 0):.2f} GB ({rs.get('ram_pct', 0)}%) • Cache {rs.get('ram_video_budget_mb', 512)}/{rs.get('ram_tw_budget_mb', 256)} MB",
+            f"GPU NVIDIA          : {rs.get('gpu_name', 'N/A')} (Driver {rs.get('gpu_driver', '—')})",
+            f"VRAM (Dự phòng)     : {rs.get('vram_used_mb', 0)} / {rs.get('vram_total_mb', 0)} MiB • Trống {rs.get('vram_free_mb', 0)} MiB (Giữ {rs.get('vram_reserve_mb', 0)} MiB)",
+            f"NVDEC / NVENC       : NVDEC {rs.get('nvdec_util_pct', 0)}%  •  NVENC {rs.get('nvenc_util_pct', 0)}% ({nvenc_list})",
             f"Decoder hiện tại    : {st.decoder_label}",
-            f"Preview Quality     : {st.active_quality}",
-            f"Proxy               : {ui.proxy_mgr.status_text}",
-            f"RAM                 : {rs.get('ram_used_gb', 0):.1f} / {rs.get('ram_total_gb', 0):.1f} GB ({rs.get('ram_pct', 0)}%)",
-            f"GPU / VRAM          : {gpu_s}",
-            f"Tác vụ AI nền       : {rs.get('ai_active', 0)} chạy · {rs.get('ai_pending', 0)} chờ",
-            f"Cache đĩa           : {rs.get('disk_cache_mb', 0):.1f} MB",
+            f"FPS Preview / Drop  : {st.real_fps:.1f} / {st.src_fps:.1f} fps  •  Drop {st.dropped_frames} ({st.drop_pct:.1f}%)",
+            f"Decode / Render     : {st.avg_decode_ms:.1f} ms / {st.avg_render_ms:.1f} ms  •  A/V Sync {st.av_drift_ms:+.1f} ms",
+            f"Preview Quality     : {st.active_quality}  •  Proxy: {ui.proxy_mgr.status_text}",
+            f"Cache đĩa / AI      : {rs.get('disk_cache_mb', 0):.1f} MB  •  AI Workers: {rs.get('ai_active', 0)} chạy / {rs.get('ai_pending', 0)} chờ",
         ]
         info_lbl.config(text='\n'.join(lines))
-        timer_id[0] = win.after(500, tick)
+        timer_id[0] = win.after(1000, tick)
 
     def do_export():
         fp = fd.asksaveasfilename(parent=win, defaultextension='.json', initialfile='dm_performance_report.json',
