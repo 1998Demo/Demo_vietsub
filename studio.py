@@ -4,6 +4,7 @@ import icon_system
 import header
 import media_library
 import playback_engine
+import export_dialog
 import timeline
 from bisect import bisect_right
 import tkinter as tk
@@ -1449,19 +1450,9 @@ class Studio:
         L.run(args+['-filter_complex',g,'-map','[v]','-frames:v','1','-n',p],d)
  def export(self):
     if not self.m['file']:return self.status('Chọn video trước')
-    p,f=pop(self.r,'Xuất MP4')
-    base_stem=self.project_name if self.project_name and self.project_name!='Untitled Project' else Path(self.m['file']).stem
-    name=value(base_stem+'_DM');res=value('Gốc');ratio=value('Gốc');fps=value('Gốc');quality=value('19')
-    for s,v,opts in [('Tên video',name,None),('Độ phân giải',res,['Gốc','480','720','1080','1440','2160']),('Tỷ lệ',ratio,['Gốc','16:9','9:16','1:1','4:5']),('FPS',fps,['Gốc',24,25,30,50,60]),('H.264 • CRF',quality,[16,19,22,26])]:
-        row=box(f);label(row,s,width=14);combo(row,v,opts,24) if opts else entry(row,v,24)
-    label(box(f),'Dùng các lớp đang bật • H.264 / AAC • Không ghi đè video gốc','text_muted')
-    def start():
-        dest=fd.asksaveasfilename(initialfile=Path(name.get()).stem+'.mp4',defaultextension='.mp4',parent=p)
-        if not dest:return
-        m=deepcopy(self.m);a=0 if res.get()=='Gốc' else int(res.get());b=None if fps.get()=='Gốc' else int(fps.get());cr=int(quality.get())
-        self.stop();p.destroy();self.status('Đang xuất MP4…')
-        self.job(lambda:C.export(m,dest,a,b,cr),lambda x:self.status('Đã xuất '+dest),lambda s:mb.showerror('Xuất video',s))
-    btn(f,'Đóng',p.destroy);btn(f,'Xuất video',start,True,'right')
+    if getattr(self,'export_win',None) and self.export_win.winfo_exists():
+        self.export_win.deiconify();self.export_win.lift();return
+    self.export_win=export_dialog.SmartExportDialog(self)
  def problems(self):
     msgs=[];m=self.m;aud=subtitles(m,'A1')
     for k in ('S1','S2','A1'):
