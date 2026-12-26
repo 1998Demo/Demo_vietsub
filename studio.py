@@ -127,7 +127,7 @@ class Studio:
     r.configure(bd=0,highlightthickness=0)
     self.tm.register(r,bg='window_top_edge')
     r.geometry(f'{min(1800,r.winfo_screenwidth()-20)}x{min(930,r.winfo_screenheight()-70)}')
-    r.minsize(1100,640);r.option_add('*Font',f'{{Segoe UI}} -{self.tm.font_size}')
+    r.minsize(1100,640);r.option_add('*Font',f'{{{self.tm.font_family}}} -{self.tm.font_size}')
     self.tm.apply_ttk();self.widget_styles();self.tm.track_window(r)
     self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
     self.at=0;self.sel=None;self.ids=set();self.undo=[];self.redo=[];self.media=[];self.q=queue.Queue()
@@ -689,20 +689,20 @@ class Studio:
  def theme_label(self):
     return self.theme_name+(' *' if self.custom else '')+'  ▾'
 
- def theme_change(self,name,custom=None,density=None,font_size=None,icon_size=None,icon_cfg=None,save_now=True):
+ def theme_change(self,name,custom=None,density=None,font_size=None,font_family=None,icon_size=None,icon_cfg=None,save_now=True):
     xv=self.tl.xview() if hasattr(self,'tl') else (0.0,1.0)
     yv=self.tl.yview() if hasattr(self,'tl') else (0.0,1.0)
     try:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,icon_cfg=icon_cfg,save_now=save_now)
+        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=save_now)
     except OSError:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,icon_cfg=icon_cfg,save_now=False)
+        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=False)
         save_err=True
     else:
         save_err=False
     self.theme_name=self.theme=self.tm.name
     self.custom=self.tm.custom
     globals().update(self.palette)
-    self.r.option_add('*Font',f'{{Segoe UI}} -{self.tm.font_size}')
+    self.r.option_add('*Font',f'{{{self.tm.font_family}}} -{self.tm.font_size}')
     self.widget_styles()
     self.themebutton.config(text=self.theme_label())
     self.dot.itemconfig('dot',fill=self.palette['accent'])
@@ -1250,16 +1250,19 @@ class Studio:
             if w.edit_modified():
                 w.edit_modified(False);rewrite(e)
         w.edit_modified(False);w.bind('<<Modified>>',typed)
-        # Real Font Selector + Interactive Font Manager button
+        # Real Font Selector (editable manually + dropdown + Interactive Font Manager button)
         frow=box(p);label(frow,'Phông',DIM,width=8)
         fvar=value(c['style'].get('font','Arial'))
-        fcb=combo(frow,fvar,self.fonts,12)
-        def _on_font_pick(*_):
+        fcb=combo(frow,fvar,self.fonts,12,free=True)
+        fcb._var=fvar
+        def _apply_font(_e=None):
             fn=fvar.get().strip()
             if fn and fn!=c['style'].get('font'):
                 font_manager.record_recent_font(fn)
                 self.edit(c,'font',fn,True)
-        fvar.trace_add('write',_on_font_pick)
+        fcb.bind('<<ComboboxSelected>>',_apply_font)
+        fcb.bind('<Return>',_apply_font)
+        fcb.bind('<FocusOut>',_apply_font)
         btn(frow,'Font…',lambda:font_manager.open_font_picker(self,c['style'].get('font','Arial'),lambda fn:(self.edit(c,'font',fn,True),self.inspector())),False,'right').config(padx=5,font=('Segoe UI',-10))
         field('Cỡ chữ','size',8,240,style=True)
         row=box(p)

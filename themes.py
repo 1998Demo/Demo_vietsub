@@ -471,6 +471,7 @@ def load_config(path=None):
         'name': DEFAULT,
         'colors': {},
         'density': 'standard',
+        'font_family': 'Segoe UI',
         'font_size': 12,
         'icon_size': 18,
         'icon_cfg': {
@@ -516,6 +517,7 @@ def load_config(path=None):
     if density not in DENSITIES:
         density = 'standard'
 
+    font_family = str(raw.get('font_family') or 'Segoe UI').strip() or 'Segoe UI'
     try:
         font_size = max(10, min(16, int(raw.get('font_size', 12))))
     except Exception:
@@ -542,6 +544,7 @@ def load_config(path=None):
         'name': name,
         'colors': colors,
         'density': density,
+        'font_family': font_family,
         'font_size': font_size,
         'icon_size': icon_size,
         'icon_cfg': icon_cfg,
@@ -558,6 +561,7 @@ def save_config(cfg, path=None):
         'name': cfg.get('name', DEFAULT),
         'colors': {k: v for k, v in (cfg.get('colors') or {}).items() if is_valid_hex(v)},
         'density': cfg.get('density', 'standard') if cfg.get('density') in DENSITIES else 'standard',
+        'font_family': str(cfg.get('font_family') or 'Segoe UI').strip() or 'Segoe UI',
         'font_size': max(10, min(16, int(cfg.get('font_size', 12)))),
         'icon_size': max(14, min(24, int(cfg.get('icon_size', 18)))),
         'icon_cfg': cfg.get('icon_cfg') if isinstance(cfg.get('icon_cfg'), dict) else {},
@@ -620,6 +624,7 @@ class ThemeManager:
         self.name = self.cfg['name']
         self.custom = dict(self.cfg['colors'])
         self.density = self.cfg['density']
+        self.font_family = self.cfg.get('font_family', 'Segoe UI')
         self.font_size = self.cfg['font_size']
         self.icon_size = self.cfg['icon_size']
         self.icon_cfg = dict(self.cfg.get('icon_cfg') or {})
@@ -794,7 +799,7 @@ class ThemeManager:
         except tk.TclError:
             pass
 
-    def apply(self, name=None, custom=None, density=None, font_size=None, icon_size=None, icon_cfg=None, save_now=True):
+    def apply(self, name=None, custom=None, density=None, font_size=None, font_family=None, icon_size=None, icon_cfg=None, save_now=True):
         if name is not None:
             if name in PRESETS or name in self.custom_themes:
                 self.name = name
@@ -804,6 +809,8 @@ class ThemeManager:
             self.custom = {k: v for k, v in custom.items() if is_valid_hex(v)}
         if density in DENSITIES:
             self.density = density
+        if font_family is not None and str(font_family).strip():
+            self.font_family = str(font_family).strip()
         if font_size is not None:
             self.font_size = max(10, min(16, int(font_size)))
         if icon_size is not None:
@@ -861,6 +868,7 @@ class ThemeManager:
             'name': self.name,
             'colors': dict(self.custom),
             'density': self.density,
+            'font_family': self.font_family,
             'font_size': self.font_size,
             'icon_size': self.icon_size,
             'icon_cfg': dict(self.icon_cfg),
@@ -1054,6 +1062,7 @@ def custom_dialog(ui):
                 orig_name, draft_custom,
                 density=draft_density.get(),
                 font_size=draft_font.get(),
+                font_family=draft_font_family.get(),
                 icon_size=draft_icon.get(),
                 icon_cfg=_draft_icon_cfg(),
                 save_now=False,
@@ -1112,6 +1121,19 @@ def custom_dialog(ui):
             activebackground=p['modal_bg'], activeforeground=p['accent'],
             font=('Segoe UI', -11),
         ).pack(side='left', padx=6)
+
+    orig_font_family = getattr(tm, 'font_family', 'Segoe UI')
+    draft_font_family = tk.StringVar(value=orig_font_family)
+    f_row = tk.Frame(wrap, bg=p['modal_bg'])
+    f_row.pack(fill='x', pady=3)
+    tk.Label(f_row, text='Font chủ đề:', bg=p['modal_bg'], fg=p['text_secondary'],
+             font=('Segoe UI', -11), width=12, anchor='w').pack(side='left')
+    font_choices = getattr(ui, 'fonts', None) or ['Segoe UI', 'Arial', 'Tahoma', 'Calibri', 'Inter', 'Roboto']
+    fcb = ttk.Combobox(f_row, textvariable=draft_font_family, values=font_choices, width=22, state='normal')
+    fcb.pack(side='left', padx=(0, 8))
+    fcb.bind('<<ComboboxSelected>>', lambda _e: refresh_preview())
+    fcb.bind('<Return>', lambda _e: refresh_preview())
+    fcb.bind('<FocusOut>', lambda _e: refresh_preview())
 
     s_row = tk.Frame(wrap, bg=p['modal_bg'])
     s_row.pack(fill='x', pady=3)
@@ -1206,6 +1228,7 @@ def custom_dialog(ui):
                 new_name, {},
                 density=draft_density.get(),
                 font_size=draft_font.get(),
+                font_family=draft_font_family.get(),
                 icon_size=draft_icon.get(),
                 save_now=True,
             )
@@ -1218,6 +1241,7 @@ def custom_dialog(ui):
                 orig_name, orig_custom,
                 density=orig_density,
                 font_size=orig_font,
+                font_family=orig_font_family,
                 icon_size=orig_icon,
                 icon_cfg=orig_icon_cfg,
                 save_now=False,
@@ -1231,6 +1255,7 @@ def custom_dialog(ui):
             orig_name, draft_custom,
             density=draft_density.get(),
             font_size=draft_font.get(),
+            font_family=draft_font_family.get(),
             icon_size=draft_icon.get(),
             icon_cfg=_draft_icon_cfg(),
             save_now=True,
