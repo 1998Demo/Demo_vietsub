@@ -1554,14 +1554,103 @@ class TimelineContextMenu:
         ]
         return items
 
-    def show(self, event, target_clip, track_k):
+    def _build_waveform_audio_items(self, c, track_k):
+        """Dedicated Audio Waveform Context Menu (§06) when right-clicking inside V1 waveform region.
+        Does NOT alter any video properties when editing audio or waveform display."""
+        eng = self.engine
+        ui = self.ui
+        m = ui.m
+        locked = track_k in m.get('locked', [])
+        is_muted = bool(c.get('muted', False))
+        vol = int(round(c.get('vol', 100)))
+        wh_pct = round(getattr(ui, 'wave_height_pct', 0.28) * 100)
+        op_pct = round(getattr(ui, 'wave_opacity', 0.62) * 100)
+        pos_mode = getattr(ui, 'wave_pos_mode', 'bottom')
+
+        def _set_vol(v):
+            if locked:
+                return
+            ui.mark()
+            c['vol'] = max(0, min(200, int(v)))
+            if c['vol'] > 0 and c.get('muted'):
+                c['muted'] = False
+            ui.v1_edit_mode = 'audio'
+            ui.draw()
+            ui.inspector()
+            if ui.playing:
+                ui.refresh(True)
+            ui.status(f"Âm lượng V1: {c['vol']}%")
+
+        def _open_audio_insp():
+            ui.v1_edit_mode = 'audio'
+            ui.choose(c, True, False)
+            ui.inspector('Inspector')
+
+        def _set_wh(pct):
+            ui.wave_height_pct = max(0.10, min(1.00, pct / 100.0))
+            ui.draw()
+            ui.status(f'Chiều cao sóng âm: {pct}%')
+
+        def _set_pos(pm):
+            ui.wave_pos_mode = pm
+            ui.draw()
+            ui.status(f'Vị trí sóng âm: {pm}')
+
+        def _toggle_wave():
+            ui.wave_show = not ui.wave_show
+            if hasattr(ui, 'wavebtn'):
+                ui.tm.rebind(ui.wavebtn, fg='accent' if ui.wave_show else 'text_muted')
+            ui.draw()
+            ui.status('Đã hiện waveform' if ui.wave_show else 'Đã ẩn waveform')
+
+        def _reset_all():
+            if not locked:
+                ui.mark()
+                c['vol'] = 100
+                c['muted'] = False
+                c['fadein'] = 0
+                c['fadeout'] = 0
+            ui.reset_waveform_defaults()
+            ui.inspector()
+            if ui.playing:
+                ui.refresh(True)
+
+        return [
+            ('🔊' if is_muted else '🔇', 'Bật tiếng' if is_muted else 'Tắt tiếng', '', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.toggle_mute_clip(c), False),
+            ('🎚', f'Điều chỉnh âm lượng ({vol}%)…', '', not locked,
+             'Track đang khóa' if locked else '', _open_audio_insp, False),
+            ('•', 'Âm lượng 50% (-6.0 dB)', '✓' if vol == 50 else '', not locked, '', lambda: _set_vol(50), False),
+            ('•', 'Âm lượng 100% (0.0 dB • Chuẩn)', '✓' if vol == 100 else '', not locked, '', lambda: _set_vol(100), False),
+            ('•', 'Âm lượng 150% (+3.5 dB)', '✓' if vol == 150 else '', not locked, '', lambda: _set_vol(150), False),
+            None,
+            ('🎵', 'Tách Audio ra Track riêng', '', not locked,
+             'Track đang khóa' if locked else '', lambda: eng.detach_audio(c), False),
+            ('🔗', 'Hủy liên kết (Unlink)' if ui.link else 'Liên kết (Link)', '', True, '',
+             lambda: ui.switch('link'), False),
+            None,
+            ('🌊', 'Ẩn waveform' if ui.wave_show else 'Hiện waveform', '', True, '', _toggle_wave, False),
+            ('↕', f'Chiều cao waveform: 25%', '✓' if abs(wh_pct - 25) <= 4 else '', True, '', lambda: _set_wh(25), False),
+            ('↕', f'Chiều cao waveform: 50%', '✓' if abs(wh_pct - 50) <= 4 else '', True, '', lambda: _set_wh(50), False),
+            ('↕', f'Chiều cao waveform: 100%', '✓' if wh_pct >= 96 else '', True, '', lambda: _set_wh(100), False),
+            ('⇵', 'Vị trí: Sát đáy / Chính giữa / Sát trên', pos_mode, True, '',
+             lambda: _set_pos({'bottom': 'center', 'center': 'top', 'top': 'bottom'}.get(pos_mode, 'bottom')), False),
+            ('🎨', f'Độ trong suốt ({op_pct}%) & Màu sóng…', '', True, '', ui.open_waveform_settings, False),
+            None,
+            ('↺', 'Khôi phục mặc định', '', True, '', _reset_all, False),
+        ]
+
+    def show(self, event, target_clip, track_k, in_wave=False):
         """Open context menu at cursor without stopping playback or moving Playhead."""
         self.close()
         p = self.ui.tm.colors
         m_bg = p.get('menu_bg', p['secondary_panel_bg'])
         m_bd = p.get('menu_border', p['border_primary'])
         m_hov = p.get('menu_hover', p['hover_bg'])
-        items = self._build_items(target_clip, track_k)
+        if in_wave and target_clip and target_clip.get('k') == 'V1':
+            items = self._build_waveform_audio_items(target_clip, track_k)
+        else:
+            items = self._build_items(target_clip, track_k)
 
         win = tk.Toplevel(self.ui.r, bg=m_bd)
         win.overrideredirect(True)
@@ -1571,9 +1660,11 @@ class TimelineContextMenu:
         inner = tk.Frame(win, bg=m_bg, padx=4, pady=4)
         inner.pack(fill='both', expand=True, padx=1, pady=1)
 
-        # Header showing Subtitle #<N> for subtitle clips, or source filename for video/audio
+        # Header showing Subtitle #<N> for subtitle clips, or Audio Waveform / source filename
         sel_n = len(self.ui.ids)
-        if target_clip and target_clip['k'] in TEXT:
+        if in_wave and target_clip and target_clip.get('k') == 'V1':
+            hdr_text = f"Sóng âm V1 • {target_clip.get('vol', 100)}%"
+        elif target_clip and target_clip['k'] in TEXT:
             idx = self.engine.subtitle_index_1based(target_clip)
             hdr_text = f'Phụ đề #{idx}  ({sel_n} câu)' if sel_n > 1 else f'Phụ đề #{idx}'
         elif target_clip:

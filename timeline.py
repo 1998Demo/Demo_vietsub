@@ -1,5 +1,6 @@
 """Professional Timeline layout, track heights, and true RGBA transparent PNG-style waveform renderer."""
 from collections import OrderedDict
+import math
 from studio_core import TRACKS
 
 try:
@@ -9,9 +10,9 @@ except Exception:
     ImageDraw = None
     ImageTk = None
 
-# Professional default track heights (px)
+# Professional default track heights (px) — V1 reduced 50% from 108px -> 54px (Compact default)
 DEFAULT_TRACK_HEIGHTS = {
-    'V1': 108,
+    'V1': 54,
     'S1': 34,
     'S2': 34,
     'T1': 34,
@@ -22,14 +23,93 @@ DEFAULT_TRACK_HEIGHTS = {
     'C1': 32,
     'F1': 32,
 }
+V1_HEIGHT_PRESETS = {
+    'Compact': 54,    # 48–60px
+    'Standard': 90,   # 80–100px
+    'Expanded': 140,  # 120–180px
+}
 COLLAPSED_HEIGHT = 26
 TRACK_HEIGHT_BOUNDS = {
     'V1': (48, 240),
     'default': (24, 120),
 }
 
+WAVE_POS_MODES = ('bottom', 'center', 'top', 'custom')
+WAVE_POS_LABELS = {
+    'bottom': 'Sát đáy',
+    'center': 'Chính giữa',
+    'top': 'Sát phía trên',
+    'custom': 'Tùy chỉnh',
+}
+WAVE_COLOR_PRESETS = (
+    ('Tự động (Theme)', ''),
+    ('Xanh lá', '#a9b665'),
+    ('Xanh Cyan', '#00E5FF'),
+    ('Vàng kim', '#F5C451'),
+    ('Cam san hô', '#FF7B54'),
+    ('Trắng sáng', '#F0F4F8'),
+)
+
 _WAVE_CACHE = OrderedDict()
-_WAVE_CACHE_MAX = 64
+_WAVE_CACHE_MAX = 96
+
+
+def vol_to_db(vol):
+    """Convert percentage volume (0..200) to dB float (-inf..+6.02)."""
+    v = max(0.0, float(vol))
+    if v <= 0.01:
+        return float('-inf')
+    return 20.0 * math.log10(v / 100.0)
+
+
+def vol_to_db_label(vol, muted=False):
+    """Return human-readable Vietnamese volume + dB tooltip string."""
+    v = max(0, min(200, int(round(vol))))
+    if muted or v == 0:
+        return f'Âm lượng: 0% / -∞ dB' + (' (Tắt tiếng)' if muted else '')
+    db = vol_to_db(v)
+    sign = '+' if db > 0.05 else ''
+    return f'Âm lượng: {v}% / {sign}{db:.1f} dB'
+
+
+def calc_wave_rect(clip_top, clip_bottom, height_pct=0.28, pos_mode='bottom', pos_y=1.0):
+    """Compute (wy0, wy1) for the embedded waveform strictly clamped inside [clip_top+2, clip_bottom-3].
+    height_pct in [0.10, 1.00]; pos_mode in ('bottom', 'center', 'top', 'custom'); pos_y in [0.0, 1.0]."""
+    top_lim = float(clip_top) + 2.0
+    bot_lim = float(clip_bottom) - 3.0
+    avail = max(8.0, bot_lim - top_lim)
+    pct = max(0.10, min(1.00, float(height_pct)))
+    wh = max(8.0, min(avail, avail * pct))
+    slack = max(0.0, avail - wh)
+
+    mode = (pos_mode or 'bottom').lower()
+    if mode == 'top':
+        wy0 = top_lim
+    elif mode == 'center':
+        wy0 = top_lim + slack * 0.5
+    elif mode == 'custom':
+        frac = max(0.0, min(1.0, float(pos_y)))
+        wy0 = top_lim + slack * frac
+    else:  # 'bottom'
+        wy0 = bot_lim - wh
+
+    wy0 = max(top_lim, min(bot_lim - wh, wy0))
+    wy1 = wy0 + wh
+    return wy0, wy1
+
+
+def gain_line_y(wy0, wy1, vol=100):
+    """Map volume [0..200%] -> Y pixel inside [wy0+1, wy1-1] (200% top, 100% middle, 0% bottom)."""
+    frac = max(0.0, min(1.0, float(vol) / 200.0))
+    span = max(2.0, (wy1 - wy0) - 2.0)
+    return (wy1 - 1.0) - span * frac
+
+
+def y_to_vol(y, wy0, wy1):
+    """Inverse of gain_line_y: map cursor Y inside [wy0, wy1] -> integer volume [0..200%]."""
+    span = max(2.0, (wy1 - wy0) - 2.0)
+    frac = max(0.0, min(1.0, ((wy1 - 1.0) - float(y)) / span))
+    return int(round(frac * 200.0))
 
 
 def _hex_to_rgb(hx, fallback=(120, 210, 170)):
@@ -66,14 +146,14 @@ def layout(m, compact=True, selected=None):
 
 def render_transparent_waveform(values, px_w, px_h, x_offset_px, factor,
                                 offset_ms=0, speed=1.0, color='#a9b665',
-                                opacity=0.62, muted=False, vol=100):
+                                opacity=0.62, muted=False, vol=100, draw_gain_line=False):
     """Render real audio peaks onto a 100% transparent RGBA image (alpha=0 outside wave).
     Returns (PIL.ImageTk.PhotoImage, PIL.Image) so thumbnails underneath stay crystal clear."""
     if not values or px_w < 4 or px_h < 6 or Image is None or ImageTk is None:
         return None, None
 
     pw = max(4, min(4096, int(px_w)))
-    ph = max(6, min(200, int(px_h)))
+    ph = max(6, min(240, int(px_h)))
     op = max(0.0, min(1.0, float(opacity)))
     if op <= 0.01:
         return None, None
@@ -81,7 +161,7 @@ def render_transparent_waveform(values, px_w, px_h, x_offset_px, factor,
     key = (
         id(values), len(values), pw, ph, int(x_offset_px),
         round(factor, 4), int(offset_ms), round(float(speed), 2),
-        color, round(op, 2), bool(muted), int(vol),
+        color, round(op, 2), bool(muted), int(vol), bool(draw_gain_line),
     )
     hit = _WAVE_CACHE.get(key)
     if hit is not None:
@@ -114,10 +194,10 @@ def render_transparent_waveform(values, px_w, px_h, x_offset_px, factor,
         if bar_h >= 4:
             draw.point((lx, y0), fill=tip_col)
 
-    # Subtle volume gain line across waveform
-    gain_y = max(1, min(ph - 2, int(round(ph * (1.0 - min(1.0, vol / 200.0))))))
-    gain_col = (rgb[0], rgb[1], rgb[2], min(220, int(alpha * 0.85)))
-    draw.line([(0, gain_y), (pw - 1, gain_y)], fill=gain_col, width=1)
+    if draw_gain_line:
+        gy = max(1, min(ph - 2, int(round(ph * (1.0 - min(1.0, vol / 200.0))))))
+        gain_col = (rgb[0], rgb[1], rgb[2], min(220, int(alpha * 0.85)))
+        draw.line([(0, gy), (pw - 1, gy)], fill=gain_col, width=1)
 
     photo = ImageTk.PhotoImage(img)
     _WAVE_CACHE[key] = (photo, img)
@@ -127,7 +207,8 @@ def render_transparent_waveform(values, px_w, px_h, x_offset_px, factor,
 
 
 def wave(t, values, a, b, y, h, factor, offset=0, speed=1, color='#b1f4ce',
-         opacity=0.62, muted=False, vol=100, vis_x0=None, vis_x1=None, refs=None):
+         opacity=0.62, muted=False, vol=100, vis_x0=None, vis_x1=None, refs=None,
+         draw_gain_line=False):
     """Draw waveform clipped to visible viewport using true transparent RGBA overlay."""
     if not values:
         return
@@ -137,21 +218,19 @@ def wave(t, values, a, b, y, h, factor, offset=0, speed=1, color='#b1f4ce',
     if pw < 4:
         return
 
-    # Use Pillow RGBA transparent overlay when available
     if Image is not None and ImageTk is not None:
-        ph = max(8, int(h * 2))
+        ph = max(8, int(round(h * 2)))
         photo, _img = render_transparent_waveform(
             values, pw, ph, sx - a, factor,
             offset_ms=offset, speed=speed, color=color,
-            opacity=opacity, muted=muted, vol=vol,
+            opacity=opacity, muted=muted, vol=vol, draw_gain_line=draw_gain_line,
         )
         if photo is not None:
             if refs is not None:
                 refs.append(photo)
-            t.create_image(sx, int(y - ph / 2), anchor='nw', image=photo)
+            t.create_image(sx, int(round(y - ph / 2)), anchor='nw', image=photo)
             return
 
-    # Fallback vector lines (no opaque background box)
     col = '#888888' if muted else color
     for x in range(sx, ex, 2):
         i = int((offset + (x - a) / factor * speed) * 0.4)
