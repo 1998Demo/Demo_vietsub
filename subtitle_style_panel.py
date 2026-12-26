@@ -2,12 +2,23 @@
 Single-click any subtitle on Player -> opens this panel with 16 real style presets,
 direct Font dropdown + Font OS picker, scope selector, and live sliders/controls."""
 from copy import deepcopy
+import json
+from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, ttk
 
 import font_manager
 import lettering as L
 from studio_core import TEXT, subtitles
+
+STYLE_SYNC_PREFS_PATH = Path.home() / '.dm_editor' / 'style_sync_prefs.json'
+
+SYNCABLE_STYLE_KEYS = frozenset({
+    'font', 'size', 'color', 'edge', 'outline', 'shadow',
+    'bold', 'italic', 'underline', 'effect',
+    'x', 'y', 'anchor', 'alpha', 'spacing', 'line_spacing',
+    'bg_enabled', 'bg_color', 'bg_alpha', 'angle', 'scale_x', 'scale_y',
+})
 
 # 16 real style presets (§03) — every tile previews its actual font/color/border/bg!
 QUICK_SUBTITLE_PRESETS = [
@@ -30,30 +41,128 @@ QUICK_SUBTITLE_PRESETS = [
 ]
 
 SCOPE_MAP = [
-    ('Câu đang chọn', 'current'),
-    ('Các câu được chọn', 'selected'),
-    ('Toàn bộ Track phụ đề', 'track'),
+    ('Chỉ câu hiện tại', 'current'),
+    ('Từ câu hiện tại đến cuối Track', 'from_current'),
+    ('Toàn bộ Track', 'track'),
+    ('Các câu đang được chọn', 'selected'),
 ]
+VALID_SCOPES = {v for _lbl, v in SCOPE_MAP}
+
+
+def load_style_scope(path=None):
+    """Load persisted Auto Style Sync scope; defaults to 'from_current' (§02)."""
+    p = Path(path or STYLE_SYNC_PREFS_PATH)
+    if p.is_file():
+        try:
+            sc = json.loads(p.read_text(encoding='utf-8')).get('style_scope', 'from_current')
+            if sc in VALID_SCOPES:
+                return sc
+        except Exception:
+            pass
+    return 'from_current'
+
+
+def save_style_scope(scope, path=None):
+    """Persist user's Auto Style Sync scope choice."""
+    sc = scope if scope in VALID_SCOPES else 'from_current'
+    p = Path(path or STYLE_SYNC_PREFS_PATH)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix('.tmp')
+        tmp.write_text(json.dumps({'style_scope': sc}, ensure_ascii=False), encoding='utf-8')
+        tmp.replace(p)
+    except Exception:
+        pass
+    return sc
+
+
+def resolve_style_targets(ui, c, scope=None):
+    """Resolve (targets, skipped_locked) strictly by Timeline timestamp order on the same Track (§02, §06)."""
+    if not c or c.get('k') not in TEXT:
+        return [], 0
+    locked_tracks = set(ui.m.get('locked', []))
+    if c['k'] in locked_tracks or c.get('locked'):
+        return [], 1
+
+    sc = scope or getattr(ui, 'style_scope', 'from_current')
+    if sc not in VALID_SCOPES:
+        sc = 'from_current'
+
+    # Sort track cues strictly by Timeline timestamp (start, end, original index)
+    same_track = sorted(
+        enumerate(x for x in ui.m['clips'] if x.get('k') == c['k']),
+        key=lambda pair: (pair[1].get('a', 0), pair[1].get('b', 0), pair[0]),
+    )
+    ordered = [x for _i, x in same_track]
+
+    if sc == 'current':
+        candidates = [c]
+    elif sc == 'from_current':
+        # Include c and every cue on the same track at or after c's timestamp position
+        c_idx = next((i for i, x in enumerate(ordered) if x['id'] == c['id']), None)
+        if c_idx is not None:
+            candidates = ordered[c_idx:]
+        else:
+            candidates = [x for x in ordered if (x.get('a', 0), x.get('b', 0)) >= (c.get('a', 0), c.get('b', 0))]
+            if all(x['id'] != c['id'] for x in candidates):
+                candidates = [c] + candidates
+    elif sc == 'track':
+        candidates = ordered
+    elif sc == 'selected':
+        sel_ids = set(getattr(ui, 'ids', set()) or {c['id']})
+        sel_ids.add(c['id'])
+        candidates = [x for x in ordered if x['id'] in sel_ids]
+        if not candidates:
+            candidates = [c]
+    else:
+        candidates = [c]
+
+    targets = []
+    skipped = 0
+    for x in candidates:
+        if x.get('locked') or x.get('k') in locked_tracks:
+            skipped += 1
+        else:
+            targets.append(x)
+    return targets, skipped
+
+
+def sync_style_changes(ui, c, changes, mark_undo=True, change_key=None, scope=None):
+    """Apply ONLY the changed style properties in `changes` across resolved scope in ONE Undo step.
+    Strictly preserves cue text, timestamps, IDs, role, dub, and other tracks (§03, §04, §06, §09)."""
+    safe_changes = {k: deepcopy(v) for k, v in (changes or {}).items() if k in SYNCABLE_STYLE_KEYS}
+    if not safe_changes:
+        return 0, 0
+    targets, skipped = resolve_style_targets(ui, c, scope=scope)
+    if not targets:
+        msg = 'Track hoặc câu phụ đề đang bị khóa.'
+        ui.last_style_sync_msg = msg
+        ui.status(msg)
+        return 0, skipped
+
+    if mark_undo:
+        ui.mark(change_key)
+    for x in targets:
+        st = x.setdefault('style', {})
+        for k, v in safe_changes.items():
+            st[k] = deepcopy(v)
+
+    n = len(targets)
+    if skipped > 0:
+        msg = f'✓ Đã áp dụng cho {n} câu phụ đề (bỏ qua {skipped} câu khóa).'
+    else:
+        msg = f'✓ Đã áp dụng cho {n} câu phụ đề.'
+    ui.last_style_sync_msg = msg
+    if hasattr(ui, '_update_style_sync_badges'):
+        ui._update_style_sync_badges(msg)
+    return n, skipped
 
 
 def apply_preset_to_scope(ui, c, preset_style):
-    """Apply a Quick Preset immediately to current cue / selected cues / entire track in one Undo step."""
-    if not c or c['k'] not in TEXT or c['k'] in ui.m.get('locked', []):
-        ui.status('Track phụ đề đang bị khóa')
+    """Apply a Quick Preset immediately across the active Auto Style Sync scope in one Undo step (§07)."""
+    n, _skipped = sync_style_changes(ui, c, preset_style, mark_undo=True)
+    if n <= 0:
         return False
-    scope = getattr(ui, 'style_scope', 'current')
-    if scope == 'track':
-        targets = [x for x in subtitles(ui.m, c['k']) if x['k'] not in ui.m.get('locked', [])]
-    elif scope == 'selected' and len(ui.ids) > 1:
-        targets = [x for x in ui.m['clips'] if x['id'] in ui.ids and x['k'] in TEXT and x['k'] not in ui.m.get('locked', [])]
-    else:
-        targets = [c]
-    if not targets:
-        return False
-    ui.mark()
-    for x in targets:
-        # Preserve size, x, y, anchor, alpha, spacing, angle while applying preset look
-        x['style'].update(deepcopy(preset_style))
     if not ui.playing and not (c['a'] <= ui.at < c['b']):
         ui.at = min(ui.m['dur'] - 1, c['a'] + min(100, max(0, (c['b'] - c['a']) // 2)))
     ui.inspector()
@@ -119,15 +228,24 @@ class LiveSubtitleStylePanel(tk.Frame):
                   bg=p['card_bg'], fg=p['accent'], bd=0, padx=7, pady=2, cursor='hand2',
                   font=('Segoe UI Semibold', -10)).pack(side='right', padx=(0, 4))
 
-        # Scope selector (§07)
+        # Scope selector (§02) — Default: Từ câu hiện tại đến cuối Track
         srow = tk.Frame(f, bg=p['main_panel_bg'])
-        srow.pack(fill='x', pady=(0, 6))
-        tk.Label(srow, text='Phạm vi:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        srow.pack(fill='x', pady=(0, 2))
+        tk.Label(srow, text='Áp dụng cho:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
         rev_scope = {v: lbl for lbl, v in SCOPE_MAP}
-        self._v_scope = tk.StringVar(value=rev_scope.get(getattr(self.ui, 'style_scope', 'current'), 'Câu đang chọn'))
-        sc_cb = ttk.Combobox(srow, textvariable=self._v_scope, values=[x[0] for x in SCOPE_MAP], state='readonly', width=18)
-        sc_cb.pack(side='right', fill='x', expand=True, padx=(6, 0))
-        sc_cb.bind('<<ComboboxSelected>>', lambda _e: setattr(self.ui, 'style_scope', dict(SCOPE_MAP)[self._v_scope.get()]))
+        self._v_scope = tk.StringVar(value=rev_scope.get(getattr(self.ui, 'style_scope', 'from_current'), 'Từ câu hiện tại đến cuối Track'))
+        sc_cb = ttk.Combobox(srow, textvariable=self._v_scope, values=[x[0] for x in SCOPE_MAP], state='readonly', width=22)
+        sc_cb.pack(side='right', fill='x', expand=True, padx=(4, 0))
+        def _on_scope(_e=None):
+            sc = dict(SCOPE_MAP)[self._v_scope.get()]
+            self.ui.set_style_scope(sc)
+        sc_cb.bind('<<ComboboxSelected>>', _on_scope)
+        self.sync_status_lbl = tk.Label(
+            f, text=getattr(self.ui, 'last_style_sync_msg', ''),
+            bg=p['main_panel_bg'], fg=p.get('status_ok', p['accent']),
+            font=('Segoe UI', -10), anchor='w', wraplength=220, justify='left',
+        )
+        self.sync_status_lbl.pack(fill='x', pady=(0, 4))
 
         # SECTION A: 16 QUICK SUBTITLE PRESETS (2-column grid, §03)
         tk.Label(f, text='MẪU PHỤ ĐỀ NHANH (16 MẪU)', bg=p['main_panel_bg'], fg=p['accent'],

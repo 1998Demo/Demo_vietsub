@@ -153,7 +153,9 @@ class Studio:
     if not self.defaults.get('provider'):
         self.defaults['provider']='Gemini' if _gkey or not self.keys.get('OpenAI') else 'OpenAI'
     self.fonts=font_manager.list_real_fonts(r)
-    self.style_scope='current'  # 'current' | 'selected' | 'track'
+    self.style_scope=subtitle_style_panel.load_style_scope()  # 'current' | 'from_current' | 'track' | 'selected'
+    self.last_style_sync_msg=''
+    self._insp_sync_lbl=None
     self.style_clipboard=None
     r.report_callback_exception=lambda t,e,b:mb.showerror('DM Tool',str(e))
     self.grid_on=False;self.region=None;self.assets={};self.pick=None;self.jobs=[];self.processing=False
@@ -944,6 +946,18 @@ class Studio:
     self.boxdrag=None;self._pan_drag=None
     if was_boxdrag is not None:
         self.view.delete('drag_preview')
+        c_drag,_x0,_y0,s0,corner=was_boxdrag
+        if c_drag and c_drag.get('k') in TEXT:
+            changed={}
+            if corner:
+                if c_drag['style'].get('size')!=s0.get('size'):
+                    changed['size']=c_drag['style']['size']
+            else:
+                if c_drag['style'].get('x')!=s0.get('x'):changed['x']=c_drag['style']['x']
+                if c_drag['style'].get('y')!=s0.get('y'):changed['y']=c_drag['style']['y']
+            if changed:
+                # canvas_move already called self.mark((c['id'],'drag')) once -> single Undo step for whole batch!
+                subtitle_style_panel.sync_style_changes(self,c_drag,changed,mark_undo=False)
         self.inspector()
         if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
             self.sub_style_panel.render()
@@ -1128,27 +1142,33 @@ class Studio:
         c=self.row(k);v.set(c['text'] if c else '')
     self.sync=False
     self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
+ def set_style_scope(self,scope):
+    self.style_scope=subtitle_style_panel.save_style_scope(scope)
+    if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
+        rev={v:lbl for lbl,v in subtitle_style_panel.SCOPE_MAP}
+        if hasattr(self.sub_style_panel,'_v_scope'):
+            self.sub_style_panel._v_scope.set(rev.get(self.style_scope,'Từ câu hiện tại đến cuối Track'))
+    self.inspector()
+ def _update_style_sync_badges(self,msg):
+    for lbl in (getattr(self,'_insp_sync_lbl',None), getattr(getattr(self,'sub_style_panel',None),'sync_status_lbl',None)):
+        if lbl is not None:
+            try:
+                if lbl.winfo_exists():lbl.config(text=msg)
+            except Exception:pass
  def edit(self,c,k,v,style=False):
-    if c['k'] in self.m['locked']:return
+    if c['k'] in self.m['locked'] or c.get('locked'):return
     cur=self.current(c['id'])
     if cur is None:return
     c=cur
     if (k=='a' and v>=c['b']) or (k=='b' and v<=c['a']):return
     dest=c['style'] if style else c
     if dest.get(k)==v:return
-    self.mark((c['id'],k))
-    # Apply style changes according to chosen scope (current / selected / entire track)
+    # Apply style changes according to chosen Auto Style Sync scope in ONE Undo transaction (§02-§04, §09)
     if style and c['k'] in TEXT:
-        scope=getattr(self,'style_scope','current')
-        if scope=='track':
-            targets=[x for x in subtitles(self.m,c['k']) if x['k'] not in self.m['locked']]
-        elif scope=='selected' and len(self.ids)>1:
-            targets=[x for x in self.m['clips'] if x['id'] in self.ids and x['k'] in TEXT and x['k'] not in self.m['locked']]
-        else:
-            targets=[c]
-        for x in targets:
-            x['style'][k]=v
+        n,_sk=subtitle_style_panel.sync_style_changes(self,c,{k:v},mark_undo=True,change_key=(c['id'],k))
+        if n<=0:return
     else:
+        self.mark((c['id'],k))
         dest[k]=v
         if k=='text' and c['k'] in TEXT:
             c['manual']=True
@@ -1455,10 +1475,14 @@ class Studio:
             for title,vals in [('Tự nhiên',(0,100,100)),('Rực rỡ',(3,110,135)),('Đen trắng',(0,110,0))]:
                 btn(row,title,lambda v=vals:apply_values(dict(zip(('light','contrast','sat'),v)))).config(padx=3,font=('Segoe UI',-11))
     if k in TEXT:
-        # Style Scope Selector (§08): Current Cue / Selected Cues / Entire Track
+        # Auto Subtitle Style Sync Scope Dropdown (§02) + Live Sync Status (§08)
         sc_row=box(p)
-        for sc_val,sc_lbl in [('current','Câu này'),('selected','Đang chọn'),('track','Cả Track')]:
-            btn(sc_row,sc_lbl,lambda sv=sc_val:(setattr(self,'style_scope',sv),self.inspector()),getattr(self,'style_scope','current')==sc_val).config(padx=4,font=('Segoe UI',-10))
+        label(sc_row,'Áp dụng cho:',DIM)
+        _rev_sc={v:lbl for lbl,v in subtitle_style_panel.SCOPE_MAP}
+        _sc_var=value(_rev_sc.get(getattr(self,'style_scope','from_current'),'Từ câu hiện tại đến cuối Track'))
+        _sc_cb=combo(sc_row,_sc_var,[x[0] for x in subtitle_style_panel.SCOPE_MAP],20)
+        _sc_cb.bind('<<ComboboxSelected>>',lambda _e:self.set_style_scope(dict(subtitle_style_panel.SCOPE_MAP)[_sc_var.get()]))
+        self._insp_sync_lbl=label(box(p),getattr(self,'last_style_sync_msg',''),self.tm.colors.get('status_ok',GREEN),10,wraplength=220,justify='left')
         self.words=w=tk.Text(p,height=3,bg=self.tm.get('input_bg'),fg=self.tm.get('text_primary'),insertbackground=self.tm.get('text_primary'),bd=0,highlightthickness=1,highlightbackground=self.tm.get('input_border'),highlightcolor=self.tm.get('focus_border'),width=22,padx=6,pady=5,wrap='word')
         self.tm.register(w,bg='input_bg',fg='text_primary',insertbackground='text_primary',highlightbackground='input_border',highlightcolor='focus_border')
         w.pack(fill='x',padx=4,pady=5);w.insert('1.0',c['text'])
@@ -1493,9 +1517,12 @@ class Studio:
             hx=c['style'].get(key,'#000000')
             btn(row,s,lambda key=key:pick(key)).config(bg=hx,fg='black' if int(hx[1:3],16)>170 else 'white')
         row=box(p)
+        def _sync_style_vals(changes):
+            subtitle_style_panel.sync_style_changes(self,c,changes,mark_undo=True)
+            self.inspector();self.schedule_draw();self.refresh(False)
         for title,anchor,x in [('Trái',4,6),('Giữa',5,50),('Phải',6,94)]:
-            btn(row,title,lambda a=anchor,x=x:apply_values(dict(anchor=a,x=x)),dest['anchor']==anchor)
-        for title,y in [('Trên',15),('Dưới',86)]:btn(row,title,lambda y=y:apply_values(dict(y=y))).config(padx=3)
+            btn(row,title,lambda a=anchor,x=x:_sync_style_vals(dict(anchor=a,x=x)),dest['anchor']==anchor)
+        for title,y in [('Trên',15),('Dưới',86)]:btn(row,title,lambda y=y:_sync_style_vals(dict(y=y))).config(padx=3)
         brow=box(p)
         btn(brow,'Hộp nền chữ',lambda:(self.edit(c,'bg_enabled',not c['style'].get('bg_enabled',False),True),self.inspector()),bool(c['style'].get('bg_enabled',False)))
         btn(brow,'Chép kiểu',lambda:(setattr(self,'style_clipboard',deepcopy(c['style'])),self.status('Đã sao chép định dạng phụ đề')))
@@ -1530,7 +1557,8 @@ class Studio:
     self.refresh()
  def _paste_style(self,c):
     if not getattr(self,'style_clipboard',None) or c['k'] in self.m['locked']:return
-    self.mark();c['style'].update(deepcopy(self.style_clipboard));self.inspector();self.refresh();self.status('Đã dán định dạng phụ đề')
+    subtitle_style_panel.sync_style_changes(self,c,self.style_clipboard,mark_undo=True)
+    self.inspector();self.schedule_draw();self.refresh(False);self.status(self.last_style_sync_msg or 'Đã dán định dạng phụ đề')
  def flag(self,k,key):
     self.mark();a=self.m[key];a.remove(k) if k in a else a.append(k);self.update()
  def expand_tracks(self):
