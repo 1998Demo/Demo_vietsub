@@ -42,13 +42,22 @@ def new(path):
     if not m['w'] or not m['dur']:raise ValueError('Cần video có thời lượng hợp lệ')
     aspect='9:16' if m['h']>m['w'] else '16:9'
     cw,ch=CANVAS_PRESETS[aspect]
+    has_aud=bool(m['audio'])
+    v1=clip(
+        'V1',0,m['dur'],Path(path).name,
+        file=m['file'],
+        has_audio=has_aud,
+        audio_linked=True,
+        audio_detached=False,
+        audio_offset=0,
+        vol=100,muted=False,fadein=0,fadeout=0,
+    )
     m.update(
-        clips=[clip('V1',0,m['dur'],Path(path).name)],
+        clips=[v1],
         hidden=['S1'],locked=[],context='',
         canvas_aspect=aspect,canvas_w=cw,canvas_h=ch,
         canvas_fit='fit',canvas_bg='#000000',
     )
-    if m['audio']:m['clips'].append(clip('A2',0,m['dur'],'Âm gốc',file=m['file']))
     return m
 def rows(data):
     result=[]
@@ -184,28 +193,47 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
     g+=',setpts=PTS-STARTPTS[v]'
     return args,g,W,H
 def mix(m,d,start=0):
-    active=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in m['hidden'] and not c.get('muted') and c['b']>start and c['vol']]
+    hidden=set(m.get('hidden',[]))
+    # Independent audio clips (A1, A2, A3)
+    aud_clips=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in hidden and not c.get('muted') and c['b']>start and c.get('vol',100)]
+    # Embedded original audio on V1 clips (skip if muted, detached, freeze, or already covered by an active A2 clip)
+    emb_clips=[]
+    if m.get('audio') and 'V1' not in hidden and 'V1_AUDIO' not in hidden:
+        a2_ranges=[(c['a'],c['b']) for c in aud_clips if c['k']=='A2']
+        for c in m['clips']:
+            if c['k']!='V1' or c.get('freeze') or c.get('muted') or c.get('audio_detached') or not c.get('vol',100):
+                continue
+            if c['b']<=start:continue
+            # Prevent double-playback on legacy projects that already carry an active A2 on this exact span
+            if any(a0<=c['a']+5 and b0>=c['b']-5 for a0,b0 in a2_ranges):
+                continue
+            emb_clips.append(c)
+    active=aud_clips+emb_clips
     if not active:return None
     args=base(); graph=[]; labels=[]
     for i,c in enumerate(active):
-        speed=float(c['speed'])
-        offset=(c['offset']+max(0,start-c['a'])*speed)/1000
-        length=(min(c['b'],m['dur'])-max(start,c['a']))/1000
-        if length<=0:raise ValueError('Audio ngoài video')
-        args+=['-ss',str(offset),'-i',c['file']]
-        total=(c['b']-c['a'])/1000
-        elapsed=max(0,start-c['a'])/1000
+        speed=max(0.5,min(2.0,float(c.get('speed',1.0))))
+        aud_off=int(c.get('audio_offset',0)) if c['k']=='V1' else 0
+        offset=max(0.0,(int(c.get('offset',0))+aud_off+max(0,start-c['a'])*speed)/1000.0)
+        length=(min(c['b'],m['dur'])-max(start,c['a']))/1000.0
+        if length<=0:continue
+        src_path=c.get('file') or m['file']
+        args+=['-ss',f'{offset:.3f}','-i',src_path]
+        total=(c['b']-c['a'])/1000.0
+        elapsed=max(0,start-c['a'])/1000.0
         fx=''
-        fi=min(total,L.number(c.get('fadein',0),0,5000)/1000)
-        fo=min(total,L.number(c.get('fadeout',0),0,5000)/1000)
+        fi=min(total,L.number(c.get('fadein',0),0,5000)/1000.0)
+        fo=min(total,L.number(c.get('fadeout',0),0,5000)/1000.0)
         if fi or fo:
             fx=f',asetpts=PTS+{elapsed}/TB'
             if fi:fx+=f',afade=t=in:st=0:d={fi}'
-            if fo:fx+=f',afade=t=out:st={total-fo}:d={fo}'
+            if fo:fx+=f',afade=t=out:st={max(0,total-fo)}:d={fo}'
             fx+=',asetpts=PTS-STARTPTS'
-        graph.append(f"[{i}:a:0]aresample=44100,asetpts=PTS-STARTPTS,atempo={speed},atrim=duration={length},volume={c['vol']/100}{fx},adelay={max(0,c['a']-start)}:all=1[a{i}]")
-        labels.append(f'[a{i}]')
-    graph.append(''.join(labels)+f"amix=inputs={len(active)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(m['dur']-start)/1000}[out]")
+        spd_flt=f',atempo={speed:.4f}' if abs(speed-1.0)>=0.01 else ''
+        graph.append(f"[{len(labels)}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={c.get('vol',100)/100:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
+        labels.append(f'[a{len(labels)}]')
+    if not labels:return None
+    graph.append(''.join(labels)+f"amix=inputs={len(labels)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(m['dur']-start)/1000:.3f}[out]")
     p=Path(d,'mix.wav')
     Path(d,'mix.txt').write_text(';'.join(graph),encoding='utf8')
     L.run(args+['-/filter_complex','mix.txt','-map','[out]','-ac','2',str(p)],d)

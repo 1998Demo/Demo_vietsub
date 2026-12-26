@@ -433,14 +433,14 @@ class TimelineActionEngine:
         if not target_clip or target_clip['k'] != 'V1' or not self.clip_has_audio(target_clip):
             self.ui.status('Clip video không có âm thanh để tách')
             return None
-        if target_clip['k'] in self.ui.m.get('locked', []) or 'A3' in self.ui.m.get('locked', []):
+        if target_clip['k'] in self.ui.m.get('locked', []) or 'A2' in self.ui.m.get('locked', []):
             self.ui.status('Track Video hoặc Audio đang bị khóa')
             return None
 
         m = self.ui.m
         src_file = target_clip.get('file') or m['file']
         spd = max(0.25, min(4.0, float(target_clip.get('speed', 1.0))))
-        off_s = max(0.0, float(target_clip.get('offset', 0)) / 1000.0)
+        off_s = max(0.0, (float(target_clip.get('offset', 0)) + float(target_clip.get('audio_offset', 0))) / 1000.0)
         tl_dur_s = max(0.05, (target_clip['b'] - target_clip['a']) / 1000.0)
         src_dur_s = tl_dur_s * spd
 
@@ -454,14 +454,13 @@ class TimelineActionEngine:
         if not out_wav.is_file() or out_wav.stat().st_size < 100:
             raise ValueError('Không trích xuất được luồng âm thanh từ clip')
 
-        # Choose target audio track: A3 if A2 has overlapping audio, else A2
         dest_track = 'A3' if _has_collision(m, 'A2', target_clip['a'], target_clip['b']) else 'A2'
         pair_id = target_clip.get('pair') or C.uid()
 
         self.ui.mark()
         target_clip['pair'] = pair_id
         target_clip['muted'] = True
-        # Mute any existing embedded A2 clip covering this exact video segment so it never plays twice!
+        target_clip['audio_detached'] = True
         for ac in _linked_audio_for_video(m, target_clip):
             ac['muted'] = True
 
@@ -471,7 +470,9 @@ class TimelineActionEngine:
             file=str(out_wav.resolve()),
             offset=0,
             speed=spd,
-            vol=100,
+            vol=target_clip.get('vol', 100),
+            fadein=target_clip.get('fadein', 0),
+            fadeout=target_clip.get('fadeout', 0),
             muted=False,
             pair=pair_id,
             detached_from=target_clip['id'],
@@ -484,8 +485,38 @@ class TimelineActionEngine:
         self.ui.ids = {new_audio['id']}
         self.ui.sel = new_audio['id']
         self.ui.update()
-        self.ui.status(f'Đã tách Audio sang {dest_track} (đã tắt tiếng gốc trên clip video)')
+        self.ui.status(f'Đã tách Audio sang {dest_track} (đã tắt âm nhúng trên V1)')
         return new_audio
+
+    def reattach_audio(self, target_clip):
+        """Re-attach previously detached embedded audio back into V1 clip."""
+        if not target_clip or target_clip['k'] != 'V1' or not target_clip.get('audio_detached'):
+            return False
+        m = self.ui.m
+        self.ui.mark()
+        detached = [c for c in m['clips'] if c.get('detached_from') == target_clip['id']]
+        for ac in detached:
+            if ac in m['clips']:
+                m['clips'].remove(ac)
+        target_clip['audio_detached'] = False
+        target_clip['muted'] = False
+        self.bump_revision()
+        self.ui.update()
+        self.ui.status('Đã gắn lại Audio gốc vào clip V1')
+        return True
+
+    def reset_audio_sync(self, target_clip):
+        if not target_clip:
+            return False
+        self.ui.mark()
+        target_clip['audio_offset'] = 0
+        target_clip['vol'] = 100
+        target_clip['fadein'] = 0
+        target_clip['fadeout'] = 0
+        self.bump_revision()
+        self.ui.update()
+        self.ui.status('Đã đặt lại đồng bộ âm thanh gốc')
+        return True
 
     # ── 12. FREEZE FRAME 3.000s AT PLAYHEAD ──────────────────────────────
     def can_freeze(self, target_clip):

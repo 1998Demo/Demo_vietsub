@@ -129,7 +129,12 @@ class Studio:
     self.tm.apply_ttk();self.widget_styles();self.tm.track_window(r)
     self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
     self.at=0;self.sel=None;self.ids=set();self.undo=[];self.redo=[];self.media=[];self.q=queue.Queue()
-    self.epoch=0;self.playing=False;self.procs=[];self.snap=True;self.zoom=1;self.busy=False;self.thumb={};self.wave={};self.link=False
+    self.epoch=0;self.playing=False;self.procs=[];self.snap=True;self.zoom=1;self.busy=False;self.thumb={};self.thumb_raw={};self.thumb_scaled={};self.wave={};self.link=True;self.ripple=False
+    self.track_heights=dict(timeline.DEFAULT_TRACK_HEIGHTS)
+    self.tracks_collapsed=False
+    self.wave_show=True;self.wave_opacity=0.62;self.wave_height_pct=0.28;self.thumb_mode='Fill'
+    self.v1_edit_mode='video'
+    self._wave_refs=[];self._track_resize=None
     self.defaults={};self.keys={};self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
     self.fonts=sorted(set(font.families(r)))
     r.report_callback_exception=lambda t,e,b:mb.showerror('DM Tool',str(e))
@@ -320,6 +325,10 @@ class Studio:
     tool('+ T',lambda:self.add('T1'))
     tool('+ A',lambda:self.add('A1'))
     self.snapbtn=tool('Hít mốc',lambda:self.switch('snap'));self.tm.rebind(self.snapbtn,fg='accent')
+    self.ripplebtn=tool('Ripple',lambda:self.switch('ripple'))
+    self.wavebtn=tool('Sóng âm',self.open_waveform_settings);self.tm.rebind(self.wavebtn,fg='accent')
+    self.collapsebtn=tool('Thu gọn Tracks',self.toggle_collapse_tracks)
+    tool('Reset Tracks',self.reset_track_heights)
     zoomrow=box(lower,bg='timeline_toolbar')
     btn(zoomrow,'Vừa khung',lambda:self.scale(0)).config(pady=1,font=('Segoe UI',-10))
     btn(zoomrow,'−',lambda:self.scale(1/1.3)).config(pady=0)
@@ -337,7 +346,7 @@ class Studio:
         else:self.vertical=sc
         self.tl.configure(**{('x' if ori=='horizontal' else 'y')+'scrollcommand':sc.set})
     self.tl.pack(fill='both',expand=True)
-    for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Button-3>',self.timeline_context_click)]:
+    for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),('<Control-MouseWheel>',self._tl_ctrl_wheel)]:
         self.tl.bind(event,fn)
     def _global_key(e,fn,kname):
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
@@ -712,7 +721,52 @@ class Studio:
     setattr(self,k,not getattr(self,k))
     if k=='snap':self.tm.rebind(self.snapbtn,fg='accent' if self.snap else 'text_muted')
     if k=='link':self.tm.rebind(self.linkbtn,fg='accent' if self.link else 'button_text')
-    self.status(('Hít mốc' if k=='snap' else 'Liên kết S1/S2/A1 theo cặp')+(' • Bật' if getattr(self,k) else ' • Tắt'))
+    if k=='ripple' and hasattr(self,'ripplebtn'):self.tm.rebind(self.ripplebtn,fg='accent' if self.ripple else 'button_text')
+    lbl={'snap':'Hít mốc','link':'Liên kết Video/Audio & S1/S2/A1','ripple':'Chế độ Ripple'}.get(k,k)
+    self.status(lbl+(' • Bật' if getattr(self,k) else ' • Tắt'))
+ def toggle_collapse_tracks(self):
+    self.tracks_collapsed=not self.tracks_collapsed
+    self.collapsebtn.config(text='Mở rộng Tracks' if self.tracks_collapsed else 'Thu gọn Tracks')
+    self.tm.rebind(self.collapsebtn,fg='accent' if self.tracks_collapsed else 'button_text')
+    self.draw()
+    self.status('Đã thu gọn Tracks' if self.tracks_collapsed else 'Đã mở rộng Tracks')
+ def reset_track_heights(self):
+    self.tracks_collapsed=False
+    self.track_heights=dict(timeline.DEFAULT_TRACK_HEIGHTS)
+    self.collapsebtn.config(text='Thu gọn Tracks')
+    self.tm.rebind(self.collapsebtn,fg='button_text')
+    self.draw()
+    self.status('Đã đặt lại chiều cao Tracks mặc định (V1 = 108px)')
+ def open_waveform_settings(self):
+    p=self.tm.colors
+    win=tk.Toplevel(self.r,bg=p['modal_bg'])
+    win.title('Cài đặt Waveform & Thumbnail — DM Tool')
+    win.transient(self.r);win.resizable(False,False)
+    self.tm.register(win,bg='modal_bg');self.tm.track_window(win)
+    f=tk.Frame(win,bg=p['modal_bg'],padx=14,pady=12);f.pack(fill='both',expand=True)
+    tk.Label(f,text='Hiển thị Waveform & Thumbnail V1',bg=p['modal_bg'],fg=p['text_primary'],font=('Segoe UI Semibold',-12)).pack(anchor='w',pady=(0,8))
+    v_show=tk.BooleanVar(value=self.wave_show)
+    tk.Checkbutton(f,text='Hiện waveform nền trong suốt',variable=v_show,bg=p['modal_bg'],fg=p['text_primary'],selectcolor=p['input_bg'],activebackground=p['modal_bg'],command=lambda:(setattr(self,'wave_show',v_show.get()),self.tm.rebind(self.wavebtn,fg='accent' if self.wave_show else 'text_muted'),self.draw())).pack(anchor='w',pady=2)
+    tk.Label(f,text='Độ trong suốt sóng âm (0–100%)',bg=p['modal_bg'],fg=p['text_secondary']).pack(anchor='w',pady=(8,2))
+    v_op=tk.IntVar(value=round(self.wave_opacity*100))
+    ttk.Scale(f,from_=0,to=100,variable=v_op,orient='horizontal',length=220,command=lambda x:(setattr(self,'wave_opacity',float(x)/100.0),self.draw())).pack(anchor='w')
+    tk.Label(f,text='Chiều cao vùng sóng âm (% chiều cao V1)',bg=p['modal_bg'],fg=p['text_secondary']).pack(anchor='w',pady=(8,2))
+    v_wh=tk.IntVar(value=round(self.wave_height_pct*100))
+    ttk.Scale(f,from_=15,to=50,variable=v_wh,orient='horizontal',length=220,command=lambda x:(setattr(self,'wave_height_pct',float(x)/100.0),self.draw())).pack(anchor='w')
+    tk.Label(f,text='Chế độ Thumbnail V1',bg=p['modal_bg'],fg=p['text_secondary']).pack(anchor='w',pady=(8,2))
+    v_tm=tk.StringVar(value=self.thumb_mode)
+    cb=ttk.Combobox(f,textvariable=v_tm,values=['Fill','Fit'],state='readonly',width=12)
+    cb.pack(anchor='w',pady=(0,10))
+    v_tm.trace_add('write',lambda *_:(setattr(self,'thumb_mode',v_tm.get()),self.thumb_scaled.clear(),self.draw()))
+    tk.Button(f,text='Đóng',command=win.destroy,bg=p['accent'],fg=p['active_button_text'],bd=0,padx=14,pady=4,cursor='hand2').pack(anchor='e')
+ def _tl_ctrl_wheel(self,e):
+    factor=1.18 if e.delta>0 else 1/1.18
+    self.scale(factor)
+    return 'break'
+ def _tl_hover(self,e):
+    y=self.tl.canvasy(e.y)
+    near_edge=any(abs(y-yb)<=4 for _ya,yb,_k in getattr(self,'lanes',[]))
+    self.tl.config(cursor='sb_v_double_arrow' if near_edge else '')
  def mute(self):
     c=self.current() or {}
     k=c.get('k','')
@@ -981,13 +1035,22 @@ class Studio:
     self.register(p)
     self.update();self.status('Đã nạp '+name)
     def thumbs():
-        raw=L.run(['ffmpeg','-v','error','-i',p,'-vf',f"fps=10/{m['dur']/1000},scale=38:26:force_original_aspect_ratio=increase,crop=38:26",'-frames:v','10','-f','rawvideo','-pix_fmt','rgb24','-'])
-        return [raw[i:i+2964] for i in range(0,len(raw)-2963,2964)]
+        tw=max(24,min(240,round(120*m['w']/max(1,m['h'])/2)*2))
+        th=120
+        n_fr=16
+        raw=L.run(['ffmpeg','-v','error','-i',p,'-vf',f"fps={n_fr}/{max(0.5,m['dur']/1000)},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}",'-frames:v',str(n_fr),'-f','rawvideo','-pix_fmt','rgb24','-'])
+        fb=tw*th*3
+        if _PILImage is not None:
+            return [_PILImage.frombytes('RGB',(tw,th),raw[i:i+fb]) for i in range(0,len(raw)-fb+1,fb)]
+        return [(raw[i:i+fb],tw,th) for i in range(0,len(raw)-fb+1,fb)]
     def show(frames):
-        self.thumb[p]=[ppm(x,38,26) for x in frames];self.draw()
+        self.thumb_raw[p]=frames
+        self.thumb_scaled.clear()
+        self.draw()
     self.job(thumbs,show)
+    if m.get('audio'):self.peaks(p)
     for c in m['clips']:
-        if c['k'].startswith('A'):self.peaks(c['file'])
+        if c['k'].startswith('A') and c.get('file'):self.peaks(c['file'])
  def peaks(self,p):
     if p in self.wave:return
     self.wave[p]=[]
@@ -1118,16 +1181,33 @@ class Studio:
         if slider is not None:w._slider=slider
         if key=='dub':self.dubfield=(c,v)
     if k=='V1':
-        caption('Khung hình')
-        field('Phóng %','zoom',100,250)
-        field('Tâm X %','panx',0,100);field('Tâm Y %','pany',0,100)
-        row=box(p);btn(row,'Lật ngang',lambda:apply_values({'mirror':not c['mirror']}),c['mirror'])
-        btn(row,'Về giữa',lambda:apply_values(dict(panx=50,pany=50)))
-        caption('Màu sắc')
-        field('Độ sáng','light',-80,80);field('Tương phản','contrast',0,200);field('Bão hòa','sat',0,250)
-        row=box(p)
-        for title,vals in [('Tự nhiên',(0,100,100)),('Rực rỡ',(3,110,135)),('Đen trắng',(0,110,0))]:
-            btn(row,title,lambda v=vals:apply_values(dict(zip(('light','contrast','sat'),v)))).config(padx=3,font=('Segoe UI',-11))
+        mode_row=box(p)
+        btn(mode_row,'Video',lambda:(setattr(self,'v1_edit_mode','video'),self.inspector()),self.v1_edit_mode!='audio')
+        if self.tl_actions.clip_has_audio(c):
+            btn(mode_row,'Âm thanh gốc',lambda:(setattr(self,'v1_edit_mode','audio'),self.inspector()),self.v1_edit_mode=='audio')
+        if self.v1_edit_mode=='audio' and self.tl_actions.clip_has_audio(c):
+            caption('Âm thanh gốc tích hợp (V1)')
+            c.setdefault('vol',100);c.setdefault('fadein',0);c.setdefault('fadeout',0);c.setdefault('audio_offset',0);c.setdefault('speed',1.0)
+            field('Âm lượng','vol',0,200)
+            field('Tốc độ','speed',.5,2)
+            field('Tăng dần ms','fadein',0,5000)
+            field('Giảm dần ms','fadeout',0,5000)
+            field('Lệch âm ms','audio_offset',-5000,5000)
+            arow=box(p)
+            btn(arow,'Bật tiếng' if c.get('muted') else 'Tắt tiếng',lambda:(self.tl_actions.toggle_mute_clip(c),self.inspector()),bool(c.get('muted')))
+            btn(arow,'Tách sang A2',lambda:self.tl_actions.detach_audio(c),False)
+            btn(p,'Đặt lại đồng bộ Audio',lambda:(self.tl_actions.reset_audio_sync(c),self.inspector()),False,'top')
+        else:
+            caption('Khung hình')
+            field('Phóng %','zoom',100,250)
+            field('Tâm X %','panx',0,100);field('Tâm Y %','pany',0,100)
+            row=box(p);btn(row,'Lật ngang',lambda:apply_values({'mirror':not c['mirror']}),c['mirror'])
+            btn(row,'Về giữa',lambda:apply_values(dict(panx=50,pany=50)))
+            caption('Màu sắc')
+            field('Độ sáng','light',-80,80);field('Tương phản','contrast',0,200);field('Bão hòa','sat',0,250)
+            row=box(p)
+            for title,vals in [('Tự nhiên',(0,100,100)),('Rực rỡ',(3,110,135)),('Đen trắng',(0,110,0))]:
+                btn(row,title,lambda v=vals:apply_values(dict(zip(('light','contrast','sat'),v)))).config(padx=3,font=('Segoe UI',-11))
     if k in TEXT:
         self.words=w=tk.Text(p,height=3,bg=self.tm.get('input_bg'),fg=self.tm.get('text_primary'),insertbackground=self.tm.get('text_primary'),bd=0,highlightthickness=1,highlightbackground=self.tm.get('input_border'),highlightcolor=self.tm.get('focus_border'),width=22,padx=6,pady=5,wrap='word')
         self.tm.register(w,bg='input_bg',fg='text_primary',insertbackground='text_primary',highlightbackground='input_border',highlightcolor='focus_border')
@@ -1198,10 +1278,27 @@ class Studio:
  def center_head(self):
     w=self.tl.winfo_width()
     self.tl.xview_moveto(max(0,(120+self.at*self.factor-w/2)/(130+self.factor*self.m['dur'])))
+ def _get_v1_thumbs(self,src,target_h):
+    raw_list=self.thumb_raw.get(src)
+    if not raw_list:return None,38
+    th=max(20,int(target_h))
+    key=(src,th,self.thumb_mode)
+    cached=self.thumb_scaled.get(key)
+    if cached is not None:return cached
+    if _PILImage is not None and _PILImageTk is not None and isinstance(raw_list[0],_PILImage.Image):
+        iw,ih=raw_list[0].size
+        tw=max(24,min(260,round(th*iw/max(1,ih))))
+        out=[_PILImageTk.PhotoImage(im.resize((tw,th),_PILImage.BILINEAR)) for im in raw_list]
+        if len(self.thumb_scaled)>12:self.thumb_scaled.clear()
+        self.thumb_scaled[key]=(out,tw)
+        return out,tw
+    return None,38
+
  def draw(self):
     self._rebuild_cue_index()
     t=self.tl;t.delete('all');self._head_line_id=None;self._head_poly_id=None
-    w=max(200,t.winfo_width());end=self.m['dur'];p=self.tm.colors
+    self._wave_refs=[]
+    w=max(200,t.winfo_width());end=max(1,self.m['dur']);p=self.tm.colors
     self.factor=(w-130)*self.zoom/end;X=lambda a:120+a*self.factor
     total_w=X(end)+10
     xv0,xv1=t.xview()
@@ -1225,8 +1322,7 @@ class Studio:
     y=23
     for k in lanes:
         items=subtitles(self.m,k)
-        space=max(100,t.winfo_height()-24)
-        h=(int(space*.43) if k=='V1' else int(space*.31) if k.startswith('A') else int(space*.26)) if self.compact else (43 if k=='V1' else 32)
+        h=timeline.track_height(k,self.track_heights,self.tracks_collapsed)
         self.lanes.append((y,y+h,k))
         is_active=(current.get('k')==k)
         t.create_rectangle(0,y,total_w,y+h-1,fill=p['track_bg'] if k!='V1' else p['track_bg_alt'],outline='')
@@ -1235,17 +1331,18 @@ class Studio:
         t.create_line(3,y+3,3,y+h-5,fill=p['accent'] if k not in self.m['hidden'] else p['border_primary'],width=2)
         title=TRACKS[k]
         if self.compact:
-            title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Âm gốc','A3':'Nhạc'}.get(k,title)
-        t.create_text(10,y+h/2,text=k+'  '+title,anchor='w',fill=p['text_muted'] if k in self.m['hidden'] else (p['accent'] if is_active else p['text_primary']),font=('Segoe UI',-11,'bold' if is_active else 'normal'))
-        if not self.compact or k in self.m['locked']:
-            t.create_text(89,y+h/2,text='L' if k in self.m['locked'] else '·',fill=p['accent'] if k in self.m['locked'] else p['text_muted'])
-        t.create_text(108,y+h/2,text='○' if k in self.m['hidden'] else '●',fill=p['text_muted'] if k in self.m['hidden'] else p['accent'],font=('Arial',-10))
+            title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Audio rời','A3':'Nhạc'}.get(k,title)
+        t.create_text(9,y+h/2,text=k+' '+title,anchor='w',fill=p['text_muted'] if k in self.m['hidden'] else (p['accent'] if is_active else p['text_primary']),font=('Segoe UI',-10,'bold' if is_active else 'normal'))
+        # Track header icons: Speaker (x~78) for V1/A*, Lock (x~94), Eye (x~109)
+        if k=='V1' or k.startswith('A'):
+            aud_muted=('V1_AUDIO' in self.m['hidden']) if k=='V1' else (k in self.m['hidden'])
+            t.create_text(78,y+h/2,text='🔇' if aud_muted else '🔊',fill=p['text_muted'] if aud_muted else p['accent'],font=('Segoe UI Emoji',-9))
+        t.create_text(95,y+h/2,text='🔒' if k in self.m['locked'] else '·',fill=p['accent'] if k in self.m['locked'] else p['text_muted'],font=('Segoe UI Emoji',-9))
+        t.create_text(109,y+h/2,text='○' if k in self.m['hidden'] else '●',fill=p['text_muted'] if k in self.m['hidden'] else p['accent'],font=('Arial',-10))
         for c in items:
             a,b=X(c['a']),max(X(c['a'])+3,X(c['b']))
             self.hits.append((a,b,y,y+h,c))
-            # Viewport culling: skip drawing clips completely outside visible horizontal viewport
             if b<vis_x0 or a>vis_x1:continue
-            pics=self.thumb.get(self.m['file'])
             if k in TEXT:
                 alt=c.get('role','A') not in ('A','1','NV1')
                 color,edge=(p['clip_sub_b'],p['clip_sub_b_edge']) if alt else (p['clip_sub_a'],p['clip_sub_a_edge'])
@@ -1254,27 +1351,53 @@ class Studio:
                     t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_video'],outline=p['clip_video_edge'])
-                if pics:
+                thumb_h=max(18,h-4)
+                pics,tw=self._get_v1_thumbs(c.get('file') or self.m['file'],thumb_h)
+                if pics and tw>4:
                     sx=max(int(a)+1,int(vis_x0))
-                    ex=min(int(b)-37,int(vis_x1))
-                    for x in range(sx,ex,38):
-                        idx=int((c['offset']+(x-a)/self.factor)*len(pics)/end)
-                        t.create_image(x,y+2,anchor='nw',image=pics[min(len(pics)-1,idx)])
-                timeline.wave(t,self.wave.get(self.m['file']),a,b,y+28+max(2,(h-31)//2),max(2,(h-33)//2),self.factor,c['offset'],color=p['waveform_video'])
-                if b-a>90:
+                    ex=min(int(b)-2,int(vis_x1))
+                    # Align tile start to clip origin so thumbnails stay locked when scrolling
+                    first_tile=int(a)+1+max(0,((sx-(int(a)+1))//tw))*tw
+                    for tx in range(first_tile,ex,tw):
+                        if tx+tw>int(b)-1 and tx>int(a)+1:break
+                        idx=int((c['offset']+(tx-a)/self.factor*float(c.get('speed',1.0)))*len(pics)/end)
+                        t.create_image(tx,y+2,anchor='nw',image=pics[max(0,min(len(pics)-1,idx))])
+                # True transparent RGBA waveform overlay at bottom 25-30% of V1 (ZERO solid background box!)
+                has_emb_audio=bool(self.m.get('audio') and not c.get('freeze') and not c.get('audio_detached'))
+                if self.wave_show and has_emb_audio:
+                    wave_src=c.get('file') or self.m['file']
+                    wave_h=max(10,int(h*self.wave_height_pct))
+                    wave_cy=(y+h-3)-wave_h/2
+                    is_muted=bool(c.get('muted') or 'V1_AUDIO' in self.m['hidden'])
+                    timeline.wave(
+                        t,self.wave.get(wave_src),a,b,wave_cy,wave_h/2,
+                        self.factor,c['offset']+int(c.get('audio_offset',0)),
+                        float(c.get('speed',1.0)),color=p['waveform_video'],
+                        opacity=self.wave_opacity,muted=is_muted,vol=c.get('vol',100),
+                        vis_x0=vis_x0,vis_x1=vis_x1,refs=self._wave_refs,
+                    )
+                if b-a>80:
                     tags=[]
                     if c.get('compound'):tags.append('⊞')
                     if c.get('freeze'):tags.append('❄')
-                    if c.get('muted'):tags.append('🔇')
                     if abs(float(c.get('speed',1.0))-1.0)>=0.05:tags.append(f"{float(c.get('speed',1.0)):g}×")
                     pfx=(' '.join(tags)+' ') if tags else ''
-                    name=(pfx+c['text'])[:min(30,int((b-a-12)/7.5))]
-                    t.create_rectangle(a+1,y+2,a+10+len(name)*7,y+16,fill=p['clip_label_bg'],outline='')
-                    t.create_text(a+5,y+9,text=name,anchor='w',fill=p['clip_label_fg'],font=('Arial',-10,'bold'))
+                    name=(pfx+c['text'])[:min(30,int((b-a-34)/7.2))]
+                    t.create_rectangle(a+2,y+2,a+10+len(name)*6.8,y+17,fill=p['clip_label_bg'],outline='')
+                    t.create_text(a+6,y+9,text=name,anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10,'bold'))
+                if has_emb_audio and b-a>44:
+                    is_muted=bool(c.get('muted') or 'V1_AUDIO' in self.m['hidden'])
+                    t.create_rectangle(b-24,y+2,b-3,y+17,fill=p['clip_label_bg'],outline='')
+                    t.create_text(b-13,y+9,text='🔇' if is_muted else '🔊',fill=p['text_muted'] if is_muted else p['accent'],font=('Segoe UI Emoji',-9))
             elif k.startswith('A'):
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_audio'],outline=p['clip_audio_edge'])
-                timeline.wave(t,self.wave.get(c['file']),a,b,y+h*.58,max(4,h*.34),self.factor,c['offset'],c['speed'],color=p['waveform'])
-                if b-a>65:t.create_text(a+4,y+7,text=f"{c['vol']}%",anchor='w',fill=p['clip_label_fg'],font=('Arial',-9))
+                timeline.wave(
+                    t,self.wave.get(c['file']),a,b,y+h*.56,max(6,h*.36),
+                    self.factor,c['offset'],c['speed'],color=p['waveform'],
+                    opacity=max(0.75,self.wave_opacity),muted=bool(c.get('muted')),
+                    vol=c.get('vol',100),vis_x0=vis_x0,vis_x1=vis_x1,refs=self._wave_refs,
+                )
+                if b-a>65:t.create_text(a+4,y+8,text=f"{c.get('vol',100)}% {'🔇' if c.get('muted') else ''}",anchor='w',fill=p['clip_label_fg'],font=('Arial',-9))
             else:
                 t.create_rectangle(a,y+1,b-1,y+h-2,fill=p['clip_other'].get(k,p['card_bg']),outline=p['clip_border'])
                 if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
@@ -1297,14 +1420,26 @@ class Studio:
     self._head_line_id=t.create_line(x,7,x,550,fill=p['playhead'],width=1.5,tags='head')
     self._head_poly_id=t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=p['playhead_handle'],outline='',tags='head')
  def down(self,e):
-    t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None
+    t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None;self._track_resize=None
+    # Check bottom-edge track height resize drag first
+    for ya,yb,k in self.lanes:
+        if abs(y-yb)<=4:
+            self._track_resize=(k,y,timeline.track_height(k,self.track_heights,self.tracks_collapsed))
+            return
     for a,b,k in self.lanes:
         if a<=y<b and x<120:
-            if x>=99:self.flag(k,'hidden')
-            elif x>=80 and (not self.compact or k in self.m['locked']):self.flag(k,'locked')
+            if x>=102:self.flag(k,'hidden')
+            elif x>=88:self.flag(k,'locked')
+            elif x>=70 and (k=='V1' or k.startswith('A')):
+                self.flag('V1_AUDIO' if k=='V1' else k,'hidden')
             return
     for a,b,z,q,c in reversed(self.hits):
         if a<=x<b and z<=y<q:
+            # Clicking bottom waveform zone or top-right speaker badge on V1 opens embedded Audio Inspector!
+            if c['k']=='V1' and self.tl_actions.clip_has_audio(c):
+                h=q-z;wave_top=q-max(12,int(h*self.wave_height_pct))
+                hit_speaker=(x>=b-26 and y<=z+19)
+                self.v1_edit_mode='audio' if (y>=wave_top or hit_speaker) else 'video'
             if e.state&1:
                 self.ids.add(c['id']);self.sel=c['id'];self.draw();self.inspector()
             else:
@@ -1332,6 +1467,14 @@ class Studio:
             self.sel=hit_clip['id']
     self.tl_menu.show(e,hit_clip,hit_track)
  def move(self,e):
+    if getattr(self,'_track_resize',None):
+        k,y0,h0=self._track_resize
+        dy=self.tl.canvasy(e.y)-y0
+        lo,hi=timeline.TRACK_HEIGHT_BOUNDS.get(k,timeline.TRACK_HEIGHT_BOUNDS['default'])
+        self.tracks_collapsed=False
+        self.track_heights[k]=max(lo,min(hi,int(h0+dy)))
+        self.draw()
+        return
     if not self.drag:return
     x=self.tl.canvasx(e.x)
     if self.drag=='seek':self.seek((x-120)/self.factor,scrub=True);return
@@ -1353,6 +1496,10 @@ class Studio:
         if mode=='b':c['b']=min(self.m['dur'],max(a+1,b+d))
     self.draw()
  def release(self,e):
+    if getattr(self,'_track_resize',None):
+        k=self._track_resize[0];self._track_resize=None
+        self.status(f'Chiều cao track {k}: {self.track_heights.get(k)}px')
+        return
     was_seek=(self.drag=='seek')
     if self.drag and not was_seek and self.drag[-1]:self.choose(self.current(),True)
     self.drag=None
