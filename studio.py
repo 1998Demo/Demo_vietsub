@@ -1,6 +1,7 @@
 import themes
 import icons
 import header
+import media_library
 import timeline
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -128,6 +129,9 @@ class Studio:
     self.canvas_cfg={'ratio':'16:9','w':1920,'h':1080,'fps':30,'mode':'Fit'}
     self.recent_sessions=[]
     self.tts_view=None
+    self.media_mgr=media_library.MediaManager(self)
+    self.media_panel=None
+    self._preview_saved=None
     self._media_hidden=False;self._ai_hidden=False;self._tl_hidden=False
     self.header=header.HeaderBar(r,self,enable_frameless=True)
     self.header.pack(side='top',fill='x')
@@ -184,19 +188,32 @@ class Studio:
             w.configure(image=icons.icon(rail,('rail_' if big else '')+w.glyph),pady=2 if e.height>500 else 0,compound='top',text=name if e.height>=345 else '')
     rail.bind('<Configure>',fitrail)
     for name,w in self.railbuttons.items():icons.hint(w,name)
-    self.work=box(upper,'right','both',True,'app_bg')
-    self.lib=box(self.work,'left','y',bg='main_panel_bg',width=self.tm.layout.get('left_w',266));self.lib.pack_propagate(False)
-    self.center=box(self.work,'right','both',True,'main_panel_bg')
-    self.lib.configure(highlightthickness=1,highlightbackground=self.tm.get('panel_border'))
-    self.center.configure(highlightthickness=1,highlightbackground=self.tm.get('panel_border'))
+    self.work=tk.PanedWindow(upper,orient='horizontal',bg=self.tm.get('divider'),bd=0,sashwidth=4)
+    self.tm.register(self.work,bg='divider')
+    self.work.pack(side='right',fill='both',expand=True)
+    self.lib=tk.Frame(self.work,bg=self.tm.get('main_panel_bg'),highlightthickness=1,highlightbackground=self.tm.get('panel_border'))
+    self.lib._bg_role='main_panel_bg'
+    self.center=tk.Frame(self.work,bg=self.tm.get('main_panel_bg'),highlightthickness=1,highlightbackground=self.tm.get('panel_border'))
+    self.center._bg_role='main_panel_bg'
     self.tm.register(self.lib,bg='main_panel_bg',highlightbackground='panel_border')
     self.tm.register(self.center,bg='main_panel_bg',highlightbackground='panel_border')
+    self.work.add(self.lib,width=self.tm.layout.get('left_w',274),minsize=230,stretch='never')
+    self.work.add(self.center,minsize=420,stretch='always')
+    self.work.bind('<ButtonRelease-1>',lambda e:self._capture_layout(),add='+')
     self.r.bind('<Configure>',self.sizing,add='+')
     tools=box(self.center,bg='toolbar_bg')
     label(tools,'Player','text_primary',10,True)
     self.details=label(tools,'','text_muted',8)
     for title,fn in [('Ảnh bìa',self.photo),('OCR',lambda:self.dialog('Tách phụ đề',True)),('Vẽ blur',self.draw_blur),('Lưới căn',self.grid_toggle)]:
         btn(tools,title,fn,False,'right').configure(font=('Segoe UI',-11))
+    self.preview_banner=tk.Frame(self.center,bg=self.tm.get('accent_bg'),padx=8,pady=4)
+    self.tm.register(self.preview_banner,bg='accent_bg')
+    self.preview_banner_lbl=tk.Label(self.preview_banner,text='',bg=self.tm.get('accent_bg'),fg=self.tm.get('accent'),font=('Segoe UI Semibold',-11))
+    self.tm.register(self.preview_banner_lbl,bg='accent_bg',fg='accent')
+    self.preview_banner_lbl.pack(side='left')
+    self.preview_back_btn=tk.Button(self.preview_banner,text='← Quay lại Timeline',command=self.exit_source_preview,bg=self.tm.get('accent'),fg=self.tm.get('active_button_text'),bd=0,relief='flat',padx=9,pady=2,cursor='hand2',font=('Segoe UI Semibold',-10))
+    self.tm.register(self.preview_back_btn,bg='accent',fg='active_button_text')
+    self.preview_back_btn.pack(side='right')
     self.panel('Media')
     trans=box(self.center,'bottom',bg='toolbar_bg')
     self.time=label(trans,'00:00 / 00:00','accent',9,True)
@@ -247,9 +264,40 @@ class Studio:
     self.tl.pack(fill='both',expand=True)
     for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release)]:
         self.tl.bind(event,fn)
-    for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),('Control-s',self.save),('Control-o',self.load),('Control-e',self.export)]:
-        r.bind('<'+key+'>',lambda e,fn=fn:None if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox') else fn())
+    def _global_key(e,fn,kname):
+        if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
+        if self.media_panel and str(e.widget).startswith(str(self.media_panel)) and kname in ('Delete','Control-z','Control-y'):return
+        fn()
+    for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-n',self.new_session),('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer)]:
+        r.bind('<'+key+'>',lambda e,fn=fn,kn=key:_global_key(e,fn,kn))
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+
+ def preview_source_media(self,item):
+    """Temporarily preview a Media Library item in Player without erasing Timeline or Playhead."""
+    if item['kind'] not in ('Video','Image'):
+        return self.status(f"{item['display_name']}  •  {item['kind']}")
+    if self._preview_saved is None:
+        self._preview_saved=(self.m,self.at,self.sel,set(self.ids))
+    self.stop()
+    if item['kind']=='Video':
+        tmp_m=C.new(item['path'])
+    else:
+        tmp_m=dict(clips=[C.clip('V2',0,5000,item['display_name'],file=item['path'],x=0,y=0,w=100)],dur=5000,hidden=[],locked=[],file=item['path'],audio='',w=item['w'] or 1280,h=item['h'] or 720,fps=25,context='')
+    self.m=tmp_m;self.at=0
+    self.preview_banner_lbl.config(text='Xem trước nguồn  •  '+item['display_name'])
+    if not self.preview_banner.winfo_ismapped():
+        self.preview_banner.pack(side='top',fill='x',before=self.view)
+    self.refresh()
+    self.status('Đang xem trước nguồn: '+item['display_name'])
+
+ def exit_source_preview(self):
+    if self._preview_saved is None:return
+    self.stop()
+    self.m,self.at,self.sel,self.ids=self._preview_saved
+    self._preview_saved=None
+    self.preview_banner.pack_forget()
+    self.update()
+    self.status('Đã quay lại Timeline')
 
  def switch_workspace(self,mode):
     if mode=='TTS':
@@ -287,7 +335,7 @@ class Studio:
     if self.header.mode!='Editor':self.header.set_mode('Editor')
     ow=max(800,self.outer.winfo_width());lh=max(500,self.left.winfo_height())
     if preset in ('default','reset'):
-        if self._media_hidden:self.lib.pack(side='left',fill='y',before=self.center);self._media_hidden=False
+        if self._media_hidden:self.work.add(self.lib,before=self.center,width=274,minsize=230,stretch='never');self._media_hidden=False
         if self._ai_hidden:self.outer.add(self.right,width=342,minsize=262,stretch='never');self._ai_hidden=False
         if self._tl_hidden:self.left.add(self.lower,height=256,minsize=171,stretch='never');self._tl_hidden=False
         self._user_sash=False
@@ -295,7 +343,7 @@ class Studio:
         self.left.sash_place(0,0,max(240,lh-256))
         self.status('Bố cục  •  Mặc định')
     elif preset=='preview':
-        if not self._media_hidden:self.lib.pack_forget();self._media_hidden=True
+        if not self._media_hidden:self.work.forget(self.lib);self._media_hidden=True
         if not self._ai_hidden:self.outer.forget(self.right);self._ai_hidden=True
         self.left.sash_place(0,0,max(320,lh-180))
         self._user_sash=True;self.status('Bố cục  •  Tập trung Preview')
@@ -309,8 +357,8 @@ class Studio:
         if self.compact:self.expand_tracks()
         self.inspector('Inspector');self._user_sash=True;self.status('Bố cục  •  Tập trung phụ đề')
     elif preset=='toggle_media':
-        if self._media_hidden:self.lib.pack(side='left',fill='y',before=self.center);self._media_hidden=False
-        else:self.lib.pack_forget();self._media_hidden=True
+        if self._media_hidden:self.work.add(self.lib,before=self.center,width=self.tm.layout.get('left_w',274),minsize=230,stretch='never');self._media_hidden=False
+        else:self.work.forget(self.lib);self._media_hidden=True
     elif preset=='toggle_ai':
         if self._ai_hidden:self.outer.add(self.right,width=342,minsize=262,stretch='never');self._ai_hidden=False
         else:self.outer.forget(self.right);self._ai_hidden=True
@@ -332,13 +380,18 @@ class Studio:
  def _capture_layout(self):
     try:
         ow=self.outer.winfo_width();lh=self.left.winfo_height()
+        kw={}
         if ow>400 and lh>250:
             sx=self.outer.sash_coord(0)[0]
             sy=self.left.sash_coord(0)[1]
-            right_w=max(262,ow-sx-4)
-            tl_h=max(171,lh-sy-4)
+            kw['right_w']=max(262,ow-sx-4)
+            kw['timeline_h']=max(171,lh-sy-4)
+        if not self._media_hidden and len(self.work.panes())>=2:
+            lw=self.work.sash_coord(0)[0]
+            if 230<=lw<=480:kw['left_w']=lw
+        if kw:
             self._user_sash=True
-            self.tm.save_layout(right_w=right_w,timeline_h=tl_h)
+            self.tm.save_layout(**kw)
     except Exception:pass
 
  def sizing(self,e):
@@ -346,14 +399,15 @@ class Studio:
     key=e.width,e.height
     if key==getattr(self,'layout_key',None):return
     self.layout_key=key
-    if not self._user_sash:
-        self.lib.configure(width=self.tm.layout.get('left_w',max(188,min(278,int(e.width*.187)))))
     def resize():
         if key!=self.layout_key or self._user_sash:return
         rw=self.tm.layout.get('right_w',max(263,min(370,int(e.width*.247))))
         th=self.tm.layout.get('timeline_h',max(176,min(310,int(e.height*.293))))
+        lw=self.tm.layout.get('left_w',274)
         self.outer.sash_place(0,max(400,self.outer.winfo_width()-rw-4),0)
         self.left.sash_place(0,0,max(220,self.left.winfo_height()-th-4))
+        if not self._media_hidden and len(self.work.panes())>=2:
+            self.work.sash_place(0,max(230,min(480,lw)),0)
     if getattr(self,"resize_timer",None):self.r.after_cancel(self.resize_timer)
     self.resize_timer=self.r.after(85,resize)
 
@@ -402,6 +456,7 @@ class Studio:
  def status(self,s):self.state.config(text=str(s)[:126])
  def close(self):
     self.stop()
+    if hasattr(self,'media_mgr'):self.media_mgr.shutdown()
     for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None)):
         if token:self.r.after_cancel(token)
     self.r.destroy()
@@ -440,46 +495,18 @@ class Studio:
     if ext=='.srt':return 'SRT'
     return 'Video'
  def register(self,path):
-    p=str(Path(path).resolve())
-    if p in self.media:return
-    self.media.append(p);self.assets[p]=[None,''];self.pick=self.pick or p
-    def scan():
-        kind=self.kind(p)
-        if kind=='SRT':return None,'SRT'
-        dur=clock(C.probe(p)['dur']) if kind!='Ảnh' else 'Ảnh'
-        if kind=='Audio':return None,dur
-        raw=L.run(C.base()+['-i',p,'-frames:v','1','-vf','scale=78:49:force_original_aspect_ratio=decrease,pad=78:50:(ow-iw)/2:(oh-ih)/2:color=0x101317','-pix_fmt','rgb24','-f','rawvideo','-'])
-        return raw,dur
-    def done(data):
-        raw,dur=data;self.assets[p]=[ppm(raw,78,50) if raw else None,dur];self.tiles()
-    self.job(scan,done)
+    self.media_mgr.add_paths([path],on_update=lambda _id:self.tiles())
     self.tiles()
  def tiles(self):
-    if self.page!='Media':return
-    c=self.pool;c.delete('all')
-    items=self.media[:]
-    if self.order.get()=='Tên A–Z':items.sort(key=lambda p:Path(p).name.casefold())
-    if self.order.get()=='Mới nhất':items.reverse()
-    for i,p in enumerate(items):
-        cols=max(1,c.winfo_width()//87);x=2+i%cols*87;y=5+i//cols*82;tag='tile'+str(i)
-        img,dur=self.assets[p]
-        c.create_rectangle(x,y,x+82,y+54,fill=self.tm.get('clip_audio') if self.kind(p)=='Audio' else self.tm.get('app_bg'),outline=self.tm.get('accent') if self.pick==p else self.tm.get('border_secondary'),width=1.5 if self.pick==p else 1,tags=tag)
-        if img:c.create_image(x+2,y+2,anchor='nw',image=img,tags=tag)
-        else:c.create_text(x+40,y+22,text='♫' if self.kind(p)=='Audio' else self.kind(p),fill=FG,tags=tag)
-        c.create_text(x+79,y+46,text=dur,anchor='e',fill=FG,font=('Arial',-9,'bold'),tags=tag)
-        c.create_text(x+1,y+64,text=Path(p).name[:12],anchor='w',fill=FG,font=('Arial',-10),tags=tag)
-        c.tag_bind(tag,'<Button-1>',lambda e,p=p:self.pick_asset(p))
-    if not items:
-        cx=c.winfo_width()//2;cy=c.winfo_height()//2
-        c.create_image(cx,cy-35,image=icons.icon(c,'rail_media'))
-        c.create_text(cx,cy,text='Chưa có tệp Media nào.',fill=self.tm.get('text_primary'),font=('Segoe UI',-12,'bold'))
-        c.create_text(cx,cy+27,text='Nhấn để thêm video, ảnh hoặc âm thanh',fill=self.tm.get('text_muted'),width=165,justify='center',font=('Segoe UI',-11))
-    c.configure(scrollregion=(0,0,c.winfo_width(),85*((len(items)+2)//3) if not items else 82*((len(items)+cols-1)//cols)))
+    if self.page=='Media' and self.media_panel and self.media_panel.winfo_exists():
+        self.media_panel.render()
  def pick_asset(self,p):
     self.pick=p;self.tiles();self.status(Path(p).name+'   •   '+self.kind(p))
  def use(self):
+    if self.media_panel and self.media_mgr.selected_ids:
+        return self.media_panel.add_selected_to_timeline()
     if not self.pick:return self.status('Chọn tệp trong thư viện')
-    if self.kind(self.pick)=='Audio':self.add(self.audio_lane.get()[:2],self.pick)
+    if self.kind(self.pick)=='Audio':self.add('A1',self.pick)
     else:self.open(self.pick)
  def panel(self,name):
     if name=='Hàng đợi':return self.queue_view()
@@ -491,33 +518,22 @@ class Studio:
     for n,w in self.railbuttons.items():
         if n==name:self.tm.rebind(w,bg='active_bg',fg='accent',activebackground='active_bg',activeforeground='accent')
         else:self.tm.rebind(w,bg='sidebar_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
-    p=self.lib;clear(p);label(box(p,bg='main_panel_bg'),'Thư viện Media' if name=='Media' else name,'text_primary',11,True)
+    p=self.lib;clear(p)
     if name=='Media':
-        row=box(p,bg='main_panel_bg');btn(row,'+ Nhập Media',self.importer,True);btn(row,'Thư mục',self.folder)
-        self.order=value('Thứ tự nhập')
-        combo(box(p,bg='main_panel_bg'),self.order,['Thứ tự nhập','Tên A–Z','Mới nhất'],18)
-        self.order.trace_add('write',lambda *_:self.tiles())
-        btn(p,'+ Thêm vào Timeline',self.use,False,'bottom')
-        self.audio_lane=value('A1 Giọng')
-        row=box(p,'bottom',bg='main_panel_bg');label(row,'Audio','text_muted',8);combo(row,self.audio_lane,['A1 Giọng','A3 Nhạc'],11)
-        self.pool=tk.Canvas(p,bg=self.tm.get('card_bg'),highlightthickness=1,highlightbackground=self.tm.get('border_secondary'),width=175,height=30)
-        self.tm.register(self.pool,bg='card_bg',highlightbackground='border_secondary')
-        self.pool.pack(fill='both',expand=True,padx=4,pady=4)
-        self.pool.bind('<Configure>',lambda e:self.tiles())
-        self.pool.bind('<Button-1>',lambda e:None if self.media else self.importer())
-        self.pool.bind('<MouseWheel>',lambda e:self.pool.yview_scroll(-1 if e.delta>0 else 1,'units'))
-        self.pool.bind('<Button-4>',lambda e:self.pool.yview_scroll(-1,'units'))
-        self.pool.bind('<Button-5>',lambda e:self.pool.yview_scroll(1,'units'))
-        self.tiles();return
+        self.media_panel=media_library.MediaLibraryPanel(p,self,self.media_mgr)
+        self.media_panel.pack(fill='both',expand=True)
+        return
+    self.media_panel=None
+    label(box(p,bg='main_panel_bg'),name,'text_primary',11,True)
     entries={'Phụ đề':[('Nhập SRT',self.import_sub),('Thêm phụ đề',lambda:self.add('S2')),('Thêm chữ gốc',lambda:self.add('S1')),('Thêm tiêu đề',lambda:self.add('T1'))]+[(a,lambda a=a:self.dialog(a)) for a in self.actions]+[('Xuất SRT / ASS',self.save_sub)],
         'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
         'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
     for title,fn in entries[name]:btn(p,title,fn,False,'top',anchor='w')
  def folder(self):
+    if self.media_panel:return self.media_panel.import_folder(False)
     d=fd.askdirectory()
     if not d:return
-    for p in sorted(Path(d).iterdir()):
-        if p.is_file() and p.suffix.lower() in ('.mp4','.mkv','.mov','.webm','.avi','.wav','.mp3','.m4a','.srt','.png','.jpg','.webp'):self.register(p)
+    self.media_mgr.add_paths([p for p in sorted(Path(d).iterdir()) if p.is_file()],on_update=lambda _:self.tiles())
     self.panel('Media')
  def enqueue(self):
     if not self.m['file']:return self.status('Mở video trước')
@@ -681,10 +697,12 @@ class Studio:
         self.job(lambda:C.join(items,path),finish,finish)
     btn(f,'Ghép thành MP4',start,True,'top')
  def importer(self):
+    if self.media_panel and self.page=='Media':
+        return self.media_panel.import_files()
     paths=fd.askopenfilenames(filetypes=[('Media','*.mp4 *.mov *.mkv *.webm *.avi *.wav *.m4a *.mp3 *.png *.jpg *.webp *.srt')])
     if not paths:return
-    for path in paths:self.register(path)
-    self.pick=paths[0];self.panel('Media')
+    self.media_mgr.add_paths(paths,on_update=lambda _:self.tiles())
+    self.panel('Media')
     if not self.m['file']:
         video=next((p for p in paths if self.kind(p)=='Video'),None)
         if video:self.open(video)
