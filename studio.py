@@ -1,5 +1,6 @@
 import themes
 import icons
+import icon_system
 import header
 import media_library
 import timeline
@@ -106,6 +107,8 @@ class Studio:
     self.r=r
     self.tm=themes.ThemeManager(r)
     r._theme_manager=self.tm
+    self.icon_mgr=icon_system.IconManager(r,self.tm)
+    r._icon_manager=self.icon_mgr
     self.theme_name=self.theme=self.tm.name
     self.custom=self.tm.custom
     self.palette=self.tm.colors
@@ -178,14 +181,23 @@ class Studio:
     self.upper=upper;self.lower=lower
     left.add(upper,minsize=335,stretch='always');left.add(lower,height=self.tm.layout.get('timeline_h',256),minsize=171,stretch='never')
     rail=box(upper,'left','y',bg='sidebar_bg')
-    for title,glyph in zip(['Media','Phụ đề','LUT','Sticker','Blur','OCR','Tách âm','Công cụ','Hàng đợi'],['media','sub','lut','sticker','blur','ocr','audio','tools','queue']):
-        w=tk.Button(rail,text=title,image=icons.icon(rail,'rail_'+glyph),compound='top',command=lambda n=title:self.panel(n),font=('Segoe UI',-10),fg=self.tm.get('text_secondary'),bg=self.tm.get('sidebar_bg'),bd=0,highlightthickness=0,width=60,pady=3,activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),cursor='hand2')
+    rail_items=[
+        ('Media','media'),('Phụ đề','sub'),('Text','text'),('LUT','lut'),
+        ('Sticker','sticker'),('Blur','blur'),('Hàng đợi','queue'),
+        ('OCR','ocr'),('Xóa sub','remove_sub'),('Tách âm','audio'),('Công cụ','tools'),
+    ]
+    for title,glyph in rail_items:
+        w=tk.Button(rail,text=title,compound='top',command=lambda n=title:self.panel(n),font=('Segoe UI',-10),fg=self.tm.get('text_secondary'),bg=self.tm.get('sidebar_bg'),bd=0,highlightthickness=0,width=64,pady=3,activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),cursor='hand2')
         self.tm.register(w,bg='sidebar_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
+        self.icon_mgr.bind(w,'rail_'+glyph,size='sidebar',circular=True,state_fn=lambda n=title:('active' if getattr(self,'page',None)==n else 'normal'),hover=True)
         w.glyph=glyph;w.pack(fill='x',pady=1,expand=True);self.railbuttons[title]=w
     def fitrail(e):
+        sz=self.icon_mgr.cfg.get('sidebar_size',32) if e.height>=540 else max(22,min(28,int(e.height/22)))
+        show_lbl=self.icon_mgr.cfg.get('show_labels',True) and e.height>=420
         for name,w in self.railbuttons.items():
-            big=e.height>=455
-            w.configure(image=icons.icon(rail,('rail_' if big else '')+w.glyph),pady=2 if e.height>500 else 0,compound='top',text=name if e.height>=345 else '')
+            ph=self.icon_mgr.get('rail_'+w.glyph,size=sz,state='active' if getattr(self,'page',None)==name else 'normal',circular=True)
+            w._icon_ref=ph
+            w.configure(image=ph,pady=2 if e.height>520 else 0,compound='top',text=name if show_lbl else '')
     rail.bind('<Configure>',fitrail)
     for name,w in self.railbuttons.items():icons.hint(w,name)
     self.work=tk.PanedWindow(upper,orient='horizontal',bg=self.tm.get('divider'),bd=0,sashwidth=4)
@@ -221,8 +233,11 @@ class Studio:
     controls.place(relx=.5,rely=.5,anchor='center')
     btn(controls,'|‹',lambda:self.seek(0))
     btn(controls,'‹',lambda:self.seek(self.at-1000/self.m['fps']))
-    self.playbtn=btn(controls,'Phát',self.toggle,True)
-    self.playbtn.configure(image='',text='▶',compound='none',font=('Segoe UI',-12,'bold'),width=4,height=1,padx=6,pady=2)
+    self.playbtn=tk.Button(controls,command=self.toggle,bg=self.tm.get('toolbar_bg'),activebackground=self.tm.get('toolbar_bg'),bd=0,highlightthickness=0,cursor='hand2',padx=2,pady=0)
+    self.tm.register(self.playbtn,bg='toolbar_bg',activebackground='toolbar_bg')
+    self.icon_mgr.bind(self.playbtn,'play',size=30,circular=True,hover=True)
+    icons.hint(self.playbtn,'Phát hoặc dừng · Space')
+    self.playbtn.pack(side='left',padx=4)
     btn(controls,'›',lambda:self.seek(self.at+1000/self.m['fps']))
     btn(controls,'›|',lambda:self.seek(self.m['dur']-100))
     btn(trans,'Toàn màn hình',self.fullscreen,False,'right').configure(font=('Segoe UI',-10))
@@ -429,13 +444,13 @@ class Studio:
  def theme_label(self):
     return self.theme_name+(' *' if self.custom else '')+'  ▾'
 
- def theme_change(self,name,custom=None,density=None,font_size=None,icon_size=None,save_now=True):
+ def theme_change(self,name,custom=None,density=None,font_size=None,icon_size=None,icon_cfg=None,save_now=True):
     xv=self.tl.xview() if hasattr(self,'tl') else (0.0,1.0)
     yv=self.tl.yview() if hasattr(self,'tl') else (0.0,1.0)
     try:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,save_now=save_now)
+        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,icon_cfg=icon_cfg,save_now=save_now)
     except OSError:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,save_now=False)
+        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,icon_size=icon_size,icon_cfg=icon_cfg,save_now=False)
         save_err=True
     else:
         save_err=False
@@ -513,7 +528,8 @@ class Studio:
     if name=='Tách âm':return self.audio_out()
     if name=='OCR':return self.dialog('Tách phụ đề',True)
     if name=='Sticker':return self.add('V2')
-    if name=='Blur':return self.draw_blur()
+    if name=='Blur' or name=='Xóa sub':return self.draw_blur()
+    if name=='Text':return self.add('T1')
     self.page=name
     for n,w in self.railbuttons.items():
         if n==name:self.tm.rebind(w,bg='active_bg',fg='accent',activebackground='active_bg',activeforeground='accent')
@@ -1096,7 +1112,10 @@ class Studio:
         for k,delta,z in [('x',e.x-x,self.W),('y',e.y-y,self.H)]:t[k]=max(0,min(99,round(s[k]+100*delta/z)))
     self.inspector();self.refresh()
  def stop(self):
-    self.epoch+=1;self.playing=False;self.playbtn.config(text='▶')
+    self.epoch+=1;self.playing=False
+    if hasattr(self,'icon_mgr'):
+        ph=self.icon_mgr.get('play',size=30,circular=True)
+        self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
     for p in self.procs:
         if p.poll() is None:p.terminate()
     self.procs=[]
@@ -1113,7 +1132,10 @@ class Studio:
         self.view.create_rectangle(x-w,y-h,x+w,y+h,fill=p['preview_empty_bg'],outline=p['border_secondary'])
         self.view.create_text(x,y,text='Không có Video tại vị trí Playhead',fill=p['text_muted'],font=('Segoe UI',-13))
         return
-    self.playing=play;self.playbtn.config(text='❚❚' if play else '▶')
+    self.playing=play
+    if hasattr(self,'icon_mgr'):
+        ph=self.icon_mgr.get('pause' if play else 'play',size=30,circular=True)
+        self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
     self.timer=self.r.after(65,self.decode)
  def decode(self):
     self.timer=None

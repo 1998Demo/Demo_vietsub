@@ -96,7 +96,7 @@ class ThemeSystemFullTest(unittest.TestCase):
             self.assertEqual(self.s.palette['dark'], expect_dark)
             self.assertEqual(self.s.prompt.cget('bg').lower(), self.s.palette['input_bg'].lower())
             self.assertEqual(self.s.prompt.cget('fg').lower(), self.s.palette['text_primary'].lower())
-            self.assertEqual(self.s.playbtn.cget('bg').lower(), self.s.palette['accent'].lower())
+            self.assertEqual(self.s.header.btn_export.cget('bg').lower(), self.s.palette['accent'].lower())
         self.assertFalse(self.errors)
 
     # TEST 04: Switch theme while playing does not stop playback

@@ -2,6 +2,13 @@ DATA={'media': 'iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAYAAABWzo5XAAAABmJLR0QA/wD/AP+g
 import tkinter as tk
 def icon(w,name):
     root=w.winfo_toplevel()
+    mgr=getattr(root,'_icon_manager',None)
+    if mgr is None and getattr(root,'master',None) is not None:
+        mgr=getattr(root.master.winfo_toplevel(),'_icon_manager',None)
+    if mgr is not None:
+        if name.startswith('rail_'):
+            return mgr.get(name,size=mgr.cfg.get('sidebar_size',32),circular=True)
+        return mgr.get(name,size=16,circular=True)
     if not hasattr(root,'glyphs'):root.glyphs={}
     if name not in root.glyphs:root.glyphs[name]=tk.PhotoImage(master=root,data=DATA[name])
     return root.glyphs[name]
@@ -36,7 +43,18 @@ def hint(w,description):
 def decorate(w,s):
     pair={'↶':('undo','Hoàn tác · Ctrl+Z'),'↷':('redo','Làm lại · Ctrl+Y'),'|‹':('start','Đầu video'),'›|':('end','Cuối video'),'‹':('prev','Lùi một khung'),'›':('next','Tiến một khung'),'Phát':('play','Phát hoặc dừng · Space'),'Toàn màn hình':('full','Toàn màn hình · Esc để thoát'),'+' :('add','Phóng to'),'−':('minus','Thu nhỏ'),'+ A':('audio','Thêm bản thu'),'+ T':('text','Thêm tiêu đề'),'Trái':('left','Căn trái'),'Giữa':('center','Căn giữa'),'Phải':('right','Căn phải')}.get(s)
     name={'Mở':'folder','Lưu':'save','TTS':'mic','Ảnh bìa':'photo','Lưới căn':'grid','Vẽ blur':'blur','OCR':'ocr','Tách':'cut','Nhân đôi':'copy','Xóa':'trash','Chi tiết':'layers','Hít mốc':'snap','Tắt âm':'mute','AI Edit':'bot','Inspector':'tools','Gửi  ›':'send','↑  Xuất':'export','Đặt lại':'reset','Lật ngang':'flip'}.get(s.strip())
+    root=w.winfo_toplevel()
+    mgr=getattr(root,'_icon_manager',None)
     if pair:
-        w.configure(image=icon(w,pair[0]),text='',compound='center',width=22,height=18)
+        if mgr is not None:
+            mgr.bind(w,pair[0],size=16,circular=True,hover=True)
+            w.configure(text='',compound='center',width=24,height=20)
+        else:
+            w.configure(image=icon(w,pair[0]),text='',compound='center',width=22,height=18)
         hint(w,pair[1])
-    elif name:w.configure(image=icon(w,name),compound='left',text='  '+s.strip())
+    elif name:
+        if mgr is not None:
+            mgr.bind(w,name,size=16,circular=True,hover=False)
+            w.configure(compound='left',text='  '+s.strip())
+        else:
+            w.configure(image=icon(w,name),compound='left',text='  '+s.strip())

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs><clipPath id="c_text"><circle cx="32" cy="32" r="30"/></clipPath></defs>
+  <circle cx="32" cy="32" r="30" fill="#D65D0E"/>
+  <g clip-path="url(#c_text)">
+    <polygon points="20,44 44,20 64,40 40,64" fill="#602600" opacity="0.22"/>
+    <circle cx="32" cy="32" r="14" fill="#FFF3DC" opacity="0.95"/>
+  </g>
+</svg>

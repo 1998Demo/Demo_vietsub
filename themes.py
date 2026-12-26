@@ -406,6 +406,18 @@ def load_config(path=None):
         'density': 'standard',
         'font_size': 12,
         'icon_size': 18,
+        'icon_cfg': {
+            'style': 'long_shadow',
+            'color_mode': 'adaptive',
+            'sidebar_size': 32,
+            'shadow_pct': 22,
+            'saturation_pct': 100,
+            'brightness_pct': 0,
+            'show_labels': True,
+            'hover_effect': True,
+            'show_tooltips': True,
+            'sync_theme': True,
+        },
         'layout': {},
         'custom_themes': {},
     }
@@ -453,12 +465,19 @@ def load_config(path=None):
             if isinstance(val, (int, float)) and val > 40:
                 layout[k] = int(val)
 
+    icon_cfg = dict(default_cfg['icon_cfg'])
+    if isinstance(raw.get('icon_cfg'), dict):
+        for k in icon_cfg:
+            if k in raw['icon_cfg']:
+                icon_cfg[k] = raw['icon_cfg'][k]
+
     return {
         'name': name,
         'colors': colors,
         'density': density,
         'font_size': font_size,
         'icon_size': icon_size,
+        'icon_cfg': icon_cfg,
         'layout': layout,
         'custom_themes': custom_themes,
     }
@@ -474,6 +493,7 @@ def save_config(cfg, path=None):
         'density': cfg.get('density', 'standard') if cfg.get('density') in DENSITIES else 'standard',
         'font_size': max(10, min(16, int(cfg.get('font_size', 12)))),
         'icon_size': max(14, min(24, int(cfg.get('icon_size', 18)))),
+        'icon_cfg': cfg.get('icon_cfg') if isinstance(cfg.get('icon_cfg'), dict) else {},
         'layout': {k: int(v) for k, v in (cfg.get('layout') or {}).items() if k in ('left_w', 'right_w', 'timeline_h') and isinstance(v, (int, float)) and v > 40},
         'custom_themes': cfg.get('custom_themes') or {},
     }
@@ -526,6 +546,7 @@ class ThemeManager:
         self.density = self.cfg['density']
         self.font_size = self.cfg['font_size']
         self.icon_size = self.cfg['icon_size']
+        self.icon_cfg = dict(self.cfg.get('icon_cfg') or {})
         self.layout = dict(self.cfg['layout'])
         self.custom_themes = copy.deepcopy(self.cfg['custom_themes'])
         self.colors = palette(self.name, self.custom, self.custom_themes)
@@ -697,7 +718,7 @@ class ThemeManager:
         except tk.TclError:
             pass
 
-    def apply(self, name=None, custom=None, density=None, font_size=None, icon_size=None, save_now=True):
+    def apply(self, name=None, custom=None, density=None, font_size=None, icon_size=None, icon_cfg=None, save_now=True):
         if name is not None:
             if name in PRESETS or name in self.custom_themes:
                 self.name = name
@@ -711,6 +732,8 @@ class ThemeManager:
             self.font_size = max(10, min(16, int(font_size)))
         if icon_size is not None:
             self.icon_size = max(14, min(24, int(icon_size)))
+        if isinstance(icon_cfg, dict):
+            self.icon_cfg.update(icon_cfg)
 
         self.colors = palette(self.name, self.custom, self.custom_themes)
         self.prune()
@@ -764,6 +787,7 @@ class ThemeManager:
             'density': self.density,
             'font_size': self.font_size,
             'icon_size': self.icon_size,
+            'icon_cfg': dict(self.icon_cfg),
             'layout': dict(self.layout),
             'custom_themes': copy.deepcopy(self.custom_themes),
         }
@@ -891,11 +915,17 @@ def custom_dialog(ui):
     orig_density = tm.density if tm else 'standard'
     orig_font = tm.font_size if tm else 12
     orig_icon = tm.icon_size if tm else 18
+    orig_icon_cfg = dict(getattr(tm, 'icon_cfg', {}) or {})
 
     draft_custom = dict(orig_custom)
     draft_density = tk.StringVar(value=orig_density)
     draft_font = tk.IntVar(value=orig_font)
     draft_icon = tk.IntVar(value=orig_icon)
+    draft_style = tk.StringVar(value=orig_icon_cfg.get('style', 'long_shadow'))
+    draft_cmode = tk.StringVar(value=orig_icon_cfg.get('color_mode', 'adaptive'))
+    draft_sb_sz = tk.IntVar(value=orig_icon_cfg.get('sidebar_size', 32))
+    draft_sh_pct = tk.IntVar(value=orig_icon_cfg.get('shadow_pct', 22))
+    draft_sat_pct = tk.IntVar(value=orig_icon_cfg.get('saturation_pct', 100))
     live_var = tk.BooleanVar(value=True)
     applied = [False]
 
@@ -933,6 +963,15 @@ def custom_dialog(ui):
     grid.pack(fill='x')
     swatches = {}
 
+    def _draft_icon_cfg():
+        return {
+            'style': draft_style.get(),
+            'color_mode': draft_cmode.get(),
+            'sidebar_size': int(draft_sb_sz.get()),
+            'shadow_pct': int(draft_sh_pct.get()),
+            'saturation_pct': int(draft_sat_pct.get()),
+        }
+
     def refresh_preview():
         if live_var.get():
             ui.theme_change(
@@ -940,6 +979,7 @@ def custom_dialog(ui):
                 density=draft_density.get(),
                 font_size=draft_font.get(),
                 icon_size=draft_icon.get(),
+                icon_cfg=_draft_icon_cfg(),
                 save_now=False,
             )
 
@@ -1010,6 +1050,42 @@ def custom_dialog(ui):
                command=refresh_preview, bg=p['input_bg'], fg=p['text_primary'],
                buttonbackground=p['card_bg'], bd=0).pack(side='left')
 
+    tk.Frame(wrap, bg=p['divider'], height=1).pack(fill='x', pady=8)
+    tk.Label(wrap, text='Phong cách biểu tượng (Flat Circular & Long Shadow)', bg=p['modal_bg'], fg=p['text_primary'],
+             font=('Segoe UI', -12, 'bold')).pack(anchor='w', pady=(0, 5))
+
+    ic_r1 = tk.Frame(wrap, bg=p['modal_bg'])
+    ic_r1.pack(fill='x', pady=2)
+    tk.Label(ic_r1, text='Chế độ màu:', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -11), width=12, anchor='w').pack(side='left')
+    for cm_val, cm_lbl in (('adaptive', 'Màu thích ứng'), ('accent', 'Đồng bộ Theme'), ('monochrome', 'Đơn sắc')):
+        tk.Radiobutton(
+            ic_r1, text=cm_lbl, variable=draft_cmode, value=cm_val, command=refresh_preview,
+            bg=p['modal_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+            activebackground=p['modal_bg'], activeforeground=p['accent'], font=('Segoe UI', -10),
+        ).pack(side='left', padx=4)
+
+    ic_r2 = tk.Frame(wrap, bg=p['modal_bg'])
+    ic_r2.pack(fill='x', pady=2)
+    tk.Label(ic_r2, text='Kiểu icon:', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -11), width=12, anchor='w').pack(side='left')
+    for st_val, st_lbl in (('long_shadow', 'Long Shadow'), ('flat_circular', 'Flat Tròn'), ('outline', 'Outline')):
+        tk.Radiobutton(
+            ic_r2, text=st_lbl, variable=draft_style, value=st_val, command=refresh_preview,
+            bg=p['modal_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+            activebackground=p['modal_bg'], activeforeground=p['accent'], font=('Segoe UI', -10),
+        ).pack(side='left', padx=4)
+
+    ic_r3 = tk.Frame(wrap, bg=p['modal_bg'])
+    ic_r3.pack(fill='x', pady=2)
+    tk.Label(ic_r3, text='Sidebar (px):', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -10), width=11, anchor='w').pack(side='left')
+    tk.Spinbox(ic_r3, values=(24, 28, 32, 36, 40), textvariable=draft_sb_sz, width=4, command=refresh_preview,
+               bg=p['input_bg'], fg=p['text_primary'], buttonbackground=p['card_bg'], bd=0).pack(side='left', padx=(0, 10))
+    tk.Label(ic_r3, text='Bóng %:', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+    tk.Spinbox(ic_r3, from_=0, to=35, textvariable=draft_sh_pct, width=4, command=refresh_preview,
+               bg=p['input_bg'], fg=p['text_primary'], buttonbackground=p['card_bg'], bd=0).pack(side='left', padx=(3, 10))
+    tk.Label(ic_r3, text='Bão hòa %:', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+    tk.Spinbox(ic_r3, from_=0, to=120, increment=10, textvariable=draft_sat_pct, width=4, command=refresh_preview,
+               bg=p['input_bg'], fg=p['text_primary'], buttonbackground=p['card_bg'], bd=0).pack(side='left', padx=3)
+
     tk.Checkbutton(
         wrap, text='Xem trước trực tiếp (Live Preview)', variable=live_var,
         command=refresh_preview,
@@ -1028,6 +1104,11 @@ def custom_dialog(ui):
         draft_density.set('standard')
         draft_font.set(12)
         draft_icon.set(18)
+        draft_style.set('long_shadow')
+        draft_cmode.set('adaptive')
+        draft_sb_sz.set(32)
+        draft_sh_pct.set(22)
+        draft_sat_pct.set(100)
         refresh_swatches()
         refresh_preview()
 
@@ -1062,6 +1143,7 @@ def custom_dialog(ui):
                 density=orig_density,
                 font_size=orig_font,
                 icon_size=orig_icon,
+                icon_cfg=orig_icon_cfg,
                 save_now=False,
             )
         w.destroy()
@@ -1074,6 +1156,7 @@ def custom_dialog(ui):
             density=draft_density.get(),
             font_size=draft_font.get(),
             icon_size=draft_icon.get(),
+            icon_cfg=_draft_icon_cfg(),
             save_now=True,
         )
         w.destroy()
