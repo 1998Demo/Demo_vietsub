@@ -115,6 +115,9 @@ class LiveSubtitleStylePanel(tk.Frame):
         tk.Button(hdr, text='🎙 STT', command=lambda: self.ui.tl_actions.open_stt_dialog(None),
                   bg=p['accent'], fg=p['active_button_text'], bd=0, padx=7, pady=2, cursor='hand2',
                   font=('Segoe UI Semibold', -10)).pack(side='right')
+        tk.Button(hdr, text='🌐 Dịch', command=lambda: self.ui.tl_actions.open_translate_subtitle_dialog(c),
+                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=7, pady=2, cursor='hand2',
+                  font=('Segoe UI Semibold', -10)).pack(side='right', padx=(0, 4))
 
         # Scope selector (§07)
         srow = tk.Frame(f, bg=p['main_panel_bg'])

@@ -1,0 +1,830 @@
+"""DM Tool • Professional Manual Subtitle Translator 2026.
+- 6-step real translation pipeline (Check -> Context/Characters -> Batch Translate -> Clean -> Optional AI Review -> Timeline Commit)
+- Supports Google Gemini 2026 Catalog (Carbon/Neon/Helium/Hydrogen/3.8/3.6/3.5/3.1) + dynamic Models API refresh + OpenAI
+- 17 real translation style presets, 5 demand presets, CPS optimizer, post-clean, manual-edit protection, and single-step Undo/Redo."""
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox as mb, simpledialog, ttk
+
+import gemini_provider as GP
+import studio_core as C
+from studio_core import E, TEXT, clip, subtitles
+
+TRANS_PREFS_PATH = Path.home() / '.dm_editor' / 'translator_prefs.json'
+PROMPT_PRESETS_PATH = Path.home() / '.dm_editor' / 'translator_prompts.json'
+
+_TRANS_CACHE = {}  # sha256(provider|model|style|prompt|src) -> dict
+
+STYLE_PRESETS = {
+    'Không sử dụng preset': 'Dịch trung lập, chính xác, giữ đúng ý nghĩa nguyên bản.',
+    'Dịch sát nghĩa': 'Dịch sát nghĩa nguyên bản, hạn chế thêm bớt từ ngữ, giữ cấu trúc rõ ràng.',
+    'Hội thoại tự nhiên': 'Dịch khẩu ngữ tiếng Việt tự nhiên, đời thường, trôi chảy như người Việt giao tiếp.',
+    'Điện ảnh chuyên nghiệp': 'Văn phong điện ảnh cô đọng, giàu cảm xúc, nhịp thoại đẹp và giàu hình ảnh.',
+    'Phim Trung hiện đại': 'Khẩu ngữ phim đô thị Trung Quốc hiện đại sang tiếng Việt tự nhiên, xưng hô anh/em/cậu/tôi linh hoạt.',
+    'Tổng tài': 'Phong thái sắc bén, quyết đoán, đối thoại dứt khoát giữa tổng tài và cấp dưới/nữ chính.',
+    'Ngôn tình': 'Ngọt ngào, tinh tế, giàu cảm xúc lãng mạn, xưng hô thân mật đúng tiến triển tình cảm.',
+    'Cổ trang': 'Văn phong cổ trang trang trọng, dùng đại từ phù hợp (ta/ngươi, thần/bệ hạ, công tử/tiểu thư), không pha tiếng lóng hiện đại.',
+    'Tiên hiệp': 'Thuật ngữ tu tiên chuẩn (linh khí, cảnh giới, tông môn, đạo hữu), khí chất siêu phàm.',
+    'Kiếm hiệp': 'Khí khái giang hồ (huynh đài, tại hạ, chưởng môn, võ lâm), lời thoại hào sảng.',
+    'Học đường': 'Trẻ trung, gần gũi lứa tuổi học sinh/sinh viên (cậu/tớ, ông/bà, thầy/cô).',
+    'Gia đình': 'Ấm áp, gần gũi, xưng hô đúng thứ bậc gia đình Việt (bố/mẹ/con/anh/chị/em).',
+    'Hài hước': 'Duyên dáng, dí dỏm, giữ đúng điểm gây cười mà không bịa thêm tình tiết.',
+    'Hành động': 'Ngắn gọn, gấp gáp, mạnh mẽ, câu mệnh lệnh dứt khoát.',
+    'Tâm lý xã hội': 'Sâu sắc, tinh tế, giữ đúng ẩn ý và căng thẳng tâm lý nhân vật.',
+    'Review phim': 'Giọng kể chuyện cuốn hút, mạch lạc, rõ ràng theo nhịp tóm tắt phim.',
+    'Tùy chỉnh': 'Tuân thủ tuyệt đối hướng dẫn phong cách trong ô Prompt bổ sung.',
+}
+
+MODEL_DEMAND_PRESETS = {
+    'Tiết kiệm': ('gemini-3.5-flash-lite', 'Dịch nhanh số lượng lớn'),
+    'Cân bằng': ('gemini-helium', 'Ưu tiên hiệu suất & hội thoại tự nhiên'),
+    'Chuyên sâu': ('gemini-4-neon', 'Tập trung ngữ cảnh & sắc thái nhân vật'),
+    'Kiểm duyệt': ('gemini-4-carbon', 'Câu khó & rà soát chuyên sâu'),
+    'Tùy chỉnh': ('', 'Tự chọn model dịch đã xác minh'),
+}
+
+SCOPES = (
+    'Toàn bộ Track',
+    'Chỉ dòng đang chọn',
+    'Các dòng được chọn',
+    'Chỉ dòng chưa dịch',
+    'Chỉ dòng lỗi',
+    'Theo nhân vật',
+    'Theo khoảng thời gian',
+)
+
+OUTPUT_MODES = (
+    'Tạo Track mới (Song ngữ)',
+    'Ghi vào Track bản dịch có sẵn',
+    'Ghi đè trực tiếp Track nguồn',
+)
+
+SRC_LANGS = ('Tự động phát hiện (Auto)', 'Tiếng Trung giản thể', 'Tiếng Trung phồn thể', 'Tiếng Anh', 'Tiếng Việt', 'Tiếng Hàn', 'Tiếng Nhật')
+DST_LANGS = ('Tiếng Việt', 'Tiếng Anh', 'Tiếng Trung', 'Tiếng Hàn', 'Tiếng Nhật')
+
+
+def load_trans_prefs():
+    d = {
+        'provider': 'Google Gemini',
+        'model': 'gemini-helium',
+        'review_model': 'gemini-4-carbon',
+        'style': 'Hội thoại tự nhiên',
+        'context_level': 'Cân bằng',
+        'output_mode': OUTPUT_MODES[0],
+        'src_lang': SRC_LANGS[0],
+        'dst_lang': DST_LANGS[0],
+        'detect_chars': True,
+        'opt_cps': True,
+        'max_cps': 19,
+        'post_clean': True,
+        'ai_review': False,
+        'protect_manual': True,
+        'save_default': False,
+    }
+    try:
+        raw = json.loads(TRANS_PREFS_PATH.read_text(encoding='utf8'))
+        if isinstance(raw, dict):
+            d.update({k: raw[k] for k in d if k in raw})
+    except Exception:
+        pass
+    return d
+
+
+def save_trans_prefs(d):
+    TRANS_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TRANS_PREFS_PATH.with_suffix('.tmp')
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding='utf8')
+    tmp.replace(TRANS_PREFS_PATH)
+
+
+def compute_cps(text, dur_ms):
+    dur_s = max(0.25, float(dur_ms) / 1000.0)
+    return round(len((text or '').strip()) / dur_s, 1)
+
+
+def clean_translated_text(raw_text, dur_ms, max_cps=19, enabled=True):
+    """Non-destructive post-translation cleaner + CPS evaluator (§12, §14)."""
+    orig = str(raw_text or '')
+    txt = orig.strip()
+    issues = []
+    if enabled:
+        # Strip accidental markdown code fences without eating dialogue words
+        txt = re.sub(r'^```(?:json|text|srt)?\s*\n|^```|\n?```$', '', txt).strip()
+        txt = re.sub(r'\s+', ' ', txt).strip()
+        txt = re.sub(r'\s+([,.;:!?])', r'\1', txt)
+    if not txt or txt.startswith('{') or txt.startswith('['):
+        issues.append('Bản dịch trống hoặc lỗi JSON')
+    cps = compute_cps(txt, dur_ms)
+    if max_cps > 0 and cps > max_cps:
+        issues.append(f'CPS cao ({cps:.1f} > {max_cps} ký tự/s)')
+    return txt, orig, cps, issues
+
+
+def select_scope_cues(ui, src_track, scope, target_clip=None, char_filter='', range_ms=None):
+    all_cues = subtitles(ui.m, src_track)
+    if scope == 'Chỉ dòng đang chọn':
+        return [target_clip] if (target_clip and target_clip['k'] == src_track) else (all_cues[:1] if all_cues else [])
+    if scope == 'Các dòng được chọn':
+        sel = [c for c in all_cues if c['id'] in ui.ids]
+        return sel if sel else ([target_clip] if target_clip else [])
+    if scope == 'Chỉ dòng chưa dịch':
+        s2_pairs = {x.get('pair') for x in subtitles(ui.m, 'S2') if x.get('text', '').strip()}
+        return [c for c in all_cues if not c.get('pair') or c.get('pair') not in s2_pairs]
+    if scope == 'Chỉ dòng lỗi':
+        return [c for c in all_cues if c.get('stt_status') == 'review' or c.get('trans_error') or C.bad(c.get('text', ''))]
+    if scope == 'Theo nhân vật' and char_filter:
+        return [c for c in all_cues if (c.get('role') or '') == char_filter]
+    if scope == 'Theo khoảng thời gian' and range_ms:
+        ra, rb = range_ms
+        return [c for c in all_cues if c['b'] > ra and c['a'] < rb]
+    return all_cues
+
+
+class TranslationJobRunner:
+    """Executes the real 6-step Manual Translation pipeline with batching, cache, cancel & session guard."""
+
+    def __init__(self, ui, cfg, on_progress=None, on_done=None, on_error=None):
+        self.ui = ui
+        self.cfg = dict(cfg)
+        self.on_progress = on_progress
+        self.on_done = on_done
+        self.on_error = on_error
+        self.cancel_ev = threading.Event()
+        self.running = False
+        self.session_file = ui.m.get('file', '')
+        self.t0 = 0.0
+
+    def cancel(self):
+        self.cancel_ev.set()
+
+    def _emit(self, step, pct, stage, log_msg='', done_cnt=0):
+        if self.on_progress:
+            el = time.monotonic() - self.t0 if self.t0 else 0.0
+            self.ui.q.put(lambda: self.on_progress(step, pct, stage, log_msg, done_cnt, el))
+
+    def start(self):
+        self.running = True
+        self.t0 = time.monotonic()
+        threading.Thread(target=self.run_sync, daemon=True).start()
+
+    def run_sync(self):
+        try:
+            cfg = self.cfg
+            targets = cfg['targets']
+            all_scene = cfg['scene']
+            if not targets:
+                raise ValueError('Không có câu phụ đề nào thuộc phạm vi cần dịch.')
+
+            # STEP 01: Validate config & track
+            self._emit(1, 5, '01. Kiểm tra cấu hình & Track nguồn…',
+                       f"Nguồn: {cfg['src_track']} ({len(targets)} câu cần dịch) • Model: {cfg['model']}")
+            prov = cfg['provider']
+            if prov == 'Google Gemini':
+                if not self.ui.gemini.has_key:
+                    raise ValueError('Chưa cấu hình Google Gemini API Key. Hãy nhập Key trong Google Gemini Manager.')
+                ok_cap, cap_msg = self.ui.gemini.registry.validate_model_capability(cfg['model'], 'translation')
+                if not ok_cap:
+                    raise ValueError(cap_msg)
+            else:
+                okey = self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
+                if not okey:
+                    raise ValueError('Chưa cấu hình OpenAI API Key.')
+
+            if self.cancel_ev.is_set():
+                return self._cancelled()
+
+            # STEP 02: Context & Character Analysis
+            ctx_win = {'Ít': 1, 'Cân bằng': 3, 'Chuyên sâu': 6}.get(cfg['context_level'], 3)
+            style_rule = STYLE_PRESETS.get(cfg['style'], '')
+            cps_rule = f" Tối ưu độ dài lời thoại <= {cfg['max_cps']} ký tự/giây nhưng giữ nguyên ý nghĩa." if cfg['opt_cps'] else ''
+            char_rule = ' Nhất quán tên riêng, vai nhân vật và cách xưng hô.' if cfg['detect_chars'] else ''
+            full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg['extra_prompt']}".strip()
+            self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)')
+
+            # STEP 03: Batch Translate
+            translated_map = {}
+            failed_ids = []
+            batch_sz = 12
+            total = len(targets)
+            for pos in range(0, total, batch_sz):
+                if self.cancel_ev.is_set():
+                    return self._cancelled()
+                batch = targets[pos:pos + batch_sz]
+                pct = 18 + int(56 * (pos / max(1, total)))
+                self._emit(3, pct, f'03. Đang dịch câu {pos + 1}–{pos + len(batch)} / {total}…',
+                           f'Gửi lô {pos + 1}–{pos + len(batch)} tới {prov} ({cfg["model"]})…', len(translated_map))
+
+                # Check cache first
+                to_send = []
+                for c in batch:
+                    ckey = hashlib.sha256(f"{prov}|{cfg['model']}|{cfg['dst_lang']}|{full_ctx}|{c['text']}".encode()).hexdigest()
+                    hit = _TRANS_CACHE.get(ckey)
+                    if hit is not None:
+                        translated_map[c['id']] = dict(hit)
+                    else:
+                        to_send.append((c, ckey))
+
+                if not to_send:
+                    continue
+
+                if prov == 'Google Gemini':
+                    req_cues = [
+                        {'cueId': c['id'], 'timestamp': f"{E.stamp(c['a'])}-{E.stamp(c['b'])}",
+                         'speakerId': c.get('role', 'NV1'), 'sourceText': c['text']}
+                        for c, _ck in to_send
+                    ]
+                    res = self.ui.gemini.translate(
+                        req_cues, model_id=cfg['model'], context=full_ctx,
+                        style_hint=cfg['style'], target_lang=cfg['dst_lang'],
+                    )
+                    for c, ckey in to_send:
+                        item = res['valid'].get(c['id'])
+                        if item:
+                            _TRANS_CACHE[ckey] = dict(item)
+                            translated_map[c['id']] = dict(item)
+                        else:
+                            failed_ids.append(c['id'])
+                else:
+                    okey = self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
+                    ids = [c['id'] for c, _ck in to_send]
+                    payload = dict(context=full_ctx, targets=ids, scene=[
+                        dict(id=c['id'], source=c['text'], speaker=c.get('role', 'A'), ms=c['b'] - c['a'])
+                        for c, _ck in to_send
+                    ])
+                    reply = C.ask('OpenAI', cfg['model'], okey, E.SYSTEM + C.dialogue.RULES + ' ' + full_ctx + ' Giữ nguyên ID chuỗi.', payload)
+                    valid = C.collect(reply, ids)
+                    for c, ckey in to_send:
+                        if c['id'] in valid:
+                            item = {'translatedText': valid[c['id']][0], 'dubbingText': valid[c['id']][1], 'needsReview': False}
+                            _TRANS_CACHE[ckey] = dict(item)
+                            translated_map[c['id']] = dict(item)
+                        else:
+                            failed_ids.append(c['id'])
+
+            if self.cancel_ev.is_set():
+                return self._cancelled()
+
+            # STEP 04: Post-Translation Clean & CPS Check
+            self._emit(4, 78, '04. Làm sạch bản dịch & kiểm tra CPS…', f'Kiểm tra {len(translated_map)} câu đã dịch…', len(translated_map))
+            review_cnt = 0
+            final_rows = []
+            for c in targets:
+                item = translated_map.get(c['id'])
+                if not item:
+                    continue
+                cleaned_txt, raw_tr, cps, issues = clean_translated_text(
+                    item['translatedText'], c['b'] - c['a'],
+                    max_cps=cfg['max_cps'] if cfg['opt_cps'] else 0,
+                    enabled=bool(cfg['post_clean']),
+                )
+                needs_rev = bool(item.get('needsReview') or issues)
+                if needs_rev:
+                    review_cnt += 1
+                final_rows.append({
+                    'src_clip': c,
+                    'translatedText': cleaned_txt,
+                    'raw_translated': raw_tr,
+                    'dubbingText': (item.get('dubbingText') or cleaned_txt).strip(),
+                    'cps': cps,
+                    'needsReview': needs_rev,
+                    'reviewReason': '; '.join(issues),
+                })
+
+            # STEP 05: Optional AI Review (ONLY if explicitly checked by user!)
+            if cfg.get('ai_review') and prov == 'Google Gemini' and final_rows:
+                self._emit(5, 86, f"05. Kiểm duyệt bản dịch bằng {cfg['review_model']}…", f"Đang rà soát {len(final_rows)} câu bằng {cfg['review_model']}…")
+                rev_cues = [{'cueId': r['src_clip']['id'], 'sourceText': r['src_clip']['text'], 'previousTranslation': r['translatedText']} for r in final_rows]
+                rev_res = self.ui.gemini.review_translation(rev_cues, model_id=cfg['review_model'], context=full_ctx)
+                for r in final_rows:
+                    rv = rev_res['valid'].get(r['src_clip']['id'])
+                    if rv:
+                        r['translatedText'] = rv['translatedText']
+                        r['dubbingText'] = rv['dubbingText']
+            else:
+                self._emit(5, 88, '05. Kiểm tra Schema & ID hoàn tất', f'Hợp lệ: {len(final_rows)} · Lỗi: {len(failed_ids)} · Cần kiểm tra: {review_cnt}')
+
+            # STEP 06: Commit to Timeline on UI thread
+            self._emit(6, 95, '06. Đang ghi bản dịch vào Timeline…', 'Cập nhật Track đích & đồng bộ Preview…', len(final_rows))
+            elapsed = time.monotonic() - self.t0
+
+            def commit():
+                try:
+                    rep = self._commit(final_rows, failed_ids, review_cnt, elapsed)
+                    self.running = False
+                    if self.on_done:
+                        self.on_done(rep)
+                except Exception as exc:
+                    self.running = False
+                    if self.on_error:
+                        self.on_error(str(exc))
+
+            self.ui.q.put(commit)
+        except Exception as exc:
+            self.running = False
+            msg = GP.redact_secret(exc)
+            if self.on_error:
+                self.ui.q.put(lambda m=msg: self.on_error(m))
+
+    def _cancelled(self):
+        self.running = False
+        if self.on_error:
+            self.ui.q.put(lambda: self.on_error('__CANCELLED__'))
+
+    def _commit(self, final_rows, failed_ids, review_cnt, elapsed):
+        ui = self.ui
+        m = ui.m
+        cfg = self.cfg
+        if self.session_file and m.get('file', '') != self.session_file:
+            raise ValueError('Video trong phiên đã đổi — hủy ghi bản dịch cũ.')
+
+        src_trk = cfg['src_track']
+        out_mode = cfg['output_mode']
+        if out_mode == OUTPUT_MODES[2]:
+            dest_trk = src_trk
+        else:
+            dest_trk = cfg['dest_track']
+
+        if dest_trk in m.get('locked', []):
+            raise ValueError(f'Track đích {dest_trk} đang bị khóa.')
+
+        existing_dest = {x.get('pair'): x for x in subtitles(m, dest_trk) if x.get('pair')}
+        ui.mark()  # Single atomic Undo step!
+        written = 0
+        skipped_manual = 0
+
+        for row in final_rows:
+            sc = row['src_clip']
+            if out_mode == OUTPUT_MODES[2]:
+                # Overwrite directly on source track preserving Style & timestamp!
+                live_c = next((x for x in m['clips'] if x['id'] == sc['id']), None)
+                if not live_c:
+                    continue
+                if cfg['protect_manual'] and live_c.get('manual'):
+                    skipped_manual += 1
+                    continue
+                live_c['raw_source'] = live_c.get('raw_source', live_c['text'])
+                live_c['text'] = row['translatedText']
+                live_c['dub'] = row['dubbingText']
+                live_c['raw_translated'] = row['raw_translated']
+                live_c['cps'] = row['cps']
+                live_c['stt_status'] = 'review' if row['needsReview'] else 'ok'
+                live_c['stt_reason'] = row['reviewReason']
+                written += 1
+            else:
+                pair_id = sc.get('pair') or C.uid()
+                live_sc = next((x for x in m['clips'] if x['id'] == sc['id']), None)
+                if live_sc:
+                    live_sc['pair'] = pair_id
+                old = existing_dest.get(pair_id)
+                if old and cfg['protect_manual'] and old.get('manual'):
+                    skipped_manual += 1
+                    continue
+                if old:
+                    # Preserve custom Font/Style on existing translated clip!
+                    old['text'] = row['translatedText']
+                    old['dub'] = row['dubbingText']
+                    old['raw_translated'] = row['raw_translated']
+                    old['cps'] = row['cps']
+                    old['stt_status'] = 'review' if row['needsReview'] else 'ok'
+                    old['stt_reason'] = row['reviewReason']
+                else:
+                    nc = clip(
+                        dest_trk, sc['a'], sc['b'], row['translatedText'],
+                        role=sc.get('role', 'NV1'), pair=pair_id, dub=row['dubbingText'],
+                        raw_translated=row['raw_translated'], cps=row['cps'],
+                        stt_status='review' if row['needsReview'] else 'ok',
+                        stt_reason=row['reviewReason'], ai_generated=True, manual=False,
+                    )
+                    m['clips'].append(nc)
+                written += 1
+
+        if dest_trk in m.get('hidden', []):
+            m['hidden'].remove(dest_trk)
+        if cfg['extra_prompt']:
+            m['context'] = cfg['extra_prompt']
+        if hasattr(ui, 'tl_actions'):
+            ui.tl_actions.bump_revision()
+        ui.update()
+        ui.status(f'✓ Đã ghi {written} câu dịch vào Track {dest_trk}')
+        return {
+            'src_track': src_trk, 'dest_track': dest_trk, 'model': cfg['model'],
+            'requested': len(cfg['targets']), 'written': written, 'failed': len(failed_ids),
+            'failed_ids': failed_ids, 'review': review_cnt, 'skipped_manual': skipped_manual,
+            'elapsed': elapsed, 'usage': dict(ui.gemini.usage_stats) if cfg['provider'] == 'Google Gemini' else {},
+        }
+
+
+class ManualTranslatorDialog(tk.Toplevel):
+    """4-Zone Theme-Synced Professional Manual Subtitle Translator 2026 (§02, §17, §18)."""
+
+    def __init__(self, ui, target_clip=None):
+        self.ui = ui
+        self.tm = ui.tm
+        p = self.tm.colors
+        super().__init__(ui.r, bg=p['modal_bg'])
+        self.title('🌐 Dịch phụ đề thủ công — DM Tool 2026')
+        self.transient(ui.r)
+        self._theme_manager = self.tm
+        self.tm.register(self, bg='modal_bg')
+        self.tm.track_window(self)
+
+        sw, sh = ui.r.winfo_screenwidth(), ui.r.winfo_screenheight()
+        dw, dh = min(740, sw - 40), min(760, sh - 60)
+        x = max(12, ui.r.winfo_rootx() + (ui.r.winfo_width() - dw) // 2)
+        y = max(12, ui.r.winfo_rooty() + (ui.r.winfo_height() - dh) // 2)
+        self.geometry(f'{dw}x{dh}+{x}+{y}')
+        self.minsize(640, 600)
+
+        self.target_clip = target_clip
+        self.prefs = load_trans_prefs()
+        self.runner = None
+        self.state = 'idle'
+        self.last_report = None
+        self._adv_open = False
+
+        self._init_vars()
+        self._build_ui()
+        self._refresh_models()
+        self._refresh_counts()
+        self._set_state('idle')
+        self.protocol('WM_DELETE_WINDOW', self._on_close)
+
+    def _init_vars(self):
+        pr = self.prefs
+        src_k = self.target_clip['k'] if (self.target_clip and self.target_clip['k'] in TEXT) else ('S1' if subtitles(self.ui.m, 'S1') else 'S2')
+        def_scope = 'Các dòng được chọn' if len(self.ui.ids) > 1 else ('Chỉ dòng đang chọn' if self.target_clip else 'Toàn bộ Track')
+        self.v_src_trk = tk.StringVar(value=src_k)
+        self.v_scope = tk.StringVar(value=def_scope)
+        self.v_out_mode = tk.StringVar(value=pr['output_mode'])
+        self.v_dest_trk = tk.StringVar(value='S2' if src_k != 'S2' else 'S2')
+        self.v_src_lang = tk.StringVar(value=pr['src_lang'])
+        self.v_dst_lang = tk.StringVar(value=pr['dst_lang'])
+        self.v_provider = tk.StringVar(value=pr['provider'])
+        self.v_model = tk.StringVar(value=pr['model'])
+        self.v_rev_model = tk.StringVar(value=pr['review_model'])
+        self.v_style = tk.StringVar(value=pr['style'])
+        self.v_ctx_lvl = tk.StringVar(value=pr['context_level'])
+        self.v_detect_chars = tk.BooleanVar(value=pr['detect_chars'])
+        self.v_opt_cps = tk.BooleanVar(value=pr['opt_cps'])
+        self.v_max_cps = tk.IntVar(value=pr['max_cps'])
+        self.v_post_clean = tk.BooleanVar(value=pr['post_clean'])
+        self.v_ai_review = tk.BooleanVar(value=pr['ai_review'])
+        self.v_protect = tk.BooleanVar(value=pr['protect_manual'])
+        self.v_save_def = tk.BooleanVar(value=pr['save_default'])
+
+    def _build_ui(self):
+        p = self.tm.colors
+        # Header
+        hdr = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
+        hdr.pack(fill='x')
+        tk.Label(hdr, text='🌐  Dịch phụ đề thủ công', bg=p['header_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -14)).pack(side='left')
+        self.badge = tk.Label(hdr, text='Sẵn sàng', bg=p['accent_bg'], fg=p['accent'],
+                              font=('Segoe UI Semibold', -10), padx=8, pady=2)
+        self.badge.pack(side='right')
+
+        # Zone D: Fixed Footer
+        foot = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
+        foot.pack(side='bottom', fill='x')
+        tk.Checkbutton(foot, text='Lưu cấu hình làm mặc định', variable=self.v_save_def,
+                       bg=p['header_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'],
+                       activebackground=p['header_bg'], font=('Segoe UI', -10)).pack(side='left')
+        self.btn_bar = tk.Frame(foot, bg=p['header_bg'])
+        self.btn_bar.pack(side='right')
+
+        # Scrollable body
+        cv = tk.Canvas(self, bg=p['modal_bg'], highlightthickness=0)
+        sb = ttk.Scrollbar(self, orient='vertical', command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        cv.pack(side='left', fill='both', expand=True)
+        body = tk.Frame(cv, bg=p['modal_bg'], padx=14, pady=8)
+        wid = cv.create_window((0, 0), window=body, anchor='nw')
+        body.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
+        cv.bind('<Configure>', lambda e: cv.itemconfigure(wid, width=e.width))
+        cv.bind('<MouseWheel>', lambda e: cv.yview_scroll(int(-1 * (e.delta / 120)), 'units'))
+
+        # ZONE A: PHẠM VI DỊCH
+        za = tk.LabelFrame(body, text=' A. Phạm vi dịch & Đầu ra ', bg=p['secondary_panel_bg'],
+                           fg=p['accent'], font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
+        za.pack(fill='x', pady=(0, 8))
+
+        def mkrow(parent, lbl):
+            r = tk.Frame(parent, bg=p['secondary_panel_bg'])
+            r.pack(fill='x', pady=3)
+            tk.Label(r, text=lbl, width=16, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+            return r
+
+        r1 = mkrow(za, 'Track nguồn:')
+        cb_st = ttk.Combobox(r1, textvariable=self.v_src_trk, values=['S1', 'S2', 'T1'], state='readonly', width=8)
+        cb_st.pack(side='left')
+        cb_st.bind('<<ComboboxSelected>>', lambda _e: self._refresh_counts())
+        tk.Label(r1, text='Phạm vi:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(10, 4))
+        cb_sc = ttk.Combobox(r1, textvariable=self.v_scope, values=list(SCOPES), state='readonly', width=24)
+        cb_sc.pack(side='left', fill='x', expand=True)
+        cb_sc.bind('<<ComboboxSelected>>', lambda _e: self._refresh_counts())
+
+        self.cnt_lbl = tk.Label(za, text='', bg=p['secondary_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10), anchor='w')
+        self.cnt_lbl.pack(fill='x', pady=(2, 4))
+
+        r2 = mkrow(za, 'Đầu ra:')
+        ttk.Combobox(r2, textvariable=self.v_out_mode, values=list(OUTPUT_MODES), state='readonly', width=26).pack(side='left', fill='x', expand=True)
+        ttk.Combobox(r2, textvariable=self.v_dest_trk, values=['S2', 'S1', 'T1'], state='readonly', width=6).pack(side='left', padx=(6, 0))
+
+        r3 = mkrow(za, 'Ngôn ngữ:')
+        ttk.Combobox(r3, textvariable=self.v_src_lang, values=list(SRC_LANGS), state='readonly', width=22).pack(side='left')
+        tk.Label(r3, text=' → ', bg=p['secondary_panel_bg'], fg=p['accent']).pack(side='left')
+        ttk.Combobox(r3, textvariable=self.v_dst_lang, values=list(DST_LANGS), state='readonly', width=16).pack(side='left')
+
+        # ZONE B: MODEL & CẤU HÌNH
+        zb = tk.LabelFrame(body, text=' B. Model AI & Phong cách dịch ', bg=p['secondary_panel_bg'],
+                           fg=p['accent'], font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
+        zb.pack(fill='x', pady=(0, 8))
+
+        rp = mkrow(zb, 'Nhà cung cấp:')
+        cb_pv = ttk.Combobox(rp, textvariable=self.v_provider, values=['Google Gemini', 'OpenAI'], state='readonly', width=18)
+        cb_pv.pack(side='left')
+        cb_pv.bind('<<ComboboxSelected>>', lambda _e: self._refresh_models())
+        self.key_status_lbl = tk.Label(rp, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10))
+        self.key_status_lbl.pack(side='left', padx=10)
+
+        # 5 Demand Presets (§07)
+        dp_row = tk.Frame(zb, bg=p['secondary_panel_bg'])
+        dp_row.pack(fill='x', pady=3)
+        tk.Label(dp_row, text='Chế độ nhanh:', width=16, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        for p_lbl, (m_id, _desc) in MODEL_DEMAND_PRESETS.items():
+            tk.Button(dp_row, text=p_lbl, command=lambda m=m_id: self._apply_demand_preset(m),
+                      bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=2)
+
+        rm = mkrow(zb, 'Model dịch:')
+        self.cb_mod = ttk.Combobox(rm, textvariable=self.v_model, state='normal', width=28)
+        self.cb_mod.pack(side='left', fill='x', expand=True)
+        tk.Button(rm, text='↻ Đồng bộ', command=self._refresh_models_from_api, bg=p['card_bg'], fg=p['accent'],
+                  bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=(6, 0))
+
+        rs = mkrow(zb, 'Phong cách:')
+        ttk.Combobox(rs, textvariable=self.v_style, values=list(STYLE_PRESETS.keys()), state='readonly', width=22).pack(side='left')
+        tk.Label(rs, text='Ngữ cảnh:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(10, 4))
+        ttk.Combobox(rs, textvariable=self.v_ctx_lvl, values=['Ít', 'Cân bằng', 'Chuyên sâu'], state='readonly', width=11).pack(side='left')
+
+        # Checkboxes row
+        c_grid = tk.Frame(zb, bg=p['secondary_panel_bg'])
+        c_grid.pack(fill='x', pady=(4, 2))
+        for idx, (var, tx) in enumerate([
+            (self.v_detect_chars, 'Nhận diện NV & xưng hô'),
+            (self.v_post_clean, 'Làm sạch sau dịch'),
+            (self.v_opt_cps, 'Tối ưu CPS'),
+            (self.v_protect, 'Bảo vệ câu sửa thủ công'),
+        ]):
+            tk.Checkbutton(c_grid, text=tx, variable=var, bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                           selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).grid(row=idx // 2, column=idx % 2, sticky='w', padx=(0, 14))
+
+        r_cps = tk.Frame(zb, bg=p['secondary_panel_bg'])
+        r_cps.pack(fill='x', pady=2)
+        tk.Label(r_cps, text='Giới hạn CPS:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        tk.Spinbox(r_cps, from_=10, to=35, textvariable=self.v_max_cps, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=4)
+        tk.Checkbutton(r_cps, text='Kiểm duyệt bản dịch bằng AI:', variable=self.v_ai_review, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left', padx=(14, 4))
+        self.cb_rev = ttk.Combobox(r_cps, textvariable=self.v_rev_model, state='readonly', width=18)
+        self.cb_rev.pack(side='left')
+
+        # ZONE C: COLLAPSIBLE ADVANCED PROMPT & TERMS
+        self.adv_btn = tk.Button(body, text='▸ C. Cấu hình nâng cao (Prompt bổ sung, Tên riêng & Xưng hô)',
+                                 command=self._toggle_adv, bg=p['card_bg'], fg=p['accent'], bd=0, anchor='w',
+                                 padx=10, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10))
+        self.adv_btn.pack(fill='x', pady=(0, 4))
+        self.adv_box = tk.Frame(body, bg=p['secondary_panel_bg'], padx=10, pady=8)
+        tk.Label(self.adv_box, text='Prompt bổ sung (Tên nhân vật, xưng hô, thuật ngữ, yêu cầu đặc biệt):',
+                 bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(anchor='w')
+        self.prompt_txt = tk.Text(self.adv_box, height=3, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                                  bd=0, highlightthickness=1, highlightbackground=p['input_border'], font=('Segoe UI', -10), wrap='word')
+        self.prompt_txt.pack(fill='x', pady=(2, 4))
+        if self.ui.m.get('context'):
+            self.prompt_txt.insert('1.0', self.ui.m['context'])
+
+        # PROGRESS & LOG
+        zp = tk.LabelFrame(body, text=' Tiến trình 6 bước & Nhật ký ', bg=p['secondary_panel_bg'],
+                           fg=p['accent'], font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
+        zp.pack(fill='both', expand=True, pady=(4, 0))
+        pt = tk.Frame(zp, bg=p['secondary_panel_bg'])
+        pt.pack(fill='x')
+        self.stage_lbl = tk.Label(pt, text='Chờ bắt đầu — chưa gọi API.', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -10), anchor='w')
+        self.stage_lbl.pack(side='left', fill='x', expand=True)
+        self.pct_lbl = tk.Label(pt, text='0%', bg=p['secondary_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10))
+        self.pct_lbl.pack(side='right')
+        self.pb = ttk.Progressbar(zp, mode='determinate', maximum=100, value=0)
+        self.pb.pack(fill='x', pady=4)
+        self.log_box = tk.Text(zp, height=6, bg=p['input_bg'], fg=p['text_primary'], bd=0, font=('Consolas', -10), state='disabled', wrap='word')
+        self.log_box.pack(fill='both', expand=True)
+
+    def _toggle_adv(self):
+        self._adv_open = not self._adv_open
+        if self._adv_open:
+            self.adv_btn.config(text='▾ C. Cấu hình nâng cao (Prompt bổ sung, Tên riêng & Xưng hô)')
+            self.adv_box.pack(fill='x', pady=(0, 6), after=self.adv_btn)
+        else:
+            self.adv_btn.config(text='▸ C. Cấu hình nâng cao (Prompt bổ sung, Tên riêng & Xưng hô)')
+            self.adv_box.pack_forget()
+
+    def _apply_demand_preset(self, model_id):
+        if model_id:
+            self.v_provider.set('Google Gemini')
+            self._refresh_models()
+            self.v_model.set(model_id)
+
+    def _refresh_models(self):
+        prov = self.v_provider.get()
+        if prov == 'Google Gemini':
+            has_k = self.ui.gemini.has_key
+            self.key_status_lbl.config(
+                text='● Đã có Google API Key (DPAPI)' if has_k else '○ Chưa có Google API Key',
+                fg=self.tm.colors['status_ok'] if has_k else self.tm.colors['status_warn'],
+            )
+            tr_models = [m['id'] for m in self.ui.gemini.registry.models_for_task('translation')]
+            rev_models = [m['id'] for m in self.ui.gemini.registry.models_for_task('translation_review')]
+            self.cb_mod['values'] = tr_models
+            self.cb_rev['values'] = rev_models
+            if self.v_model.get() not in tr_models and tr_models:
+                self.v_model.set('gemini-helium' if 'gemini-helium' in tr_models else tr_models[0])
+            if self.v_rev_model.get() not in rev_models and rev_models:
+                self.v_rev_model.set('gemini-4-carbon' if 'gemini-4-carbon' in rev_models else rev_models[0])
+        else:
+            has_k = bool(self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip())
+            self.key_status_lbl.config(
+                text='● Đã có OpenAI API Key' if has_k else '○ Chưa có OpenAI API Key',
+                fg=self.tm.colors['status_ok'] if has_k else self.tm.colors['status_warn'],
+            )
+            omod = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1', 'gpt-4o']
+            self.cb_mod['values'] = omod
+            self.cb_rev['values'] = omod
+            if self.v_model.get() not in omod:
+                self.v_model.set(omod[0])
+
+    def _refresh_models_from_api(self):
+        if self.v_provider.get() != 'Google Gemini':
+            self._refresh_models()
+            return
+        if not self.ui.gemini.has_key:
+            mb.showwarning('Thiếu Key', 'Hãy nhập Google Gemini API Key trong Google Gemini Manager trước.', parent=self)
+            return
+        self._log('Đang đồng bộ danh sách Model từ Google Models API (v1beta)…')
+        def work():
+            try:
+                return True, self.ui.gemini.list_models()
+            except Exception as exc:
+                return False, GP.redact_secret(exc)
+        def done(out):
+            ok, res = out
+            if ok:
+                self._refresh_models()
+                self._log(f"✓ Đã đồng bộ {res['count']} models ({res['pages']} trang).")
+            else:
+                self._log('✖ Lỗi đồng bộ: ' + res)
+        threading.Thread(target=lambda: self.ui.q.put(lambda r=work(): done(r)), daemon=True).start()
+
+    def _refresh_counts(self):
+        trk = self.v_src_trk.get()
+        all_c = subtitles(self.ui.m, trk)
+        sel_c = select_scope_cues(self.ui, trk, self.v_scope.get(), self.target_clip)
+        man_c = sum(1 for c in sel_c if c.get('manual'))
+        eff = max(0, len(sel_c) - (man_c if self.v_protect.get() else 0))
+        self.cnt_lbl.config(text=f'Tổng ({trk}): {len(all_c)}  •  Phạm vi chọn: {len(sel_c)}  •  Đã sửa tay: {man_c}  •  Cần xử lý: {eff}')
+
+    def _log(self, msg):
+        if not msg or not self.winfo_exists():
+            return
+        self.log_box.config(state='normal')
+        self.log_box.insert('end', msg + '\n')
+        self.log_box.see('end')
+        self.log_box.config(state='disabled')
+
+    def _set_state(self, st):
+        self.state = st
+        p = self.tm.colors
+        for w in self.btn_bar.winfo_children():
+            w.destroy()
+        def mk(tx, fn, acc=False, dng=False):
+            bg = p['status_err'] if dng else (p['accent'] if acc else p['card_bg'])
+            fg = '#FFFFFF' if dng else (p['active_button_text'] if acc else p['text_primary'])
+            tk.Button(self.btn_bar, text=tx, command=fn, bg=bg, fg=fg, bd=0, padx=11, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(6, 0))
+        if st == 'idle':
+            mk('Đóng', self._on_close)
+            mk('Kiểm tra cấu hình', self._check_config)
+            mk('Bắt đầu dịch', self.start_translate, acc=True)
+        elif st == 'running':
+            mk('Thu nhỏ chạy nền', self.withdraw)
+            mk('Dừng', lambda: self.runner.cancel() if self.runner else None, dng=True)
+        else:
+            mk('Đóng', self._on_close)
+            if self.last_report and self.last_report.get('failed_ids'):
+                mk('Chạy lại câu lỗi', lambda: self.start_translate(only_ids=self.last_report['failed_ids']))
+            mk('Chạy lại', self.start_translate, acc=True)
+
+    def _check_config(self):
+        targets = select_scope_cues(self.ui, self.v_src_trk.get(), self.v_scope.get(), self.target_clip)
+        if not targets:
+            mb.showwarning('Kiểm tra cấu hình', 'Không có câu phụ đề nào trong phạm vi chọn.', parent=self)
+            return
+        if self.v_provider.get() == 'Google Gemini':
+            ok, msg = self.ui.gemini.registry.validate_model_capability(self.v_model.get(), 'translation')
+            if not ok:
+                mb.showwarning('Model không hợp lệ', msg, parent=self)
+                return
+            if not self.ui.gemini.has_key:
+                mb.showwarning('Thiếu Key', 'Chưa cấu hình Google Gemini API Key.', parent=self)
+                return
+        mb.showinfo('Cấu hình hợp lệ', f'Sẵn sàng dịch {len(targets)} câu từ {self.v_src_trk.get()} bằng {self.v_provider.get()} ({self.v_model.get()}).', parent=self)
+
+    def start_translate(self, only_ids=None):
+        if self.runner and self.runner.running:
+            return
+        src_trk = self.v_src_trk.get()
+        targets = select_scope_cues(self.ui, src_trk, self.v_scope.get(), self.target_clip)
+        if only_ids:
+            id_set = set(only_ids)
+            targets = [c for c in targets if c['id'] in id_set]
+        if not targets:
+            mb.showwarning('Không có câu nào', 'Không có câu phụ đề nào thuộc phạm vi chọn.', parent=self)
+            return
+        if self.v_save_def.get():
+            save_trans_prefs({
+                'provider': self.v_provider.get(), 'model': self.v_model.get(), 'review_model': self.v_rev_model.get(),
+                'style': self.v_style.get(), 'context_level': self.v_ctx_lvl.get(), 'output_mode': self.v_out_mode.get(),
+                'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
+                'detect_chars': self.v_detect_chars.get(), 'opt_cps': self.v_opt_cps.get(),
+                'max_cps': self.v_max_cps.get(), 'post_clean': self.v_post_clean.get(),
+                'ai_review': self.v_ai_review.get(), 'protect_manual': self.v_protect.get(), 'save_default': True,
+            })
+
+        cfg = {
+            'src_track': src_trk, 'dest_track': self.v_dest_trk.get(), 'output_mode': self.v_out_mode.get(),
+            'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
+            'provider': self.v_provider.get(), 'model': self.v_model.get().strip(), 'review_model': self.v_rev_model.get().strip(),
+            'style': self.v_style.get(), 'context_level': self.v_ctx_lvl.get(),
+            'detect_chars': self.v_detect_chars.get(), 'opt_cps': self.v_opt_cps.get(), 'max_cps': self.v_max_cps.get(),
+            'post_clean': self.v_post_clean.get(), 'ai_review': self.v_ai_review.get(), 'protect_manual': self.v_protect.get(),
+            'extra_prompt': self.prompt_txt.get('1.0', 'end-1c').strip(),
+            'targets': targets, 'scene': subtitles(self.ui.m, src_trk),
+        }
+        self.log_box.config(state='normal'); self.log_box.delete('1.0', 'end'); self.log_box.config(state='disabled')
+        self.pb['value'] = 0; self.pct_lbl.config(text='0%')
+        self.badge.config(text='Đang dịch…', fg=self.tm.colors['accent'])
+        self._set_state('running')
+        self.runner = TranslationJobRunner(self.ui, cfg, on_progress=self._on_progress, on_done=self._on_done, on_error=self._on_error)
+        self.runner.start()
+
+    def _on_progress(self, _st, pct, stage, log_msg, _cnt, _el):
+        if not self.winfo_exists():
+            return
+        self.pb['value'] = pct; self.pct_lbl.config(text=f'{pct}%')
+        self.stage_lbl.config(text=stage)
+        if log_msg:
+            self._log(log_msg)
+
+    def _on_done(self, rep):
+        self.last_report = rep
+        if not self.winfo_exists():
+            return
+        self.pb['value'] = 100; self.pct_lbl.config(text='100%')
+        ok_all = rep['failed'] == 0
+        self.badge.config(text='✓ DỊCH HOÀN TẤT' if ok_all else f"Hoàn tất ({rep['failed']} lỗi)",
+                          fg=self.tm.colors['status_ok'] if ok_all else self.tm.colors['status_warn'])
+        self.stage_lbl.config(text=f"✓ Đã ghi {rep['written']}/{rep['requested']} câu vào Track {rep['dest_track']} ({rep['elapsed']:.1f}s)")
+        self._log(f"✓ Hoàn tất: {rep['written']} thành công · {rep['failed']} lỗi · {rep['review']} cần kiểm tra · {rep['skipped_manual']} giữ sửa tay.")
+        self._set_state('done')
+
+    def _on_error(self, err):
+        if not self.winfo_exists():
+            return
+        if err == '__CANCELLED__':
+            self.badge.config(text='Đã dừng', fg=self.tm.colors['status_warn'])
+            self._log('■ Đã dừng dịch theo yêu cầu.')
+        else:
+            self.badge.config(text='Lỗi dịch thuật', fg=self.tm.colors['status_err'])
+            self._log('✖ Lỗi: ' + err)
+        self._set_state('done')
+
+    def _on_close(self):
+        if self.runner and self.runner.running:
+            self.withdraw()
+            return
+        self.ui.translator_win = None
+        self.destroy()
+
+
+def open_manual_translator(ui, target_clip=None):
+    existing = getattr(ui, 'translator_win', None)
+    if existing and existing.winfo_exists():
+        existing.deiconify()
+        existing.lift()
+        return existing
+    win = ManualTranslatorDialog(ui, target_clip=target_clip)
+    ui.translator_win = win
+    return win

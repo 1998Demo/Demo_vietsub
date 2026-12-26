@@ -1257,8 +1257,8 @@ class TimelineActionEngine:
         return True
 
     def open_translate_subtitle_dialog(self, target_clip):
-        import subtitle_dialogs
-        return subtitle_dialogs.open_translate_subtitle_dialog(self.ui, target_clip)
+        import translator_studio
+        return translator_studio.open_manual_translator(self.ui, target_clip=target_clip)
 
     def open_tts_subtitle_dialog(self, target_clip):
         import subtitle_dialogs
