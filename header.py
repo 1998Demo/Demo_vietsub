@@ -600,18 +600,18 @@ class HeaderBar(tk.Frame):
         self._ai_active = False
 
         p = self.tm.colors
-        super().__init__(root, bg=p['header_bg'], height=46)
+        super().__init__(root, bg=p['header_bg'], height=46, bd=0, highlightthickness=0)
         self.pack_propagate(False)
         self.tm.register(self, bg='header_bg')
 
         # Bottom 1px divider
-        self.bottom_line = tk.Frame(self, bg=p['header_divider'], height=1)
+        self.bottom_line = tk.Frame(self, bg=p['header_divider'], height=1, bd=0, highlightthickness=0)
         self.tm.register(self.bottom_line, bg='header_divider')
         self.bottom_line.pack(side='bottom', fill='x')
 
-        self.row = tk.Frame(self, bg=p['header_bg'])
+        self.row = tk.Frame(self, bg=p['header_bg'], bd=0, highlightthickness=0)
         self.tm.register(self.row, bg='header_bg')
-        self.row.pack(fill='both', expand=True)
+        self.row.pack(fill='both', expand=True, padx=0, pady=0)
 
         # Drag & double-click empty space to move / maximize window
         for w in (self, self.row):
@@ -637,6 +637,7 @@ class HeaderBar(tk.Frame):
 
         if enable_frameless:
             self.win.enable_frameless()
+            themes.apply_windows_titlebar(root, self.tm.colors['dark'], self.tm.colors.get('header_bg'))
 
     # ---------- LEFT ZONE ----------
     def _build_left(self):

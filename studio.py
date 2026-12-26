@@ -116,7 +116,9 @@ class Studio:
     self.custom=self.tm.custom
     self.palette=self.tm.colors
     globals().update(self.palette)
-    r.title('DM Tool   /   Editor 2.3');self.tm.register(r,bg='app_bg')
+    r.title('DM Tool   /   Editor 2.3')
+    r.configure(bd=0,highlightthickness=0)
+    self.tm.register(r,bg='window_top_edge')
     r.geometry(f'{min(1800,r.winfo_screenwidth()-20)}x{min(930,r.winfo_screenheight()-70)}')
     r.minsize(1100,640);r.option_add('*Font',f'{{Segoe UI}} -{self.tm.font_size}')
     self.tm.apply_ttk();self.widget_styles();self.tm.track_window(r)

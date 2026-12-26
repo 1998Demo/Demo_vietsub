@@ -27,7 +27,7 @@ _PRESET_TUPLES = {
     'Default Dark':     ('#3B82F6', '#111216', '#181A20', '#20222A', '#2A2D37', '#EAECEF', '#9AA0AE'),
     'Legacy Dark':      ('#E94366', '#14151B', '#1B1D24', '#22252E', '#2D313D', '#ECEFF6', '#949BAE'),
     'Catppuccin':       ('#CBA6F7', '#181825', '#1E1E2E', '#242538', '#313244', '#CDD6F4', '#9399B2'),
-    'Dracula':          ('#BD93F9', '#1E1F29', '#242634', '#282A36', '#383B4E', '#F8F8F2', '#9EA6C8'),
+    'Dracula':          ('#BD93F9', '#282A36', '#21222C', '#282A36', '#343746', '#F8F8F2', '#B6B9CE'),
     'Everforest':       ('#A7C080', '#232A2E', '#2B3339', '#323C41', '#3C474D', '#D3C6AA', '#859289'),
     'Gruvbox Material': ('#E78A4E', '#1D2021', '#242424', '#282828', '#3C3836', '#E2CCA9', '#A89984'),
     'Monokai':          ('#A6E22E', '#1D1E19', '#23241E', '#272822', '#3A3B32', '#F8F8F2', '#A6A493'),
@@ -125,6 +125,69 @@ PRESET_OVERRIDES = {
         'waveform_video': '#9FC6BC',
         'clip_label_bg': '#1D2021',
         'clip_label_fg': '#E2CCA9',
+    },
+    'Dracula': {
+        'app_bg': '#282A36',
+        'window_bg': '#21222C',
+        'window_frame': '#21222C',
+        'window_top_edge': '#21222C',
+        'title_bar_bg': '#21222C',
+        'header_bg': '#21222C',
+        'header_secondary': '#303341',
+        'header_btn_bg': '#303341',
+        'header_btn_hover': '#44475A',
+        'header_btn_pressed': '#383B4B',
+        'header_icon': '#B6B9CE',
+        'header_icon_hover': '#F8F8F2',
+        'header_divider': '#383B4B',
+        'badge_bg': '#303341',
+        'main_panel_bg': '#282A36',
+        'secondary_panel_bg': '#303341',
+        'sidebar_bg': '#21222C',
+        'toolbar_bg': '#21222C',
+        'card_bg': '#303341',
+        'input_bg': '#343746',
+        'popup_bg': '#303341',
+        'modal_bg': '#282A36',
+        'timeline_bg': '#21222C',
+        'timeline_toolbar': '#21222C',
+        'timeline_ruler': '#242632',
+        'ruler_text': '#74788F',
+        'track_header': '#2A2C39',
+        'track_header_active': '#3A3252',
+        'track_bg': '#262834',
+        'track_bg_alt': '#2A2C39',
+        'track_hover': '#343746',
+        'track_selected': '#3A3252',
+        'track_divider': '#383B4B',
+        'playhead': '#BD93F9',
+        'playhead_handle': '#BD93F9',
+        'preview_bg': '#191A21',
+        'preview_empty_bg': '#21222C',
+        'footer_bg': '#21222C',
+        'text_primary': '#F8F8F2',
+        'text_secondary': '#B6B9CE',
+        'text_muted': '#969AB2',
+        'text_disabled': '#74788F',
+        'active_button_text': '#1E1F29',
+        'accent': '#BD93F9',
+        'accent_hover': '#CBA6FA',
+        'accent_pressed': '#A174E8',
+        'accent_bg': '#3A3252',
+        'active_bg': '#3A3252',
+        'selected_bg': '#3A3252',
+        'hover_bg': '#44475A',
+        'border_primary': '#44475A',
+        'border_secondary': '#383B4B',
+        'divider': '#383B4B',
+        'panel_border': '#383B4B',
+        'input_border': '#383B4B',
+        'popup_border': '#44475A',
+        'focus_border': '#BD93F9',
+        'status_ok': '#50FA7B',
+        'status_warn': '#FFB86C',
+        'status_err': '#FF5555',
+        'status_info': '#8BE9FD',
     },
 }
 
@@ -226,8 +289,10 @@ def palette(name=DEFAULT, custom=None, custom_themes=None):
     card_bg = ov.get('card_bg', mix(main_panel_bg, input_bg, 0.52))
     popup_bg = ov.get('popup_bg', card_bg)
     modal_bg = ov.get('modal_bg', mix(main_panel_bg, sidebar_bg, 0.35))
-    title_bar_bg = ov.get('title_bar_bg', mix(app_bg, sidebar_bg, 0.65))
+    title_bar_bg = ov.get('title_bar_bg', sidebar_bg)
     header_bg = ov.get('header_bg', title_bar_bg)
+    window_frame = ov.get('window_frame', header_bg)
+    window_top_edge = ov.get('window_top_edge', header_bg)
     header_secondary = ov.get('header_secondary', main_panel_bg)
     header_btn_bg = ov.get('header_btn_bg', card_bg)
     header_btn_hover = ov.get('header_btn_hover', hover_bg)
@@ -301,8 +366,10 @@ def palette(name=DEFAULT, custom=None, custom_themes=None):
         'dark': dark,
         # 1. Backgrounds
         'app_bg': app_bg,
-        'window_bg': ov.get('window_bg', app_bg),
-        'title_bar_bg': title_bar_bg,
+        'window_bg': ov.get('window_bg', header_bg),
+        'window_frame': window_frame,
+        'window_top_edge': window_top_edge,
+        'title_bar_bg': header_bg,
         'header_bg': header_bg,
         'header_secondary': header_secondary,
         'header_btn_bg': header_btn_bg,
@@ -516,8 +583,14 @@ def save(name, custom=None, path=None):
     save_config(cfg, path)
 
 
-def apply_windows_titlebar(win, dark):
-    """Sync Windows 10/11 native title bar with Dark/Light theme."""
+def _hex_to_colorref(h):
+    r, g, b = rgb(h)
+    return (b << 16) | (g << 8) | r
+
+
+def apply_windows_titlebar(win, dark, header_hex=None):
+    """Sync Windows 10/11 native DWM dark mode, border color (34), and caption color (35)
+    with the active Theme's exact header_bg — eliminates dark/purple top-edge seams."""
     if sys.platform != 'win32':
         return
     try:
@@ -525,11 +598,14 @@ def apply_windows_titlebar(win, dark):
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
         if not hwnd:
             hwnd = win.winfo_id()
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
         val = ctypes.c_int(1 if dark else 0)
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
-            )
+            dwm(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+        if header_hex and is_valid_hex(header_hex):
+            cref = ctypes.c_uint32(_hex_to_colorref(header_hex))
+            dwm(hwnd, 34, ctypes.byref(cref), ctypes.sizeof(cref))  # DWMWA_BORDER_COLOR
+            dwm(hwnd, 35, ctypes.byref(cref), ctypes.sizeof(cref))  # DWMWA_CAPTION_COLOR
     except Exception:
         pass
 
@@ -567,7 +643,7 @@ class ThemeManager:
     def track_window(self, win):
         if win not in self._windows:
             self._windows.append(win)
-        apply_windows_titlebar(win, self.colors['dark'])
+        apply_windows_titlebar(win, self.colors['dark'], self.colors.get('header_bg'))
 
     def register(self, widget, **roles):
         """Bind a Tk widget's visual options to semantic role names and apply immediately."""
@@ -743,7 +819,7 @@ class ThemeManager:
             self._apply_widget(w, roles)
 
         for win in list(self._windows):
-            apply_windows_titlebar(win, self.colors['dark'])
+            apply_windows_titlebar(win, self.colors['dark'], self.colors.get('header_bg'))
 
         for _, cb in list(self._subscribers):
             try:
