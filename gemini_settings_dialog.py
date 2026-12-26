@@ -233,8 +233,13 @@ class GeminiManagerDialog(tk.Toplevel):
             ok, msg = out
             self._update_usage()
             if ok:
+                try:
+                    where = self.ui.save_api_credentials('Gemini', k)
+                    self.storage_lbl.config(text=f'Đã tự động lưu ({where}): {GP.GeminiKeyStore.mask(k)}')
+                except Exception:
+                    pass
                 self.conn_badge.config(text=msg, fg=self.tm.colors['status_ok'])
-                self.ui.status('Kết nối Google Gemini API thành công')
+                self.ui.status('Kết nối Google Gemini API thành công & đã lưu Key')
             else:
                 self.conn_badge.config(text='Kết nối thất bại', fg=self.tm.colors['status_err'])
                 mb.showerror('Kiểm tra kết nối thất bại', msg, parent=self)
@@ -261,6 +266,11 @@ class GeminiManagerDialog(tk.Toplevel):
             ok, res = out
             self._update_usage()
             if ok:
+                try:
+                    where = self.ui.save_api_credentials('Gemini', k)
+                    self.storage_lbl.config(text=f'Đã tự động lưu ({where}): {GP.GeminiKeyStore.mask(k)}')
+                except Exception:
+                    pass
                 self.conn_badge.config(text=f"✓ Đã đồng bộ {res['count']} models ({res['pages']} trang)", fg=self.tm.colors['status_ok'])
                 self._refresh_model_list()
                 self._refresh_meta_panel()

@@ -141,12 +141,16 @@ class Studio:
     self.wave_show=True;self.wave_opacity=0.62;self.wave_height_pct=0.28;self.thumb_mode='Fill'
     self.v1_edit_mode='video'
     self._wave_refs=[];self._track_resize=None
-    self.defaults={};self.keys={};self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
+    self.defaults=gemini_provider.ApiCredentialStore.load_defaults()
+    self.keys=gemini_provider.ApiCredentialStore.load_all_keys()
+    self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
     self.gemini_registry=gemini_provider.GeminiModelRegistry()
-    _gkey,_gsrc=gemini_provider.GeminiKeyStore.load_key()
+    _gkey=self.keys.get('Gemini','')
     self.gemini=gemini_provider.GeminiProvider(api_key=_gkey,registry=self.gemini_registry)
-    if _gkey:self.keys['Gemini']=_gkey
     self.defaults.setdefault('Gemini',self.gemini_registry.task_models.get('translation','gemini-helium'))
+    self.defaults.setdefault('OpenAI','gpt-4o-mini')
+    if not self.defaults.get('provider'):
+        self.defaults['provider']='Gemini' if _gkey or not self.keys.get('OpenAI') else 'OpenAI'
     self.fonts=font_manager.list_real_fonts(r)
     self.style_scope='current'  # 'current' | 'selected' | 'track'
     self.style_clipboard=None
@@ -924,6 +928,30 @@ class Studio:
     menu=tk.Menu(self.r,tearoff=0,bg=p['popup_bg'],fg=p['text_primary'],activebackground=p['accent'],activeforeground=p['active_button_text'],bd=0)
     for key in self.commands():menu.add_command(label=key.capitalize(),command=lambda k=key:(self.prompt.delete('1.0','end'),self.prompt.insert('1.0',k)))
     menu.tk_popup(self.composer.winfo_rootx(),self.composer.winfo_rooty()-160)
+ def save_api_credentials(self,provider_name,api_key,model_id=None):
+    n=(provider_name or 'Gemini').strip()
+    k=(api_key or '').strip()
+    where='Session'
+    if k:
+        where=gemini_provider.ApiCredentialStore.save_provider_key(n,k)
+        self.keys[n]=k
+        if n=='Gemini' and hasattr(self,'gemini'):
+            self.gemini.set_api_key(k)
+    self.defaults['provider']=n
+    if model_id is not None and str(model_id).strip():
+        self.defaults[n]=str(model_id).strip()
+    gemini_provider.ApiCredentialStore.save_defaults(self.defaults)
+    if hasattr(self,'header'):
+        self.header.update_connection_badge()
+    return where
+ def delete_api_credentials(self,provider_name):
+    n=(provider_name or 'Gemini').strip()
+    gemini_provider.ApiCredentialStore.delete_provider_key(n)
+    self.keys.pop(n,None)
+    if n=='Gemini' and hasattr(self,'gemini'):
+        self.gemini.set_api_key('')
+    if hasattr(self,'header'):
+        self.header.update_connection_badge()
  def send(self):
     q=self.prompt.get('1.0','end-1c').strip()
     if not q:return
@@ -1199,19 +1227,42 @@ class Studio:
             btn(p,title,lambda t=title:self.dialog(t),False,'top',anchor='w')
         return
     if tab=='API':
-        caption('Kết nối AI')
+        caption('Kết nối AI (Lưu 1 lần · Tự nạp)')
         btn(p,'✦ Google Gemini Manager 2026…',lambda:gemini_settings_dialog.open_gemini_manager(self),True,'top')
         provider=value(self.defaults.get('provider','Gemini'));model=value('');key=value('')
         combo(box(p),provider,['Gemini','OpenAI'],18)
         label(box(p),'ID model',DIM);entry(box(p),model,20)
         label(box(p),'API key',DIM);entry(box(p),key,20).config(show='•')
+        st_lbl=label(box(p),'',DIM,wraplength=210,justify='left')
         def reload(*_):
-            n=provider.get();key.set(self.keys.get(n,os.getenv(n.upper()+'_API_KEY','')));model.set(self.defaults.get(n,''))
+            n=provider.get()
+            saved_k,src=gemini_provider.ApiCredentialStore.load_provider_key(n,allow_env=True)
+            cur_k=self.keys.get(n,saved_k)
+            key.set(cur_k);model.set(self.defaults.get(n,''))
+            if cur_k:
+                st_lbl.config(text=f'✓ Đã lưu ({src}): {gemini_provider.GeminiKeyStore.mask(cur_k)}',fg=self.tm.colors.get('status_ok',GREEN))
+            else:
+                st_lbl.config(text='Chưa lưu API key cho '+n,fg=self.tm.colors.get('text_muted',DIM))
         def apply():
-            n=provider.get();self.keys[n]=key.get().strip();self.defaults.update({'provider':n,n:model.get().strip()});self.header.update_connection_badge();self.inspector('AI Edit')
+            n=provider.get();k_val=key.get().strip();m_val=model.get().strip()
+            if not k_val:
+                self.status('Vui lòng nhập API key cho '+n)
+                return
+            where=self.save_api_credentials(n,k_val,m_val)
+            self.status(f'Đã lưu {n} API Key ({where}) — tự động nạp khi mở lại DM Tool')
+            reload()
+            self.inspector('AI Edit')
+        def remove_key():
+            n=provider.get()
+            self.delete_api_credentials(n)
+            key.set('')
+            self.status(f'Đã xóa {n} API Key khỏi máy')
+            reload()
         provider.trace_add('write',reload);reload()
-        btn(p,'Dùng trong phiên',apply,True,'top')
-        label(box(p),'Câu hỏi ngoài mẫu và lời tại đầu phát sẽ được gửi đến API đã chọn. Có thể tính phí.',DIM,wraplength=210,justify='left')
+        arow=box(p)
+        btn(arow,'Lưu & Áp dụng',apply,True,'left')
+        btn(arow,'Xóa Key',remove_key,False,'left')
+        label(box(p),'API Key được mã hóa bằng Windows DPAPI trên máy, chỉ cần nhập 1 lần — mở lại tool tự động kết nối.',DIM,wraplength=210,justify='left')
         return
     if not c:
         caption('Chọn clip trên timeline')
@@ -2047,7 +2098,7 @@ class Studio:
         else:
             name=provider.get();token=key.get().strip();context=prompt.get()
             if not model_id or not token:return note.config(text='Nhập ID model và API key')
-            self.defaults.update({'provider':name,name:model_id});self.keys[name]=token
+            self.save_api_credentials(name,token,model_id)
         self.busy=running[0]=True;cancel.clear();go.config(state='disabled');bar.configure(mode='indeterminate');bar.start()
         begin=time.monotonic();note.config(text='Đang xử lý…')
         def log(s):self.q.put(lambda:note.config(text=s) if running[0] else None)

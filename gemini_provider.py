@@ -27,6 +27,7 @@ except Exception:
 BASE_URL = 'https://generativelanguage.googleapis.com'
 DM_DIR = Path.home() / '.dm_editor'
 DPAPI_KEY_PATH = DM_DIR / 'gemini_key.dpapi'
+API_DEFAULTS_PATH = DM_DIR / 'api_defaults.json'
 MODELS_CACHE_PATH = DM_DIR / 'gemini_models_cache.json'
 TASK_MODELS_PATH = DM_DIR / 'gemini_task_models.json'
 
@@ -220,6 +221,113 @@ class GeminiKeyStore:
         if len(k) <= 10:
             return '•' * len(k)
         return f'{k[:4]}••••••••••••{k[-4:]}'
+
+
+class ApiCredentialStore:
+    """Unified Windows DPAPI / Keyring encrypted store for ALL AI providers (Gemini, OpenAI, etc.)
+    plus non-secret default provider/model preferences. Users save API keys ONCE and never re-enter on restart."""
+
+    KNOWN_PROVIDERS = ('Gemini', 'OpenAI')
+
+    @classmethod
+    def _key_path(cls, provider):
+        slug = re.sub(r'[^a-z0-9]+', '_', (provider or '').strip().lower()).strip('_') or 'custom'
+        if slug in ('gemini', 'google_gemini', 'google'):
+            return DPAPI_KEY_PATH
+        return DM_DIR / f'{slug}_key.dpapi'
+
+    @classmethod
+    def _env_name(cls, provider):
+        slug = re.sub(r'[^a-z0-9]+', '_', (provider or '').strip().lower()).strip('_')
+        if slug in ('gemini', 'google_gemini', 'google'):
+            return 'GEMINI_API_KEY'
+        if slug == 'openai':
+            return 'OPENAI_API_KEY'
+        return f'{slug.upper()}_API_KEY'
+
+    @classmethod
+    def save_provider_key(cls, provider, key):
+        k = (key or '').strip()
+        if not k:
+            raise ValueError(f'API Key cho {provider} không được để trống.')
+        p = cls._key_path(provider)
+        if os.name == 'nt':
+            enc = GeminiKeyStore._dpapi_protect(k.encode('utf-8'))
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix('.tmp')
+            tmp.write_bytes(enc)
+            tmp.replace(p)
+            return 'Windows DPAPI'
+        import keyring
+        keyring.set_password(f'DMTool_{provider}', 'default_api_key', k)
+        return 'System Keyring'
+
+    @classmethod
+    def load_provider_key(cls, provider, allow_env=True):
+        p = cls._key_path(provider)
+        if os.name == 'nt' and p.is_file():
+            try:
+                val = GeminiKeyStore._dpapi_unprotect(p.read_bytes()).decode('utf-8').strip()
+                if val:
+                    return val, 'Windows DPAPI'
+            except Exception:
+                pass
+        if os.name != 'nt':
+            try:
+                import keyring
+                val = keyring.get_password(f'DMTool_{provider}', 'default_api_key')
+                if val:
+                    return val.strip(), 'System Keyring'
+            except Exception:
+                pass
+        if allow_env:
+            env_name = cls._env_name(provider)
+            env_k = (os.getenv(env_name) or '').strip()
+            if env_k:
+                return env_k, f'{env_name} (Env)'
+        return '', 'Chưa lưu'
+
+    @classmethod
+    def delete_provider_key(cls, provider):
+        p = cls._key_path(provider)
+        if p.is_file():
+            p.unlink(missing_ok=True)
+        if os.name != 'nt':
+            try:
+                import keyring
+                keyring.delete_password(f'DMTool_{provider}', 'default_api_key')
+            except Exception:
+                pass
+
+    @classmethod
+    def load_all_keys(cls, providers=KNOWN_PROVIDERS):
+        out = {}
+        for prov in providers:
+            k, _src = cls.load_provider_key(prov, allow_env=True)
+            if k:
+                out[prov] = k
+        return out
+
+    @classmethod
+    def load_defaults(cls, path=None):
+        p = Path(path or API_DEFAULTS_PATH)
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    return {k: str(v) for k, v in data.items() if isinstance(v, str) and 'key' not in k.lower()}
+            except Exception:
+                pass
+        return {}
+
+    @classmethod
+    def save_defaults(cls, defaults, path=None):
+        p = Path(path or API_DEFAULTS_PATH)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        safe = {k: str(v) for k, v in (defaults or {}).items() if isinstance(v, str) and 'key' not in k.lower()}
+        tmp = p.with_suffix('.tmp')
+        tmp.write_text(json.dumps(safe, ensure_ascii=False, indent=2), encoding='utf-8')
+        tmp.replace(p)
 
 
 # ── MODEL REGISTRY & CAPABILITY CLASSIFIER (§05-§08) ─────────────────────────
