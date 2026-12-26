@@ -11,6 +11,8 @@ import stt_studio
 import font_manager
 import gemini_provider
 import gemini_settings_dialog
+import chatgpt_oauth_provider
+import chatgpt_account_dialog
 import performance_engine
 import subtitle_style_panel
 from bisect import bisect_right
@@ -148,6 +150,7 @@ class Studio:
     self.gemini_registry=gemini_provider.GeminiModelRegistry()
     _gkey=self.keys.get('Gemini','')
     self.gemini=gemini_provider.GeminiProvider(api_key=_gkey,registry=self.gemini_registry)
+    self.chatgpt=chatgpt_oauth_provider.ChatGPTAccountProvider()
     self.defaults.setdefault('Gemini',self.gemini_registry.task_models.get('translation','gemini-helium'))
     self.defaults.setdefault('OpenAI','gpt-4o-mini')
     if not self.defaults.get('provider'):
@@ -1367,6 +1370,9 @@ class Studio:
     if tab=='API':
         caption('Kết nối AI (Lưu 1 lần · Tự nạp)')
         btn(p,'✦ Google Gemini Manager 2026…',lambda:gemini_settings_dialog.open_gemini_manager(self),True,'top')
+        btn(p,'💬 ChatGPT Account (Không cần API Key)…',lambda:chatgpt_account_dialog.open_chatgpt_account_dialog(self),False,'top')
+        _cg_st=self.chatgpt.get_status()
+        label(box(p),f'ChatGPT Account: {_cg_st}','status_ok' if self.chatgpt.has_plan_permission else 'text_muted',9,wraplength=210,justify='left')
         provider=value(self.defaults.get('provider','Gemini'));model=value('');key=value('')
         combo(box(p),provider,['Gemini','OpenAI'],18)
         label(box(p),'ID model',DIM);entry(box(p),model,20)

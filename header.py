@@ -1005,6 +1005,8 @@ class HeaderBar(tk.Frame):
         has_key = bool(prov and (self.ui.keys.get(prov) or os.getenv(prov.upper() + '_API_KEY')))
         if has_key:
             text, dot_c = prov, p['status_ok']
+        elif getattr(self.ui, 'chatgpt', None) and self.ui.chatgpt.has_plan_permission:
+            text, dot_c = 'ChatGPT', p['status_ok']
         elif any(self.ui.keys.values()):
             k = next(k for k, v in self.ui.keys.items() if v)
             text, dot_c = k, p['status_ok']

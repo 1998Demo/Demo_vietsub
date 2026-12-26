@@ -14,6 +14,8 @@ import tkinter as tk
 from tkinter import messagebox as mb, simpledialog, ttk
 
 import gemini_provider as GP
+import chatgpt_oauth_provider as CGPT
+import chatgpt_account_dialog
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
 
@@ -192,6 +194,12 @@ class TranslationJobRunner:
                 ok_cap, cap_msg = self.ui.gemini.registry.validate_model_capability(cfg['model'], 'translation')
                 if not ok_cap:
                     raise ValueError(cap_msg)
+            elif prov == 'ChatGPT Account (Không cần API Key)':
+                ok_cg, cg_msg = self.ui.chatgpt.can_translate()
+                if not ok_cg:
+                    raise ValueError(f'ChatGPT Account chưa sẵn sàng ({cg_msg}). Hãy bấm "Continue with ChatGPT" và cấp quyền sử dụng gói.')
+                if not cfg['model']:
+                    raise ValueError('Chưa chọn model ChatGPT khả dụng. Hãy bấm "Đồng bộ" để tải danh sách model từ tài khoản.')
             else:
                 okey = self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
                 if not okey:
@@ -251,6 +259,46 @@ class TranslationJobRunner:
                             translated_map[c['id']] = dict(item)
                         else:
                             failed_ids.append(c['id'])
+                elif prov == 'ChatGPT Account (Không cần API Key)':
+                    all_src = subtitles(self.ui.m, cfg['src_track'])
+                    idx_map = {x['id']: i for i, x in enumerate(all_src)}
+                    first_i = idx_map.get(batch[0]['id'], 0)
+                    last_i = idx_map.get(batch[-1]['id'], first_i)
+                    prev_ctx = [
+                        {'cueId': x['id'], 'speaker': x.get('role', 'NV1'), 'text': x['text']}
+                        for x in all_src[max(0, first_i - ctx_win):first_i]
+                    ]
+                    next_ctx = [
+                        {'cueId': x['id'], 'speaker': x.get('role', 'NV1'), 'text': x['text']}
+                        for x in all_src[last_i + 1:last_i + 1 + ctx_win]
+                    ]
+                    confirmed = [
+                        {'source': x.get('text', ''), 'translation': y.get('text', '')}
+                        for y in subtitles(self.ui.m, 'S2') if y.get('manual')
+                        for x in all_src if x.get('pair') and x.get('pair') == y.get('pair')
+                    ][:6]
+                    req_cues = [
+                        {'cueId': c['id'], 'timestamp': f"{E.stamp(c['a'])}-{E.stamp(c['b'])}",
+                         'durationMs': c['b'] - c['a'], 'speakerId': c.get('role', 'NV1'), 'sourceText': c['text']}
+                        for c, _ck in to_send
+                    ]
+                    frames_b64 = []
+                    if cfg.get('analyze_frames') and CGPT.ChatGPTAccountProvider.model_supports_vision(cfg['model']):
+                        mid_ts = [int((c['a'] + c['b']) / 2) for c, _ck in to_send[::max(1, len(to_send) // 3)]]
+                        frames_b64 = CGPT.ChatGPTAccountProvider.extract_scene_frames_b64(self.ui.m.get('file', ''), mid_ts, max_frames=3)
+                    res = self.ui.chatgpt.translate_cues(
+                        req_cues, model_id=cfg['model'], context=full_ctx,
+                        style_hint=cfg['style'], target_lang=cfg['dst_lang'],
+                        prev_context=prev_ctx, next_context=next_ctx,
+                        confirmed_samples=confirmed, frames_b64=frames_b64,
+                    )
+                    for c, ckey in to_send:
+                        item = res['valid'].get(c['id'])
+                        if item:
+                            _TRANS_CACHE[ckey] = dict(item)
+                            translated_map[c['id']] = dict(item)
+                        else:
+                            failed_ids.append(c['id'])
                 else:
                     okey = self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
                     ids = [c['id'] for c, _ck in to_send]
@@ -298,10 +346,13 @@ class TranslationJobRunner:
                 })
 
             # STEP 05: Optional AI Review (ONLY if explicitly checked by user!)
-            if cfg.get('ai_review') and prov == 'Google Gemini' and final_rows:
+            if cfg.get('ai_review') and prov in ('Google Gemini', 'ChatGPT Account (Không cần API Key)') and final_rows:
                 self._emit(5, 86, f"05. Kiểm duyệt bản dịch bằng {cfg['review_model']}…", f"Đang rà soát {len(final_rows)} câu bằng {cfg['review_model']}…")
                 rev_cues = [{'cueId': r['src_clip']['id'], 'sourceText': r['src_clip']['text'], 'previousTranslation': r['translatedText']} for r in final_rows]
-                rev_res = self.ui.gemini.review_translation(rev_cues, model_id=cfg['review_model'], context=full_ctx)
+                if prov == 'Google Gemini':
+                    rev_res = self.ui.gemini.review_translation(rev_cues, model_id=cfg['review_model'], context=full_ctx)
+                else:
+                    rev_res = self.ui.chatgpt.review_translation(rev_cues, model_id=cfg['review_model'] or cfg['model'], context=full_ctx)
                 for r in final_rows:
                     rv = rev_res['valid'].get(r['src_clip']['id'])
                     if rv:
@@ -549,11 +600,16 @@ class ManualTranslatorDialog(tk.Toplevel):
         zb.pack(fill='x', pady=(0, 8))
 
         rp = mkrow(zb, 'Nhà cung cấp:')
-        cb_pv = ttk.Combobox(rp, textvariable=self.v_provider, values=['Google Gemini', 'OpenAI'], state='readonly', width=18)
+        cb_pv = ttk.Combobox(rp, textvariable=self.v_provider, values=['Google Gemini', 'ChatGPT Account (Không cần API Key)', 'OpenAI'], state='readonly', width=30)
         cb_pv.pack(side='left')
         cb_pv.bind('<<ComboboxSelected>>', lambda _e: self._refresh_models())
         self.key_status_lbl = tk.Label(rp, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10))
-        self.key_status_lbl.pack(side='left', padx=10)
+        self.key_status_lbl.pack(side='left', padx=8)
+        self.btn_cgpt_login = tk.Button(
+            rp, text='Continue with ChatGPT',
+            command=lambda: chatgpt_account_dialog.open_chatgpt_account_dialog(self.ui),
+            bg=p['accent'], fg=p['active_button_text'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9),
+        )
 
         # 5 Demand Presets (§07)
         dp_row = tk.Frame(zb, bg=p['secondary_panel_bg'])
@@ -575,6 +631,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         ttk.Combobox(rs, textvariable=self.v_ctx_lvl, values=['Ít', 'Cân bằng', 'Chuyên sâu'], state='readonly', width=11).pack(side='left')
 
         # Checkboxes row
+        self.v_analyze_frames = tk.BooleanVar(value=False)
         c_grid = tk.Frame(zb, bg=p['secondary_panel_bg'])
         c_grid.pack(fill='x', pady=(4, 2))
         for idx, (var, tx) in enumerate([
@@ -585,6 +642,12 @@ class ManualTranslatorDialog(tk.Toplevel):
         ]):
             tk.Checkbutton(c_grid, text=tx, variable=var, bg=p['secondary_panel_bg'], fg=p['text_primary'],
                            selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).grid(row=idx // 2, column=idx % 2, sticky='w', padx=(0, 14))
+        self.chk_frames = tk.Checkbutton(
+            c_grid, text='Phân tích khung hình video (Vision)', variable=self.v_analyze_frames,
+            bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+            activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10),
+        )
+        self.chk_frames.grid(row=2, column=0, columnspan=2, sticky='w', pady=(2, 0))
 
         r_cps = tk.Frame(zb, bg=p['secondary_panel_bg'])
         r_cps.pack(fill='x', pady=2)
@@ -634,6 +697,18 @@ class ManualTranslatorDialog(tk.Toplevel):
             self.adv_box.pack_forget()
 
     def _apply_demand_preset(self, model_id):
+        if self.v_provider.get() == 'ChatGPT Account (Không cần API Key)':
+            rev_map = {
+                'gemini-3.5-flash-lite': 'ChatGPT – Dịch nhanh',
+                'gemini-helium': 'ChatGPT – Cân bằng',
+                'gemini-4-neon': 'ChatGPT – Dịch chuyên sâu',
+                'gemini-4-carbon': 'ChatGPT – Kiểm duyệt',
+            }
+            preset = rev_map.get(model_id, 'ChatGPT – Cân bằng')
+            m_cg = self.ui.chatgpt.resolve_preset_model(preset)
+            if m_cg:
+                self.v_model.set(m_cg)
+            return
         if model_id:
             self.v_provider.set('Google Gemini')
             self._refresh_models()
@@ -641,6 +716,11 @@ class ManualTranslatorDialog(tk.Toplevel):
 
     def _refresh_models(self):
         prov = self.v_provider.get()
+        if hasattr(self, 'btn_cgpt_login'):
+            if prov == 'ChatGPT Account (Không cần API Key)':
+                self.btn_cgpt_login.pack(side='right')
+            else:
+                self.btn_cgpt_login.pack_forget()
         if prov == 'Google Gemini':
             has_k = self.ui.gemini.has_key
             self.key_status_lbl.config(
@@ -655,6 +735,19 @@ class ManualTranslatorDialog(tk.Toplevel):
                 self.v_model.set('gemini-helium' if 'gemini-helium' in tr_models else tr_models[0])
             if self.v_rev_model.get() not in rev_models and rev_models:
                 self.v_rev_model.set('gemini-4-carbon' if 'gemini-4-carbon' in rev_models else rev_models[0])
+        elif prov == 'ChatGPT Account (Không cần API Key)':
+            ok_cg, st_cg = self.ui.chatgpt.can_translate()
+            self.key_status_lbl.config(
+                text=f'● {st_cg}' if ok_cg else f'○ {st_cg}',
+                fg=self.tm.colors['status_ok'] if ok_cg else self.tm.colors['status_warn'],
+            )
+            cg_models = [m['id'] for m in self.ui.chatgpt.models]
+            self.cb_mod['values'] = cg_models
+            self.cb_rev['values'] = cg_models
+            if cg_models and self.v_model.get() not in cg_models:
+                self.v_model.set(self.ui.chatgpt.resolve_preset_model('ChatGPT – Cân bằng') or cg_models[0])
+            if cg_models and self.v_rev_model.get() not in cg_models:
+                self.v_rev_model.set(self.ui.chatgpt.resolve_preset_model('ChatGPT – Kiểm duyệt') or cg_models[0])
         else:
             has_k = bool(self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip())
             self.key_status_lbl.config(
@@ -668,6 +761,26 @@ class ManualTranslatorDialog(tk.Toplevel):
                 self.v_model.set(omod[0])
 
     def _refresh_models_from_api(self):
+        if self.v_provider.get() == 'ChatGPT Account (Không cần API Key)':
+            ok_cg, st_cg = self.ui.chatgpt.can_translate()
+            if not ok_cg:
+                mb.showwarning('ChatGPT Account', f'Trạng thái: {st_cg}. Hãy đăng nhập & cấp quyền gói ChatGPT trước.', parent=self)
+                return
+            self._log('Đang đồng bộ danh sách Model từ GET https://api.openai.com/v1/models…')
+            def work_cg():
+                try:
+                    return True, self.ui.chatgpt.fetch_available_models()
+                except Exception as exc:
+                    return False, CGPT.redact_oauth_secret(exc)
+            def done_cg(out):
+                ok, res = out
+                if ok:
+                    self._refresh_models()
+                    self._log(f'✓ Đã đồng bộ {len(res)} model ChatGPT khả dụng.')
+                else:
+                    self._log('✖ Lỗi đồng bộ ChatGPT: ' + str(res))
+            threading.Thread(target=lambda: self.ui.q.put(lambda r=work_cg(): done_cg(r)), daemon=True).start()
+            return
         if self.v_provider.get() != 'Google Gemini':
             self._refresh_models()
             return
@@ -740,6 +853,14 @@ class ManualTranslatorDialog(tk.Toplevel):
             if not self.ui.gemini.has_key:
                 mb.showwarning('Thiếu Key', 'Chưa cấu hình Google Gemini API Key.', parent=self)
                 return
+        elif self.v_provider.get() == 'ChatGPT Account (Không cần API Key)':
+            ok_cg, st_cg = self.ui.chatgpt.can_translate()
+            if not ok_cg:
+                mb.showwarning('ChatGPT Account', f'Trạng thái: {st_cg}. Hãy đăng nhập & cấp quyền sử dụng gói ChatGPT trước.', parent=self)
+                return
+            if not self.v_model.get().strip():
+                mb.showwarning('Thiếu Model', 'Hãy bấm "↻ Đồng bộ" để lấy danh sách model ChatGPT khả dụng.', parent=self)
+                return
         mb.showinfo('Cấu hình hợp lệ', f'Sẵn sàng dịch {len(targets)} câu từ {self.v_src_trk.get()} bằng {self.v_provider.get()} ({self.v_model.get()}).', parent=self)
 
     def start_translate(self, only_ids=None):
@@ -770,6 +891,7 @@ class ManualTranslatorDialog(tk.Toplevel):
             'style': self.v_style.get(), 'context_level': self.v_ctx_lvl.get(),
             'detect_chars': self.v_detect_chars.get(), 'opt_cps': self.v_opt_cps.get(), 'max_cps': self.v_max_cps.get(),
             'post_clean': self.v_post_clean.get(), 'ai_review': self.v_ai_review.get(), 'protect_manual': self.v_protect.get(),
+            'analyze_frames': self.v_analyze_frames.get(),
             'extra_prompt': self.prompt_txt.get('1.0', 'end-1c').strip(),
             'targets': targets, 'scene': subtitles(self.ui.m, src_trk),
         }
