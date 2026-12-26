@@ -1,3 +1,4 @@
+import themes
 import icons
 import timeline
 import tkinter as tk
@@ -8,15 +9,16 @@ from copy import deepcopy
 import studio_core as C
 from studio_core import L,E,TRACKS,TEXT,clip,subtitles
 
-BG='#121419'; BAR='#22262e'; PANEL='#282d37'; FIELD='#343946'; FG='#f5f6fa'; DIM='#b6bfce'; RED='#ec244a'; GREEN='#46deb1'; BLUE='#4fdcfc'
+globals().update(themes.palette(themes.DEFAULT,{}))
 colors=dict(zip(TRACKS,['#205b99','#a75b1c','#7540aa','#a34170','#944052','#524391','#28567c','#147458','#355368','#2d6f71']))
-def box(p,side='top',fill='x',expand=False,bg=PANEL,**kw):
+def box(p,side='top',fill='x',expand=False,bg=None,**kw):
+    bg=bg or PANEL
     f=tk.Frame(p,bg=bg,**kw);f.pack(side=side,fill=fill,expand=expand);return f
-def label(p,s='',color=FG,size=10,bold=False,side='left',**kw):
-    w=tk.Label(p,text=s,fg=color,bg=p['bg'],font=('Segoe UI',-size-2,'bold' if bold else 'normal'),anchor='w',**kw)
+def label(p,s='',color=None,size=10,bold=False,side='left',**kw):
+    w=tk.Label(p,text=s,fg=color or FG,bg=p['bg'],font=('Segoe UI',-size-2,'bold' if bold else 'normal'),anchor='w',**kw)
     w.pack(side=side,padx=5,pady=3);return w
 def btn(p,s,f,active=False,side='left',**kw):
-    w=tk.Button(p,text=s,command=f,bg=RED if active else p['bg'],fg=FG,bd=0,highlightthickness=0,padx=7,pady=4,activebackground='#474e60',activeforeground='white',cursor='hand2',**kw)
+    w=tk.Button(p,text=s,command=f,bg=RED if active else p['bg'],fg=INK if active else FG,bd=0,highlightthickness=0,padx=7,pady=4,activebackground=HOVER,activeforeground='white',cursor='hand2',**kw)
     icons.decorate(w,s)
     w.pack(side=side,padx=2,pady=2,fill='x' if side=='top' else 'none');return w
 def entry(p,v,n=12):
@@ -37,19 +39,13 @@ def task(fn):threading.Thread(target=fn,daemon=True).start()
 def proc(args,**kw):return subprocess.Popen(args,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),**kw)
 class Studio:
  def __init__(self,r):
-    self.r=r;r.title('DM Tool   /   Editor 2.2');r.configure(bg=BG)
+    self.theme_name,self.custom=themes.load()
+    self.palette=themes.palette(self.theme_name,self.custom)
+    globals().update(self.palette)
+    self.r=r;r.title('DM Tool   /   Editor 2.3');r.configure(bg=BG)
     r.geometry(f'{min(1800,r.winfo_screenwidth()-20)}x{min(930,r.winfo_screenheight()-70)}')
     r.minsize(1100,640);r.option_add('*Font','{Segoe UI} -12')
-    r.option_add('*Listbox.background',FIELD);r.option_add('*Listbox.foreground',FG)
-    sty=ttk.Style();sty.theme_use('clam')
-    sty.configure('Horizontal.TScale',troughcolor='#444d5e',background=RED,bordercolor=PANEL,lightcolor=RED,darkcolor=RED,sliderlength=13)
-    sty.map('Horizontal.TScale',background=[('active','#ff6581')])
-    for key in ('Vertical.TScrollbar','Horizontal.TScrollbar'):
-        sty.configure(key,background='#414753',troughcolor='#20242c',bordercolor=BAR,lightcolor=BAR,darkcolor=BAR,arrowcolor=DIM,arrowsize=10)
-        sty.map(key,background=[('disabled','#353c48'),('active','#596276')],troughcolor=[('disabled','#242933')])
-    sty.configure('.',background=PANEL,foreground=FG,fieldbackground=FIELD,bordercolor=BAR,arrowcolor=FG)
-    sty.map('TCombobox',fieldbackground=[('readonly',FIELD)],foreground=[('readonly',FG)])
-    sty.configure('Horizontal.TProgressbar',background=RED,troughcolor=BG)
+    ttk.Style().theme_use('clam');self.widget_styles()
     self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
     self.at=0;self.sel=None;self.ids=set();self.undo=[];self.redo=[];self.media=[];self.q=queue.Queue()
     self.epoch=0;self.playing=False;self.procs=[];self.snap=True;self.zoom=1;self.busy=False;self.thumb={};self.wave={};self.link=False
@@ -60,17 +56,24 @@ class Studio:
     self.actions=['Tách phụ đề','Dịch','Kiểm duyệt','Lồng tiếng','Sửa lỗi']
     self.fields={k:value('') for k in ('S1','S2')}
     self.railbuttons={};self.reply='Chọn clip để chỉnh sửa hoặc nhập lệnh bên dưới. Tôi có thể mở công cụ dịch, lồng tiếng và chỉnh phụ đề.'
-    top=box(r,bg='#1e2128')
-    label(top,'DM',RED,16,True);label(top,'Tool',FG,12,True);label(top,'2.2',DIM,8)
+    top=box(r,bg=BAR)
+    label(top,'DM',RED,16,True);label(top,'Tool',FG,12,True);label(top,'2.3',DIM,8)
     btn(top,'Editor',lambda:self.panel('Media'),True);btn(top,'TTS',lambda:self.dialog('Lồng tiếng'))
     btn(top,'Mở',self.load);btn(top,'Lưu',self.save)
     btn(top,'  ↑  Xuất  ',self.export,True,'right');btn(top,'Hàng đợi',self.queue_view,False,'right')
+    chip=box(top,'right','y',bg=FIELD)
+    chip.pack_configure(padx=6,pady=5)
+    self.dot=tk.Canvas(chip,width=14,height=16,highlightthickness=0,bg=FIELD,cursor='hand2')
+    self.dot.pack(side='left',padx=(6,0));self.dot.create_oval(2,3,12,13,fill=RED,outline='',tags='dot')
+    self.themebutton=tk.Button(chip,text=self.theme_label(),command=lambda:themes.popup(self),bg=FIELD,fg=FG,activebackground=HOVER,activeforeground=FG,font=('Segoe UI',-11,'bold'),highlightthickness=0,bd=0,cursor='hand2',padx=4)
+    self.themebutton.pack(side='left',fill='y');self.dot.bind('<Button-1>',lambda e:themes.popup(self))
     self.heading=label(top,'Phiên mới',FG,9,True);self.heading.place(relx=.5,rely=.5,anchor='center')
     foot=box(r,'bottom',bg=BAR);self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu',GREEN)
-    label(foot,'DM Editor   2.2',DIM,9,side='right')
+    label(foot,'DM Editor   2.3',DIM,9,side='right')
     outer=tk.PanedWindow(r,bg=BG,bd=0,sashwidth=5);outer.pack(fill='both',expand=True)
     left=tk.PanedWindow(outer,orient='vertical',bg=BG,bd=0,sashwidth=5)
-    self.right=tk.Frame(outer,bg=PANEL);outer.add(left,minsize=800,stretch='always');outer.add(self.right,width=278,minsize=252,stretch='never')
+    self.right=tk.Frame(outer,bg=PANEL,highlightthickness=1,highlightbackground=EDGE);outer.add(left,minsize=800,stretch='always');outer.add(self.right,width=342,minsize=262,stretch='never')
+    self.outer=outer;self.left=left
     self.composer=box(self.right,'bottom',bg=BAR)
     self.prompt=tk.Text(self.composer,height=3,wrap='word',relief='flat',bd=0,font=('Segoe UI',-12),bg=FIELD,fg=FG,insertbackground=FG,padx=7,pady=7)
     label(box(self.composer,bg=BAR),'Nhập lệnh hoặc hỏi AI',DIM,9)
@@ -92,7 +95,7 @@ class Studio:
             rc.yview_scroll(3 if getattr(e,'num',0)==5 or e.delta<0 else -3,'units')
     for ev in ('<MouseWheel>','<Button-4>','<Button-5>'):r.bind(ev,wheel,add='+')
     upper=tk.Frame(left,bg=BG);lower=tk.Frame(left,bg=BAR)
-    left.add(upper,minsize=335,stretch='always');left.add(lower,height=178,minsize=150,stretch='never')
+    left.add(upper,minsize=335,stretch='always');left.add(lower,height=256,minsize=171,stretch='never')
     rail=box(upper,'left','y',bg=BAR)
     for title,glyph in zip(['Media','Phụ đề','LUT','Sticker','Blur','OCR','Tách âm','Công cụ','Hàng đợi'],['media','sub','lut','sticker','blur','ocr','audio','tools','queue']):
         w=tk.Button(rail,text=title,image=icons.icon(rail,'rail_'+glyph),compound='top',command=lambda n=title:self.panel(n),font=('Segoe UI',-10),fg=FG,bg=BAR,bd=0,highlightthickness=0,width=60,pady=3,activebackground=FIELD,activeforeground=FG,cursor='hand2')
@@ -104,8 +107,11 @@ class Studio:
     rail.bind('<Configure>',fitrail)
     for name,w in self.railbuttons.items():icons.hint(w,name)
     self.work=box(upper,'right','both',True,BG)
-    self.lib=box(self.work,'left','y',width=188);self.lib.pack_propagate(False)
+    self.lib=box(self.work,'left','y',width=266);self.lib.pack_propagate(False)
     self.center=box(self.work,'right','both',True,BG)
+    self.lib.configure(highlightthickness=1,highlightbackground=EDGE)
+    self.center.configure(highlightthickness=1,highlightbackground=EDGE)
+    self.r.bind('<Configure>',self.sizing,add='+')
     tools=box(self.center,bg=PANEL)
     label(tools,'Player',FG,10,True)
     self.details=label(tools,'',DIM,8)
@@ -122,11 +128,11 @@ class Studio:
     btn(controls,'›|',lambda:self.seek(self.m['dur']-100))
     btn(trans,'Toàn màn hình',self.fullscreen,False,'right').configure(font=('Segoe UI',-10))
     r.bind('<Escape>',lambda e:r.attributes('-fullscreen',False))
-    self.view=tk.Canvas(self.center,bg='#17191e',highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
+    self.view=tk.Canvas(self.center,bg='#151515',highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
     self.view.bind('<Configure>',lambda e:self.refresh());self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move)
     self.compact=True
     self.view.bind('<ButtonRelease-1>',self.drop_box)
-    bar=box(lower,bg='#24262b')
+    bar=box(lower,bg=BAR)
     def tool(s,fn,side='left'):
         w=btn(bar,s,fn,False,side);w.configure(font=('Segoe UI',-11),pady=3,padx=6)
         return w
@@ -137,13 +143,15 @@ class Studio:
     tool('Tắt âm',self.mute)
     tool('+ T',lambda:self.add('T1'))
     tool('+ A',lambda:self.add('A1'))
-    self.snapbtn=tool('Hít mốc',lambda:self.switch('snap'));self.snapbtn.config(fg='#ff6080')
-    tool('+',lambda:self.scale(1.3),'right')
+    self.snapbtn=tool('Hít mốc',lambda:self.switch('snap'));self.snapbtn.config(fg=ACC)
+    zoomrow=box(lower,bg=PANEL)
+    btn(zoomrow,'Vừa khung',lambda:self.scale(0)).config(pady=1,font=('Segoe UI',-10))
+    btn(zoomrow,'−',lambda:self.scale(1/1.3)).config(pady=0)
     self.zoomvar=tk.DoubleVar(value=0)
-    tk.Scale(bar,from_=0,to=100,variable=self.zoomvar,command=self.zoom_slide,orient='horizontal',showvalue=False,highlightthickness=0,bd=0,bg=RED,activebackground='#ffb877',troughcolor='#484a52',width=8,sliderlength=11,length=91).pack(side='right',padx=3)
-    tool('−',lambda:self.scale(1/1.3),'right');tool('Vừa khung',lambda:self.scale(0),'right')
+    tk.Scale(zoomrow,from_=0,to=100,variable=self.zoomvar,command=self.zoom_slide,orient='horizontal',showvalue=False,highlightthickness=0,bd=0,bg=RED,activebackground=ACC,troughcolor=EDGE,width=8,sliderlength=11,length=91).pack(side='left',padx=3)
+    btn(zoomrow,'+',lambda:self.scale(1.3)).config(pady=0)
     self.selection=label(bar,'',DIM,9)
-    self.tl=tk.Canvas(lower,bg='#181b21',bd=0,highlightthickness=0,width=100,height=120)
+    self.tl=tk.Canvas(lower,bg=BG,bd=0,highlightthickness=0,width=100,height=120)
     for ori,side in [('horizontal','bottom'),('vertical','right')]:
         sc=ttk.Scrollbar(lower,orient=ori,command=self.tl.xview if ori=='horizontal' else self.tl.yview)
         if ori=='horizontal':sc.pack(side=side,fill='x')
@@ -155,11 +163,68 @@ class Studio:
     for key,fn in [('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),('Control-y',lambda:self.history(True)),('Control-b',self.split)]:
         r.bind('<'+key+'>',lambda e,fn=fn:None if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox') else fn())
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+ def sizing(self,e):
+    if e.widget!=self.r:return
+    key=e.width,e.height
+    if key==getattr(self,'layout_key',None):return
+    self.layout_key=key
+    self.lib.configure(width=max(188,min(278,int(e.width*.187))))
+    def resize():
+        if key!=self.layout_key:return
+        self.outer.sash_place(0,self.outer.winfo_width()-max(263,min(370,int(e.width*.247)))-5,0)
+        self.left.sash_place(0,0,self.left.winfo_height()-max(176,min(310,int(e.height*.293)))-5)
+    if getattr(self,"resize_timer",None):self.r.after_cancel(self.resize_timer)
+    self.resize_timer=self.r.after(85,resize)
+ def widget_styles(self):
+    r=self.r
+    r.option_add('*Listbox.background',FIELD);r.option_add('*Listbox.foreground',FG)
+    sty=ttk.Style()
+    sty.configure('Horizontal.TScale',troughcolor=EDGE,background=RED,bordercolor=PANEL,lightcolor=RED,darkcolor=RED,sliderlength=13)
+    sty.map('Horizontal.TScale',background=[('active',ACC)])
+    for key in ('Vertical.TScrollbar','Horizontal.TScrollbar'):
+        sty.configure(key,background=HOVER,troughcolor=BG,bordercolor=BAR,lightcolor=BAR,darkcolor=BAR,arrowcolor=DIM,arrowsize=10)
+        sty.map(key,background=[('disabled',FIELD),('active',HOVER)],troughcolor=[('disabled',BAR)])
+    sty.configure('.',background=PANEL,foreground=FG,fieldbackground=FIELD,bordercolor=BAR,arrowcolor=FG)
+    sty.map('TCombobox',fieldbackground=[('readonly',FIELD)],foreground=[('readonly',FG)])
+    sty.configure('Horizontal.TProgressbar',background=RED,troughcolor=BG)
+    sty.map('TCombobox',selectbackground=[('readonly',FIELD)],selectforeground=[('readonly',FG)])
+ def theme_label(self):
+    return self.theme_name+(' *' if self.custom else '')+'  ▾'
+ def theme_change(self,name,custom):
+    old=self.palette;self.theme_name=name;self.custom=custom.copy()
+    self.palette=themes.palette(name,custom)
+    globals().update(self.palette)
+    lookup={v.lower():k for k,v in old.items()}
+    def repaint(w):
+        if not w.winfo_exists():return
+        if not isinstance(w,ttk.Widget):
+            options=w.keys()
+            values={}
+            for opt in ('background','foreground','highlightbackground','highlightcolor','activebackground','activeforeground','selectbackground','selectforeground','insertbackground','buttonbackground','troughcolor'):
+                if opt not in options:continue
+                current=str(w.cget(opt)).lower()
+                role=lookup.get(current)
+                if opt=="foreground" and current==old["INK"].lower() and "background" in options and str(w.cget("background")).lower()==old["RED"].lower():role="INK"
+                if role:values[opt]=self.palette[role]
+            if values:w.configure(**values)
+        for child in w.winfo_children():repaint(child)
+    repaint(self.r);self.widget_styles()
+    self.themebutton.config(text=self.theme_label(),bg=FIELD,fg=FG)
+    self.dot.config(bg=FIELD);self.dot.itemconfig('dot',fill=RED)
+    self.draw();self.tiles()
+    if not self.m['file']:self.refresh()
+    try:themes.save(name,self.custom)
+    except OSError:self.status('Đã đổi theme nhưng không ghi được tùy chọn');return
+    self.status('Giao diện   •   '+name)
  def status(self,s):self.state.config(text=str(s)[:126])
- def close(self):self.stop();self.r.destroy()
+ def close(self):
+    self.stop()
+    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None)):
+        if token:self.r.after_cancel(token)
+    self.r.destroy()
  def switch(self,k):
     setattr(self,k,not getattr(self,k))
-    if k=='snap':self.snapbtn.config(fg='#ff6080' if self.snap else DIM)
+    if k=='snap':self.snapbtn.config(fg=ACC if self.snap else DIM)
     self.status(('Hít mốc' if k=='snap' else 'Liên kết S1/S2/A1 theo cặp')+(' • Bật' if getattr(self,k) else ' • Tắt'))
  def mute(self):
     c=self.current() or {}
@@ -212,7 +277,7 @@ class Studio:
     if self.order.get()=='Tên A–Z':items.sort(key=lambda p:Path(p).name.casefold())
     if self.order.get()=='Mới nhất':items.reverse()
     for i,p in enumerate(items):
-        x=4+i%2*87;y=5+i//2*82;tag='tile'+str(i)
+        cols=max(1,c.winfo_width()//87);x=2+i%cols*87;y=5+i//cols*82;tag='tile'+str(i)
         img,dur=self.assets[p]
         c.create_rectangle(x,y,x+82,y+54,fill='#115757' if self.kind(p)=='Audio' else BG,outline=RED if self.pick==p else FIELD,tags=tag)
         if img:c.create_image(x+2,y+2,anchor='nw',image=img,tags=tag)
@@ -220,7 +285,12 @@ class Studio:
         c.create_text(x+79,y+46,text=dur,anchor='e',fill=FG,font=('Arial',-9,'bold'),tags=tag)
         c.create_text(x+1,y+64,text=Path(p).name[:12],anchor='w',fill=FG,font=('Arial',-10),tags=tag)
         c.tag_bind(tag,'<Button-1>',lambda e,p=p:self.pick_asset(p))
-    c.configure(scrollregion=(0,0,176,85*((len(items)+1)//2)))
+    if not items:
+        cx=c.winfo_width()//2;cy=c.winfo_height()//2
+        c.create_image(cx,cy-35,image=icons.icon(c,'rail_media'))
+        c.create_text(cx,cy,text='Chưa có tệp Media',fill=FG,font=('Segoe UI',-12,'bold'))
+        c.create_text(cx,cy+27,text='Nhấn để thêm video, ảnh hoặc âm thanh',fill=DIM,width=165,justify='center',font=('Segoe UI',-11))
+    c.configure(scrollregion=(0,0,c.winfo_width(),85*((len(items)+2)//3) if not items else 82*((len(items)+cols-1)//cols)))
  def pick_asset(self,p):
     self.pick=p;self.tiles();self.status(Path(p).name+'   •   '+self.kind(p))
  def use(self):
@@ -234,7 +304,7 @@ class Studio:
     if name=='Sticker':return self.add('V2')
     if name=='Blur':return self.draw_blur()
     self.page=name
-    for n,w in self.railbuttons.items():w.config(bg='#512739' if n==name else BAR)
+    for n,w in self.railbuttons.items():w.config(bg=TINT if n==name else BAR)
     p=self.lib;clear(p);label(box(p),'Thư viện Media' if name=='Media' else name,FG,11,True)
     if name=='Media':
         row=box(p);btn(row,'+ Nhập Media',self.importer,True);btn(row,'Thư mục',self.folder)
@@ -244,8 +314,10 @@ class Studio:
         btn(p,'+ Thêm vào Timeline',self.use,False,'bottom')
         self.audio_lane=value('A1 Giọng')
         row=box(p,'bottom');label(row,'Audio',DIM,8);combo(row,self.audio_lane,['A1 Giọng','A3 Nhạc'],11)
-        self.pool=tk.Canvas(p,bg='#303641',highlightthickness=0,width=175,height=30)
+        self.pool=tk.Canvas(p,bg=FIELD,highlightthickness=0,width=175,height=30)
         self.pool.pack(fill='both',expand=True,padx=4,pady=4)
+        self.pool.bind('<Configure>',lambda e:self.tiles())
+        self.pool.bind('<Button-1>',lambda e:None if self.media else self.importer())
         self.pool.bind('<MouseWheel>',lambda e:self.pool.yview_scroll(-1 if e.delta>0 else 1,'units'))
         self.pool.bind('<Button-4>',lambda e:self.pool.yview_scroll(-1,'units'))
         self.pool.bind('<Button-5>',lambda e:self.pool.yview_scroll(1,'units'))
@@ -315,7 +387,7 @@ class Studio:
         try:self.q.get_nowait()()
         except queue.Empty:break
         except Exception as e:self.status(str(e))
-    self.r.after(12,self.pump)
+    self.pump_timer=self.r.after(12,self.pump)
  def job(self,fn,done,fail=None):
     def run():
         try:v=fn()
@@ -436,7 +508,7 @@ class Studio:
  def setproject(self,m):
     self.region=None;self.bounds=[];self.stop();self.m=m;self.undo=[];self.redo=[];self.at=0;self.sel=None;self.ids.clear()
     p=m['file'];name=Path(p).name
-    self.heading.config(text=f"{name[:26]}    {m['w']} × {m['h']}  ·  {m['fps']:.2f} fps")
+    self.heading.config(text=name[:26])
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
     self.register(p)
     self.update();self.status('Đã nạp '+name)
@@ -504,8 +576,11 @@ class Studio:
     p=self.prop
     def caption(s):label(box(p),s,FG,12,True)
     if tab=='AI Edit':
-        caption('DM Assistant')
-        label(box(p),self.reply,FG,10,wraplength=215,justify='left')
+        card=box(p,bg=FIELD,padx=8,pady=8);card.pack_configure(pady=10,padx=4)
+        label(box(card,bg=FIELD),'DM  /  AI Editor',ACC,11,True)
+        msg=label(box(card,bg=FIELD),self.reply,FG,10,wraplength=210,justify='left')
+        card.bind('<Configure>',lambda e:msg.config(wraplength=max(165,e.width-34)))
+        label(box(p),'Công cụ nhanh',DIM,9,True)
         for title in ['Dịch','Kiểm duyệt','Lồng tiếng']:
             btn(p,title,lambda t=title:self.dialog(t),False,'top',anchor='w')
         return
@@ -627,7 +702,7 @@ class Studio:
     self.mark();a=self.m[key];a.remove(k) if k in a else a.append(k);self.update()
  def expand_tracks(self):
     self.compact=not self.compact
-    self.more.config(text='Chi tiết' if self.compact else 'Thu gọn',fg=FG if self.compact else '#ffae77')
+    self.more.config(text='Chi tiết' if self.compact else 'Thu gọn',fg=FG if self.compact else ACC)
     if self.compact:self.vertical.pack_forget()
     if self.compact:self.linkbtn.pack_forget()
     else:self.linkbtn.pack(side='left',before=self.selection)
@@ -655,22 +730,23 @@ class Studio:
         t.create_text(X(a)+3,9,text=txt,fill=DIM,anchor='w',font=('Arial',-10))
         for n in range(5):
             x=X(a+step*n/5)
-            if x<X(end):t.create_line(x,16 if not n else 19,x,22,fill='#62636a')
+            if x<X(end):t.create_line(x,16 if not n else 19,x,22,fill=EDGE)
     y=23
     for k in lanes:
         items=subtitles(self.m,k)
-        h=43 if k=='V1' else 35 if k.startswith('A') else 28
+        space=max(100,t.winfo_height()-24)
+        h=(int(space*.43) if k=='V1' else int(space*.31) if k.startswith('A') else int(space*.26)) if self.compact else (43 if k=='V1' else 32)
         self.lanes.append((y,y+h,k))
-        t.create_rectangle(0,y,X(end)+10,y+h-2,fill='#26282c' if k!='V1' else '#302e2d',outline='')
-        t.create_rectangle(2,y,118,y+h-2,fill='#392732',outline='')
+        t.create_rectangle(0,y,X(end)+10,y+h-2,fill=PANEL if k!='V1' else FIELD,outline='')
+        t.create_rectangle(2,y,118,y+h-2,fill=TINT,outline='')
         t.create_line(3,y+3,3,y+h-5,fill=RED,width=2)
         title=TRACKS[k]
         if self.compact:
             title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Âm gốc','A3':'Nhạc'}.get(k,title)
-        t.create_text(10,y+h/2,text=k+'  '+title,anchor='w',fill=DIM if k in self.m['hidden'] else '#ff7992',font=('Segoe UI',-11))
+        t.create_text(10,y+h/2,text=k+'  '+title,anchor='w',fill=DIM if k in self.m['hidden'] else ACC,font=('Segoe UI',-11))
         if not self.compact or k in self.m['locked']:
             t.create_text(89,y+h/2,text='L' if k in self.m['locked'] else '·',fill=DIM)
-        t.create_text(108,y+h/2,text='○' if k in self.m['hidden'] else '●',fill=DIM if k in self.m['hidden'] else '#ffa663',font=('Arial',-10))
+        t.create_text(108,y+h/2,text='○' if k in self.m['hidden'] else '●',fill=DIM if k in self.m['hidden'] else ACC,font=('Arial',-10))
         for c in items:
             a,b=X(c['a']),max(X(c['a'])+3,X(c['b']))
             self.hits.append((a,b,y,y+h,c))
@@ -680,25 +756,25 @@ class Studio:
                 color,edge=('#a52559','#db5385') if alt else ('#126c48','#38ad77')
                 timeline.chip(t,a,b-1,y,h,color,edge)
                 if b-a>45:
-                    t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill=FG,font=('Segoe UI',-10))
+                    t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill='#FFFFFF',font=('Segoe UI',-10))
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill='#214960',outline='#56819a')
                 if pics:
                     for x in range(int(a)+1,int(b)-37,38):
                         idx=int((c['offset']+(x-a)/self.factor)*len(pics)/end)
                         t.create_image(x,y+2,anchor='nw',image=pics[min(len(pics)-1,idx)])
-                timeline.wave(t,self.wave.get(self.m['file']),a,b,y+34,5,self.factor,c['offset'],color='#99d9f7')
+                timeline.wave(t,self.wave.get(self.m['file']),a,b,y+28+max(2,(h-31)//2),max(2,(h-33)//2),self.factor,c['offset'],color='#99d9f7')
                 if b-a>90:
                     name=c['text'][:min(28,int((b-a-12)/8))]
                     t.create_rectangle(a+1,y+2,a+10+len(name)*7,y+16,fill='#151922',outline='')
-                    t.create_text(a+5,y+9,text=name,anchor='w',fill=FG,font=('Arial',-10,'bold'))
+                    t.create_text(a+5,y+9,text=name,anchor='w',fill='#FFFFFF',font=('Arial',-10,'bold'))
             elif k.startswith('A'):
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill='#354d38',outline='#70915d')
-                timeline.wave(t,self.wave.get(c['file']),a,b,y+20,11,self.factor,c['offset'],c['speed'])
+                timeline.wave(t,self.wave.get(c['file']),a,b,y+h*.58,max(4,h*.34),self.factor,c['offset'],c['speed'])
                 if b-a>65:t.create_text(a+4,y+7,text=f"{c['vol']}%",anchor='w',fill='#deedd2',font=('Arial',-9))
             else:
                 t.create_rectangle(a,y+1,b-1,y+h-2,fill=colors[k],outline='')
-                if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=FG,font=('Segoe UI',-10))
+                if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill='#FFFFFF',font=('Segoe UI',-10))
             if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=RED if c.get('obsolete') else FG,width=1.5)
         y+=h
     t.configure(scrollregion=(0,0,X(end)+10,y))
@@ -706,7 +782,7 @@ class Studio:
     self.head()
  def head(self):
     t=self.tl;x=120+self.factor*self.at;t.delete('head')
-    t.create_line(x,7,x,550,fill='#ff8094',width=1,tags='head')
+    t.create_line(x,7,x,550,fill=ACC,width=1,tags='head')
     t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=RED,tags='head')
  def down(self,e):
     t=self.tl;t.focus_set();x,y=t.canvasx(e.x),t.canvasy(e.y);self.drag=None
@@ -804,7 +880,10 @@ class Studio:
     self.stop()
     if not self.m['file']:
         self.view.delete('all')
-        self.view.create_text(self.view.winfo_width()/2,self.view.winfo_height()/2,text='DM Tool    /    Nhập Media để mở video',fill=DIM,font=('Segoe UI',15))
+        x=self.view.winfo_width()/2;y=self.view.winfo_height()/2
+        w=max(1,min(x-22,(y-20)*16/9));h=w*9/16
+        self.view.create_rectangle(x-w,y-h,x+w,y+h,fill='#10182b',outline=EDGE)
+        self.view.create_text(x,y,text='Chưa có video tại vị trí đầu phát',fill='#94A1B7',font=('Segoe UI',-13))
         return
     self.playing=play;self.playbtn.config(image=icons.icon(self.playbtn,'pause' if play else 'play'))
     self.timer=self.r.after(65,self.decode)

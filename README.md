@@ -1,4 +1,4 @@
-# DM Tool Editor 2.2
+# DM Tool Editor 2.3
 
 Editor độc lập theo ảnh tham chiếu. Mở thẳng vào không gian dựng. Gói này không có Classic, trình khởi động cũ hoặc bảng quy trình bảy bước. Phần đọc, kết xuất media và các bộ xử lý phụ đề, tiếng nói dùng lại mã Python đã có.
 
@@ -35,3 +35,9 @@ Chạy `python -m unittest discover -v` trong thư mục ứng dụng. Kiểm th
 - Âm thanh có thời gian tăng và giảm âm lượng từ 0 đến 5000 mili giây ở hai đầu clip. Nếu hai khoảng giao nhau, cả hai cùng tác động. Cường độ mờ được chỉnh khi chọn vùng Blur trong chế độ làm mờ.
 - Trên màn hình hẹp có thể kéo vạch phân cách, cuộn Inspector và mở Chi tiết để chọn từng lớp.
 Bản 2.2 kèm 40 biểu tượng SVG trong assets và ảnh PNG nhúng trong icons.py. Thanh bên tự thu nhỏ khi thiếu chiều cao. Rê chuột lên biểu tượng để đọc tên.
+
+## Giao diện 2.3
+
+Bấm tên theme có chấm màu trên thanh tiêu đề bên phải. Menu có 13 theme tối và 3 theme sáng, mặc định Gruvbox Material. Bấm tên để đổi ngay, nhấn Esc hoặc bấm ngoài để đóng. Chọn Tùy chỉnh màu & phong cách để chọn màu nhấn, nền, thanh công cụ, bảng điều khiển, ô nhập và hai màu chữ. Đặt lại rồi Áp dụng để khôi phục bảng màu gốc. Chọn theme khác sẽ thay phần tùy chỉnh trước đó.
+
+Tùy chọn được ghi trên máy ở ~/.dm_editor/theme.json (Windows dùng thư mục người dùng). Theme chỉ thay đổi giao diện. Màu phụ đề, nội dung video, hình icon và màu phân biệt clip được giữ riêng. Bảng màu được phối theo ảnh tham chiếu. Panel và timeline khởi tạo theo kích thước cửa sổ, có thể kéo thanh phân cách để chỉnh.
