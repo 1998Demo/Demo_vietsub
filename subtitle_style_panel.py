@@ -247,30 +247,64 @@ class LiveSubtitleStylePanel(tk.Frame):
         )
         self.sync_status_lbl.pack(fill='x', pady=(0, 4))
 
-        # SECTION A: 16 QUICK SUBTITLE PRESETS (2-column grid, §03)
-        tk.Label(f, text='MẪU PHỤ ĐỀ NHANH (16 MẪU)', bg=p['main_panel_bg'], fg=p['accent'],
-                 font=('Segoe UI Semibold', -10)).pack(anchor='w', pady=(2, 4))
+        # SECTION A: FONT VIỆT HÓA CHỮ MẬP — 2x3 Visual Real-TTF Grid (§01-§04)
+        hdr_f = tk.Frame(f, bg=p['main_panel_bg'])
+        hdr_f.pack(fill='x', pady=(4, 3))
+        tk.Label(hdr_f, text='FONT VIỆT HÓA CHỮ MẬP', bg=p['main_panel_bg'], fg=p['accent'],
+                 font=('Segoe UI Semibold', -10)).pack(side='left')
+        # Sample text switcher (3 Vietnamese diacritic comparison samples §03)
+        samp_row = tk.Frame(f, bg=p['main_panel_bg'])
+        samp_row.pack(fill='x', pady=(0, 5))
+        cur_sample = getattr(self, '_sample_text', font_manager.DM_FONT_PREVIEW_SAMPLES[0])
+        for stxt, sshort in [
+            ('Đẹp quá!', 'Đẹp quá!'),
+            ('Tiếng Việt rõ nét', 'Rõ nét'),
+            ('Đừng lo, tôi sẽ giúp bạn!', 'Câu dài'),
+        ]:
+            is_s = (cur_sample == stxt)
+            tk.Button(
+                samp_row, text=sshort,
+                command=lambda t0=stxt: (setattr(self, '_sample_text', t0), self.render()),
+                bg=p['accent'] if is_s else p['card_bg'],
+                fg=p['active_button_text'] if is_s else p['text_secondary'],
+                bd=0, padx=6, pady=2, font=('Segoe UI', -9), cursor='hand2',
+            ).pack(side='left', padx=(0, 3))
+
         grid = tk.Frame(f, bg=p['main_panel_bg'])
         grid.pack(fill='x', pady=(0, 8))
         grid.columnconfigure(0, weight=1)
         grid.columnconfigure(1, weight=1)
 
-        for idx, (name, st) in enumerate(QUICK_SUBTITLE_PRESETS):
+        self._font_tile_refs = []
+        active_fam = (c['style'].get('font', '') if c else '').strip().lower()
+        for idx, item in enumerate(font_manager.DM_BOLD_FONT_PACK):
             r_i, c_i = divmod(idx, 2)
-            tile_bg = st['bg_color'] if st.get('bg_enabled') else p['secondary_panel_bg']
-            tile_fg = st['color']
-            tile_bd = st['edge'] if st.get('outline', 0) > 0 else p['border_secondary']
-            weight = 'bold' if st.get('bold') else 'normal'
-            slant = 'italic' if st.get('italic') else 'roman'
-            btn = tk.Button(
-                grid, text=name,
-                command=lambda n=name, s0=st: self._pick_preset(n, s0),
-                bg=tile_bg, fg=tile_fg, activebackground=p['hover_bg'], activeforeground=tile_fg,
-                bd=0, relief='flat', pady=5, padx=4, cursor='hand2',
-                highlightthickness=1, highlightbackground=tile_bd,
-                font=(st['font'], -10, f'{weight} {slant}'.strip()),
-            )
-            btn.grid(row=r_i, column=c_i, sticky='ew', padx=(0 if c_i == 0 else 4, 0), pady=2)
+            ttf_p = font_manager.get_bold_font_path(item)
+            is_sel = bool(c and active_fam in (item['family'].lower(), item['full_name'].lower()))
+            if ttf_p is not None:
+                photo = font_manager.render_font_tile_photo(
+                    ttf_p, cur_sample, item['label'], w=122, h=80,
+                    bg_hex=p['secondary_panel_bg'], fg_hex='#FFFFFF',
+                    sub_hex=p['text_secondary'], border_hex=p['border_primary'],
+                    selected=is_sel, accent_hex=p['accent'],
+                )
+                self._font_tile_refs.append(photo)
+                btn = tk.Button(
+                    grid, image=photo,
+                    command=lambda it=item: self._pick_bold_font(it),
+                    bg=p['main_panel_bg'], activebackground=p['main_panel_bg'],
+                    bd=0, relief='flat', cursor='hand2', highlightthickness=0,
+                )
+            else:
+                btn = tk.Button(
+                    grid, text=f"{cur_sample}\n{item['label']}",
+                    command=lambda it=item: self._pick_bold_font(it),
+                    bg=p['secondary_panel_bg'], fg='#FFFFFF', bd=1, relief='solid', pady=12, cursor='hand2',
+                )
+            btn.grid(row=r_i, column=c_i, sticky='ew', padx=(0 if c_i == 0 else 4, 0), pady=3)
+            # Hover tooltip: full official font name & weight (§04)
+            tip_txt = f"{item['full_name']} • Weight {item['weight']}"
+            btn.bind('<Enter>', lambda _e, tx=tip_txt: self.ui.status(tx))
 
         if not c:
             tk.Label(f, text='Chưa có phụ đề nào. Bấm 🎙 STT hoặc + Thêm phụ đề để bắt đầu.',
@@ -387,6 +421,25 @@ class LiveSubtitleStylePanel(tk.Frame):
         tk.Frame(f, bg=p['divider'], height=1).pack(fill='x', pady=6)
         for title, fn in [('Nhập SRT', self.ui.import_sub), ('+ Thêm phụ đề S2', lambda: (self.ui.add('S2'), self.render())), ('Xuất SRT / ASS', self.ui.save_sub)]:
             tk.Button(f, text=title, command=fn, bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=4, cursor='hand2', font=('Segoe UI', -10)).pack(fill='x', pady=2)
+
+    def _pick_bold_font(self, item):
+        """Apply a DM Vietnamese Bold Font directly across active Auto Style Sync scope (preserving colors/pos/text)."""
+        c = self._active_sub()
+        if not c:
+            self.ui.status('Chưa có phụ đề nào để đổi font — hãy thêm hoặc bóc phụ đề trước.')
+            return
+        fam = item['family']
+        font_manager.record_recent_font(fam)
+        # Only update font family & bold weight — preserve color, size, outline, shadow, position, text, timestamps (§06)
+        n, _sk = sync_style_changes(self.ui, c, {'font': fam, 'bold': True}, mark_undo=True)
+        if n > 0:
+            if not self.ui.playing and not (c['a'] <= self.ui.at < c['b']):
+                self.ui.at = min(self.ui.m['dur'] - 1, c['a'] + min(100, max(0, (c['b'] - c['a']) // 2)))
+            self.render()
+            self.ui.inspector()
+            self.ui.schedule_draw()
+            self.ui.refresh(False)
+            self.ui.status(f"Đã đổi font {item['label']} ({item['full_name']} • {item['weight']}) — {self.ui.last_style_sync_msg}")
 
     def _pick_preset(self, name, st):
         c = self._active_sub()

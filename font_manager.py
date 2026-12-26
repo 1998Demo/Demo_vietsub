@@ -7,8 +7,162 @@ import tkinter as tk
 from tkinter import filedialog as fd, font as tkfont, messagebox as mb, ttk
 
 APP_FONTS_DIR = Path(__file__).resolve().parent / 'fonts'
+ASSETS_FONTS_DIR = Path(__file__).resolve().parent / 'assets' / 'fonts'
 USER_FONTS_DIR = Path.home() / '.dm_editor' / 'fonts'
 FONT_PREFS_PATH = Path.home() / '.dm_editor' / 'font_prefs.json'
+
+# Official DM Tool Vietnamese Bold Font Pack (6 static Google Fonts TTFs with full Vietnamese Unicode)
+DM_BOLD_FONT_PACK = (
+    {
+        'id': 'dm_viet_map',
+        'label': 'DM Việt Mập',
+        'family': 'Be Vietnam Pro',
+        'full_name': 'Be Vietnam Pro Black',
+        'weight': 900,
+        'file': 'BeVietnamPro-Black.ttf',
+    },
+    {
+        'id': 'dm_hien_dai',
+        'label': 'DM Hiện Đại',
+        'family': 'Montserrat',
+        'full_name': 'Montserrat Black',
+        'weight': 900,
+        'file': 'Montserrat-Black.ttf',
+    },
+    {
+        'id': 'dm_ro_net',
+        'label': 'DM Rõ Nét',
+        'family': 'Lexend',
+        'full_name': 'Lexend Black',
+        'weight': 900,
+        'file': 'Lexend-Black.ttf',
+    },
+    {
+        'id': 'dm_gon_gang',
+        'label': 'DM Gọn Gàng',
+        'family': 'Roboto',
+        'full_name': 'Roboto Black',
+        'weight': 900,
+        'file': 'Roboto-Black.ttf',
+    },
+    {
+        'id': 'dm_dien_anh',
+        'label': 'DM Điện Ảnh',
+        'family': 'Oswald',
+        'full_name': 'Oswald Bold',
+        'weight': 700,
+        'file': 'Oswald-Bold.ttf',
+    },
+    {
+        'id': 'dm_tron_map',
+        'label': 'DM Tròn Mập',
+        'family': 'Baloo 2',
+        'full_name': 'Baloo 2 ExtraBold',
+        'weight': 800,
+        'file': 'Baloo2-ExtraBold.ttf',
+    },
+)
+
+DM_FONT_PREVIEW_SAMPLES = (
+    'Đẹp quá!',
+    'Tiếng Việt rõ nét',
+    'Đừng lo, tôi sẽ giúp bạn!',
+)
+
+_REGISTERED_BUNDLED = False
+
+
+def get_bold_font_path(item_or_family):
+    """Return physical TTF Path for a DM Bold Font Pack item or matching family name."""
+    if isinstance(item_or_family, dict):
+        p = ASSETS_FONTS_DIR / item_or_family['file']
+        return p if p.is_file() else None
+    fam = (item_or_family or '').strip().lower()
+    for it in DM_BOLD_FONT_PACK:
+        if fam in (it['family'].lower(), it['full_name'].lower(), it['label'].lower()):
+            p = ASSETS_FONTS_DIR / it['file']
+            return p if p.is_file() else None
+    return None
+
+
+def register_bundled_fonts():
+    """Register all bundled static TTF/OTF fonts with Windows GDI (FR_PRIVATE) for live UI & libass rendering."""
+    global _REGISTERED_BUNDLED
+    if _REGISTERED_BUNDLED:
+        return
+    _REGISTERED_BUNDLED = True
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        for folder in (ASSETS_FONTS_DIR, APP_FONTS_DIR, USER_FONTS_DIR):
+            if folder.is_dir():
+                for p in folder.iterdir():
+                    if p.suffix.lower() in ('.ttf', '.otf') and p.is_file():
+                        ctypes.windll.gdi32.AddFontResourceExW(str(p), 0x10, 0)
+    except Exception:
+        pass
+
+
+def render_font_tile_photo(ttf_path, sample_text, label_text, w=128, h=80,
+                           bg_hex='#26282e', fg_hex='#FFFFFF', sub_hex='#A8B0BC',
+                           border_hex='#3d424d', selected=False, accent_hex='#00E5FF'):
+    """Render a crisp 2x3 Vietnamese Bold Font preview tile using the ACTUAL physical TrueType file via PIL."""
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    img = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img, 'RGBA')
+
+    def _rgb(hx, fb=(38, 40, 46)):
+        s = (hx or '').strip().lstrip('#')
+        if len(s) != 6:
+            return fb
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+
+    bg = _rgb(bg_hex)
+    bd = _rgb(accent_hex if selected else border_hex)
+    fg = _rgb(fg_hex, (255, 255, 255))
+    sub = _rgb(accent_hex if selected else sub_hex, (168, 176, 188))
+    # 8px rounded card
+    draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=8, fill=(*bg, 255), outline=(*bd, 255), width=2 if selected else 1)
+
+    # Fit sample text cleanly inside tile using the REAL TrueType font (22-26px, auto-shrinking for long samples)
+    ft = None
+    max_tw = w - 16
+    for sz in (24, 22, 19, 16, 14, 12):
+        try:
+            cand = ImageFont.truetype(str(ttf_path), sz)
+        except Exception:
+            cand = ImageFont.load_default()
+        bbox = draw.textbbox((0, 0), sample_text, font=cand, stroke_width=1)
+        if (bbox[2] - bbox[0]) <= max_tw or sz == 12:
+            ft = cand
+            break
+
+    bbox = draw.textbbox((0, 0), sample_text, font=ft, stroke_width=1)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    tx = (w - tw) / 2 - bbox[0]
+    ty = max(8, (h - 24 - th) / 2 - bbox[1] + 2)
+    # Subtle soft stroke (1px, never thick fake bold!) + pure white text
+    draw.text((tx, ty), sample_text, font=ft, fill=(*fg, 255), stroke_width=1, stroke_fill=(12, 14, 18, 200))
+
+    # Font label below in clean UI font
+    try:
+        sub_ft = ImageFont.truetype(r'C:\Windows\Fonts\seguisb.ttf', 11)
+    except Exception:
+        sub_ft = ImageFont.load_default()
+    sb = draw.textbbox((0, 0), label_text, font=sub_ft)
+    stw = sb[2] - sb[0]
+    draw.text(((w - stw) / 2 - sb[0], h - 19 - sb[1]), label_text, font=sub_ft, fill=(*sub, 255))
+
+    # Corner checkmark badge when selected (§04) — drawn as crisp vector lines (no glyph dependency)
+    if selected:
+        draw.rounded_rectangle([w - 20, 4, w - 5, 19], radius=4, fill=(*bd, 255))
+        draw.line([(w - 16, 12), (w - 13, 15), (w - 8, 8)], fill=(14, 18, 24, 255), width=2)
+
+    return ImageTk.PhotoImage(img)
+
+
+register_bundled_fonts()
 
 # Known Windows legacy/bitmap fonts that lack Vietnamese Unicode or fail in libass
 NON_UNICODE_FONTS = {
@@ -41,8 +195,9 @@ def save_font_prefs(data):
 
 
 def list_real_fonts(root=None):
-    """Return sorted list of real usable OS + custom TTF/OTF font family names (no @vertical or fake fonts)."""
-    fams = []
+    """Return sorted list of real usable OS + DM Bold Pack + custom TTF/OTF font family names."""
+    register_bundled_fonts()
+    fams = [it['family'] for it in DM_BOLD_FONT_PACK]
     try:
         raw = tkfont.families(root) if root is not None else tkfont.families()
         for f in raw:
@@ -53,8 +208,8 @@ def list_real_fonts(root=None):
                 continue
             fams.append(s)
     except Exception:
-        fams = list(VI_SAFE_FALLBACKS)
-    # Include stem names of custom fonts in app/user fonts folders
+        fams.extend(VI_SAFE_FALLBACKS)
+    # Include stem names of custom user fonts in app/user fonts folders
     for folder in (APP_FONTS_DIR, USER_FONTS_DIR):
         if folder.is_dir():
             for p in folder.iterdir():

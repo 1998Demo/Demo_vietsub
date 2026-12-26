@@ -105,11 +105,12 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             events.append(f"Dialogue: {int(key=='title')},{stamp(cs)},{stamp(max(cs+1,b//10))},{key},,0,0,0,,{{{pos}}}{content(text)}")
     return head+'\n'.join(events)+'\n'
 FONTDIR=Path(__file__).resolve().parent/'fonts'
+ASSETS_FONTDIR=Path(__file__).resolve().parent/'assets'/'fonts'
 USER_FONTDIR=Path.home()/'.dm_editor'/'fonts'
 def font_filter(d):
     import shutil
     fonts=[]
-    for folder in (FONTDIR,USER_FONTDIR):
+    for folder in (ASSETS_FONTDIR,FONTDIR,USER_FONTDIR):
         if folder.is_dir():
             fonts.extend(p for p in folder.glob('*') if p.suffix.lower() in ('.ttf','.otf') and p.is_file())
     if not fonts:return 'ass=text.ass'
