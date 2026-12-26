@@ -9,6 +9,8 @@ import timeline
 import timeline_context
 import stt_studio
 import font_manager
+import gemini_provider
+import gemini_settings_dialog
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -138,6 +140,11 @@ class Studio:
     self.v1_edit_mode='video'
     self._wave_refs=[];self._track_resize=None
     self.defaults={};self.keys={};self.tab='Thuộc tính';self.layer='S2';self.change=None;self.drag=None
+    self.gemini_registry=gemini_provider.GeminiModelRegistry()
+    _gkey,_gsrc=gemini_provider.GeminiKeyStore.load_key()
+    self.gemini=gemini_provider.GeminiProvider(api_key=_gkey,registry=self.gemini_registry)
+    if _gkey:self.keys['Gemini']=_gkey
+    self.defaults.setdefault('Gemini',self.gemini_registry.task_models.get('translation','gemini-helium'))
     self.fonts=font_manager.list_real_fonts(r)
     self.style_scope='current'  # 'current' | 'selected' | 'track'
     self.style_clipboard=None
@@ -1156,6 +1163,7 @@ class Studio:
         return
     if tab=='API':
         caption('Kết nối AI')
+        btn(p,'✦ Google Gemini Manager 2026…',lambda:gemini_settings_dialog.open_gemini_manager(self),True,'top')
         provider=value(self.defaults.get('provider','Gemini'));model=value('');key=value('')
         combo(box(p),provider,['Gemini','OpenAI'],18)
         label(box(p),'ID model',DIM);entry(box(p),model,20)

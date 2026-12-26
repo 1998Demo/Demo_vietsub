@@ -36,6 +36,7 @@ LANGUAGES = [
 ENGINES = (
     'Faster-Whisper (Local)',
     'FunASR / SenseVoice (Local)',
+    'Google Gemini Transcribe (Cloud)',
     'OpenAI Speech-to-Text (Cloud)',
 )
 
@@ -131,6 +132,25 @@ def discover_models(engine_name, ui=None):
                 'backend': 'FunASR / PyTorch',
                 'status': status,
                 'ready': bool(has_pkg and has_pt),
+            })
+    elif engine_name == 'Google Gemini Transcribe (Cloud)':
+        import gemini_provider as GP
+        key = ''
+        if ui is not None and hasattr(ui, 'gemini'):
+            key = ui.gemini._api_key
+        if not key:
+            key, _ = GP.GeminiKeyStore.load_key()
+        ready = bool(key.strip())
+        status = 'Sẵn sàng' if ready else 'Thiếu cấu hình (Google API Key)'
+        reg = ui.gemini_registry if (ui is not None and hasattr(ui, 'gemini_registry')) else GP.GeminiModelRegistry()
+        for info in reg.models_for_task('stt'):
+            out.append({
+                'label': f"{info['id']}  ({status})",
+                'name': info['id'],
+                'path': info['id'],
+                'backend': 'Google Gemini API (v1beta)',
+                'status': status,
+                'ready': ready,
             })
     else:
         key = ''
@@ -383,6 +403,14 @@ class STTJobRunner:
                 )
             elif cfg['engine'] == 'FunASR / SenseVoice (Local)':
                 raw_cues, det_lang = self._run_funasr(wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'])
+            elif cfg['engine'] == 'Google Gemini Transcribe (Cloud)':
+                g_cues = self.ui.gemini.transcribe(wav_path, model_id=cfg['model_name'], lang=cfg['lang_code'], verbatim=True)
+                raw_cues = [
+                    {'start_ms': int(x.get('start_ms', 0)), 'end_ms': int(x.get('end_ms', 0)),
+                     'text': x.get('text', ''), 'confidence': x.get('confidence')}
+                    for x in g_cues if int(x.get('end_ms', 0)) > int(x.get('start_ms', 0))
+                ]
+                det_lang = cfg['lang_code']
             else:
                 raise ValueError('OpenAI Speech-to-Text cần kết nối API hợp lệ và không chạy tự động trong chế độ cục bộ.')
 
