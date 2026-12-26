@@ -193,6 +193,11 @@ class TranslatePipeline:
         target_lang: str = "vi",
         indices: list[int] | None = None,
         skip_completed: bool = False,
+        quality_mode: str = "high",
+        role_models: Any | None = None,
+        video_path: Any | None = None,
+        enable_vision: bool | None = None,
+        context_memory: Any | None = None,
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
         on_batch_saved: Callable[[list[Segment]], None] | None = None,
@@ -200,6 +205,7 @@ class TranslatePipeline:
     ) -> list[Segment]:
         glossary_list = glossary or []
         pronoun_list = pronouns or []
+        self.last_multipass_report = None
 
         if indices is not None:
             selected_positions = sorted({i for i in indices if 0 <= i < len(segments)})
@@ -208,10 +214,52 @@ class TranslatePipeline:
             if skip_completed:
                 selected_positions = [i for i in selected_positions if not (segments[i].translated_text or "").strip()]
 
+        # Bảo vệ câu người dùng đã chỉnh sửa thủ công khi chạy dịch toàn bộ
+        if indices is None:
+            selected_positions = [i for i in selected_positions if not getattr(segments[i], "manual_edited", False)]
+
         total = len(selected_positions)
         if total == 0:
             if on_progress:
                 on_progress(1, 1, "Tất cả các dòng đã có bản dịch.")
+            return segments
+
+        # Kích hoạt hệ thống dịch điện ảnh 5 lượt (Context -> Dịch ID -> Biên tập -> Kiểm duyệt -> Lời đọc)
+        # cho OpenAI API & các provider hỗ trợ Structured Outputs!
+        if bool(getattr(provider, "SUPPORTS_STRUCTURED_OUTPUTS", False)) and hasattr(provider, "call_structured_json"):
+            from core.openai_translation_engine import (
+                OpenAICinematicTranslationEngine,
+                OpenAIRoleModelConfig,
+            )
+
+            rm = role_models
+            if rm is None:
+                cfg = getattr(provider, "config", None)
+                rm = OpenAIRoleModelConfig.from_config(cfg)
+                if (model or "").strip():
+                    rm.translation_model = model.strip()
+            engine = OpenAICinematicTranslationEngine(
+                provider=provider,
+                role_models=rm,
+                quality_mode=quality_mode or "high",
+                batch_size=min(self.batch_size, 12),
+                context_window=max(self.context_window, 4),
+                max_attempts=3,
+            )
+            self.last_multipass_report = engine.translate_all(
+                segments,
+                glossary=glossary_list,
+                pronouns=pronoun_list,
+                indices=selected_positions,
+                target_lang=target_lang,
+                video_path=video_path,
+                enable_vision=enable_vision,
+                memory=context_memory,
+                control=control,
+                on_progress=on_progress,
+                on_batch_saved=on_batch_saved,
+                on_segment_translated=on_segment_translated,
+            )
             return segments
 
         done = 0
@@ -234,6 +282,7 @@ class TranslatePipeline:
                 source_lang=source_lang,
                 target_lang=target_lang,
                 model=model,
+                quality_mode=quality_mode or "high",
             )
 
             translated_batch = self._translate_exact_batch(
@@ -248,21 +297,32 @@ class TranslatePipeline:
             )
 
             from core.offline_translate_manager import strip_reasoning_tags
+            from core.openai_translation_engine import contains_chinese_chars
 
             saved_segs: list[Segment] = []
             for pos, text in zip(batch_positions, translated_batch):
                 cleaned = strip_reasoning_tags(text or "").strip()
                 segments[pos].translated_text = cleaned
-                # Duration-Aware check: ước lượng tốc độ nói tiếng Việt (~5.8 từ/giây tối đa để khớp thời lượng)
+                if not (segments[pos].dubbing_text or "").strip():
+                    segments[pos].dubbing_text = cleaned
                 dur_sec = max(0.3, (segments[pos].end_ms - segments[pos].start_ms) / 1000.0)
                 word_cnt = len(cleaned.split())
+                flags: list[str] = []
                 if not cleaned:
+                    flags.append("EMPTY_TRANSLATION")
+                    segments[pos].translate_status = "error"
                     segments[pos].duration_warning = "LỖI: Bản dịch trống"
-                elif word_cnt > max(6, int(round(dur_sec * 6.2))):
-                    segments[pos].duration_warning = f"Dài so với thời lượng ({word_cnt} từ / {dur_sec:.1f}s)"
+                elif target_lang.lower().startswith("vi") and contains_chinese_chars(cleaned):
+                    flags.append("CHINESE_REMAINING")
+                    segments[pos].translate_status = "error"
+                    segments[pos].duration_warning = "LỖI: Còn sót chữ Trung chưa dịch"
                 else:
-                    if not (segments[pos].duration_warning or "").startswith("LỖI"):
+                    segments[pos].translate_status = "ok"
+                    if word_cnt > max(6, int(round(dur_sec * 6.2))):
+                        segments[pos].duration_warning = f"Dài so với thời lượng ({word_cnt} từ / {dur_sec:.1f}s)"
+                    elif not (segments[pos].duration_warning or "").startswith("LỖI"):
                         segments[pos].duration_warning = ""
+                segments[pos].quality_flags = flags
                 saved_segs.append(segments[pos])
                 if on_segment_translated:
                     on_segment_translated(segments[pos])

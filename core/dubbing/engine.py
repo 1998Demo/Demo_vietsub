@@ -326,13 +326,15 @@ class SmartDubbingEngine:
         self,
         cache: TTSCache,
         audio_engine: AudioEngine,
-        speed_min: float = 0.75,
-        speed_max: float = 1.45,
+        speed_min: float = 0.85,
+        speed_max: float = 1.25,
+        sync_tolerance_ms: int = 120,
     ) -> None:
         self.cache = cache
         self.audio_engine = audio_engine
         self.speed_min = float(speed_min)
         self.speed_max = float(speed_max)
+        self.sync_tolerance_ms = max(40, int(sync_tolerance_ms))
 
     def _apply_audio_fx(
         self,
@@ -449,12 +451,15 @@ class SmartDubbingEngine:
         video_duration_ms: int = 0,
         compute_mode: str = "gpu",
         clone_consent_confirmed: bool = False,
+        shorten_dubbing_text_fn: Callable[[Segment, int, int], str | None] | None = None,
     ) -> Segment:
-        text = (segment.translated_text or segment.source_text).strip()
+        # Tách riêng 3 trường: luôn ưu tiên dubbing_text cho giọng nói, KHÔNG bao giờ cắt bớt translated_text hiển thị!
+        text = (getattr(segment, "dubbing_text", "") or segment.translated_text or segment.source_text).strip()
         if not text or not re.search(r"\w", text):
             segment.tts_audio_path = ""
             segment.tts_duration_ms = 0
             segment.duration_warning = ""
+            segment.tts_status = "pending"
             return segment
 
         provider = provider_resolver(voice_cfg.provider_id)
@@ -472,20 +477,22 @@ class SmartDubbingEngine:
             "emotion": params.emotion,
             "clone_ref": opts.clone_reference_path,
         }
-        key = self.cache.compute_key(provider.provider_id, voice_cfg.voice_id, text, cache_opts)
-        cached = self.cache.get(key, ext=".wav") or self.cache.get(key, ext=".mp3")
-        if cached is None:
-            raw_bytes, ext = provider.synthesize(text, voice_cfg.voice_id, opts)
-            cached = self.cache.put(key, raw_bytes, ext=ext)
 
-        # Cắt khoảng lặng thừa đầu/cuối trước khi đo thời lượng thực -> giảm khựng nhịp & giảm cảnh báo tràn khung
+        def _synth_text(txt_in: str) -> tuple[Path, int]:
+            key = self.cache.compute_key(provider.provider_id, voice_cfg.voice_id, txt_in, cache_opts)
+            cached = self.cache.get(key, ext=".wav") or self.cache.get(key, ext=".mp3")
+            if cached is None:
+                raw_bytes, ext = provider.synthesize(txt_in, voice_cfg.voice_id, opts)
+                cached = self.cache.put(key, raw_bytes, ext=ext)
+            trimmed_tmp = Path(output_dir) / f"_trim_{segment.index:04d}_{segment.speaker_id}.wav"
+            w_src = self._trim_silence(cached, trimmed_tmp)
+            return w_src, self.audio_engine.get_duration_ms(w_src)
+
+        work_src, raw_dur_ms = _synth_text(text)
         trimmed_tmp = Path(output_dir) / f"_trim_{segment.index:04d}_{segment.speaker_id}.wav"
-        work_src = self._trim_silence(cached, trimmed_tmp)
 
-        raw_dur_ms = self.audio_engine.get_duration_ms(work_src)
         target_ms = segment.target_duration_ms
-        # Tính khoảng trống an toàn đến câu kế tiếp (chừa 35ms đệm để tuyệt đối không chồng lấn)
-        # và giới hạn mượn khoảng lặng tối đa 350ms để giọng bám chặt cảnh & phụ đề
+        # Tính khoảng trống an toàn đến câu kế tiếp (chừa 35ms đệm chống chồng tiếng ngoài chủ đích)
         available_ms = target_ms
         hard_limit_ms: int | None = None
         if next_start_ms is not None and next_start_ms > segment.start_ms:
@@ -493,10 +500,10 @@ class SmartDubbingEngine:
             if next_start_ms > segment.end_ms:
                 gap_ms = next_start_ms - segment.end_ms
                 if params.sync_mode == "auto_fit":
-                    borrow_ms = min(350, int(gap_ms * 0.45))
+                    borrow_ms = min(280, int(gap_ms * 0.40))
                     available_ms = min(hard_limit_ms, target_ms + borrow_ms)
                 elif params.sync_mode == "natural_voice":
-                    borrow_ms = min(600, int(gap_ms * 0.65))
+                    borrow_ms = min(500, int(gap_ms * 0.60))
                     available_ms = min(hard_limit_ms, target_ms + borrow_ms)
             else:
                 available_ms = min(target_ms, hard_limit_ms) if target_ms > 0 else hard_limit_ms
@@ -507,8 +514,22 @@ class SmartDubbingEngine:
             available_ms = min(available_ms, rem_vid_ms) if available_ms > 0 else rem_vid_ms
             hard_limit_ms = min(hard_limit_ms, rem_vid_ms) if hard_limit_ms is not None else rem_vid_ms
 
-        # Cho phép tự động co tốc độ giữ nguyên cao độ (atempo) mượt tới 1.85x ở chế độ auto_fit / keep_timing
-        effective_max_speed = max(self.speed_max, 1.85) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
+        # LƯỢT 5 (§12): Ưu tiên tối ưu câu chữ (dubbing_text) TRƯỚC khi tăng tốc giọng đọc!
+        tol_ms = self.sync_tolerance_ms
+        if (
+            shorten_dubbing_text_fn is not None
+            and available_ms > 0
+            and raw_dur_ms > available_ms + tol_ms
+            and not getattr(segment, "manual_edited", False)
+        ):
+            new_dub = shorten_dubbing_text_fn(segment, available_ms, raw_dur_ms)
+            if new_dub and new_dub.strip() and new_dub.strip() != text:
+                cand_src, cand_dur = _synth_text(new_dub.strip())
+                if cand_dur > 0 and cand_dur < raw_dur_ms:
+                    work_src, raw_dur_ms = cand_src, cand_dur
+
+        # Hạn chế tăng tốc quá mức gây biến dạng giọng (mặc định tối đa 1.30x tự nhiên, chỉ lên tới 1.45x khi bị chặn cứng)
+        effective_max_speed = min(1.45, max(self.speed_max, 1.30)) if params.sync_mode in ("auto_fit", "keep_timing") else self.speed_max
         applied_speed = 1.0
         warning = ""
         if params.sync_mode == "keep_timing" and target_ms > 0 and raw_dur_ms > max(180, target_ms - 25):
@@ -516,14 +537,14 @@ class SmartDubbingEngine:
             needed = raw_dur_ms / safe_target
             applied_speed = min(effective_max_speed, max(self.speed_min, needed))
             if needed > effective_max_speed:
-                warning = f"Quá dài ({raw_dur_ms}ms > {target_ms}ms), đã nén tối đa {effective_max_speed:.2f}x"
+                warning = f"Lệch thời gian ({raw_dur_ms}ms > {target_ms}ms), đã nén an toàn {effective_max_speed:.2f}x"
         elif params.sync_mode == "auto_fit" and available_ms > 0 and raw_dur_ms > available_ms:
             needed = raw_dur_ms / available_ms
             applied_speed = min(effective_max_speed, max(1.0, needed))
             if needed > effective_max_speed:
-                warning = f"Vượt khoảng trống ({raw_dur_ms}ms > {available_ms}ms), đã nén {effective_max_speed:.2f}x"
-        elif params.sync_mode == "natural_voice" and available_ms > 0 and raw_dur_ms > available_ms:
-            warning = f"Cảnh báo: câu dài hơn khung ({raw_dur_ms}ms > {available_ms}ms)"
+                warning = f"Lệch thời gian ({raw_dur_ms}ms > {available_ms}ms), đã nén an toàn {effective_max_speed:.2f}x"
+        elif params.sync_mode == "natural_voice" and available_ms > 0 and raw_dur_ms > available_ms + tol_ms:
+            warning = f"Lệch thời gian > ±{tol_ms}ms ({raw_dur_ms}ms > {available_ms}ms)"
 
         out_wav = Path(output_dir) / f"dub_{segment.index:04d}_{segment.speaker_id}.wav"
         self._apply_audio_fx(
@@ -535,7 +556,6 @@ class SmartDubbingEngine:
             fade_in_ms=max(10, int(params.fade_in_ms)),
             fade_out_ms=max(15, int(params.fade_out_ms)),
         )
-        # Hậu kiểm sai số làm tròn khung FFmpeg atempo: nếu vẫn lố > 15ms so với khoảng trống thì tinh chỉnh lại 1 lượt
         final_dur_ms = self.audio_engine.get_duration_ms(out_wav)
         if (
             params.sync_mode in ("auto_fit", "keep_timing")
@@ -563,8 +583,20 @@ class SmartDubbingEngine:
             except Exception:
                 pass
 
-        # Khóa đồng bộ Phụ đề <-> Giọng đọc: nếu giọng hơi dài hơn end_ms ban đầu trong vùng khoảng trống an toàn,
-        # kéo mốc kết thúc phụ đề khớp đúng thời điểm giọng đọc kết thúc (không chồng sang câu kế tiếp)
+        # Đánh dấu rõ câu vượt ngưỡng đồng bộ ±120ms (cấu hình được) và tách bạch khỏi lip-sync
+        drift_ms = (final_dur_ms - available_ms) if (available_ms > 0 and final_dur_ms > 0) else 0
+        flags = list(getattr(segment, "quality_flags", []) or [])
+        flags = [f for f in flags if f != "SYNC_DRIFT"]
+        if drift_ms > tol_ms:
+            flags.append("SYNC_DRIFT")
+            if not warning:
+                warning = f"Lệch thời gian +{drift_ms}ms (vượt ngưỡng ±{tol_ms}ms)"
+            segment.tts_status = "warning"
+        else:
+            segment.tts_status = "ok"
+        segment.quality_flags = flags
+
+        # Khóa đồng bộ Phụ đề <-> Giọng đọc trong vùng khoảng trống an toàn (không dịch chuyển cả timeline)
         if final_dur_ms > 0 and params.sync_mode != "keep_timing":
             voice_end_ms = segment.start_ms + final_dur_ms
             if voice_end_ms > segment.end_ms:
@@ -593,6 +625,7 @@ class SmartDubbingEngine:
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
         on_line_saved: Callable[[Segment], None] | None = None,
+        shorten_dubbing_text_fn: Callable[[Segment, int, int], str | None] | None = None,
     ) -> DubBatchStats:
         """Tạo giọng hàng loạt bền bỉ: tự lưu từng dòng, dòng lỗi không hủy cả lô, có ETA & tự dự phòng Local V1."""
         selected = sorted({i for i in indices if 0 <= i < len(segments)}) if indices is not None else list(range(len(segments)))
@@ -616,7 +649,7 @@ class SmartDubbingEngine:
             if on_progress:
                 on_progress(step_i - 1, total, f"Đang tạo giọng câu #{seg.index} ({seg.speaker_id}) [{step_i}/{total}]{eta_str}")
 
-            text_check = (seg.translated_text or seg.source_text or "").strip()
+            text_check = (getattr(seg, "dubbing_text", "") or seg.translated_text or seg.source_text or "").strip()
             if not text_check or not re.search(r"\w", text_check):
                 seg.tts_audio_path = ""
                 seg.tts_duration_ms = 0
@@ -643,6 +676,7 @@ class SmartDubbingEngine:
                         video_duration_ms=video_duration_ms,
                         compute_mode=compute_mode,
                         clone_consent_confirmed=clone_consent_confirmed,
+                        shorten_dubbing_text_fn=shorten_dubbing_text_fn,
                     )
                     # Kiểm định tín hiệu âm thanh thực tế (RMS/Peak/Duration) — cấm công nhận file rỗng/im lặng
                     vchk = validate_audio_signal(seg.tts_audio_path or "", ffmpeg_path=str(ff))

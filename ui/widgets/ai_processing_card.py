@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -277,6 +278,19 @@ class AIProcessingCard(QFrame):
     issue_preview_requested = Signal(int)  # (cue_index)
     issue_edit_requested = Signal(int)  # (cue_index)
     issue_retry_requested = Signal(int)  # (cue_index)
+    # Chế độ chất lượng dịch & 11 thao tác kiểm định chất lượng AI trực tiếp (§10, §13)
+    quality_mode_changed = Signal(str)  # fast | high | deep
+    rescan_speech_requested = Signal()
+    fill_missing_trans_requested = Signal()
+    retranslate_selected_requested = Signal()
+    polish_natural_requested = Signal()
+    check_pronouns_requested = Signal()
+    check_meaning_requested = Signal()
+    regen_voice_requested = Signal()
+    align_timing_requested = Signal()
+    preview_selected_requested = Signal()
+    goto_next_error_requested = Signal()
+    undo_edit_requested = Signal()
 
     STEPS: tuple[tuple[str, str, str], ...] = (
         ("stt", "Tách phụ đề", "subtitles"),
@@ -437,7 +451,38 @@ class AIProcessingCard(QFrame):
         self.lbl_detail.setStyleSheet("color: #A9ACB8; font-size: 11px; background: transparent;")
         bl.addWidget(self.lbl_detail)
 
-        # --- TÓM TẮT VIDEO & CHẨN ĐOÁN PREVIEW / KẾT QUẢ THỰC TẾ ---
+        # --- CHẾ ĐỘ DỊCH CHẤT LƯỢNG CAO & MODEL OPENAI ĐANG XỬ LÝ (§9, §10) ---
+        qmode_box = QFrame()
+        qmode_box.setStyleSheet("QFrame { background-color: #101116; border: 1px solid #262834; border-radius: 8px; }")
+        qml = QVBoxLayout(qmode_box)
+        qml.setContentsMargins(8, 6, 8, 6)
+        qml.setSpacing(4)
+
+        qm_top = QHBoxLayout()
+        qm_top.setSpacing(6)
+        lbl_qm = QLabel("Chế độ dịch:")
+        lbl_qm.setStyleSheet("color: #A9ACB8; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
+        self.cmb_quality_mode = QComboBox()
+        self.cmb_quality_mode.addItem("Nhanh", "fast")
+        self.cmb_quality_mode.addItem("Chất lượng cao", "high")
+        self.cmb_quality_mode.addItem("Chuyên sâu", "deep")
+        self.cmb_quality_mode.setCurrentIndex(1)  # Mặc định: Chất lượng cao (§10)
+        self.cmb_quality_mode.setFixedHeight(23)
+        self.cmb_quality_mode.setStyleSheet(
+            "QComboBox { font-size: 10.5px; padding: 1px 6px; background: #181A22; border: 1px solid #2E3140; border-radius: 5px; color: #F5F6FA; }"
+        )
+        self.cmb_quality_mode.currentIndexChanged.connect(self._on_quality_mode_changed)
+        qm_top.addWidget(lbl_qm)
+        qm_top.addWidget(self.cmb_quality_mode, 1)
+        qml.addLayout(qm_top)
+
+        self.lbl_active_model = QLabel("Model OpenAI: gpt-4.1 · Chất lượng cao (5 lượt)")
+        self.lbl_active_model.setWordWrap(True)
+        self.lbl_active_model.setStyleSheet("color: #22D3EE; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+        qml.addWidget(self.lbl_active_model)
+        bl.addWidget(qmode_box)
+
+        # --- TÓM TẮT VIDEO & BẢNG KIỂM ĐỊNH CHẤT LƯỢNG AI 10 CHỈ SỐ THỰC TẾ (§13) ---
         self._diag_frame = QFrame()
         self._diag_frame.setStyleSheet(
             "QFrame { background-color: #101116; border: 1px solid #262834; border-radius: 8px; }"
@@ -460,6 +505,71 @@ class AIProcessingCard(QFrame):
         self.lbl_preview_audio_status.setWordWrap(True)
         self.lbl_preview_audio_status.setStyleSheet("color: #A9ACB8; font-size: 10.5px; border: none; background: transparent;")
         dfl.addWidget(self.lbl_preview_audio_status)
+
+        # Bảng 10 thông số kiểm định chất lượng trực tiếp (tính từ dữ liệu thật, không giả lập)
+        metrics_grid = QGridLayout()
+        metrics_grid.setContentsMargins(0, 3, 0, 3)
+        metrics_grid.setHorizontalSpacing(6)
+        metrics_grid.setVerticalSpacing(2)
+        self._qa_metric_labels: dict[str, QLabel] = {}
+        metric_specs = (
+            ("total_src", "Tổng phụ đề gốc"),
+            ("tr_ok", "Đã dịch thành công"),
+            ("tr_miss", "Còn thiếu bản dịch"),
+            ("zh_left", "Còn sót tiếng Trung"),
+            ("ctx_sus", "Nghi sai ngữ cảnh"),
+            ("pronoun", "Kiểm tra xưng hô"),
+            ("voiced", "Đã tạo giọng"),
+            ("drift", "Lệch thời gian"),
+            ("overlap", "Chồng tiếng"),
+            ("s1_cov", "Độ phủ theo S1"),
+        )
+        for idx_m, (m_key, m_title) in enumerate(metric_specs):
+            r_i, c_i = divmod(idx_m, 2)
+            cell = QHBoxLayout()
+            cell.setSpacing(3)
+            k_lbl = QLabel(f"{m_title}:")
+            k_lbl.setStyleSheet("color: #8E92A4; font-size: 9.5px; border: none; background: transparent;")
+            v_lbl = QLabel("0")
+            v_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            v_lbl.setStyleSheet("color: #F5F6FA; font-family: Consolas, monospace; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+            cell.addWidget(k_lbl, 1)
+            cell.addWidget(v_lbl)
+            metrics_grid.addLayout(cell, r_i, c_i)
+            self._qa_metric_labels[m_key] = v_lbl
+        dfl.addLayout(metrics_grid)
+
+        # 11 nút chức năng kiểm định & hiệu đính thực tế (§13)
+        qa_btn_grid = QGridLayout()
+        qa_btn_grid.setContentsMargins(0, 2, 0, 2)
+        qa_btn_grid.setSpacing(3)
+        qa_btn_qss = (
+            "QPushButton { font-size: 9.5px; padding: 2px 4px; min-height: 21px; "
+            "background: #171923; border: 1px solid #2A2D3C; border-radius: 5px; color: #E4E4EC; }"
+            "QPushButton:hover { border-color: #FF1744; background: #29151E; color: #FFFFFF; }"
+        )
+        qa_actions = (
+            ("Quét lại lời thoại", self.rescan_speech_requested),
+            ("Dịch bù câu thiếu", self.fill_missing_trans_requested),
+            ("Dịch lại câu chọn", self.retranslate_selected_requested),
+            ("Biên tập tự nhiên", self.polish_natural_requested),
+            ("Kiểm tra xưng hô", self.check_pronouns_requested),
+            ("Kiểm tra sai nghĩa", self.check_meaning_requested),
+            ("Tạo lại giọng", self.regen_voice_requested),
+            ("Căn chỉnh thời lượng", self.align_timing_requested),
+            ("Nghe thử", self.preview_selected_requested),
+            ("Tới câu lỗi", self.goto_next_error_requested),
+            ("Hoàn tác sửa", self.undo_edit_requested),
+        )
+        self._qa_action_buttons: dict[str, QPushButton] = {}
+        for idx_a, (lbl_a, sig_a) in enumerate(qa_actions):
+            btn_a = QPushButton(lbl_a)
+            btn_a.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_a.setStyleSheet(qa_btn_qss)
+            btn_a.clicked.connect(sig_a.emit)
+            qa_btn_grid.addWidget(btn_a, idx_a // 2, idx_a % 2)
+            self._qa_action_buttons[lbl_a] = btn_a
+        dfl.addLayout(qa_btn_grid)
 
         quick_diag_row = QHBoxLayout()
         quick_diag_row.setSpacing(4)
@@ -700,8 +810,25 @@ class AIProcessingCard(QFrame):
     def ignored_issue_ids(self) -> set[str]:
         return set(self._ignored_issue_ids)
 
+    def current_quality_mode(self) -> str:
+        return str(self.cmb_quality_mode.currentData() or "high")
+
+    def set_quality_mode(self, mode: str) -> None:
+        idx = self.cmb_quality_mode.findData(mode)
+        if idx >= 0:
+            self.cmb_quality_mode.blockSignals(True)
+            self.cmb_quality_mode.setCurrentIndex(idx)
+            self.cmb_quality_mode.blockSignals(False)
+
+    def set_active_model_label(self, text: str) -> None:
+        self.lbl_active_model.setText(text or "Model OpenAI: gpt-4.1")
+
+    def _on_quality_mode_changed(self) -> None:
+        mode = self.current_quality_mode()
+        self.quality_mode_changed.emit(mode)
+
     def set_audit_summary(self, summary: CueAuditSummary) -> None:
-        """Cập nhật bảng thống kê & danh sách lỗi thực tế (không bao giờ báo giả 100% khi còn lỗi)."""
+        """Cập nhật bảng thống kê 10 chỉ số & danh sách lỗi thực tế (không bao giờ báo giả 100% khi còn lỗi)."""
         self._audit_summary = summary
         if summary.total <= 0:
             self.lbl_health_summary.setText("Kiểm định: Chưa có câu thoại")
@@ -710,6 +837,27 @@ class AIProcessingCard(QFrame):
             col = "#FF4565" if summary.error_count > 0 else ("#FFB84D" if summary.warning_count > 0 else "#26D7A0")
             self.lbl_health_summary.setText(summary.status_line)
             self.lbl_health_summary.setStyleSheet(f"color: {col}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+
+        # Cập nhật đủ 10 thông số kiểm định trực tiếp (§13)
+        def _set_m(k: str, val: str, bad: bool = False, warn: bool = False) -> None:
+            lb = self._qa_metric_labels.get(k)
+            if lb is None:
+                return
+            lb.setText(val)
+            c = "#FF4565" if bad else ("#FFB84D" if warn else "#26D7A0" if k in ("tr_ok", "voiced", "s1_cov") else "#F5F6FA")
+            lb.setStyleSheet(f"color: {c}; font-family: Consolas, monospace; font-size: 10px; font-weight: 700; border: none; background: transparent;")
+
+        _set_m("total_src", str(summary.total_source_subtitles))
+        _set_m("tr_ok", str(summary.translated_ok_count))
+        _set_m("tr_miss", str(summary.missing_translation_count), bad=summary.missing_translation_count > 0)
+        _set_m("zh_left", str(summary.chinese_remaining_count), bad=summary.chinese_remaining_count > 0)
+        _set_m("ctx_sus", str(summary.context_suspect_count), warn=summary.context_suspect_count > 0)
+        _set_m("pronoun", str(summary.pronoun_check_count), warn=summary.pronoun_check_count > 0)
+        _set_m("voiced", str(summary.valid_audio_count))
+        _set_m("drift", str(summary.timing_drift_count), warn=summary.timing_drift_count > 0)
+        _set_m("overlap", str(summary.overlap_count), warn=summary.overlap_count > 0)
+        _set_m("s1_cov", f"{summary.s1_coverage_pct:.1f}%", bad=summary.s1_coverage_pct < 100.0 and summary.total_source_subtitles > 0)
+
         self.btn_retry_all_errors.setVisible(summary.error_count > 0)
         if summary.error_count > 0:
             self.btn_retry_all_errors.setText(f" ↻  Chạy lại {summary.error_count} câu lỗi")
@@ -1000,24 +1148,27 @@ class AIProcessingCard(QFrame):
         self.set_preview_audio_status(preview_ready, preview_msg or ("Đã nạp giọng AI vào Preview" if preview_ready else "Chưa nạp được audio lồng"))
 
         err_cnt = audit_summary.error_count if audit_summary is not None else 0
+        miss_tr = audit_summary.missing_translation_count if audit_summary is not None else 0
+        zh_left = audit_summary.chinese_remaining_count if audit_summary is not None else 0
+        mandatory_errs = max(err_cnt, miss_tr + zh_left)
         ok_cnt = audit_summary.ok_count if audit_summary is not None else total_cues
         tot = audit_summary.total if audit_summary is not None else total_cues
 
-        if err_cnt > 0:
+        if mandatory_errs > 0:
             self._ui_state = "partial_error"
             self.controller.state.mode = "error"
-            for k in ("stt", "translate"):
-                self.set_step_state(k, "done")
-            self.set_step_state("tts", "error")
+            self.set_step_state("stt", "done")
+            self.set_step_state("translate", "error" if (miss_tr + zh_left) > 0 else "done")
+            self.set_step_state("tts", "error" if err_cnt > (miss_tr + zh_left) else "pending")
             self.set_step_state("render", "pending")
             pct = round((ok_cnt / max(1, tot)) * 100.0, 1) if tot > 0 else 0.0
             self.ring.set_state(pct, self._anim_elapsed_s, "error")
             self.hbar.setValue(int(round(pct)))
             self.lbl_count.setText(f"{ok_cnt} / {tot} câu")
-            self.lbl_stage_counter.setText(f"Đã xử lý {tot}/{tot} · {ok_cnt} OK · {err_cnt} lỗi")
-            self.lbl_mode_badge.setText(f"Có {err_cnt} lỗi")
-            self.lbl_eta.setText(f"Cần xử lý {err_cnt} câu")
-            self.lbl_detail.setText("Vẫn có thể phát các câu đạt và bấm [Chạy lại] riêng các câu lỗi bên dưới.")
+            self.lbl_stage_counter.setText(f"Đã xử lý {tot}/{tot} · {ok_cnt} OK · {mandatory_errs} lỗi")
+            self.lbl_mode_badge.setText(f"Có {mandatory_errs} lỗi")
+            self.lbl_eta.setText(f"Cần xử lý {mandatory_errs} câu")
+            self.lbl_detail.setText("Còn câu thiếu bản dịch / sót chữ Trung hoặc lỗi giọng — bấm [Dịch bù câu thiếu] hoặc [Chạy lại].")
         elif not preview_ready:
             self._ui_state = "preview_error"
             self.controller.state.mode = "error"

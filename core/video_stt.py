@@ -54,6 +54,7 @@ class VideoSRTExtractor:
         self.gpu_manager = gpu_manager
         self.models_root = Path(models_root) if models_root else None
         self._whisper_model_cls = whisper_model_cls
+        self.last_coverage_report: Any = None
 
     def list_available_whisper_models(self) -> list[tuple[str, str]]:
         """Liệt kê model Whisper đã tải (đã kiểm định đủ vocabulary/config ưu tiên lên đầu) + các model chuẩn."""
@@ -236,6 +237,7 @@ class VideoSRTExtractor:
         language: str | None = None,
         control: TaskControl | None = None,
         on_progress: Callable[[int, int, str], None] | None = None,
+        video_path_for_ocr: Path | None = None,
     ) -> Path:
         if control:
             control.check_point()
@@ -324,34 +326,50 @@ class VideoSRTExtractor:
 
             lang_arg = None if (not language or language == "auto") else language
 
+            from core.subtitle_recovery import (
+                SourceCoverageReport,
+                detect_uncovered_speech_gaps,
+                is_meaningful_short_utterance,
+                is_whisper_noise_hallucination,
+                merge_and_reindex_segments,
+                recover_missing_speech_with_whisper,
+                recover_onscreen_subtitles_ocr,
+            )
+
             def _normalize_text_key(t: str) -> str:
                 return "".join(ch for ch in t.lower().strip() if ch.isalnum())
 
             def _filter_hallucinations(raw_items: list[tuple[int, int, str, float, float]]) -> list[Segment]:
-                """Lọc ảo giác Whisper (lặp câu liên tiếp trên nền nhạc/khoảng lặng & dòng rác)."""
+                """Lọc ảo giác Whisper trên nhạc nền/im lặng NHƯNG tuyệt đối bảo toàn câu thoại ngắn (<1s) và câu lặp thật khác thời điểm."""
                 cleaned: list[tuple[int, int, str]] = []
                 i = 0
                 n = len(raw_items)
                 while i < n:
                     s_ms, e_ms, txt, no_sp, avg_lp = raw_items[i]
-                    # Bỏ đoạn xác suất không có tiếng nói cao + độ tin cậy thấp
-                    if no_sp > 0.75 and avg_lp < -0.9:
+                    if is_whisper_noise_hallucination(txt, no_sp, avg_lp):
                         i += 1
                         continue
                     key = _normalize_text_key(txt)
-                    # Phát hiện chuỗi lặp giống hệt nhau >= 3 lần liên tiếp -> ảo giác vòng lặp Whisper
+                    # Chỉ lọc chuỗi lặp ảo giác sát nhau (gap < 350ms, >= 3 lần liên tiếp VÀ điểm tin cậy thấp);
+                    # KHÔNG bao giờ xóa các câu lặp có thật ở các thời điểm cách nhau!
                     j = i + 1
-                    while j < n and key and _normalize_text_key(raw_items[j][2]) == key:
+                    while (
+                        j < n
+                        and key
+                        and _normalize_text_key(raw_items[j][2]) == key
+                        and (raw_items[j][0] - raw_items[j - 1][1]) < 350
+                    ):
                         j += 1
                     run_len = j - i
                     if run_len >= 3:
-                        # Toàn bộ chuỗi lặp 3+ lần liên tiếp là ảo giác trên nền nhạc/im lặng -> bỏ sạch
-                        i = j
-                        continue
-                    # Nếu câu quá ngắn (<12 ký tự) nhưng bị kéo dài bất thường > 8 giây -> thu gọn về cuối đoạn
+                        low_conf = sum(1 for k in range(i, j) if raw_items[k][3] > 0.45 or raw_items[k][4] < -0.75)
+                        if low_conf >= 2:
+                            i = j
+                            continue
+                    # Nếu câu ngắn (<=12 ký tự) bị kéo dài bất thường > 6 giây (thường do lẫn khoảng nghỉ dài) -> thu gọn về cuối đoạn
                     dur_ms = e_ms - s_ms
-                    if len(key) <= 12 and dur_ms > 8000:
-                        s_ms = max(s_ms, e_ms - 3500)
+                    if len(key) <= 12 and dur_ms > 6000:
+                        s_ms = max(s_ms, e_ms - 2600)
                     cleaned.append((s_ms, e_ms, txt))
                     i += 1
 
@@ -374,12 +392,17 @@ class VideoSRTExtractor:
                         str(wav_tmp),
                         language=lang_arg,
                         vad_filter=True,
-                        vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
+                        vad_parameters={
+                            "threshold": 0.35,
+                            "min_speech_duration_ms": 120,
+                            "min_silence_duration_ms": 220,
+                            "speech_pad_ms": 250,
+                        },
                         beam_size=5,
                         condition_on_previous_text=False,
-                        no_speech_threshold=0.6,
-                        compression_ratio_threshold=2.2,
-                        log_prob_threshold=-1.0,
+                        no_speech_threshold=0.72,
+                        compression_ratio_threshold=2.4,
+                        log_prob_threshold=-1.2,
                     )
                 except TypeError:
                     seg_iter, _info = mdl.transcribe(
@@ -396,14 +419,59 @@ class VideoSRTExtractor:
                     if not text:
                         continue
                     start_ms = max(0, int(round(float(getattr(item, "start", 0.0)) * 1000)))
-                    end_ms = max(start_ms + 200, int(round(float(getattr(item, "end", 0.0)) * 1000)))
+                    end_ms = max(start_ms + 180, int(round(float(getattr(item, "end", 0.0)) * 1000)))
                     no_sp = float(getattr(item, "no_speech_prob", 0.0) or 0.0)
                     avg_lp = float(getattr(item, "avg_logprob", 0.0) or 0.0)
                     raw_items.append((start_ms, end_ms, text, no_sp, avg_lp))
                     if on_progress:
-                        pct = 18 + int(round(min(1.0, end_ms / total_ms) * 78))
+                        pct = 18 + int(round(min(1.0, end_ms / total_ms) * 68))
                         on_progress(pct, 100, f"Đang nhận dạng... đã tách {len(raw_items)} dòng phụ đề")
-                return _filter_hallucinations(raw_items)
+                base_segs = _filter_hallucinations(raw_items)
+
+                # BƯỚC KIỂM TRA NGUỒN & PHỤC HỒI LỜI THOẠI BỊ SÓT (VAD Gap Recovery + OCR Cross-Check §3.1)
+                cov = SourceCoverageReport(
+                    video_duration_ms=total_ms,
+                    initial_segment_count=len(base_segs),
+                )
+                gaps = detect_uncovered_speech_gaps(wav_tmp, base_segs, video_duration_ms=total_ms)
+                extra_vad: list[Segment] = []
+                if gaps:
+                    if on_progress:
+                        on_progress(88, 100, f"Phát hiện {len(gaps)} khoảng có lời nói chưa có phụ đề — đang quét bổ sung...")
+                    extra_vad = recover_missing_speech_with_whisper(
+                        mdl,
+                        wav_tmp,
+                        base_segs,
+                        gaps,
+                        language=lang_arg,
+                        control=control,
+                    )
+                    cov.recovered_vad_count = len(extra_vad)
+
+                merged = merge_and_reindex_segments(base_segs, extra_vad, video_duration_ms=total_ms)
+
+                # Nếu vẫn còn khoảng trống có tiếng nói trên video, đối chiếu thêm OCR phụ đề trên khung hình (nếu có RapidOCR)
+                rem_gaps = detect_uncovered_speech_gaps(wav_tmp, merged, video_duration_ms=total_ms)
+                extra_ocr: list[Segment] = []
+                ocr_vid = video_path_for_ocr if (video_path_for_ocr and Path(video_path_for_ocr).is_file()) else (
+                    media_p if media_p.suffix.lower() in {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"} else None
+                )
+                if rem_gaps and ocr_vid is not None:
+                    ff_bin = str(self.audio_engine._resolve_ffmpeg() or "ffmpeg")
+                    extra_ocr = recover_onscreen_subtitles_ocr(ocr_vid, rem_gaps, ffmpeg_path=ff_bin)
+                    if extra_ocr:
+                        cov.ocr_cross_checked = True
+                        cov.recovered_ocr_count = len(extra_ocr)
+                        merged = merge_and_reindex_segments(merged, extra_ocr, video_duration_ms=total_ms)
+                        rem_gaps = detect_uncovered_speech_gaps(wav_tmp, merged, video_duration_ms=total_ms)
+
+                cov.uncovered_gaps = rem_gaps
+                cov.final_segment_count = len(merged)
+                cov.short_cues_preserved = sum(
+                    1 for s in merged if (s.end_ms - s.start_ms) < 1000 and is_meaningful_short_utterance(s.source_text)
+                )
+                self.last_coverage_report = cov
+                return merged
 
             try:
                 segments = _run_transcribe(model)

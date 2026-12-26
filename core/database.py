@@ -185,6 +185,56 @@ class Database:
             return int(row["cnt"]) if row is not None else 0
 
     # --- Segments ---
+    @staticmethod
+    def _pack_segment_meta(seg: Segment) -> str:
+        meta = dict(seg.ass_meta or {})
+        if getattr(seg, "dubbing_text", ""):
+            meta["_dubbing_text"] = str(seg.dubbing_text)
+        elif "_dubbing_text" in meta:
+            meta.pop("_dubbing_text", None)
+        if getattr(seg, "listener_id", ""):
+            meta["_listener_id"] = str(seg.listener_id)
+        meta["_translate_status"] = str(getattr(seg, "translate_status", "pending") or "pending")
+        meta["_review_status"] = str(getattr(seg, "review_status", "pending") or "pending")
+        meta["_tts_status"] = str(getattr(seg, "tts_status", "pending") or "pending")
+        meta["_manual_edited"] = "1" if getattr(seg, "manual_edited", False) else "0"
+        if getattr(seg, "quality_flags", None):
+            meta["_quality_flags"] = json.dumps(list(seg.quality_flags), ensure_ascii=False)
+        else:
+            meta.pop("_quality_flags", None)
+        return json.dumps(meta, ensure_ascii=False)
+
+    @staticmethod
+    def _unpack_segment_row(row: sqlite3.Row) -> Segment:
+        raw_meta = json.loads(row["ass_meta_json"] or "{}")
+        q_flags: list[str] = []
+        if raw_meta.get("_quality_flags"):
+            try:
+                q_flags = list(json.loads(str(raw_meta["_quality_flags"])))
+            except Exception:
+                q_flags = []
+        return Segment(
+            id=row["id"],
+            index=row["idx"],
+            start_ms=row["start_ms"],
+            end_ms=row["end_ms"],
+            speaker_id=row["speaker_id"],
+            source_text=row["source_text"],
+            translated_text=row["translated_text"],
+            ass_meta=raw_meta,
+            tts_audio_path=row["tts_audio_path"],
+            tts_duration_ms=row["tts_duration_ms"],
+            tts_speed_applied=row["tts_speed_applied"],
+            duration_warning=row["duration_warning"],
+            dubbing_text=str(raw_meta.get("_dubbing_text") or ""),
+            listener_id=str(raw_meta.get("_listener_id") or ""),
+            translate_status=str(raw_meta.get("_translate_status") or ("ok" if (row["translated_text"] or "").strip() else "pending")),
+            review_status=str(raw_meta.get("_review_status") or "pending"),
+            tts_status=str(raw_meta.get("_tts_status") or ("ok" if (row["tts_audio_path"] or "").strip() else "pending")),
+            manual_edited=(str(raw_meta.get("_manual_edited") or "0") == "1"),
+            quality_flags=q_flags,
+        )
+
     def replace_segments(self, project_id: int, segments: list[Segment]) -> list[Segment]:
         now = _utc_now()
         with self._connect() as conn:
@@ -206,7 +256,7 @@ class Database:
                         seg.speaker_id,
                         seg.source_text,
                         seg.translated_text,
-                        json.dumps(seg.ass_meta, ensure_ascii=False),
+                        self._pack_segment_meta(seg),
                         seg.tts_audio_path,
                         seg.tts_duration_ms,
                         seg.tts_speed_applied,
@@ -214,6 +264,7 @@ class Database:
                     ),
                 )
                 seg.id = int(cur.lastrowid)
+                seg.cue_id = f"cue_{seg.id:05d}"
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
         return segments
 
@@ -223,23 +274,7 @@ class Database:
                 "SELECT * FROM segments WHERE project_id = ? ORDER BY idx ASC",
                 (project_id,),
             ).fetchall()
-        return [
-            Segment(
-                id=row["id"],
-                index=row["idx"],
-                start_ms=row["start_ms"],
-                end_ms=row["end_ms"],
-                speaker_id=row["speaker_id"],
-                source_text=row["source_text"],
-                translated_text=row["translated_text"],
-                ass_meta=json.loads(row["ass_meta_json"] or "{}"),
-                tts_audio_path=row["tts_audio_path"],
-                tts_duration_ms=row["tts_duration_ms"],
-                tts_speed_applied=row["tts_speed_applied"],
-                duration_warning=row["duration_warning"],
-            )
-            for row in rows
-        ]
+        return [self._unpack_segment_row(row) for row in rows]
 
     def update_segments_batch(self, segments: list[Segment]) -> None:
         rows = [
@@ -247,6 +282,7 @@ class Database:
                 seg.speaker_id,
                 seg.source_text,
                 seg.translated_text,
+                self._pack_segment_meta(seg),
                 seg.tts_audio_path,
                 seg.tts_duration_ms,
                 seg.tts_speed_applied,
@@ -262,7 +298,7 @@ class Database:
             conn.executemany(
                 """
                 UPDATE segments
-                SET speaker_id = ?, source_text = ?, translated_text = ?,
+                SET speaker_id = ?, source_text = ?, translated_text = ?, ass_meta_json = ?,
                     tts_audio_path = ?, tts_duration_ms = ?, tts_speed_applied = ?, duration_warning = ?
                 WHERE id = ?
                 """,
@@ -276,7 +312,7 @@ class Database:
             conn.execute(
                 """
                 UPDATE segments
-                SET speaker_id = ?, source_text = ?, translated_text = ?,
+                SET speaker_id = ?, source_text = ?, translated_text = ?, ass_meta_json = ?,
                     tts_audio_path = ?, tts_duration_ms = ?, tts_speed_applied = ?, duration_warning = ?
                 WHERE id = ?
                 """,
@@ -284,6 +320,7 @@ class Database:
                     seg.speaker_id,
                     seg.source_text,
                     seg.translated_text,
+                    self._pack_segment_meta(seg),
                     seg.tts_audio_path,
                     seg.tts_duration_ms,
                     seg.tts_speed_applied,

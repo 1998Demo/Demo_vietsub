@@ -61,6 +61,9 @@ class AutoPipelineJob:
     source_language: str = "auto"
     translate_provider_id: str = ""
     translate_model_id: str = ""
+    translation_quality_mode: str = "high"  # fast | high | deep
+    enable_vision_context: bool = False
+    sync_tolerance_ms: int = 120
     render_video: bool = False
     hardsub_enabled: bool = True
     hardsub_style: HardSubStyle = field(default_factory=HardSubStyle)
@@ -86,6 +89,9 @@ class AutoPipelineJob:
     output_srt_path: Path | None = None
     checkpoint_path: Path | None = None
     output_video_path: Path | None = None
+    coverage_report: Any | None = None
+    multipass_report: Any | None = None
+    context_memory: Any | None = None
 
     # Theo dõi trạng thái & nhật ký 5 công đoạn
     stage_states: dict[str, str] = field(
@@ -108,7 +114,14 @@ class AutoPipelineJob:
         return len(valid) > 0
 
     def untranslated_indices(self) -> list[int]:
-        return [i for i, s in enumerate(self.segments) if not (s.translated_text or "").strip()]
+        from core.openai_translation_engine import contains_chinese_chars
+
+        out: list[int] = []
+        for i, s in enumerate(self.segments):
+            tr = (s.translated_text or "").strip()
+            if (not tr) or contains_chinese_chars(tr):
+                out.append(i)
+        return out
 
     def has_valid_translation(self) -> bool:
         return self.has_valid_transcript() and len(self.untranslated_indices()) == 0
@@ -136,11 +149,18 @@ class AutoPipelineJob:
                 "job_id": self.job_id,
                 "project_id": self.project_id,
                 "segment_id": s.index,
+                "cue_id": s.stable_id,
                 "start_ms": s.start_ms,
                 "end_ms": s.end_ms,
                 "original_text": s.source_text,
                 "translated_text": s.translated_text,
+                "dubbing_text": s.effective_dubbing_text,
                 "speaker_id": s.speaker_id or "NV1",
+                "listener_id": getattr(s, "listener_id", "") or "",
+                "translate_status": getattr(s, "translate_status", "pending"),
+                "review_status": getattr(s, "review_status", "pending"),
+                "tts_status": getattr(s, "tts_status", "pending"),
+                "quality_flags": list(getattr(s, "quality_flags", []) or []),
                 "voice_id": vcfg.voice_id if vcfg else "",
                 "audio_path": s.tts_audio_path or "",
                 "audio_duration_ms": s.tts_duration_ms,
@@ -386,7 +406,9 @@ class AutoPipelineOrchestrator:
                 language=job.source_language,
                 control=control,
                 on_progress=on_progress,
+                video_path_for_ocr=job.video_path,
             )
+            job.coverage_report = getattr(self.video_extractor, "last_coverage_report", None)
             doc = load_subtitle(out_srt)
             job.segments = doc.segments
 
@@ -506,6 +528,20 @@ class AutoPipelineOrchestrator:
                 on_stage_data("translate", list(job.segments))
 
         try:
+            from core.openai_translation_engine import OpenAIRoleModelConfig
+
+            rm = OpenAIRoleModelConfig.from_config(cfg_obj)
+            if tr_pid == "openai":
+                low_mid = tr_mid.lower()
+                is_valid_openai_mid = bool(
+                    tr_mid
+                    and not any(bad in low_mid for bad in ("gemini", "claude", "deepseek", "qwen", "grok", "astra", "gpt-6", "auto", "web-active"))
+                )
+                if is_valid_openai_mid:
+                    rm.translation_model = tr_mid
+                else:
+                    tr_mid = rm.translation_model
+                    job.translate_model_id = tr_mid
             self.translate_pipeline.translate_segments(
                 provider=tr_prov,
                 segments=job.segments,
@@ -513,13 +549,24 @@ class AutoPipelineOrchestrator:
                 pronouns=pronouns,
                 model=tr_mid,
                 indices=need_tr,
+                quality_mode=job.translation_quality_mode or "high",
+                role_models=(rm if tr_pid == "openai" else None),
+                video_path=job.video_path,
+                enable_vision=job.enable_vision_context,
+                context_memory=job.context_memory,
                 control=control,
                 on_progress=on_progress,
                 on_batch_saved=_on_batch_saved,
             )
+            mp_rep = getattr(self.translate_pipeline, "last_multipass_report", None)
+            if mp_rep is not None:
+                job.multipass_report = mp_rep
+                job.context_memory = mp_rep.memory
         except Exception as primary_exc:
-            # Nếu nguồn dịch chính (vd: gemini_web chưa đăng nhập hoặc API lỗi mạng) bị gián đoạn,
-            # tự động dự phòng sang Google Translate cho các câu còn thiếu để quy trình không đứt gãy.
+            # Nếu người dùng chọn OpenAI API (Chất lượng cao/Chuyên sâu), KHÔNG tự âm thầm chuyển sang Google Translate
+            # khi gặp lỗi API key / model / quyền truy cập / hạn mức (§9 & §11)!
+            if tr_pid == "openai":
+                raise
             remaining = job.untranslated_indices()
             if remaining and tr_pid != "google_translate":
                 self._log(job, f"Nguồn dịch '{tr_pid}' gián đoạn ({primary_exc}) → tự động dự phòng sang Google Translate cho {len(remaining)} câu còn lại.")
@@ -640,7 +687,37 @@ class AutoPipelineOrchestrator:
             audio_engine=self.audio_engine,
             speed_min=self.speed_min,
             speed_max=self.speed_max,
+            sync_tolerance_ms=int(getattr(job, "sync_tolerance_ms", 120) or 120),
         )
+
+        # Lượt 5 (§8, §12): Khi câu đọc vượt ngưỡng ±120ms, ưu tiên dùng OpenAI tối ưu riêng dubbing_text trước khi tăng tốc!
+        shorten_fn = None
+        try:
+            tr_pid_now = (job.translate_provider_id or "").strip()
+            if tr_pid_now == "openai":
+                oai_prov = self.provider_registry.get_translate_provider("openai")
+                if bool(getattr(oai_prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
+                    from core.openai_translation_engine import OpenAICinematicTranslationEngine, OpenAIRoleModelConfig
+
+                    cfg_obj = getattr(self.provider_registry, "config", None)
+                    p5_eng = OpenAICinematicTranslationEngine(
+                        oai_prov,
+                        role_models=OpenAIRoleModelConfig.from_config(cfg_obj),
+                        quality_mode=job.translation_quality_mode or "high",
+                    )
+
+                    def _shorten_p5(seg_in: Segment, target_ms: int, actual_ms: int) -> str | None:
+                        return p5_eng.optimize_dubbing_text_for_duration(
+                            seg_in,
+                            target_ms,
+                            actual_ms,
+                            memory=job.context_memory,
+                            model_id=job.translate_model_id or None,
+                        )
+
+                    shorten_fn = _shorten_p5
+        except Exception:
+            shorten_fn = None
 
         def _line_cb(seg: Segment) -> None:
             if self.db is not None:
@@ -666,6 +743,7 @@ class AutoPipelineOrchestrator:
             control=control,
             on_progress=on_progress,
             on_line_saved=_line_cb,
+            shorten_dubbing_text_fn=shorten_fn,
         )
 
         valid_clips = [

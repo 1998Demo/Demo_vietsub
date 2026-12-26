@@ -7,25 +7,27 @@ from core.models import GlossaryEntry, Segment, TranslateContext
 
 
 def build_translation_system_prompt(context: TranslateContext, glossary: list[GlossaryEntry]) -> str:
+    from core.openai_translation_engine import CINEMATIC_TRANSLATION_SYSTEM_PROMPT, FILM_GENRE_GUIDES
+
     lines = [
-        "Bạn là biên dịch viên phụ đề phim chuyên nghiệp.",
-        f"Hãy dịch các câu thoại sang ngôn ngữ đích '{context.target_lang}' tự nhiên, giàu cảm xúc, đúng ngữ cảnh.",
-        "QUY TẮC BẮT BUỘC:",
-        "1. Trả về DUY NHẤT một JSON object có dạng: {\"translations\": [\"...\", \"...\"]}.",
-        "2. Mảng 'translations' PHẢI có số phần tử BẰNG ĐÚNG số câu đầu vào và đúng thứ tự 1-1.",
-        "3. Không gộp dòng, không tách dòng, không thêm lời giải thích ngoài JSON.",
-        "4. PHÂN TÍCH NHÂN VẬT & XƯNG HÔ: Đọc toàn bộ ngữ cảnh để xác định vai vế/mối quan hệ nhân vật (vợ chồng, bạn thân, ông cháu, cấp trên/cấp dưới...) và giữ cách xưng hô tiếng Việt thật nhất quán, sát nghĩa.",
-        "5. KHỚP THỜI LƯỢNG LỒNG TIẾNG: Mỗi câu có trường 'duration_sec' và 'max_words' (số từ tiếng Việt tối đa để đọc tự nhiên ~3.9 từ/giây vừa khớp khung phụ đề). Dịch súc tích, không lê thê vượt quá 'max_words' để giọng đọc và phụ đề khớp chặt thời gian.",
-        "6. Nếu phát hiện lỗi nhận dạng âm thanh (ASR sai chữ đồng âm tên riêng/từ lóng), hãy tự hiệu đính theo đúng ngữ cảnh trước khi dịch.",
+        CINEMATIC_TRANSLATION_SYSTEM_PROMPT,
+        f"\nNGÔN NGỮ ĐÍCH: '{context.target_lang}'.",
+        "ĐỊNH DẠNG ĐẦU RA BẮT BUỘC:",
+        "Trả về DUY NHẤT một JSON object dạng: {\"items\": [{\"id\": \"<exact_id>\", \"translated_text\": \"...\", \"dubbing_text\": \"...\"}]}.",
+        "Mỗi phần tử PHẢI giữ ĐÚNG trường 'id' của câu đầu vào. Không gộp dòng, không bỏ sót ID, không trả về chữ Trung trong bản dịch tiếng Việt.",
     ]
+    if getattr(context, "genre", "") in FILM_GENRE_GUIDES:
+        lines.append(f"\nTHỂ LOẠI PHIM:\n{FILM_GENRE_GUIDES[context.genre]}")
+    if getattr(context, "character_memory_text", ""):
+        lines.append(f"\n{context.character_memory_text}")
     if glossary:
-        lines.append("\nTỪ ĐIỂN KHÓA (bắt buộc giữ đúng bản dịch):")
+        lines.append("\nTỪ ĐIỂN KHÓA (bắt buộc giữ đúng 100%):")
         for g in glossary:
             note = f" ({g.note})" if g.note else ""
             lines.append(f"- {g.source_term} => {g.target_term}{note}")
 
     if context.pronouns:
-        lines.append("\nBẢNG XƯNG HÔ NHÂN VẬT:")
+        lines.append("\nBẢNG XƯNG HÔ NHÂN VẬT (ƯU TIÊN CAO NHẤT):")
         for p in context.pronouns:
             note = f" ({p.note})" if p.note else ""
             lines.append(
@@ -37,30 +39,69 @@ def build_translation_system_prompt(context: TranslateContext, glossary: list[Gl
 def build_translation_user_prompt(segments: list[Segment], context: TranslateContext) -> str:
     payload = {
         "before_context": [
-            {"index": s.index, "speaker": s.speaker_id, "text": s.translated_text or s.source_text}
+            {"id": s.stable_id, "index": s.index, "speaker": s.speaker_id, "text": s.translated_text or s.source_text}
             for s in context.before_segments
         ],
         "lines_to_translate": [
             {
+                "id": s.stable_id,
                 "index": s.index,
                 "speaker": s.speaker_id,
-                "duration_sec": round(max(0.3, (s.end_ms - s.start_ms) / 1000.0), 2),
-                "max_words": max(2, int(round(max(0.4, (s.end_ms - s.start_ms) / 1000.0) * 3.9))),
+                "duration_sec": round(max(0.25, (s.end_ms - s.start_ms) / 1000.0), 2),
+                "target_words": max(1, int(round(max(0.3, (s.end_ms - s.start_ms) / 1000.0) * 3.9))),
                 "text": s.source_text,
             }
             for s in segments
         ],
         "after_context": [
-            {"index": s.index, "speaker": s.speaker_id, "text": s.source_text}
+            {"id": s.stable_id, "index": s.index, "speaker": s.speaker_id, "text": s.source_text}
             for s in context.after_segments
         ],
     }
     return (
-        f"Hãy dịch đúng {len(segments)} câu trong mảng 'lines_to_translate' "
-        "(chỉ dịch 'lines_to_translate', KHÔNG dịch phần context trước/sau).\n"
-        f"Trả về JSON {{\"translations\": [...]}} với đúng {len(segments)} phần tử:\n"
+        f"Hãy dịch ĐÚNG {len(segments)} câu trong 'lines_to_translate' (KHÔNG dịch context trước/sau).\n"
+        f"Trả về JSON {{\"items\": [{{\"id\": \"...\", \"translated_text\": \"...\", \"dubbing_text\": \"...\"}}]}} với đủ {len(segments)} ID khớp 1-1:\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
+
+
+def parse_translations_by_id(raw_text: str, expected_segments: list[Segment]) -> tuple[list[str], list[str]]:
+    """Phân tích phản hồi JSON theo ID ổn định (chống lệch dòng). Trả về (translated_list, dubbing_list)."""
+    cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    data = None
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        m_obj = re.search(r"\{[\s\S]*\}", cleaned)
+        if m_obj:
+            try:
+                data = json.loads(m_obj.group(0))
+            except Exception:
+                data = None
+
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        by_id: dict[str, tuple[str, str]] = {}
+        for it in data["items"]:
+            if not isinstance(it, dict):
+                continue
+            cid = str(it.get("id") or "").strip()
+            tr = str(it.get("translated_text") or it.get("translation") or it.get("text") or "").strip()
+            dub = str(it.get("dubbing_text") or tr).strip()
+            if cid:
+                by_id[cid] = (tr, dub)
+        if by_id and all(s.stable_id in by_id for s in expected_segments):
+            trs = [by_id[s.stable_id][0] for s in expected_segments]
+            dubs = [by_id[s.stable_id][1] for s in expected_segments]
+            return trs, dubs
+
+    # Fallback tương thích ngược cho các provider khác trả {"translations": [...]}
+    trs = parse_translations_json(raw_text)
+    return trs, list(trs)
 
 
 def parse_translations_json(raw_text: str) -> list[str]:

@@ -576,6 +576,14 @@ class HVSubMainWindow(QMainWindow):
                 lambda paused: self.task_manager.pause() if paused else self.task_manager.resume()
             )
             self.tts_view.ai_stop_requested.connect(self.task_manager.cancel)
+            if hasattr(self.tts_view, "qa_action_requested"):
+                self.tts_view.qa_action_requested.connect(self._handle_ai_qa_action)
+            if hasattr(self.tts_view, "translation_quality_mode_changed"):
+                self.tts_view.translation_quality_mode_changed.connect(self._on_translation_quality_mode_changed)
+            if hasattr(self.tts_view, "ai_card"):
+                saved_qm = str(self.config.get("translation_quality_mode", "high") or "high")
+                self.tts_view.ai_card.set_quality_mode(saved_qm)
+                self._refresh_ai_card_model_badge()
             if hasattr(self, "cmb_hdr_res") and hasattr(self.tts_view, "cmb_exp_res"):
                 self.cmb_hdr_res.currentIndexChanged.connect(self._sync_hdr_export_to_tts)
                 self.cmb_hdr_fps.currentIndexChanged.connect(self._sync_hdr_export_to_tts)
@@ -1539,8 +1547,151 @@ class HVSubMainWindow(QMainWindow):
         if 0 <= row < len(self.current_segments):
             seg = self.current_segments[row]
             seg.translated_text = text
+            seg.dubbing_text = text
+            seg.manual_edited = True
+            seg.translate_status = "manual"
+            seg.review_status = "manual"
             self.db.update_segment(seg)
             self.translate_view.set_segments(self.current_segments)
+
+    def _refresh_ai_card_model_badge(self) -> None:
+        if not hasattr(self, "tts_view") or not hasattr(self.tts_view, "ai_card"):
+            return
+        from core.openai_translation_engine import TRANSLATION_QUALITY_MODES
+
+        qm = str(self.config.get("translation_quality_mode", "high") or "high")
+        mode_lbl = TRANSLATION_QUALITY_MODES.get(qm, TRANSLATION_QUALITY_MODES["high"])["label"]
+        tr_pid, tr_mid = self.translate_view.current_provider_and_model() if hasattr(self, "translate_view") else ("openai", "")
+        if tr_pid == "openai" or not tr_mid:
+            model_disp = tr_mid or str(self.config.get("openai_translation_model", "gpt-4.1") or "gpt-4.1")
+            prov_disp = "OpenAI API"
+        else:
+            model_disp = tr_mid
+            prov_disp = tr_pid
+        self.tts_view.ai_card.set_active_model_label(f"{prov_disp}: {model_disp} · {mode_lbl}")
+
+    def _on_translation_quality_mode_changed(self, mode: str) -> None:
+        clean = mode if mode in ("fast", "high", "deep") else "high"
+        self.config.set("translation_quality_mode", clean, save=True)
+        self._refresh_ai_card_model_badge()
+
+    def _handle_ai_qa_action(self, action: str) -> None:
+        """Thực thi trực tiếp các nút kiểm định chất lượng AI (§13): Quét lại, Dịch bù, Biên tập, Kiểm tra xưng hô/sai nghĩa, Căn chỉnh thời lượng."""
+        if action == "rescan_speech":
+            vid = getattr(self.tts_view, "_video_path", None)
+            if not vid or not Path(vid).is_file():
+                QMessageBox.information(self, "Chưa chọn video", "Vui lòng chọn video nguồn trước khi quét lại lời thoại.")
+                return
+            self.current_segments = []
+            self.start_auto_dub_pipeline(Path(vid))
+            return
+
+        if not self.current_segments:
+            QMessageBox.information(self, "Chưa có phụ đề", "Chưa có câu thoại nào để kiểm định hoặc hiệu đính.")
+            return
+
+        if action == "check_pronouns":
+            self.open_glossary_dialog()
+            self.tts_view.run_full_cue_audit()
+            return
+
+        tr_pid, tr_mid = self.translate_view.current_provider_and_model()
+        if not tr_pid:
+            tr_pid = str(self.config.get("default_translate_provider", "openai") or "openai")
+        if tr_pid == "openai" and not tr_mid:
+            tr_mid = str(self.config.get("openai_translation_model", "gpt-4.1") or "gpt-4.1")
+
+        if action == "fill_missing_trans":
+            from core.openai_translation_engine import contains_chinese_chars
+
+            missing = [
+                i for i, s in enumerate(self.current_segments)
+                if not (s.translated_text or "").strip() or contains_chinese_chars(s.translated_text)
+            ]
+            if not missing:
+                QMessageBox.information(self, "Đủ bản dịch", "Không có câu nào bị thiếu bản dịch hoặc còn sót tiếng Trung.")
+                self.tts_view.run_full_cue_audit()
+                return
+            self._run_translation(tr_pid, tr_mid, indices=missing)
+            return
+
+        if action in ("polish_natural", "check_meaning"):
+            try:
+                prov = self.registry.get_translate_provider(tr_pid)
+            except Exception as exc:
+                QMessageBox.warning(self, "Chưa cấu hình AI", str(exc))
+                return
+            if not bool(getattr(prov, "SUPPORTS_STRUCTURED_OUTPUTS", False)):
+                self._run_translation(tr_pid, tr_mid, indices=None)
+                return
+            from core.openai_translation_engine import (
+                OpenAICinematicTranslationEngine,
+                OpenAIRoleModelConfig,
+                ProjectContextMemory,
+            )
+
+            rm = OpenAIRoleModelConfig.from_config(self.config)
+            if tr_mid:
+                rm.translation_model = tr_mid
+                rm.review_model = tr_mid
+            pid = int(self.current_project.id) if (self.current_project and self.current_project.id is not None) else 0
+            glossary = self.db.list_glossary(pid) if pid > 0 else []
+            pronouns = self.db.list_pronouns(pid) if pid > 0 else []
+            mem = ProjectContextMemory()
+            mem.merge_user_overrides(glossary, pronouns)
+            eng = OpenAICinematicTranslationEngine(
+                prov,
+                role_models=rm,
+                quality_mode=str(self.config.get("translation_quality_mode", "high") or "high"),
+            )
+
+            def _job(_ctrl, progress):
+                from core.openai_translation_engine import MultiPassReport
+
+                rep = MultiPassReport(quality_mode=eng.quality_mode, model_used=rm.review_model, review_model=rm.review_model, memory=mem)
+                progress(15, 100, "Đang phân tích ngữ cảnh & hồ sơ nhân vật...")
+                eng.run_pass1_context(self.current_segments, mem, model_id=rm.context_model, report=rep)
+                progress(55, 100, "Đang kiểm duyệt độc lập & biên tập lời thoại tự nhiên...")
+                revised = eng.run_pass4_independent_review(
+                    self.current_segments,
+                    mem,
+                    review_model_id=rm.review_model,
+                    target_lang="vi",
+                    report=rep,
+                    only_suspect=False,
+                )
+                if pid > 0:
+                    self.db.update_segments_batch(self.current_segments)
+                progress(100, 100, f"Hoàn tất kiểm duyệt — đã cải thiện {len(revised)} câu.")
+                return revised
+
+            def _done(revised: list[str]):
+                self.translate_view.set_segments(self.current_segments)
+                self.tts_view.set_data(self.current_segments, self.current_voice_map)
+                self.tts_view.run_full_cue_audit()
+                QMessageBox.information(
+                    self,
+                    "Hoàn tất kiểm duyệt AI",
+                    f"Đã đối chiếu nguyên bản và cải thiện {len(revised)} câu thoại (bảo toàn 100% câu sửa thủ công).",
+                )
+
+            try:
+                self.task_manager.submit("Kiểm duyệt & Biên tập bản dịch AI", _job, on_finished=_done)
+            except RuntimeError as exc:
+                QMessageBox.warning(self, "Đang bận", str(exc))
+            return
+
+        if action == "align_timing":
+            tol_ms = int(self.config.get("sync_tolerance_ms", 120) or 120)
+            drift_rows = [
+                i for i, s in enumerate(self.current_segments)
+                if "SYNC_DRIFT" in (getattr(s, "quality_flags", []) or [])
+                or (s.tts_duration_ms > 0 and s.target_duration_ms > 0 and s.tts_duration_ms > s.target_duration_ms + tol_ms)
+            ]
+            if not drift_rows:
+                QMessageBox.information(self, "Đồng bộ tốt", f"Tất cả các câu giọng đọc đang nằm trong ngưỡng ±{tol_ms} ms.")
+                return
+            self._run_smart_dubbing(params=self.tts_view.current_audio_params(), target_indices=drift_rows, only_failed=False)
 
     def on_dub_voice_map_updated(self, voice_map: dict[str, CharacterVoiceConfig]) -> None:
         self.current_voice_map = dict(voice_map)
@@ -1675,6 +1826,37 @@ class HVSubMainWindow(QMainWindow):
         ws = ProjectWorkspace.create(self.config.resolve_path("export_dir"), pid, vid, job_id=job_token)
 
         tr_pid, tr_mid = self.translate_view.current_provider_and_model()
+        q_mode = (
+            self.tts_view.ai_card.current_quality_mode()
+            if (hasattr(self, "tts_view") and hasattr(self.tts_view, "ai_card"))
+            else str(self.config.get("translation_quality_mode", "high") or "high")
+        )
+        if tr_pid == "openai" and not tr_mid:
+            tr_mid = str(self.config.get("openai_translation_model", "gpt-4.1") or "gpt-4.1")
+
+        # Chế độ Chuyên sâu hiển thị dự kiến số lượt gọi API & chi phí trước khi chạy (§10)
+        if q_mode == "deep" and tr_pid == "openai":
+            from core.openai_translation_engine import estimate_translation_cost
+
+            est = estimate_translation_cost(
+                num_segments=max(20, len(self.current_segments)),
+                quality_mode="deep",
+                model_id=tr_mid or "gpt-4.1",
+                use_vision=True,
+            )
+            ans = QMessageBox.question(
+                self,
+                "Xác nhận chế độ dịch Chuyên sâu (OpenAI API)",
+                f"{est['summary_vi']}\n\n"
+                "Bao gồm: Ngữ cảnh + Bộ nhớ nhân vật + Dịch chuẩn ID + Biên tập tự nhiên + Kiểm duyệt độc lập + Phân tích khung hình Vision + Tối ưu lời đọc TTS.\n"
+                "Bạn có muốn tiếp tục chạy không?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
+        self._refresh_ai_card_model_badge()
         job = AutoPipelineJob(
             project_id=pid,
             job_id=job_token,
@@ -1689,6 +1871,9 @@ class HVSubMainWindow(QMainWindow):
             source_language="auto",
             translate_provider_id=tr_pid,
             translate_model_id=tr_mid,
+            translation_quality_mode=q_mode,
+            enable_vision_context=(q_mode == "deep"),
+            sync_tolerance_ms=int(self.config.get("sync_tolerance_ms", 120) or 120),
             render_video=bool(render_video and vid is not None),
             hardsub_enabled=True,
             clone_consent_confirmed=self.clone_consent_confirmed,

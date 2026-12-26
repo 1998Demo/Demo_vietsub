@@ -68,6 +68,35 @@ class Segment:
     tts_duration_ms: int = 0
     tts_speed_applied: float = 1.0
     duration_warning: str = ""
+    # Quản lý ID ổn định, tách riêng 3 trường chữ (Original / Translated / Dubbing) & trạng thái kiểm duyệt
+    cue_id: str = ""
+    dubbing_text: str = ""
+    listener_id: str = ""
+    translate_status: str = "pending"  # pending | ok | warning | error | manual
+    review_status: str = "pending"     # pending | approved | revised | flagged | manual
+    tts_status: str = "pending"        # pending | ok | warning | error
+    manual_edited: bool = False
+    quality_flags: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.cue_id:
+            if self.id is not None and int(self.id) > 0:
+                self.cue_id = f"cue_{int(self.id):05d}"
+            else:
+                self.cue_id = f"cue_idx_{int(self.index):05d}"
+
+    @property
+    def stable_id(self) -> str:
+        if not self.cue_id:
+            if self.id is not None and int(self.id) > 0:
+                self.cue_id = f"cue_{int(self.id):05d}"
+            else:
+                self.cue_id = f"cue_idx_{int(self.index):05d}"
+        return self.cue_id
+
+    @property
+    def effective_dubbing_text(self) -> str:
+        return (self.dubbing_text or self.translated_text or self.source_text or "").strip()
 
     @property
     def target_duration_ms(self) -> int:
@@ -120,6 +149,11 @@ class TranslateContext:
     source_lang: str = "auto"
     target_lang: str = "vi"
     model: str = ""
+    genre: str = "auto"
+    quality_mode: str = "high"  # fast | high | deep
+    character_memory_text: str = ""
+    scene_summary: str = ""
+    pass_name: str = "translate"  # context | translate | polish | review | dubbing
 
 
 @dataclass

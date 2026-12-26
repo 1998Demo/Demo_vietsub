@@ -64,6 +64,17 @@ class CueAuditSummary:
     first_error_cue_index: int = -1
     first_voiced_cue_index: int = -1
     issues: list[CueIssue] = field(default_factory=list)
+    # 10 chỉ số kiểm định chất lượng AI trực tiếp (§13 — tuyệt đối không giả lập)
+    total_source_subtitles: int = 0
+    translated_ok_count: int = 0
+    missing_translation_count: int = 0
+    chinese_remaining_count: int = 0
+    context_suspect_count: int = 0
+    pronoun_check_count: int = 0
+    timing_drift_count: int = 0
+    overlap_count: int = 0
+    s1_coverage_pct: float = 0.0
+    lip_sync_verified: bool = False
 
     @property
     def unique_issue_cue_ids(self) -> set[str]:
@@ -144,8 +155,10 @@ def audit_dubbing_cues(
     overflow_tolerance_ms: int = 120,
 ) -> CueAuditSummary:
     """Kiểm định toàn bộ danh sách câu thoại/clip TTS sau AI Pipeline hoặc sau khi chỉnh sửa."""
+    from core.openai_translation_engine import contains_chinese_chars
+
     ignored_set = ignored_issue_ids or set()
-    summary = CueAuditSummary(total=len(cues))
+    summary = CueAuditSummary(total=len(cues), total_source_subtitles=len(cues))
     if not cues:
         return summary
 
@@ -158,12 +171,13 @@ def audit_dubbing_cues(
         win_ms = max(0, end_ms - start_ms)
         src_txt = str(getattr(c, "source_text", "") or "").strip()
         tr_txt = str(getattr(c, "translated_text", "") or "").strip()
-        tts_txt = str(getattr(c, "tts_text", "") or tr_txt).strip()
+        tts_txt = str(getattr(c, "dubbing_text", "") or getattr(c, "tts_text", "") or tr_txt).strip()
         speaker_id = str(getattr(c, "speaker_id", "") or "NV1")
         voice_id = str(getattr(c, "voice_id", "") or "")
-        audio_path = str(getattr(c, "audio_path", "") or "")
+        audio_path = str(getattr(c, "audio_path", "") or getattr(c, "tts_audio_path", "") or "")
         err_msg = sanitize_log_text(str(getattr(c, "error", "") or getattr(c, "error_message", "") or "").strip())
-        manual_edited = bool(getattr(c, "manual_edited", False) or getattr(c, "dirty_tts", False))
+        q_flags = set(getattr(c, "quality_flags", []) or [])
+        manual_edited = bool(getattr(c, "manual_edited", False) or getattr(c, "manual_text_edited", False) or getattr(c, "dirty_tts", False))
         if manual_edited:
             summary.manual_count += 1
 
@@ -206,9 +220,23 @@ def audit_dubbing_cues(
 
         if not src_txt and not tr_txt:
             _add("stt", "warning", "EMPTY_SOURCE", "Đoạn thoại trống nội dung gốc.", "Nhập hoặc tách lại phụ đề tại mốc này.")
+            summary.missing_translation_count += 1
         elif not tr_txt:
             _add("translate", "error", "EMPTY_TRANSLATION", "Chưa có bản dịch tiếng Việt.", "Dịch lại câu này hoặc nhập bản dịch thủ công.")
+            summary.missing_translation_count += 1
             cue_blocked = True
+        elif contains_chinese_chars(tr_txt) or contains_chinese_chars(tts_txt):
+            _add("translate", "error", "CHINESE_REMAINING", "Bản dịch vẫn còn sót chữ tiếng Trung chưa dịch.", "Bấm [Dịch bù/Chạy lại] để dịch sạch chữ Trung.")
+            summary.chinese_remaining_count += 1
+        else:
+            summary.translated_ok_count += 1
+
+        if "CONTEXT_SUSPECT" in q_flags or "DUPLICATE_TRANSLATION" in q_flags or "TRUNCATED" in q_flags:
+            summary.context_suspect_count += 1
+            _add("translate", "warning", "CONTEXT_SUSPECT", "Nghi vấn sai ngữ cảnh / dịch máy / cắt cụt ý.", "Bấm [Kiểm tra sai nghĩa] hoặc [Biên tập tự nhiên hơn].")
+        if "PRONOUN_CHECK" in q_flags:
+            summary.pronoun_check_count += 1
+            _add("translate", "warning", "PRONOUN_CHECK", "Cần kiểm tra lại cách xưng hô giữa các nhân vật.", "Bấm [Kiểm tra xưng hô] hoặc chỉnh trực tiếp trên bảng nhân vật.")
 
         if not cue_blocked:
             readable, real_dur_ms, rms, wav_err = inspect_wav_health(audio_path)
@@ -226,7 +254,7 @@ def audit_dubbing_cues(
                 summary.valid_audio_count += 1
                 if summary.first_voiced_cue_index < 0:
                     summary.first_voiced_cue_index = idx
-                eff_dur = real_dur_ms or int(getattr(c, "audio_duration_ms", 0) or 0)
+                eff_dur = real_dur_ms or int(getattr(c, "audio_duration_ms", getattr(c, "tts_duration_ms", 0)) or 0)
                 if rms < silence_rms_threshold:
                     _add(
                         "tts",
@@ -237,16 +265,18 @@ def audit_dubbing_cues(
                     )
                 if win_ms > 0 and eff_dur > win_ms + overflow_tolerance_ms:
                     over_ms = eff_dur - win_ms
+                    summary.timing_drift_count += 1
                     _add(
                         "sync",
                         "warning",
                         "AUDIO_OVERFLOW",
-                        f"Giọng đọc dài hơn khung thoại +{over_ms} ms ({eff_dur} ms > {win_ms} ms).",
-                        "Rút gọn bản dịch hoặc tăng tốc độ đọc nhẹ.",
+                        f"Lệch thời gian +{over_ms} ms > ±{overflow_tolerance_ms} ms ({eff_dur} ms > {win_ms} ms).",
+                        "Tối ưu lời đọc (dubbing_text) hoặc bấm [Căn chỉnh thời lượng].",
                     )
                 eff_start = int(getattr(c, "effective_audio_start_ms", start_ms))
                 eff_end = eff_start + max(eff_dur, win_ms)
                 if video_duration_ms > 0 and eff_end > video_duration_ms + 150:
+                    summary.timing_drift_count += 1
                     _add(
                         "sync",
                         "warning",
@@ -273,6 +303,7 @@ def audit_dubbing_cues(
         idx_a, cid_a, spk_a, _sa, ea = active_audio_windows[i]
         idx_b, cid_b, spk_b, sb, _eb = active_audio_windows[i + 1]
         if spk_a == spk_b and ea - sb > 120:
+            summary.overlap_count += 1
             iid = f"{cid_b}:TIMING_OVERLAP"
             is_ign = iid in ignored_set
             c_b = cues[idx_b]
@@ -290,8 +321,8 @@ def audit_dubbing_cues(
                     voice_id=str(getattr(c_b, "voice_id", "") or ""),
                     source_text=str(getattr(c_b, "source_text", "") or ""),
                     translated_text=str(getattr(c_b, "translated_text", "") or ""),
-                    reason=f"Chồng tiếng cùng vai {spk_b} với câu #{idx_a + 1} ({ea - sb} ms).",
-                    fix_hint="Dịch mốc bắt đầu câu sau hoặc rút gọn câu trước.",
+                    reason=f"Chồng tiếng giữa câu #{idx_a + 1} ({spk_a}) và câu #{idx_b + 1} ({spk_b}) ({ea - sb} ms).",
+                    fix_hint="Dịch mốc bắt đầu câu sau hoặc tối ưu lời đọc câu trước.",
                     ignored=is_ign,
                 )
             )
@@ -300,4 +331,5 @@ def audit_dubbing_cues(
             else:
                 summary.warning_count += 1
 
+    summary.s1_coverage_pct = round((summary.translated_ok_count / max(1, summary.total_source_subtitles)) * 100.0, 1)
     return summary

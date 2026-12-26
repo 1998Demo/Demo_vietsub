@@ -95,6 +95,12 @@ class AutoTrackCue:
 
     source_text: str = ""
     translated_text: str = ""
+    dubbing_text: str = ""
+    listener_id: str = ""
+    translate_status: str = "pending"
+    review_status: str = "pending"
+    tts_status: str = "pending"
+    quality_flags: list[str] = field(default_factory=list)
 
     audio_path: str = ""
     audio_duration_ms: int = 0
@@ -179,6 +185,13 @@ class AutoTrackCue:
             audio_end_ms=seg.start_ms + dur,
             source_text=seg.source_text or "",
             translated_text=seg.translated_text or "",
+            dubbing_text=getattr(seg, "dubbing_text", "") or "",
+            listener_id=getattr(seg, "listener_id", "") or "",
+            translate_status=getattr(seg, "translate_status", "pending") or "pending",
+            review_status=getattr(seg, "review_status", "pending") or "pending",
+            tts_status=getattr(seg, "tts_status", "pending") or "pending",
+            manual_text_edited=bool(getattr(seg, "manual_edited", False)),
+            quality_flags=list(getattr(seg, "quality_flags", []) or []),
             audio_path=seg.tts_audio_path or "",
             audio_duration_ms=seg.tts_duration_ms or 0,
             voice_id=voice_id,

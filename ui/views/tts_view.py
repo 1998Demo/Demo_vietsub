@@ -151,6 +151,8 @@ class TTSView(QWidget):
     play_audio_file_requested = Signal(Path)
     ai_pause_toggled = Signal(bool)
     ai_stop_requested = Signal()
+    qa_action_requested = Signal(str)  # rescan_speech | fill_missing_trans | polish_natural | check_pronouns | check_meaning | align_timing
+    translation_quality_mode_changed = Signal(str)  # fast | high | deep
 
     def __init__(
         self,
@@ -255,6 +257,19 @@ class TTSView(QWidget):
         self.ai_card.issue_preview_requested.connect(self.on_preview_row)
         self.ai_card.issue_edit_requested.connect(self._edit_audit_issue)
         self.ai_card.issue_retry_requested.connect(self._retry_single_audit_issue)
+        # Nối chế độ chất lượng dịch & đủ 11 nút kiểm định chất lượng AI thực tế (§10, §13)
+        self.ai_card.quality_mode_changed.connect(self.translation_quality_mode_changed.emit)
+        self.ai_card.rescan_speech_requested.connect(lambda: self.qa_action_requested.emit("rescan_speech"))
+        self.ai_card.fill_missing_trans_requested.connect(lambda: self.qa_action_requested.emit("fill_missing_trans"))
+        self.ai_card.retranslate_selected_requested.connect(self._qa_retranslate_selected)
+        self.ai_card.polish_natural_requested.connect(lambda: self.qa_action_requested.emit("polish_natural"))
+        self.ai_card.check_pronouns_requested.connect(lambda: self.qa_action_requested.emit("check_pronouns"))
+        self.ai_card.check_meaning_requested.connect(lambda: self.qa_action_requested.emit("check_meaning"))
+        self.ai_card.regen_voice_requested.connect(self._qa_regen_voice)
+        self.ai_card.align_timing_requested.connect(lambda: self.qa_action_requested.emit("align_timing"))
+        self.ai_card.preview_selected_requested.connect(self._qa_preview_selected)
+        self.ai_card.goto_next_error_requested.connect(self._qa_goto_next_error)
+        self.ai_card.undo_edit_requested.connect(self._qa_undo_edit)
 
         self.cue_inspector = CueInspectorCard()
         self.cue_inspector.switch_to_ai_requested.connect(self.show_right_ai_panel)
@@ -1692,6 +1707,65 @@ class TTSView(QWidget):
         if 0 <= cue_idx < len(self._segments):
             self.dub_selected_requested.emit([cue_idx], self.current_audio_params())
             show_toast(self, f"Đang chạy lại riêng câu #{cue_idx + 1} (giữ nguyên các câu đã đạt)...", "info")
+
+    def _qa_selected_row_index(self) -> int:
+        if self._selected_cue_id:
+            r = self._find_segment_row_by_cue(self._selected_cue_id)
+            if 0 <= r < len(self._segments):
+                return r
+        if hasattr(self, "table"):
+            r = self.table.currentRow()
+            if 0 <= r < len(self._segments):
+                return r
+        return 0 if self._segments else -1
+
+    def _qa_retranslate_selected(self) -> None:
+        r = self._qa_selected_row_index()
+        if 0 <= r < len(self._segments):
+            self.retranslate_cue_requested.emit(r)
+            show_toast(self, f"Đang dịch lại câu #{r + 1}...", "info")
+        else:
+            show_toast(self, "Chưa có câu thoại nào để dịch lại.", "warning")
+
+    def _qa_regen_voice(self) -> None:
+        dirty = [
+            r for r, s in enumerate(self._segments)
+            if (s.duration_warning or "").startswith("LỖI")
+            or not (s.tts_audio_path and Path(s.tts_audio_path).is_file())
+        ]
+        if dirty:
+            self.dub_selected_requested.emit(dirty, self.current_audio_params())
+            show_toast(self, f"Đang tạo lại giọng cho {len(dirty)} câu thiếu/lỗi...", "info")
+            return
+        r = self._qa_selected_row_index()
+        if 0 <= r < len(self._segments):
+            self.dub_selected_requested.emit([r], self.current_audio_params())
+            show_toast(self, f"Đang tạo lại giọng cho câu #{r + 1}...", "info")
+        else:
+            show_toast(self, "Chưa có câu thoại nào để tạo giọng.", "warning")
+
+    def _qa_preview_selected(self) -> None:
+        r = self._qa_selected_row_index()
+        if 0 <= r < len(self._segments) and self._segments[r].tts_audio_path and Path(self._segments[r].tts_audio_path).is_file():
+            self.on_preview_row(r)
+        else:
+            self._play_dubbed_preview()
+
+    def _qa_goto_next_error(self) -> None:
+        summ = getattr(self.ai_card, "_audit_summary", None)
+        if summ is not None and summ.issues:
+            active_issues = [it for it in summ.issues if not it.ignored]
+            if active_issues:
+                iss = active_issues[self._issue_cursor % len(active_issues)]
+                self._issue_cursor += 1
+                self._goto_audit_issue(iss.index, iss.start_ms)
+                return
+        self._jump_next_sync_issue()
+
+    def _qa_undo_edit(self) -> None:
+        if hasattr(self, "text_studio_panel") and hasattr(self.text_studio_panel, "undo"):
+            self.text_studio_panel.undo()
+            show_toast(self, "Đã hoàn tác chỉnh sửa gần nhất.", "info")
 
     def _save_layout_state(self, *_args) -> None:
         try:

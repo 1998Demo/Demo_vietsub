@@ -38,7 +38,7 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
+from ui.widgets.source_video_panel import SafeSinkVideoWidget
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -1069,9 +1069,8 @@ class VideoMergeView(QWidget):
         video_box.setMinimumHeight(180)
         vl = QVBoxLayout(video_box)
         vl.setContentsMargins(0, 0, 0, 0)
-        self.video_widget = QVideoWidget()
-        self.video_widget.setStyleSheet("background-color: #06070A;")
-        self.media_player.setVideoOutput(self.video_widget)
+        self.video_widget = SafeSinkVideoWidget(video_box)
+        self.media_player.setVideoSink(self.video_widget.video_sink)
         vl.addWidget(self.video_widget)
         cl.addWidget(video_box, 1)
 

@@ -50,7 +50,12 @@ class AutoTracksBridge(QObject):
             cue.source_text = seg.source_text or cue.source_text
             if not cue.content_locked and not cue.manual_text_edited:
                 cue.translated_text = seg.translated_text or ""
+                cue.dubbing_text = getattr(seg, "dubbing_text", "") or cue.translated_text
             cue.speaker_id = seg.speaker_id or cue.speaker_id
+            cue.listener_id = getattr(seg, "listener_id", "") or cue.listener_id
+            cue.translate_status = getattr(seg, "translate_status", "ok") or "ok"
+            cue.review_status = getattr(seg, "review_status", "pending") or "pending"
+            cue.quality_flags = list(getattr(seg, "quality_flags", []) or [])
             if not cue.timing_locked:
                 cue.orig_start_ms = seg.start_ms
                 cue.orig_end_ms = seg.end_ms
@@ -84,6 +89,9 @@ class AutoTracksBridge(QObject):
             cue.source_text = seg.source_text or cue.source_text
             if (seg.translated_text or "").strip() and not cue.content_locked and not cue.manual_text_edited:
                 cue.translated_text = seg.translated_text
+                cue.dubbing_text = getattr(seg, "dubbing_text", "") or cue.translated_text
+            cue.tts_status = getattr(seg, "tts_status", "ok") or "ok"
+            cue.quality_flags = list(getattr(seg, "quality_flags", []) or [])
             cue.audio_path = seg.tts_audio_path or cue.audio_path
             if seg.tts_duration_ms > 0:
                 cue.audio_duration_ms = seg.tts_duration_ms
