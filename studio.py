@@ -12,6 +12,7 @@ import font_manager
 import gemini_provider
 import gemini_settings_dialog
 import performance_engine
+import subtitle_style_panel
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -862,9 +863,13 @@ class Studio:
         self.media_panel.pack(fill='both',expand=True)
         return
     self.media_panel=None
+    if name=='Phụ đề':
+        self.sub_style_panel=subtitle_style_panel.LiveSubtitleStylePanel(p,self)
+        self.sub_style_panel.pack(fill='both',expand=True)
+        return
+    self.sub_style_panel=None
     label(box(p,bg='main_panel_bg'),name,'text_primary',11,True)
-    entries={'Phụ đề':[('🎙 Bóc phụ đề (STT)...',lambda:stt_studio.open_manual_stt(self)),('Nhập SRT',self.import_sub),('Thêm phụ đề',lambda:self.add('S2')),('Thêm chữ gốc',lambda:self.add('S1')),('Thêm tiêu đề',lambda:self.add('T1'))]+[(a,lambda a=a:self.dialog(a)) for a in self.actions]+[('Xuất SRT / ASS',self.save_sub)],
-        'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
+    entries={'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
         'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
     for title,fn in entries[name]:btn(p,title,fn,False,'top',anchor='w')
  def folder(self):
@@ -1615,12 +1620,27 @@ class Studio:
     self.view.focus_set();self.boxdrag=None;self._pan_drag=None
     if self.region is not None:
         self.region=(e.x,e.y);return
+    # Check delete 'X' badge on active subtitle bounding box first
+    del_hit=getattr(self,'_ov_del_rect',None)
+    if del_hit:
+        dx0,dy0,dx1,dy1,dc=del_hit
+        if dx0<=e.x<=dx1 and dy0<=e.y<=dy1:
+            self.tl_actions.delete_subtitle_clip(dc,delete_linked_audio=False,interactive=False)
+            return
     for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
-        if x-5<=e.x<=r+5 and y-5<=e.y<=b+5:
-            self.choose(c)
+        if x-8<=e.x<=r+8 and y-8<=e.y<=b+8:
+            self.choose(c,False,False)
+            if c['k'] in TEXT:
+                # Single-click on subtitle on Player -> auto-open Left Live Subtitle & Font Panel (§01-02)
+                if self.page!='Phụ đề':self.panel('Phụ đề')
+                elif getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
+                    self.sub_style_panel.render()
             if c['k'] not in self.m['locked']:
                 s=c['style'] if c['k'] in TEXT else c
-                self.boxdrag=(c,e.x,e.y,s.copy(),abs(e.x-r)<9)
+                # Detect ANY of the 4 corners for proportional font/box resize!
+                near_l=abs(e.x-x)<10;near_r=abs(e.x-r)<10;near_t=abs(e.y-y)<10;near_b=abs(e.y-b)<10
+                corner='tl' if (near_l and near_t) else 'tr' if (near_r and near_t) else 'bl' if (near_l and near_b) else 'br' if (near_r and near_b) else ''
+                self.boxdrag=(c,e.x,e.y,s.copy(),corner)
             return
     if self.view_mode in ('100%','custom'):
         self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
@@ -1630,14 +1650,17 @@ class Studio:
     if self._pan_drag:
         return self._on_pan_move(e)
     if not getattr(self,'boxdrag',None):return
-    c,x,y,s,resize=self.boxdrag;self.mark((c['id'],'drag'))
+    c,x,y,s,corner=self.boxdrag;self.mark((c['id'],'drag'))
     t=c['style'] if c['k'] in TEXT else c
-    if resize:
+    if corner:
+        dx=(x-e.x) if 'l' in corner else (e.x-x)
+        dy=(y-e.y) if 't' in corner else (e.y-y)
+        delta=round((dx+dy)*0.35)
         key='size' if c['k'] in TEXT else 'w'
-        t[key]=max(8,min(240 if key=='size' else 100,s[key]+e.x-x))
+        t[key]=max(10,min(240 if key=='size' else 100,int(s[key])+delta))
     else:
-        for k,delta,z in [('x',e.x-x,self.W),('y',e.y-y,self.H)]:t[k]=max(0,min(99,round(s[k]+100*delta/z)))
-    self.inspector();self.refresh()
+        for k,delta,z in [('x',e.x-x,max(1,self.W)),('y',e.y-y,max(1,self.H))]:t[k]=max(0,min(99,round(s[k]+100*delta/z)))
+    self.inspector();self.schedule_refresh(45)
  def stop(self):
     self.epoch+=1;self.playing=False
     if hasattr(self,'icon_mgr'):
@@ -1825,7 +1848,7 @@ class Studio:
     if not self._view_img_id:
         v.delete('all')
         self._view_img_id=v.create_image(x,y,anchor='nw',image=self.pic)
-    self.bounds=[]
+    self.bounds=[];self._ov_del_rect=None
     # Fast overlay bounds: when playing, only check active binary-searched cues + C1/V2
     if not self.playing:
         for c in self.m['clips']:
@@ -1833,7 +1856,7 @@ class Studio:
             if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
             if k in TEXT:
                 s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
-                H=max(14,s['size']*min(w,h)/720*1.3);W=min(w,max(50,len(c['text'])*H*.49))
+                H=max(16,s['size']*min(w,h)/720*1.35);W=min(w,max(64,len(c['text'])*H*.49))
                 cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
                 rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
             elif k in ('C1','V2'):
@@ -1842,9 +1865,20 @@ class Studio:
             self.bounds.append((*rect,c))
             if self.sel==c['id']:
                 p=self.tm.colors
-                v.create_rectangle(*rect,outline=p['accent'],tags='ov')
+                cyan='#00E5FF' if k in TEXT else p['accent']
+                v.create_rectangle(*rect,outline=cyan,width=2,tags='ov')
                 for a in rect[::2]:
-                    for b in rect[1::2]:v.create_rectangle(a-3,b-3,a+3,b+3,fill=p['text_primary'],outline=p['accent'],tags='ov')
+                    for b in rect[1::2]:v.create_rectangle(a-4,b-4,a+4,b+4,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
+                if k in TEXT:
+                    # Track + Font + Size pill (top-left) & Delete 'X' handle (top-right)
+                    badge=f"{k} · {c['style'].get('font','Arial')} {c['style'].get('size',40)}px"
+                    bx0,by0=rect[0],max(2,rect[1]-20)
+                    v.create_rectangle(bx0,by0,bx0+max(95,len(badge)*6.4),by0+18,fill='#0D1B24',outline=cyan,width=1,tags='ov')
+                    v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=cyan,font=('Segoe UI Semibold',-10),tags='ov')
+                    dx0,dy0=rect[2]-18,by0
+                    v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
+                    v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
+                    self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
     if self.grid_on:
         gl=self.tm.get('grid_line')
         for f in (1/3,2/3):
