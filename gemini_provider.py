@@ -521,7 +521,14 @@ def classify_http_error(code, body_text='', retry_after_hdr='', secret=''):
         return GeminiAPIError(404, f'HTTP 404 – Model hoặc endpoint (v1/v1beta) không tồn tại hoặc đã ngừng hỗ trợ. ({clean})', retryable=False)
     if code == 429:
         return GeminiAPIError(429, f'HTTP 429 – Vượt giới hạn tốc độ hoặc hết hạn mức quota Google Gemini. ({clean})', retryable=True, retry_after=ra)
-    if code in (500, 502, 503, 504):
+    if code == 503:
+        return GeminiAPIError(
+            503,
+            f'HTTP 503 – Máy chủ Google Gemini đang quá tải tạm thời (UNAVAILABLE). Đã tự động thử lại nhiều lần; hãy thử lại sau vài giây hoặc chọn model ổn định hơn (vd: gemini-2.5-flash). ({clean})',
+            retryable=True,
+            retry_after=ra,
+        )
+    if code in (500, 502, 504):
         return GeminiAPIError(code, f'HTTP {code} – Lỗi tạm thời từ máy chủ Google Gemini. ({clean})', retryable=True, retry_after=ra)
     return GeminiAPIError(code, f'HTTP {code} – Lỗi API Google Gemini. ({clean})', retryable=False)
 
@@ -529,11 +536,12 @@ def classify_http_error(code, body_text='', retry_after_hdr='', secret=''):
 class GeminiProvider:
     """Unified official Google Gemini Developer API Client with retry, cancel & usage telemetry."""
 
-    def __init__(self, api_key='', base_url=BASE_URL, registry=None, max_retries=2):
+    def __init__(self, api_key='', base_url=BASE_URL, registry=None, max_retries=5):
         self._api_key = (api_key or '').strip()
         self.base_url = base_url.rstrip('/')
         self.registry = registry or GeminiModelRegistry()
         self.max_retries = max_retries
+        self.on_retry = None  # Optional callback(attempt, max_retries, status_code, delay_s)
         self.usage_stats = {'requests': 0, 'input_tokens': 0, 'output_tokens': 0}
         self._cancel_events = {}
         self._stats_lock = threading.Lock()
@@ -567,6 +575,31 @@ class GeminiProvider:
     def has_key(self):
         return bool(self._api_key)
 
+    def _compute_retry_delay(self, attempt, err):
+        """Smart capped exponential backoff + jitter tuned for Gemini 503/429 high-demand spikes."""
+        if err.retry_after and err.retry_after > 0:
+            return min(15.0, float(err.retry_after) + random.uniform(0.1, 0.4))
+        base = 1.5 if err.status_code in (503, 429) else 0.8
+        return min(12.0, base * (1.85 ** attempt) + random.uniform(0.15, 0.55))
+
+    def _sleep_cancelable(self, delay_s, ev):
+        if ev is None:
+            time.sleep(delay_s)
+            return
+        end_t = time.monotonic() + max(0.0, delay_s)
+        while time.monotonic() < end_t:
+            if ev.is_set():
+                raise GeminiAPIError(0, 'Tác vụ đã bị hủy bởi người dùng.')
+            time.sleep(min(0.15, max(0.01, end_t - time.monotonic())))
+
+    def _notify_retry(self, attempt, err, delay_s):
+        cb = getattr(self, 'on_retry', None)
+        if callable(cb):
+            try:
+                cb(attempt + 1, self.max_retries, err.status_code, round(delay_s, 1))
+            except Exception:
+                pass
+
     def _request_json(self, method, path, params=None, body=None, timeout=60, job_id=''):
         if not self._api_key:
             raise GeminiAPIError(401, 'Chưa cấu hình Google Gemini API Key.')
@@ -596,8 +629,9 @@ class GeminiProvider:
                         last_err = classify_http_error(resp.status_code, resp.text, resp.headers.get('Retry-After', ''), self._api_key)
                         if not last_err.retryable or attempt >= self.max_retries:
                             raise last_err
-                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
-                        time.sleep(min(8.0, delay))
+                        delay = self._compute_retry_delay(attempt, last_err)
+                        self._notify_retry(attempt, last_err, delay)
+                        self._sleep_cancelable(delay, ev)
                         continue
                     payload = _json_loads_fast(resp.content)
                 elif self._session is not None:
@@ -608,8 +642,9 @@ class GeminiProvider:
                         last_err = classify_http_error(resp.status_code, resp.text, resp.headers.get('Retry-After', ''), self._api_key)
                         if not last_err.retryable or attempt >= self.max_retries:
                             raise last_err
-                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
-                        time.sleep(min(8.0, delay))
+                        delay = self._compute_retry_delay(attempt, last_err)
+                        self._notify_retry(attempt, last_err, delay)
+                        self._sleep_cancelable(delay, ev)
                         continue
                     payload = _json_loads_fast(resp.content)
                 else:
@@ -643,12 +678,13 @@ class GeminiProvider:
                 last_err = classify_http_error(he.code, body_err, ra, self._api_key)
                 if not last_err.retryable or attempt >= self.max_retries:
                     raise last_err from None
-                delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
-                time.sleep(min(8.0, delay))
+                delay = self._compute_retry_delay(attempt, last_err)
+                self._notify_retry(attempt, last_err, delay)
+                self._sleep_cancelable(delay, ev)
             except Exception as ue:
                 if isinstance(ue, URLError) or (_httpx is not None and isinstance(ue, _httpx.HTTPError)):
                     if attempt < self.max_retries:
-                        time.sleep(0.4 * (attempt + 1))
+                        self._sleep_cancelable(min(6.0, 0.8 * (attempt + 1)), ev)
                         continue
                     raise GeminiAPIError(0, f'Lỗi kết nối mạng tới Google Gemini: {redact_secret(ue, self._api_key)}') from None
                 raise

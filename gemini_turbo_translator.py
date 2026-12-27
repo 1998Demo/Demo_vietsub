@@ -270,28 +270,57 @@ class GeminiTurboTranslator:
                 for c, _ck in pairs
             ]
             b_chars = sum(len(q['sourceText']) for q in req_cues)
-            try:
-                res = self.provider.translate(
-                    req_cues,
-                    model_id=model_id,
-                    context=full_ctx,
-                    style_hint=style,
-                    target_lang=dst_lang,
-                    prev_context=prev_ctx,
-                    next_context=next_ctx,
-                    glossary=glossary,
-                    fast_mode=(speed_mode in ('Siêu nhanh', 'Cân bằng') and is_fast_gemini_model(model_id)),
-                    speed_mode=speed_mode,
-                    read_timeout=55 if is_fast_gemini_model(model_id) else 75,
-                )
-            except Exception as exc:
-                with self._state_lock:
-                    self.batch_states[bid].update(status='error', elapsed_s=round(time.monotonic() - b_start, 1))
-                if getattr(exc, 'status_code', 0) == 429:
+            prev_retry_cb = getattr(self.provider, 'on_retry', None)
+
+            def _on_provider_retry(att, max_att, code, delay_s):
+                if code in (503, 429):
                     with rate_lock:
-                        ra = float(getattr(exc, 'retry_after', 0.0) or 1.5)
-                        throttle_until[0] = max(throttle_until[0], time.monotonic() + min(5.0, ra))
-                raise
+                        throttle_until[0] = max(throttle_until[0], time.monotonic() + min(8.0, delay_s))
+                msg = f'⏳ Máy chủ Gemini quá tải tạm thời (HTTP {code}) — tự động thử lại lần {att}/{max_att} sau {delay_s:.1f}s…'
+                if on_log:
+                    on_log(msg)
+                if on_progress:
+                    on_progress(min(70, 22 + att * 4), msg)
+
+            self.provider.on_retry = _on_provider_retry
+            try:
+                res = None
+                for batch_try in range(2):
+                    try:
+                        res = self.provider.translate(
+                            req_cues,
+                            model_id=model_id,
+                            context=full_ctx,
+                            style_hint=style,
+                            target_lang=dst_lang,
+                            prev_context=prev_ctx,
+                            next_context=next_ctx,
+                            glossary=glossary,
+                            fast_mode=(speed_mode in ('Siêu nhanh', 'Cân bằng') and is_fast_gemini_model(model_id)),
+                            speed_mode=speed_mode,
+                            read_timeout=55 if is_fast_gemini_model(model_id) else 75,
+                        )
+                        break
+                    except Exception as exc:
+                        code = getattr(exc, 'status_code', 0)
+                        if code in (429, 503, 500, 502, 504):
+                            with rate_lock:
+                                ra = float(getattr(exc, 'retry_after', 0.0) or (4.0 if code == 503 else 1.8))
+                                throttle_until[0] = max(throttle_until[0], time.monotonic() + min(8.0, ra))
+                            if batch_try == 0 and not cancel_ev.is_set():
+                                msg = f'⏳ Lô #{bid + 1} gặp quá tải Gemini (HTTP {code}) — chờ 4.0s rồi thử lại lô…'
+                                if on_log:
+                                    on_log(msg)
+                                for _ in range(26):
+                                    if cancel_ev.is_set():
+                                        raise
+                                    time.sleep(0.15)
+                                continue
+                        with self._state_lock:
+                            self.batch_states[bid].update(status='error', elapsed_s=round(time.monotonic() - b_start, 1))
+                        raise
+            finally:
+                self.provider.on_retry = prev_retry_cb
 
             b_elapsed_s = round(time.monotonic() - b_start, 2)
             meta = res.get('meta') or {}
