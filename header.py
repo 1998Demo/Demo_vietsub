@@ -29,15 +29,11 @@ ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 
 
 def get_app_version():
-    pkg = Path(__file__).resolve().parent / 'package.json'
-    if pkg.is_file():
-        try:
-            ver = json.loads(pkg.read_text(encoding='utf8')).get('version', '')
-            if ver:
-                return 'v' + str(ver).lstrip('v')
-        except Exception:
-            pass
-    return APP_VERSION
+    try:
+        import version_info
+        return version_info.get_version_string()
+    except Exception:
+        return APP_VERSION
 
 
 def _rgba(hex_color, alpha=255):

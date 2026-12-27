@@ -1,0 +1,10 @@
+# DM Tun VN — Nhật ký cập nhật (Changelog)
+
+## v3.0.0
+- Khởi tạo nền tảng DM Tun VN Video Editor & AI Dubbing Studio.
+
+## v3.1.0 (2026-12-27 17:00:30)
+- feat: thiết lập quy trình phát hành tự động TunVN.exe và đóng gói phiên bản chính thức
+
+## v3.1.0 (2026-12-27 17:27:01)
+- feat: thiết lập quy trình phát hành tự động TunVN.exe và đóng gói phiên bản chính thức

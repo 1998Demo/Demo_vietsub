@@ -1,7 +1,10 @@
+import sys
 import traceback
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox as mb
+import version_info
+version_info.setup_frozen_environment()
 import branding_manager
 from studio import Studio
 
@@ -46,6 +49,25 @@ def main():
         pass
     root.lift()
     root.focus_force()
+    if '--smoke-check' in sys.argv:
+        meta = version_info.load_version_meta()
+        out_f = None
+        for idx, a in enumerate(sys.argv):
+            if a == '--smoke-out' and idx + 1 < len(sys.argv):
+                out_f = Path(sys.argv[idx + 1])
+        def _finish_smoke():
+            try:
+                if out_f is not None:
+                    out_f.write_text(
+                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|exe={sys.executable}\n",
+                        encoding='utf-8',
+                    )
+            finally:
+                try:
+                    root.editor.close()
+                except Exception:
+                    root.destroy()
+        root.after(600, _finish_smoke)
     root.mainloop()
 
 
