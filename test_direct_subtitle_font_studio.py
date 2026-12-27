@@ -35,10 +35,6 @@ class DirectSubtitleFontStudioTest(unittest.TestCase):
             '-c:v', 'libx264', '-preset', 'ultrafast', '-an', str(cls.vid),
         ], check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
-        # Isolate font prefs in temp dir during test
-        cls._orig_font_prefs = FM.FONT_PREFS_PATH
-        FM.FONT_PREFS_PATH = cls.td / 'font_prefs.json'
-
         cls.root = tk.Tk()
         cls.root.geometry('1380x820+10+10')
         cls.s = studio.Studio(cls.root)
@@ -68,7 +64,6 @@ class DirectSubtitleFontStudioTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        FM.FONT_PREFS_PATH = cls._orig_font_prefs
         try:
             cls.s.close()
         except Exception:
@@ -160,24 +155,21 @@ class DirectSubtitleFontStudioTest(unittest.TestCase):
         s._draw_overlays()
         self.root.update()
 
-    def test_04_font_favorites_persistence_glyph_check_and_missing_font(self):
-        # Toggle star favorite on 'Be Vietnam Pro'
-        is_fav = FM.toggle_favorite_font('Be Vietnam Pro')
-        self.assertTrue(is_fav)
-        # Add a non-existent font to favorites -> must show missing=True
-        FM.toggle_favorite_font('NonExistentFakeFont2026')
-        entries = FM.get_ordered_font_entries(self.root)
-        # Favorites must be at top of list, strictly deduplicated
-        self.assertEqual(entries[0]['group'], 'favorites')
-        fams = [e['family'].lower() for e in entries]
-        self.assertEqual(len(fams), len(set(fams)))
-        miss_e = next(e for e in entries if e['family'] == 'NonExistentFakeFont2026')
-        self.assertTrue(miss_e['missing'])
-        # Real Vietnamese glyph check on bundled Be Vietnam Pro TTF
+    def test_04_favorites_and_bold_pack_removed_and_clean_az_fonts(self):
+        # Verify Font Favorites & Bold Font Pack are completely removed (not just hidden!)
+        for removed in ('toggle_favorite_font', 'is_favorite_font', 'pin_favorite_top', 'DM_BOLD_FONT_PACK', 'render_font_tile_photo', 'FONT_CATEGORIES'):
+            self.assertFalse(hasattr(FM, removed), f'{removed} must be completely removed from font_manager')
+        self.assertFalse(hasattr(SSP.LiveSubtitleStylePanel, '_pick_bold_font'))
+        self.assertFalse(hasattr(SSP.LiveSubtitleStylePanel, '_toggle_star'))
+        # Verify pure A-Z sorted font list & real Vietnamese glyph support
+        fonts = FM.list_real_fonts(self.root)
+        self.assertGreater(len(fonts), 10)
+        self.assertEqual(fonts, sorted(fonts, key=lambda x: x.lower()))
         vi_ok, _msg = FM.verify_vietnamese_glyphs('Be Vietnam Pro')
         self.assertTrue(vi_ok)
-        # Remove fake missing font before UI capture
-        FM.toggle_favorite_font('NonExistentFakeFont2026')
+        # Verify clean real-typeface font name preview photo works
+        ph = FM.render_font_name_photo('Be Vietnam Pro', w=215, h=28)
+        self.assertIsNotNone(ph)
 
     def test_05_batch_50_cues_single_undo_export_and_screenshots(self):
         s = self.s
@@ -205,16 +197,16 @@ class DirectSubtitleFontStudioTest(unittest.TestCase):
         rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
         rw, rh = self.root.winfo_width(), self.root.winfo_height()
         img1 = ImageGrab.grab(bbox=(rx, ry, rx + rw, ry + rh))
-        p1 = ART_DIR / 'dm_direct_subtitle_8handles.png'
+        p1 = ART_DIR / 'dm_streamlined_subtitle_panel.png'
         img1.save(p1)
 
-        # Capture Screenshot 2: Open Visual Font Picker with Star Favorites
+        # Capture Screenshot 2: Open clean A-Z Font Dropdown (NO stars, NO favorites, NO bold cards)
         s.sub_style_panel._font_picker_open = True
         s.sub_style_panel.render()
         self.root.update()
         time.sleep(0.2)
         img2 = ImageGrab.grab(bbox=(rx, ry, rx + rw, ry + rh))
-        p2 = ART_DIR / 'dm_visual_font_picker_stars.png'
+        p2 = ART_DIR / 'dm_streamlined_font_dropdown.png'
         img2.save(p2)
 
         # TEST 24 & 25: Export real MP4 and verify ASS contains wrapped text & ZERO overlay handles!
