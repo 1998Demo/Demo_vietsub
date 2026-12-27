@@ -153,7 +153,7 @@ class ChatGPTTranslatorFullTest(unittest.TestCase):
                 yield b'event: response.output_text.delta'
                 yield b'data: {"type":"response.output_text.delta","delta":"{\\"cues\\":[]"}'
 
-        with patch.object(CGPT._requests, 'post', return_value=_FakeRespIncomplete()):
+        with patch.object(self.prov._http, 'post', return_value=_FakeRespIncomplete()):
             with self.assertRaises(CGPT.ChatGPTOAuthError) as ctx:
                 self.prov.translate_cues([{'cueId': 'c1', 'sourceText': '你好'}], model_id='gpt-5-mini')
             self.assertEqual(ctx.exception.kind, 'stream')
@@ -165,7 +165,7 @@ class ChatGPTTranslatorFullTest(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): pass
 
-        with patch.object(CGPT._requests, 'post', return_value=_FakeResp429()):
+        with patch.object(self.prov._http, 'post', return_value=_FakeResp429()):
             with self.assertRaises(CGPT.ChatGPTOAuthError) as ctx:
                 self.prov.translate_cues([{'cueId': 'c1', 'sourceText': '你好'}], model_id='gpt-5-mini')
             self.assertEqual(ctx.exception.kind, 'quota')
@@ -211,7 +211,7 @@ class ChatGPTTranslatorFullTest(unittest.TestCase):
             'analyze_frames': False, 'extra_prompt': '',
             'targets': [c1, c2], 'scene': [c1, c2],
         }
-        with patch.object(CGPT._requests, 'post', return_value=_FakeRespOK()):
+        with patch.object(self.prov._http, 'post', return_value=_FakeRespOK()):
             runner = TS.TranslationJobRunner(
                 s, cfg,
                 on_done=lambda r: done_box.setdefault('rep', r),
