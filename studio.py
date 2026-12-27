@@ -272,7 +272,7 @@ class Studio:
     left.add(upper,minsize=335,stretch='always');left.add(lower,height=self.tm.layout.get('timeline_h',256),minsize=171,stretch='never')
     rail=box(upper,'left','y',bg='sidebar_bg')
     rail_items=[
-        ('Media','media'),('Phụ đề','sub'),('Text','text'),('LUT','lut'),
+        ('Media','media'),('Phụ đề','sub'),('LUT','lut'),
         ('Sticker','sticker'),('Blur','blur'),('Hàng đợi','queue'),
         ('OCR','ocr'),('Xóa sub','remove_sub'),('Tách âm','audio'),('Công cụ','tools'),
     ]
