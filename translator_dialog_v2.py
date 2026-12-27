@@ -103,6 +103,13 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.v_post_clean = tk.BooleanVar(value=bool(self.prefs.get('post_clean', True)))
         self.v_protect_manual = tk.BooleanVar(value=bool(self.prefs.get('protect_manual', True)))
         self.v_use_cache = tk.BooleanVar(value=bool(self.prefs.get('use_cache', True)))
+        self.v_allow_fallback = tk.BooleanVar(value=bool(self.prefs.get('allow_fallback', False)))
+        self.v_opt_dubbing = tk.BooleanVar(value=bool(self.prefs.get('optimize_dubbing', True)))
+        self.v_ai_review = tk.BooleanVar(value=bool(self.prefs.get('ai_review', False)))
+        self._resume_translated = {}
+        if not hasattr(self.ui, 'char_memory') or self.ui.char_memory is None:
+            import character_memory as CM
+            self.ui.char_memory = CM.CharacterMemoryStore()
         w_init = str(self.prefs.get('workers', '16'))
         if w_init not in ('16', '12', '8', '4', '2', '1', 'Auto'):
             w_init = '16'
@@ -294,8 +301,21 @@ class ManualTranslatorDialog(tk.Toplevel):
                   bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI', -11)).pack(side='left')
 
         self.api_status_lbl = tk.Label(col, text='', bg=p['main_panel_bg'], fg=p['status_ok'],
-                                       font=('Segoe UI', -9), anchor='e')
-        self.api_status_lbl.pack(fill='x', pady=(0, 6))
+                                       font=('Segoe UI', -9), anchor='w')
+        self.api_status_lbl.pack(fill='x', pady=(0, 3))
+
+        # Quick model tools bar (§04, §09): Kiểm tra | Hạn mức | Nhân vật | Mặc định
+        r_mt = tk.Frame(col, bg=p['main_panel_bg']); r_mt.pack(fill='x', pady=(0, 7))
+        for txt, cmd in [
+            ('Kiểm tra', self._test_connection),
+            ('Hạn mức', self._open_quota_page),
+            ('👤 Nhân vật', self._open_char_memory),
+            ('Mặc định', self._reset_model_defaults),
+        ]:
+            tk.Button(r_mt, text=txt, command=cmd, bg=p['card_bg'], fg=p['text_secondary'],
+                      activebackground=p['hover_bg'], activeforeground=p['text_primary'],
+                      bd=0, padx=6, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(0, 4))
+        self.cb_model.bind('<<ComboboxSelected>>', lambda _e: self._update_model_badge())
 
         # 06. Phong cách dịch (Floating 3-column Visual Library!)
         r_st = tk.Frame(col, bg=p['main_panel_bg']); r_st.pack(fill='x', pady=(0, 8))
@@ -379,6 +399,15 @@ class ManualTranslatorDialog(tk.Toplevel):
                        bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
                        activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
         tk.Checkbutton(self.adv_box, text='Sử dụng bộ nhớ đệm (Cache)', variable=self.v_use_cache,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
+        tk.Checkbutton(self.adv_box, text='Tối ưu lời thoại lồng tiếng (TTS)', variable=self.v_opt_dubbing,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
+        tk.Checkbutton(self.adv_box, text='Tự chuyển model dự phòng khi gặp lỗi', variable=self.v_allow_fallback,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
+        tk.Checkbutton(self.adv_box, text='Kiểm duyệt chuyên sâu lần hai (AI Review)', variable=self.v_ai_review,
                        bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
                        activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
         r_cw = tk.Frame(self.adv_box, bg=p['secondary_panel_bg']); r_cw.pack(fill='x', pady=(4, 0))
@@ -873,6 +902,13 @@ class ManualTranslatorDialog(tk.Toplevel):
     def _set_speed_mode(self, mode):
         self.v_speed_mode.set(mode)
         self._style_speed_btns()
+        # Suggest recommended model for mode (§05) ONLY if available, without locking manual selection!
+        if self.v_provider.get() == 'Google Gemini':
+            rec = {'Nhanh': 'gemini-3.5-flash-lite', 'Cân bằng': 'gemini-4-hydrogen', 'Chuyên sâu': 'gemini-helium'}.get(mode)
+            vals = list(self.cb_model['values'] or [])
+            if rec and rec in vals:
+                self.v_model.set(rec)
+                self._update_model_badge()
 
     def _style_speed_btns(self):
         p = self.tm.colors
@@ -983,14 +1019,98 @@ class ManualTranslatorDialog(tk.Toplevel):
             'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
             'detect_chars': bool(self.v_detect_chars.get()), 'opt_cps': bool(self.v_opt_cps.get()),
             'max_cps': int(self.v_max_cps.get() or 19), 'post_clean': bool(self.v_post_clean.get()),
-            'ai_review': (sp == 'Chuyên sâu'), 'protect_manual': bool(self.v_protect_manual.get()),
+            'ai_review': bool(self.v_ai_review.get()), 'protect_manual': bool(self.v_protect_manual.get()),
             'use_cache': bool(self.v_use_cache.get()), 'workers': self.v_workers.get(),
+            'allow_fallback': bool(self.v_allow_fallback.get()),
+            'optimize_dubbing': bool(self.v_opt_dubbing.get()),
+            'existing_translated': dict(self._resume_translated) if self._resume_translated else None,
             'extra_prompt': self.txt_extra.get('1.0', 'end-1c').strip(),
             'targets': targets, 'scene': all_scene,
             '_src_text_snap': {c['id']: c.get('text', '') for c in targets},
             '_video_file_snap': self.ui.m.get('file', ''),
             '_session_id': getattr(self.ui, 'session_id', ''),
         }
+
+    def _update_model_badge(self):
+        mid = self.v_model.get().strip()
+        if self.v_provider.get() == 'Google Gemini':
+            reg = self.ui.gemini.registry
+            info = reg.models.get(mid)
+            role_b, tier_b, desc = reg.get_model_badges(mid, info)
+            conn = 'Đã kết nối' if self.ui.gemini.has_key else 'Chưa có API Key'
+            self.api_status_lbl.configure(
+                text=f'● {conn} • [{role_b} · {tier_b}] {desc}',
+                fg=self.tm.colors['status_ok'] if self.ui.gemini.has_key else self.tm.colors['status_warn'],
+            )
+
+    def _test_connection(self):
+        if self.v_provider.get() == 'Google Gemini':
+            def _w():
+                try:
+                    t0 = time.perf_counter()
+                    self.ui.gemini.validate_credentials()
+                    ms = int((time.perf_counter() - t0) * 1000)
+                    self.ui.q.put(lambda: self.api_status_lbl.configure(
+                        text=f'● Kết nối Google Gemini OK ({ms} ms) • {self.v_model.get()}',
+                        fg=self.tm.colors['status_ok'],
+                    ))
+                except Exception as exc:
+                    self.ui.q.put(lambda e=str(exc): self._show_quota_modal('Kiểm tra kết nối', e, 0, 0))
+            threading.Thread(target=_w, daemon=True).start()
+
+    def _open_quota_page(self):
+        import webbrowser
+        webbrowser.open('https://aistudio.google.com/apikey')
+
+    def _open_char_memory(self):
+        import character_memory as CM
+        CM.open_character_memory_dialog(self, self.tm, self.ui.char_memory)
+
+    def _reset_model_defaults(self):
+        self.v_provider.set('Google Gemini')
+        self.v_speed_mode.set('Cân bằng')
+        self._style_speed_btns()
+        self.v_workers.set('16')
+        self.v_allow_fallback.set(False)
+        self.v_opt_dubbing.set(True)
+        self.v_ai_review.set(False)
+        self.v_model.set('gemini-4-hydrogen')
+        self._update_model_badge()
+
+    def _show_quota_modal(self, title, err_msg, done_cnt, total_cnt):
+        """Theme-synced Quota / Pause Modal (§12) — NEVER shows raw JSON popups!"""
+        p = self.tm.colors
+        win = tk.Toplevel(self, bg=p['modal_bg'])
+        win.title(f'DM | {title}')
+        win.transient(self)
+        win.grab_set()
+        win.geometry('500x265')
+        fr = tk.Frame(win, bg=p['modal_bg'], padx=18, pady=16)
+        fr.pack(fill='both', expand=True)
+        tk.Label(fr, text=title.upper(), bg=p['modal_bg'], fg=p['status_warn'],
+                 font=('Segoe UI Bold', -13), anchor='w').pack(fill='x', pady=(0, 6))
+        rem = max(0, total_cnt - done_cnt)
+        info_txt = (
+            f'Model: {self.v_model.get()}\n'
+            f'Đã dịch: {done_cnt}/{total_cnt} câu  •  Còn lại: {rem} câu\n'
+            f'Kết quả đã dịch được giữ nguyên trong phiên để tiếp tục.'
+        ) if total_cnt > 0 else f'Model: {self.v_model.get()}'
+        tk.Label(fr, text=info_txt, bg=p['modal_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -11), justify='left', anchor='w').pack(fill='x', pady=(0, 6))
+        clean_err = str(err_msg or '')
+        if '{' in clean_err and '"error"' in clean_err:
+            clean_err = clean_err.split('{', 1)[0].strip() or 'API đang giới hạn yêu cầu tạm thời.'
+        tk.Label(fr, text=clean_err[:220], bg=p['secondary_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -10), justify='left', anchor='w', wraplength=455, padx=8, pady=6).pack(fill='x', pady=(0, 14))
+        bar = tk.Frame(fr, bg=p['modal_bg']); bar.pack(fill='x', side='bottom')
+        tk.Button(bar, text='Mở trang hạn mức', command=self._open_quota_page, bg=p['card_bg'], fg=p['text_secondary'],
+                  bd=0, padx=10, pady=6, cursor='hand2', font=('Segoe UI', -10)).pack(side='left')
+        tk.Button(bar, text='Tiếp tục sau', command=win.destroy, bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, padx=12, pady=6, cursor='hand2', font=('Segoe UI', -10)).pack(side='right')
+        tk.Button(bar, text='Thử lại / Tiếp tục', command=lambda: (win.destroy(), self._start_translation()),
+                  bg=p['accent'], fg=p['active_button_text'], bd=0, padx=14, pady=6, cursor='hand2',
+                  font=('Segoe UI Semibold', -10)).pack(side='right', padx=(0, 8))
+        win.bind('<Escape>', lambda _e: win.destroy())
 
     def _start_translation(self, retry_ids=None):
         if self.state == 'running':
@@ -1114,17 +1234,29 @@ class ManualTranslatorDialog(tk.Toplevel):
         if not self.winfo_exists():
             return
         self.last_report = rep
+        if rep.get('partial_translated'):
+            self._resume_translated.update(rep['partial_translated'])
+        if not rep.get('failed') and not rep.get('partial_error'):
+            self._resume_translated.clear()
         self.prog_strip.pack_forget()
         self._refresh_table()
         self._render_preview_frame()
         self._set_state('done')
+        if rep.get('partial_error'):
+            self._show_quota_modal(
+                'Tạm dừng dịch thuật',
+                str(rep['partial_error']),
+                int(rep.get('written', 0)),
+                int(rep.get('requested', 0)),
+            )
 
     def _on_error(self, err):
         if not self.winfo_exists():
             return
         self.prog_strip.pack_forget()
         if err != '__CANCELLED__':
-            mb.showerror('Dịch phụ đề', err, parent=self)
+            n_all = len(subtitles(self.ui.m, self.v_src.get()))
+            self._show_quota_modal('Tạm dừng dịch thuật', err, len(self._resume_translated), n_all)
         self._set_state('error' if err != '__CANCELLED__' else 'idle')
 
     def _apply_treeview_style(self):

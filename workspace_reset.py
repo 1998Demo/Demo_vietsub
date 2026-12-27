@@ -279,10 +279,12 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
             if isinstance(obj, dict):
                 obj.clear()
 
-        # STEP 07: Wipe Undo/Redo, internal editor clipboard (NEVER Windows clipboard!), autosave/recovery files
+        # STEP 07: Wipe Undo/Redo, Character Memory, internal editor clipboard (NEVER Windows clipboard!), autosave/recovery files
         ui.undo = []
         ui.redo = []
         ui.last_style_sync_msg = ''
+        if hasattr(ui, 'char_memory') and ui.char_memory is not None and hasattr(ui.char_memory, 'reset_session'):
+            ui.char_memory.reset_session()
         if hasattr(ui, 'tl_actions') and ui.tl_actions is not None:
             ui.tl_actions.clipboard = []
             if hasattr(ui.tl_actions, 'bump_revision'):

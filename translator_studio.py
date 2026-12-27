@@ -155,14 +155,11 @@ def compute_cps(text, dur_ms):
 
 
 def clean_translated_text(raw_text, dur_ms, max_cps=19, enabled=True):
-    """Non-destructive post-translation cleaner + CPS evaluator (§12, §14)."""
+    """Non-destructive post-translation cleaner + CPS evaluator + strict Anti-JSON guard (§12, §15)."""
     orig = str(raw_text or '')
-    txt = orig.strip()
+    txt = GP.sanitize_subtitle_text(orig) if enabled else orig.strip()
     issues = []
-    if enabled:
-        # Strip accidental markdown code fences without eating dialogue words
-        txt = re.sub(r'^```(?:json|text|srt)?\s*\n|^```|\n?```$', '', txt).strip()
-        txt = re.sub(r'\s+', ' ', txt).strip()
+    if enabled and txt:
         txt = re.sub(r'\s+([,.;:!?])', r'\1', txt)
     if not txt or txt.startswith('{') or txt.startswith('['):
         issues.append('Bản dịch trống hoặc lỗi JSON')
@@ -280,6 +277,7 @@ class TranslationJobRunner:
                 self._turbo = GTT.GeminiTurboTranslator(
                     self.ui.gemini, _TRANS_CACHE, _TRANS_CACHE_LOCK, save_cache_fn=_save_trans_cache,
                 )
+                ctx_win = {'Ít': 3, 'Cân bằng': 5, 'Chuyên sâu': 8}.get(cfg['context_level'], 5)
                 t_res = self._turbo.translate_targets(
                     targets, all_src,
                     model_id=cfg['model'],
@@ -294,10 +292,17 @@ class TranslationJobRunner:
                     auto_repair=True,
                     use_cache=cfg.get('use_cache', True),
                     speed_mode=cfg.get('speed_mode', 'Cân bằng'),
-                    user_workers=cfg.get('workers', 'Auto'),
+                    user_workers=cfg.get('workers', '16'),
+                    character_memory=getattr(self.ui, 'char_memory', None),
+                    existing_translated=cfg.get('existing_translated'),
+                    allow_fallback=bool(cfg.get('allow_fallback', False)),
+                    optimize_dubbing=bool(cfg.get('optimize_dubbing', False)),
                 )
                 translated_map = t_res['translated_map']
                 failed_ids = t_res['failed_ids']
+                self.partial_error = t_res.get('partial_error')
+                self.active_model = t_res.get('active_model', cfg['model'])
+                self.partial_translated = dict(translated_map)
                 self.last_turbo_stats = t_res.get('stats', {})
                 batches_to_run = []
             else:
@@ -481,6 +486,9 @@ class TranslationJobRunner:
             def commit():
                 try:
                     rep = self._commit(final_rows, failed_ids, review_cnt, elapsed)
+                    rep['partial_error'] = getattr(self, 'partial_error', None)
+                    rep['partial_translated'] = dict(getattr(self, 'partial_translated', {}) or {})
+                    rep['model'] = getattr(self, 'active_model', cfg['model'])
                     self.running = False
                     if self.on_done:
                         self.on_done(rep)

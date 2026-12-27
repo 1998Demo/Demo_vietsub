@@ -20,9 +20,22 @@ import re
 import threading
 import time
 
-PROMPT_VERSION = 'v2026.2-compact'
+PROMPT_VERSION = 'v2026.3-pro-film'
 _CJK_RE = re.compile(r'[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _FAST_MODEL_HINTS = ('flash-lite', 'flash', 'helium', 'lite')
+
+SMART_MODE_PROFILES = {
+    'Nhanh': {'recommended_model': 'gemini-3.5-flash-lite', 'ctx_win': 3, 'desc': 'Nhanh • Ưu tiên tốc độ & số lượng lớn'},
+    'Cân bằng': {'recommended_model': 'gemini-4-hydrogen', 'ctx_win': 5, 'desc': 'Cân bằng • Hội thoại dài, xưng hô & CPS'},
+    'Chuyên sâu': {'recommended_model': 'gemini-helium', 'ctx_win': 8, 'desc': 'Chuyên sâu • Phân tích quan hệ, sắc thái & lồng tiếng'},
+}
+
+DEFAULT_FALLBACK_ORDER = (
+    'gemini-helium',
+    'gemini-4-hydrogen',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+)
 
 
 def is_fast_gemini_model(model_id):
@@ -133,27 +146,35 @@ class GeminiTurboTranslator:
         auto_repair=True,
         use_cache=True,
         speed_mode='Cân bằng',
-        user_workers='Auto',
+        user_workers='16',
         user_batch_sz=0,
+        character_memory=None,
+        existing_translated=None,
+        allow_fallback=False,
+        fallback_order=DEFAULT_FALLBACK_ORDER,
+        optimize_dubbing=False,
     ):
         t_all0 = time.perf_counter()
         timings = {}
         batch_telemetry = []
         total = len(targets)
-        translated_map = {}
+        translated_map = dict(existing_translated or {})
         failed_ids = []
+        partial_error = None
+        active_model = [model_id]
         if total == 0:
             return {
-                'translated_map': {}, 'failed_ids': [],
+                'translated_map': {}, 'failed_ids': [], 'partial_error': None, 'active_model': model_id,
                 'stats': {'elapsed': 0.0, 'cache_hits': 0, 'dedup_hits': 0, 'repaired': 0, 'api_batches': 0, 'timings': timings, 'batches': []},
             }
 
         t_prep0 = time.perf_counter()
         idx_map = {x['id']: i for i, x in enumerate(all_src)}
         glossary = extract_auto_glossary(all_src, confirmed_samples)
+        char_fp = character_memory.fingerprint() if (character_memory is not None and hasattr(character_memory, 'fingerprint')) else ''
         timings['context_glossary_ms'] = round((time.perf_counter() - t_prep0) * 1000.0, 2)
 
-        # Phase 1: Context-Aware Cache Lookup + Safe Deduplication (§13–§14)
+        # Phase 1: Context-Aware Cache Lookup + Resume Checkpoint + Safe Deduplication (§13–§16)
         t_c0 = time.perf_counter()
         cache_hits = 0
         dedup_hits = 0
@@ -162,12 +183,18 @@ class GeminiTurboTranslator:
         seen_pending_dedup = {}
 
         for c in targets:
+            # Resume-from-checkpoint: keep already-translated valid cues untouched!
+            prev_item = translated_map.get(c['id'])
+            if prev_item and not is_corrupt_json_text(prev_item.get('translatedText', '')) and not has_untranslated_cjk(prev_item.get('translatedText', ''), dst_lang):
+                cache_hits += 1
+                continue
+
             src_txt = (c.get('text') or '').strip()
             role = (c.get('role') or 'NV1').strip()
             ci = idx_map.get(c['id'], -1)
             prev_txt = (all_src[ci - 1].get('text', '') if ci > 0 else '')[:40]
             ckey = hashlib.sha256(
-                f"Google Gemini|{model_id}|{PROMPT_VERSION}|{src_lang}|{dst_lang}|{style}|{role}|{full_ctx}|{prev_txt}|{src_txt}".encode('utf-8')
+                f"Google Gemini|{model_id}|{PROMPT_VERSION}|{src_lang}|{dst_lang}|{style}|{role}|{full_ctx}|{char_fp}|{optimize_dubbing}|{prev_txt}|{src_txt}".encode('utf-8')
             ).hexdigest()
 
             if use_cache:
@@ -273,38 +300,92 @@ class GeminiTurboTranslator:
                 for c, _ck in pairs
             ]
             b_chars = sum(len(q['sourceText']) for q in req_cues)
+            b_glossary = dict(glossary)
+            if character_memory is not None and hasattr(character_memory, 'build_batch_context'):
+                cm_ctx = character_memory.build_batch_context([c for c, _ck in pairs])
+                if cm_ctx:
+                    b_glossary.update(cm_ctx)
+
+            def _pick_next_fallback(cur_mid):
+                if not allow_fallback:
+                    return None
+                reg = getattr(self.provider, 'registry', None)
+                order = list(fallback_order or DEFAULT_FALLBACK_ORDER)
+                start_i = (order.index(cur_mid) + 1) if cur_mid in order else 0
+                for cand in order[start_i:]:
+                    if cand == cur_mid:
+                        continue
+                    if reg is not None:
+                        ok_c, _m = reg.validate_model_capability(cand, 'translation')
+                        if not ok_c:
+                            continue
+                    return cand
+                return None
+
+            def _call_one(sub_cues, cur_mid):
+                return self.provider.translate(
+                    sub_cues,
+                    model_id=cur_mid,
+                    context=full_ctx,
+                    style_hint=style,
+                    target_lang=dst_lang,
+                    prev_context=prev_ctx,
+                    next_context=next_ctx,
+                    glossary=b_glossary,
+                    fast_mode=(speed_mode in ('Nhanh', 'Siêu nhanh', 'Cân bằng') and is_fast_gemini_model(cur_mid)),
+                    speed_mode=speed_mode,
+                    read_timeout=45 if is_fast_gemini_model(cur_mid) else 65,
+                    optimize_dubbing=optimize_dubbing,
+                )
+
             res = None
-            for batch_try in range(2):
+            cur_mid = active_model[0]
+            for batch_try in range(3):
                 try:
-                    res = self.provider.translate(
-                        req_cues,
-                        model_id=model_id,
-                        context=full_ctx,
-                        style_hint=style,
-                        target_lang=dst_lang,
-                        prev_context=prev_ctx,
-                        next_context=next_ctx,
-                        glossary=glossary,
-                        fast_mode=(speed_mode in ('Nhanh', 'Siêu nhanh', 'Cân bằng') and is_fast_gemini_model(model_id)),
-                        speed_mode=speed_mode,
-                        read_timeout=45 if is_fast_gemini_model(model_id) else 65,
-                    )
+                    res = _call_one(req_cues, cur_mid)
+                    # Auto-split batch if truncated (MAX_TOKENS) and > 4 cues (§10)
+                    if (res.get('meta') or {}).get('truncated') and len(req_cues) > 4:
+                        mid_i = len(req_cues) // 2
+                        r1 = _call_one(req_cues[:mid_i], cur_mid)
+                        r2 = _call_one(req_cues[mid_i:], cur_mid)
+                        merged = dict(r1.get('valid') or {})
+                        merged.update(r2.get('valid') or {})
+                        res['valid'] = merged
                     break
                 except Exception as exc:
                     code = getattr(exc, 'status_code', 0)
+                    qkind = getattr(exc, 'quota_kind', '')
+                    # Never infinitely retry exhausted daily quota or zero-quota project (§11)
+                    if qkind in ('rpd_exhausted', 'no_project_quota'):
+                        nxt = _pick_next_fallback(cur_mid)
+                        if nxt:
+                            cur_mid = nxt
+                            active_model[0] = nxt
+                            if on_progress:
+                                on_progress(25, f'↻ Chuyển sang model dự phòng {nxt} (giữ nguyên các câu đã dịch)…', f'Model dự phòng: {nxt}', len(translated_map))
+                            continue
+                        with self._state_lock:
+                            self.batch_states[bid].update(status='quota_stop', elapsed_s=round(time.monotonic() - b_start, 1))
+                        raise
                     if code in (429, 503, 500, 502, 504):
                         with rate_lock:
-                            ra = float(getattr(exc, 'retry_after', 0.0) or (2.5 if code == 503 else 1.2))
-                            throttle_until[0] = max(throttle_until[0], time.monotonic() + min(6.0, ra))
-                        if batch_try == 0 and not (cancel_ev and cancel_ev.is_set()):
-                            msg = f'⏳ Lô #{bid} gặp quá tải Gemini (HTTP {code}) — chờ {min(3.5, ra):.1f}s rồi thử lại lô…'
+                            ra = float(getattr(exc, 'retry_after', 0.0) or (2.5 if code == 503 else 1.5))
+                            throttle_until[0] = max(throttle_until[0], time.monotonic() + min(8.0, ra))
+                        if batch_try < 2 and not (cancel_ev and cancel_ev.is_set()):
+                            wait_s = min(6.0, ra)
+                            msg = f'⏳ Lô #{bid} gặp giới hạn tạm thời (HTTP {code}) — tự thử lại sau {wait_s:.1f}s…'
                             if on_progress:
                                 on_progress(min(70, 22 + bid), msg, msg, len(translated_map))
-                            sleep_end = time.monotonic() + min(3.5, ra)
+                            sleep_end = time.monotonic() + wait_s
                             while time.monotonic() < sleep_end:
                                 if cancel_ev and cancel_ev.is_set():
                                     raise
                                 time.sleep(0.15)
+                            continue
+                        nxt = _pick_next_fallback(cur_mid)
+                        if nxt:
+                            cur_mid = nxt
+                            active_model[0] = nxt
                             continue
                     with self._state_lock:
                         self.batch_states[bid].update(status='error', elapsed_s=round(time.monotonic() - b_start, 1))
@@ -363,7 +444,13 @@ class GeminiTurboTranslator:
         if batches:
             n_workers = min(max_workers, len(batches))
             if n_workers <= 1:
-                _run_batch(batches[0])
+                for b in batches:
+                    if (cancel_ev and cancel_ev.is_set()) or fatal_err:
+                        break
+                    try:
+                        _run_batch(b)
+                    except Exception as exc:
+                        fatal_err.append(exc)
             else:
                 with ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix='dm_gem_turbo') as pool:
                     futs = [pool.submit(_run_batch, b) for b in batches]
@@ -372,8 +459,10 @@ class GeminiTurboTranslator:
                             fut.result()
                         except Exception as exc:
                             fatal_err.append(exc)
-            if fatal_err and not translated_map:
-                raise fatal_err[0]
+            if fatal_err:
+                partial_error = fatal_err[0]
+                if not translated_map:
+                    raise fatal_err[0]
 
         timings['api_total_ms'] = round((time.perf_counter() - t_api0) * 1000.0, 1)
 
@@ -448,6 +537,8 @@ class GeminiTurboTranslator:
         return {
             'translated_map': translated_map,
             'failed_ids': failed_ids,
+            'partial_error': partial_error,
+            'active_model': active_model[0],
             'stats': {
                 'elapsed': round(elapsed, 3),
                 'cache_hits': cache_hits,
