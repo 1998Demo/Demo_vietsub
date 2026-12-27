@@ -703,10 +703,8 @@ class GeminiProvider:
                         'properties': {
                             'cueId': {'type': 'STRING'},
                             'translatedText': {'type': 'STRING'},
-                            'dubbingText': {'type': 'STRING'},
-                            'needsReview': {'type': 'BOOLEAN'},
                         },
-                        'required': ['cueId', 'translatedText', 'dubbingText', 'needsReview'],
+                        'required': ['cueId', 'translatedText'],
                     },
                 }
             },
@@ -721,11 +719,14 @@ class GeminiProvider:
             user_payload['glossary'] = glossary
 
         gen_cfg = {'responseMimeType': 'application/json', 'responseSchema': schema, 'temperature': 0.15}
-        # Disable wasted internal thinking tokens on fast Flash/Helium/Lite translation models (50-75% lower latency!)
+        # Cut wasted internal thinking tokens on BOTH fast (0 budget) and heavy reasoning models (128 budget)!
         low_mid = mid.lower()
         used_thinking_cfg = False
         if fast_mode and any(k in low_mid for k in ('flash', 'helium', 'lite')):
             gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
+            used_thinking_cfg = True
+        elif any(k in low_mid for k in ('hydrogen', 'carbon', 'neon', 'pro', 'thinking')):
+            gen_cfg['thinkingConfig'] = {'thinkingBudget': 128}
             used_thinking_cfg = True
 
         body = {

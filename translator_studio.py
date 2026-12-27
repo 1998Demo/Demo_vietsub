@@ -707,6 +707,9 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.cb_mod.pack(side='left', fill='x', expand=True)
         tk.Button(rm, text='↻ Đồng bộ', command=self._refresh_models_from_api, bg=p['card_bg'], fg=p['accent'],
                   bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=(6, 0))
+        self.model_speed_lbl = tk.Label(zb, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9), anchor='w')
+        self.model_speed_lbl.pack(fill='x', padx=(116, 0), pady=(0, 3))
+        self.v_model.trace_add('write', lambda *_: self._update_model_speed_hint())
 
         rs = mkrow(zb, 'Phong cách:')
         ttk.Combobox(rs, textvariable=self.v_style, values=list(STYLE_PRESETS.keys()), state='readonly', width=22).pack(side='left')
@@ -769,6 +772,21 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.pb.pack(fill='x', pady=4)
         self.log_box = tk.Text(zp, height=6, bg=p['input_bg'], fg=p['text_primary'], bd=0, font=('Consolas', -10), state='disabled', wrap='word')
         self.log_box.pack(fill='both', expand=True)
+
+    def _update_model_speed_hint(self):
+        lbl = getattr(self, 'model_speed_lbl', None)
+        if not lbl or not lbl.winfo_exists():
+            return
+        p = self.tm.colors
+        mid = (self.v_model.get() or '').strip().lower()
+        if any(k in mid for k in ('flash-lite', 'lite')):
+            lbl.config(text='⚡ Siêu tốc (Flash-Lite • thinkingBudget=0) — khuyên dùng khi dịch nhiều câu', fg=p.get('status_ok', p['accent']))
+        elif any(k in mid for k in ('flash', 'helium', '4o-mini', '4.1-mini', '5-mini')):
+            lbl.config(text='⚡ Nhanh & cân bằng (thinkingBudget=0) — khuyên dùng cho dịch phim', fg=p.get('status_ok', p['accent']))
+        elif any(k in mid for k in ('hydrogen', 'carbon', 'neon', 'pro', 'thinking')):
+            lbl.config(text='🐢 Model suy luận nặng (chậm hơn 4–8×) — nên bấm "Tiết kiệm" hoặc "Cân bằng" để dịch siêu nhanh', fg=p.get('status_warn', '#F59E0B'))
+        else:
+            lbl.config(text='', fg=p['text_muted'])
 
     def _toggle_adv(self):
         self._adv_open = not self._adv_open
