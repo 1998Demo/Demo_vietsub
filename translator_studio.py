@@ -130,7 +130,7 @@ def load_trans_prefs():
         'ai_review': False,
         'protect_manual': True,
         'use_cache': True,
-        'workers': 'Auto',
+        'workers': '16',
         'save_default': False,
     }
     try:
@@ -301,8 +301,9 @@ class TranslationJobRunner:
                 self.last_turbo_stats = t_res.get('stats', {})
                 batches_to_run = []
             else:
-                batch_sz = 25 if total >= 30 else max(12, total)
-                max_workers = 3
+                w_cfg = str(cfg.get('workers', '16')).strip()
+                max_workers = max(1, min(16, int(w_cfg))) if w_cfg.isdigit() else 16
+                batch_sz = max(5, min(20, (total + max_workers - 1) // max_workers)) if total > 6 else max(1, total)
                 batches_to_run = []
                 cache_hits = 0
                 for b_idx, pos in enumerate(range(0, total, batch_sz)):

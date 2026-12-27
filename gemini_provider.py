@@ -554,8 +554,8 @@ class GeminiProvider:
             try:
                 self._httpx_client = _httpx.Client(
                     http2=use_h2,
-                    limits=_httpx.Limits(max_connections=16, max_keepalive_connections=12, keepalive_expiry=60.0),
-                    timeout=_httpx.Timeout(connect=8.0, read=90.0, write=15.0, pool=15.0),
+                    limits=_httpx.Limits(max_connections=32, max_keepalive_connections=24, keepalive_expiry=90.0),
+                    timeout=_httpx.Timeout(connect=8.0, read=90.0, write=15.0, pool=20.0),
                     headers={'Accept-Encoding': 'gzip, deflate'},
                 )
                 self._http2_enabled = use_h2
@@ -781,13 +781,13 @@ class GeminiProvider:
         used_thinking_cfg = False
         is_fast_m = any(k in low_mid for k in ('flash', 'helium', 'lite'))
         is_reason_m = any(k in low_mid for k in ('hydrogen', 'carbon', 'neon', 'pro', 'thinking'))
-        if speed_mode == 'Siêu nhanh':
+        if speed_mode in ('Nhanh', 'Siêu nhanh'):
             if is_fast_m or is_reason_m:
                 gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
                 used_thinking_cfg = True
-        elif speed_mode == 'Chính xác cao':
+        elif speed_mode in ('Chuyên sâu', 'Chính xác cao'):
             if is_reason_m:
-                gen_cfg['thinkingConfig'] = {'thinkingBudget': 512}
+                gen_cfg['thinkingConfig'] = {'thinkingBudget': 256}
                 used_thinking_cfg = True
             elif is_fast_m and fast_mode:
                 gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
@@ -798,7 +798,7 @@ class GeminiProvider:
                 gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
                 used_thinking_cfg = True
             elif is_reason_m:
-                gen_cfg['thinkingConfig'] = {'thinkingBudget': 128}
+                gen_cfg['thinkingConfig'] = {'thinkingBudget': 64}
                 used_thinking_cfg = True
 
         # Concise, high-accuracy speed-optimized system prompt (§06)

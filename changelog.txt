@@ -29,3 +29,6 @@
 
 ## v3.3.1 (2026-12-27 20:55:10)
 - feat(stt): bundle faster-whisper/ctranslate2/onnxruntime, fix waveform crash & guaranteed STT footer buttons (v3.3.1)
+
+## v3.3.2 (2026-12-27 21:07:08)
+- perf(translate): 16-thread HTTP/2 turbo micro-batching with sliding context & thinkingBudget optimization (v3.3.2)

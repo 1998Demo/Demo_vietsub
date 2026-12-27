@@ -103,7 +103,10 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.v_post_clean = tk.BooleanVar(value=bool(self.prefs.get('post_clean', True)))
         self.v_protect_manual = tk.BooleanVar(value=bool(self.prefs.get('protect_manual', True)))
         self.v_use_cache = tk.BooleanVar(value=bool(self.prefs.get('use_cache', True)))
-        self.v_workers = tk.StringVar(value=str(self.prefs.get('workers', 'Auto')))
+        w_init = str(self.prefs.get('workers', '16'))
+        if w_init not in ('16', '12', '8', '4', '2', '1', 'Auto'):
+            w_init = '16'
+        self.v_workers = tk.StringVar(value=w_init)
         self.v_save_def = tk.BooleanVar(value=bool(self.prefs.get('save_default', False)))
         self.v_inst_preset = tk.StringVar(value='')
 
@@ -307,7 +310,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.btn_style.pack(side='left', fill='x', expand=True)
         tk.Label(self.btn_style, text='▾', bg=p['input_bg'], fg=p['text_secondary']).place(relx=1.0, rely=0.5, anchor='e', x=-6)
 
-        # 07. Chế độ hiệu suất: [ Nhanh ] [ Cân bằng ] [ Chuyên sâu ]
+        # 07. Chế độ hiệu suất: [ Nhanh ] [ Cân bằng ] [ Chuyên sâu ] + 16 Luồng
         r_sp = tk.Frame(col, bg=p['main_panel_bg']); r_sp.pack(fill='x', pady=(0, 8))
         tk.Label(r_sp, text='Hiệu suất', width=11, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
                  font=('Segoe UI', -11)).pack(side='left')
@@ -319,6 +322,14 @@ class ManualTranslatorDialog(tk.Toplevel):
             b.pack(side='left', fill='x', expand=True, padx=1)
             self._speed_btns[sk] = b
         self._style_speed_btns()
+
+        r_wk = tk.Frame(col, bg=p['main_panel_bg']); r_wk.pack(fill='x', pady=(0, 8))
+        tk.Label(r_wk, text='Luồng dịch', width=11, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        ttk.Combobox(r_wk, textvariable=self.v_workers, values=['16', '12', '8', '4', '2', '1', 'Auto'],
+                     state='readonly', width=6).pack(side='left')
+        tk.Label(r_wk, text='  ⚡ Đa luồng HTTP/2 cấp tốc', bg=p['main_panel_bg'], fg=p['accent'],
+                 font=('Segoe UI Semibold', -10)).pack(side='left')
 
         # 08. Đầu ra
         r_out = tk.Frame(col, bg=p['main_panel_bg']); r_out.pack(fill='x', pady=(0, 10))
@@ -374,7 +385,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         tk.Label(r_cw, text='CPS:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
         tk.Spinbox(r_cw, from_=12, to=28, textvariable=self.v_max_cps, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=(3, 10))
         tk.Label(r_cw, text='Luồng:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(r_cw, textvariable=self.v_workers, values=['Auto', '1', '2', '3', '4'], state='readonly', width=5).pack(side='left', padx=3)
+        ttk.Combobox(r_cw, textvariable=self.v_workers, values=['16', '12', '8', '4', '2', '1', 'Auto'], state='readonly', width=5).pack(side='left', padx=3)
 
     # =========================================================================
     # ZONE C: TOP-RIGHT VIDEO PREVIEW PLAYER (§14 — SHARED FRAME PROVIDER!)
