@@ -80,6 +80,16 @@ MODEL_DEMAND_PRESETS = {
     'Tùy chỉnh': ('', 'Tự chọn model dịch đã xác minh'),
 }
 
+SPEED_MODES = (
+    'Siêu nhanh',
+    'Cân bằng',
+    'Chính xác cao',
+    'Kiểm duyệt',
+    'Tùy chỉnh',
+)
+
+WORKER_OPTIONS = ('Auto', '1', '2', '3', '4', '6', '8')
+
 SCOPES = (
     'Toàn bộ Track',
     'Chỉ dòng đang chọn',
@@ -91,9 +101,10 @@ SCOPES = (
 )
 
 OUTPUT_MODES = (
-    'Tạo Track mới (Song ngữ)',
-    'Ghi vào Track bản dịch có sẵn',
-    'Ghi đè trực tiếp Track nguồn',
+    'Thay thế Track nguồn bằng bản dịch',
+    'Tạo Track dịch mới',
+    'Hiển thị song ngữ',
+    'Chỉ cập nhật những câu chưa dịch',
 )
 
 SRC_LANGS = ('Tự động phát hiện (Auto)', 'Tiếng Trung giản thể', 'Tiếng Trung phồn thể', 'Tiếng Anh', 'Tiếng Việt', 'Tiếng Hàn', 'Tiếng Nhật')
@@ -106,6 +117,7 @@ def load_trans_prefs():
         'model': 'gemini-helium',
         'review_model': 'gemini-4-carbon',
         'style': 'Hội thoại tự nhiên',
+        'speed_mode': 'Cân bằng',
         'context_level': 'Cân bằng',
         'output_mode': OUTPUT_MODES[0],
         'src_lang': SRC_LANGS[0],
@@ -116,6 +128,8 @@ def load_trans_prefs():
         'post_clean': True,
         'ai_review': False,
         'protect_manual': True,
+        'use_cache': True,
+        'workers': 'Auto',
         'save_default': False,
     }
     try:
@@ -257,19 +271,28 @@ class TranslationJobRunner:
             ][:8]
 
             if prov == 'Google Gemini':
-                turbo = GTT.GeminiTurboTranslator(
+                self._turbo = GTT.GeminiTurboTranslator(
                     self.ui.gemini, _TRANS_CACHE, _TRANS_CACHE_LOCK, save_cache_fn=_save_trans_cache,
                 )
-                t_res = turbo.translate_targets(
+                t_res = self._turbo.translate_targets(
                     targets, all_src,
-                    model_id=cfg['model'], dst_lang=cfg['dst_lang'], style=cfg['style'],
-                    full_ctx=full_ctx, ctx_win=ctx_win, confirmed_samples=confirmed,
+                    model_id=cfg['model'],
+                    src_lang=cfg.get('src_lang', 'Auto'),
+                    dst_lang=cfg['dst_lang'],
+                    style=cfg['style'],
+                    full_ctx=full_ctx,
+                    ctx_win=ctx_win,
+                    confirmed_samples=confirmed,
                     cancel_ev=self.cancel_ev,
                     on_progress=lambda pct, st, lg, dn: self._emit(3, pct, st, lg, dn),
                     auto_repair=True,
+                    use_cache=cfg.get('use_cache', True),
+                    speed_mode=cfg.get('speed_mode', 'Cân bằng'),
+                    user_workers=cfg.get('workers', 'Auto'),
                 )
                 translated_map = t_res['translated_map']
                 failed_ids = t_res['failed_ids']
+                self.last_turbo_stats = t_res.get('stats', {})
                 batches_to_run = []
             else:
                 batch_sz = 25 if total >= 30 else max(12, total)
@@ -480,7 +503,9 @@ class TranslationJobRunner:
 
         src_trk = cfg['src_track']
         out_mode = cfg['output_mode']
-        if out_mode == OUTPUT_MODES[2]:
+        is_replace_src = out_mode in ('Thay thế Track nguồn bằng bản dịch', 'Ghi đè trực tiếp Track nguồn')
+        is_only_untranslated = (out_mode == 'Chỉ cập nhật những câu chưa dịch')
+        if is_replace_src:
             dest_trk = src_trk
         else:
             dest_trk = cfg['dest_track']
@@ -489,20 +514,26 @@ class TranslationJobRunner:
             raise ValueError(f'Track đích {dest_trk} đang bị khóa.')
 
         existing_dest = {x.get('pair'): x for x in subtitles(m, dest_trk) if x.get('pair')}
+        src_snap = cfg.get('_src_text_snap') or {}
         ui.mark()  # Single atomic Undo step!
         written = 0
         skipped_manual = 0
 
         for row in final_rows:
             sc = row['src_clip']
-            if out_mode == OUTPUT_MODES[2]:
-                # Overwrite directly on source track preserving Style & timestamp!
+            if is_replace_src:
+                # Replace source track in-place preserving timestamp, font, position, style & speaker!
                 live_c = next((x for x in m['clips'] if x['id'] == sc['id']), None)
                 if not live_c:
                     continue
                 if cfg['protect_manual'] and live_c.get('manual'):
                     skipped_manual += 1
                     continue
+                # Respect concurrent user edits made during background translation (§18)
+                if sc['id'] in src_snap and live_c.get('text') != src_snap[sc['id']]:
+                    skipped_manual += 1
+                    continue
+                live_c['orig_text'] = live_c.get('orig_text', live_c['text'])
                 live_c['raw_source'] = live_c.get('raw_source', live_c['text'])
                 live_c['text'] = row['translatedText']
                 live_c['dub'] = row['dubbingText']
@@ -517,11 +548,13 @@ class TranslationJobRunner:
                 if live_sc:
                     live_sc['pair'] = pair_id
                 old = existing_dest.get(pair_id)
+                if is_only_untranslated and old and (old.get('text') or '').strip():
+                    skipped_manual += 1
+                    continue
                 if old and cfg['protect_manual'] and old.get('manual'):
                     skipped_manual += 1
                     continue
                 if old:
-                    # Preserve custom Font/Style on existing translated clip!
                     old['text'] = row['translatedText']
                     old['dub'] = row['dubbingText']
                     old['raw_translated'] = row['raw_translated']
@@ -541,6 +574,9 @@ class TranslationJobRunner:
 
         if dest_trk in m.get('hidden', []):
             m['hidden'].remove(dest_trk)
+        if out_mode == 'Tạo Track dịch mới' and src_trk != dest_trk and src_trk not in m.get('hidden', []):
+            # Hide original track when creating a new translated track (unless user explicitly chose Bilingual!)
+            pass
         if cfg['extra_prompt']:
             m['context'] = cfg['extra_prompt']
         if hasattr(ui, 'tl_actions'):
@@ -551,7 +587,8 @@ class TranslationJobRunner:
             'src_track': src_trk, 'dest_track': dest_trk, 'model': cfg['model'],
             'requested': len(cfg['targets']), 'written': written, 'failed': len(failed_ids),
             'failed_ids': failed_ids, 'review': review_cnt, 'skipped_manual': skipped_manual,
-            'elapsed': elapsed, 'usage': dict(ui.gemini.usage_stats) if cfg['provider'] == 'Google Gemini' else {},
+            'elapsed': elapsed, 'turbo_stats': getattr(self, 'last_turbo_stats', {}),
+            'usage': dict(ui.gemini.usage_stats) if cfg['provider'] == 'Google Gemini' else {},
         }
 
 
@@ -604,6 +641,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.v_model = tk.StringVar(value=pr['model'])
         self.v_rev_model = tk.StringVar(value=pr['review_model'])
         self.v_style = tk.StringVar(value=pr['style'])
+        self.v_speed_mode = tk.StringVar(value=pr.get('speed_mode', 'Cân bằng'))
         self.v_ctx_lvl = tk.StringVar(value=pr['context_level'])
         self.v_detect_chars = tk.BooleanVar(value=pr['detect_chars'])
         self.v_opt_cps = tk.BooleanVar(value=pr['opt_cps'])
@@ -611,7 +649,10 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.v_post_clean = tk.BooleanVar(value=pr['post_clean'])
         self.v_ai_review = tk.BooleanVar(value=pr['ai_review'])
         self.v_protect = tk.BooleanVar(value=pr['protect_manual'])
+        self.v_use_cache = tk.BooleanVar(value=pr.get('use_cache', True))
+        self.v_workers = tk.StringVar(value=str(pr.get('workers', 'Auto')))
         self.v_save_def = tk.BooleanVar(value=pr['save_default'])
+        self._live_poll_after = None
 
     def _build_ui(self):
         p = self.tm.colors
@@ -694,13 +735,21 @@ class ManualTranslatorDialog(tk.Toplevel):
             bg=p['accent'], fg=p['active_button_text'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9),
         )
 
-        # 5 Demand Presets (§07)
+        # 5 Speed Modes (§19) — changes speed/thinking/context WITHOUT overriding user's chosen model!
         dp_row = tk.Frame(zb, bg=p['secondary_panel_bg'])
         dp_row.pack(fill='x', pady=3)
-        tk.Label(dp_row, text='Chế độ nhanh:', width=16, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        for p_lbl, (m_id, _desc) in MODEL_DEMAND_PRESETS.items():
-            tk.Button(dp_row, text=p_lbl, command=lambda m=m_id: self._apply_demand_preset(m),
-                      bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=2)
+        tk.Label(dp_row, text='Chế độ tốc độ:', width=16, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        self._speed_btns = {}
+        for sm in SPEED_MODES:
+            is_a = (self.v_speed_mode.get() == sm)
+            b_sm = tk.Button(
+                dp_row, text=sm, command=lambda s0=sm: self._set_speed_mode(s0),
+                bg=p['accent'] if is_a else p['card_bg'],
+                fg=p['active_button_text'] if is_a else p['text_primary'],
+                bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI Semibold' if is_a else 'Segoe UI', -10),
+            )
+            b_sm.pack(side='left', padx=2)
+            self._speed_btns[sm] = b_sm
 
         rm = mkrow(zb, 'Model dịch:')
         self.cb_mod = ttk.Combobox(rm, textvariable=self.v_model, state='normal', width=28)
@@ -739,10 +788,17 @@ class ManualTranslatorDialog(tk.Toplevel):
         r_cps.pack(fill='x', pady=2)
         tk.Label(r_cps, text='Giới hạn CPS:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
         tk.Spinbox(r_cps, from_=10, to=35, textvariable=self.v_max_cps, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=4)
-        tk.Checkbutton(r_cps, text='Kiểm duyệt bản dịch bằng AI:', variable=self.v_ai_review, bg=p['secondary_panel_bg'],
-                       fg=p['text_primary'], selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left', padx=(14, 4))
-        self.cb_rev = ttk.Combobox(r_cps, textvariable=self.v_rev_model, state='readonly', width=18)
-        self.cb_rev.pack(side='left')
+        tk.Label(r_cps, text='Luồng dịch:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(8, 3))
+        ttk.Combobox(r_cps, textvariable=self.v_workers, values=list(WORKER_OPTIONS), state='readonly', width=6).pack(side='left')
+        tk.Checkbutton(r_cps, text='Sử dụng bộ nhớ đệm', variable=self.v_use_cache, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left', padx=(10, 0))
+
+        r_rev = tk.Frame(zb, bg=p['secondary_panel_bg'])
+        r_rev.pack(fill='x', pady=2)
+        tk.Checkbutton(r_rev, text='Kiểm duyệt bản dịch bằng AI:', variable=self.v_ai_review, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left')
+        self.cb_rev = ttk.Combobox(r_rev, textvariable=self.v_rev_model, state='readonly', width=20)
+        self.cb_rev.pack(side='left', padx=(6, 0))
 
         # ZONE C: COLLAPSIBLE ADVANCED PROMPT & TERMS
         self.adv_btn = tk.Button(body, text='▸ C. Cấu hình nâng cao (Prompt bổ sung, Tên riêng & Xưng hô)',
@@ -770,8 +826,49 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.pct_lbl.pack(side='right')
         self.pb = ttk.Progressbar(zp, mode='determinate', maximum=100, value=0)
         self.pb.pack(fill='x', pady=4)
+        self.live_batch_lbl = tk.Label(zp, text='', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Consolas', -10), anchor='w', justify='left')
+        self.live_batch_lbl.pack(fill='x', pady=(0, 3))
         self.log_box = tk.Text(zp, height=6, bg=p['input_bg'], fg=p['text_primary'], bd=0, font=('Consolas', -10), state='disabled', wrap='word')
         self.log_box.pack(fill='both', expand=True)
+
+    def _set_speed_mode(self, mode):
+        self.v_speed_mode.set(mode)
+        p = self.tm.colors
+        for sm, b in getattr(self, '_speed_btns', {}).items():
+            is_a = (sm == mode)
+            b.config(bg=p['accent'] if is_a else p['card_bg'], fg=p['active_button_text'] if is_a else p['text_primary'],
+                     font=('Segoe UI Semibold' if is_a else 'Segoe UI', -10))
+        if mode == 'Siêu nhanh':
+            self.v_ctx_lvl.set('Ít'); self.v_ai_review.set(False)
+        elif mode == 'Cân bằng':
+            self.v_ctx_lvl.set('Cân bằng'); self.v_ai_review.set(False)
+        elif mode == 'Chính xác cao':
+            self.v_ctx_lvl.set('Chuyên sâu'); self.v_ai_review.set(False)
+        elif mode == 'Kiểm duyệt':
+            self.v_ai_review.set(True)
+        # NEVER auto-change the user's chosen model! (§04, §19)
+        self._log(f'Chế độ tốc độ: {mode} (giữ nguyên model {self.v_model.get()})')
+
+    def _poll_live_batches(self):
+        if not self.winfo_exists() or not (self.runner and self.runner.running):
+            self._live_poll_after = None
+            return
+        turbo = getattr(self.runner, '_turbo', None)
+        if turbo is not None:
+            rows = turbo.get_live_batch_summary()
+            if rows:
+                parts = []
+                for r in rows[:6]:
+                    if r['status'] == 'done':
+                        parts.append(f"Lô {r['batch_id']}: ✓ {r['done']}/{r['total']} câu ({r['elapsed_s']:.1f}s)")
+                    elif r['status'] == 'waiting':
+                        parts.append(f"Lô {r['batch_id']}: Đang chờ {self.v_model.get()} — {r['elapsed_s']:.1f}s")
+                    elif r['status'] == 'error':
+                        parts.append(f"Lô {r['batch_id']}: ✖ Lỗi ({r['elapsed_s']:.1f}s)")
+                    else:
+                        parts.append(f"Lô {r['batch_id']}: Chờ hàng đợi ({r['total']} câu)")
+                self.live_batch_lbl.config(text='  |  '.join(parts))
+        self._live_poll_after = self.after(400, self._poll_live_batches)
 
     def _update_model_speed_hint(self):
         lbl = getattr(self, 'model_speed_lbl', None)
@@ -978,16 +1075,21 @@ class ManualTranslatorDialog(tk.Toplevel):
         if self.v_save_def.get():
             save_trans_prefs({
                 'provider': self.v_provider.get(), 'model': self.v_model.get(), 'review_model': self.v_rev_model.get(),
-                'style': self.v_style.get(), 'context_level': self.v_ctx_lvl.get(), 'output_mode': self.v_out_mode.get(),
+                'style': self.v_style.get(), 'speed_mode': self.v_speed_mode.get(),
+                'context_level': self.v_ctx_lvl.get(), 'output_mode': self.v_out_mode.get(),
                 'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
                 'detect_chars': self.v_detect_chars.get(), 'opt_cps': self.v_opt_cps.get(),
                 'max_cps': self.v_max_cps.get(), 'post_clean': self.v_post_clean.get(),
-                'ai_review': self.v_ai_review.get(), 'protect_manual': self.v_protect.get(), 'save_default': True,
+                'ai_review': self.v_ai_review.get(), 'protect_manual': self.v_protect.get(),
+                'use_cache': self.v_use_cache.get(), 'workers': self.v_workers.get(), 'save_default': True,
             })
 
         cfg = {
             'src_track': src_trk, 'dest_track': self.v_dest_trk.get(), 'output_mode': self.v_out_mode.get(),
             'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
+            'speed_mode': self.v_speed_mode.get(), 'use_cache': self.v_use_cache.get(),
+            'workers': self.v_workers.get(),
+            '_src_text_snap': {c['id']: c.get('text', '') for c in targets},
             'provider': self.v_provider.get(), 'model': self.v_model.get().strip(), 'review_model': self.v_rev_model.get().strip(),
             'style': self.v_style.get(), 'context_level': self.v_ctx_lvl.get(),
             'detect_chars': self.v_detect_chars.get(), 'opt_cps': self.v_opt_cps.get(), 'max_cps': self.v_max_cps.get(),
@@ -1002,6 +1104,12 @@ class ManualTranslatorDialog(tk.Toplevel):
         self._set_state('running')
         self.runner = TranslationJobRunner(self.ui, cfg, on_progress=self._on_progress, on_done=self._on_done, on_error=self._on_error)
         self.runner.start()
+        if getattr(self, '_live_poll_after', None):
+            try:
+                self.after_cancel(self._live_poll_after)
+            except Exception:
+                pass
+        self._live_poll_after = self.after(250, self._poll_live_batches)
 
     def _on_progress(self, _st, pct, stage, log_msg, _cnt, _el):
         if not self.winfo_exists():
@@ -1015,6 +1123,17 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.last_report = rep
         if not self.winfo_exists():
             return
+        if getattr(self, '_live_poll_after', None):
+            try:
+                self.after_cancel(self._live_poll_after)
+            except Exception:
+                pass
+            self._live_poll_after = None
+        ts = rep.get('turbo_stats') or {}
+        if ts:
+            self.live_batch_lbl.config(
+                text=f"Hoàn tất • {ts.get('api_batches', 0)} lượt gọi API • Cache: {ts.get('cache_hits', 0)} • Khử trùng: {ts.get('dedup_hits', 0)} • Sửa tự động: {ts.get('repaired', 0)} • Tổng: {rep['elapsed']:.2f}s"
+            )
         self.pb['value'] = 100; self.pct_lbl.config(text='100%')
         ok_all = rep['failed'] == 0
         self.badge.config(text='✓ DỊCH HOÀN TẤT' if ok_all else f"Hoàn tất ({rep['failed']} lỗi)",

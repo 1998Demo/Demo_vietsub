@@ -122,7 +122,7 @@ class GeminiTurboTranslatorTest(unittest.TestCase):
         self.assertEqual(st['repaired'], 5)
         self.assertTrue(call_info['saw_context'])
         self.assertTrue(call_info['saw_glossary'])
-        self.assertEqual(call_info['pass1_batches'], 5)  # 160 unique / 35 per batch = 5 parallel HTTP/2 batches!
+        self.assertEqual(call_info['pass1_batches'], 4)  # 160 unique / 45 per batch = 4 parallel HTTP/2 batches!
         self.assertEqual(call_info['repair_batches'], 1)
 
         # Warm cache run (200 cues -> 0 API calls!)
