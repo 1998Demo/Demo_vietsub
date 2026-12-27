@@ -11,3 +11,6 @@
 
 ## v3.1.1 (2026-12-27 17:39:19)
 - feat: bổ sung nút Đóng, Bóc lại toàn bộ, Dịch toàn bộ N dòng và Tự động đóng khi hoàn thành STT
+
+## v3.1.2 (2026-12-27 17:47:11)
+- fix: đồng bộ Theme trực tiếp toàn bộ cửa sổ Bóc phụ đề thủ công (STT)

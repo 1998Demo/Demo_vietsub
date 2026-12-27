@@ -602,6 +602,8 @@ class ManualSTTDialog(tk.Toplevel):
         self._refresh_source_info()
         self._refresh_models()
         self._set_state('idle')
+        if hasattr(self.tm, 'subscribe'):
+            self.tm.subscribe(self._on_theme_changed, owner=self)
         self.protocol('WM_DELETE_WINDOW', self._on_close_btn)
         self.bind('<Escape>', lambda _e: self._on_close_btn())
 
@@ -629,6 +631,7 @@ class ManualSTTDialog(tk.Toplevel):
         # Header
         hdr = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
         hdr.pack(fill='x')
+        self._hdr = hdr
         tk.Label(hdr, text='🎙  Bóc phụ đề thủ công (STT)', bg=p['header_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -14)).pack(side='left')
         self.state_badge = tk.Label(hdr, text='Sẵn sàng', bg=p['accent_bg'], fg=p['accent'],
@@ -640,6 +643,7 @@ class ManualSTTDialog(tk.Toplevel):
         self.footer.pack(side='bottom', fill='x')
         chk_wrap = tk.Frame(self.footer, bg=p['header_bg'])
         chk_wrap.pack(side='left')
+        self._chk_wrap = chk_wrap
         tk.Checkbutton(
             chk_wrap, text='Lưu cấu hình mặc định', variable=self.v_save_def,
             bg=p['header_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'],
@@ -656,11 +660,13 @@ class ManualSTTDialog(tk.Toplevel):
         # Scrollable main body (Zone A + Zone B)
         body = tk.Frame(self, bg=p['modal_bg'], padx=14, pady=8)
         body.pack(fill='both', expand=True)
+        self._body = body
 
         # ZONE A: Source, Scope, Model & Target Track
         za = tk.LabelFrame(body, text=' A. Nguồn Audio/Video & Track phụ đề đích ', bg=p['secondary_panel_bg'],
                            fg=p['accent'], font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
         za.pack(fill='x', pady=(0, 8))
+        self._za = za
 
         def row(lbl):
             r = tk.Frame(za, bg=p['secondary_panel_bg'])
@@ -719,6 +725,7 @@ class ManualSTTDialog(tk.Toplevel):
         zb = tk.LabelFrame(body, text=' B. Tiến trình 6 bước & Nhật ký xử lý ', bg=p['secondary_panel_bg'],
                            fg=p['accent'], font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
         zb.pack(fill='both', expand=True)
+        self._zb = zb
 
         p_top = tk.Frame(zb, bg=p['secondary_panel_bg'])
         p_top.pack(fill='x')
@@ -992,6 +999,60 @@ class ManualSTTDialog(tk.Toplevel):
             self.stage_lbl.config(text='Lỗi khi bóc phụ đề STT.')
             self._log('✖ Lỗi: ' + err)
             self._set_state('failed')
+
+    def _on_theme_changed(self, _tm=None):
+        """Live ThemeManager sync for the entire STT dialog without flicker or resize."""
+        if not self.winfo_exists():
+            return
+        p = self.tm.colors
+        try:
+            self.configure(bg=p['modal_bg'])
+            self._body.configure(bg=p['modal_bg'])
+            for w in (self._hdr, self.footer, self._chk_wrap, self.btn_bar):
+                w.configure(bg=p['header_bg'])
+            for w in self._hdr.winfo_children():
+                if w is not self.state_badge and isinstance(w, tk.Label):
+                    w.configure(bg=p['header_bg'], fg=p['text_primary'])
+            for w in self._chk_wrap.winfo_children():
+                if isinstance(w, tk.Checkbutton):
+                    w.configure(bg=p['header_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'], activebackground=p['header_bg'])
+
+            def _walk_zone(widget):
+                cls = widget.winfo_class()
+                if cls == 'Labelframe':
+                    widget.configure(bg=p['secondary_panel_bg'], fg=p['accent'])
+                elif cls == 'Frame':
+                    if widget is self.done_card:
+                        widget.configure(bg=p['accent_bg'], highlightbackground=p['status_ok'])
+                    else:
+                        widget.configure(bg=p['secondary_panel_bg'])
+                elif cls == 'Label':
+                    if widget is self.done_title:
+                        widget.configure(bg=p['accent_bg'], fg=p['status_ok'])
+                    elif widget is self.done_body:
+                        widget.configure(bg=p['accent_bg'], fg=p['text_primary'])
+                    elif widget is self.pct_lbl or widget is self.range_lbl:
+                        widget.configure(bg=p['secondary_panel_bg'], fg=p['accent'])
+                    elif widget is self.meta_lbl or widget is self.stats_lbl:
+                        widget.configure(bg=p['secondary_panel_bg'], fg=p['text_muted'])
+                    else:
+                        widget.configure(bg=p['secondary_panel_bg'], fg=p['text_primary'])
+                elif cls == 'Checkbutton':
+                    widget.configure(bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'])
+                elif cls == 'Entry':
+                    widget.configure(bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'])
+                elif cls == 'Text':
+                    widget.configure(bg=p['input_bg'], fg=p['text_primary'])
+                elif cls == 'Button':
+                    widget.configure(bg=p['card_bg'], fg=p['text_primary'], activebackground=p['hover_bg'])
+                for ch in widget.winfo_children():
+                    _walk_zone(ch)
+
+            _walk_zone(self._za)
+            _walk_zone(self._zb)
+            self._set_state(self.state)
+        except Exception:
+            pass
 
     def _on_close_btn(self):
         if self.runner and self.runner.running:
