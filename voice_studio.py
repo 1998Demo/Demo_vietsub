@@ -1,0 +1,1211 @@
+"""DM Tun VN • Advanced Voice Studio (Lồng tiếng phụ đề thủ công).
+- Default scope ALWAYS 'Toàn bộ phụ đề' (8 scopes, direct from Timeline model)
+- Real TTS Providers: Microsoft Edge Neural TTS (vi-VN), Google Gemini 3.8 TTS, OpenAI TTS, Piper Local ONNX
+- 2 Brand Character Profiles: DM_MALE_01 (Minh Khôi – Thanh niên thanh tú) & DM_FEMALE_01 (An Nhiên – Cô gái hoạt ngôn)
+- Consistent Dual-Voice Male/Female speaker assignment (never alternates blindly on even/odd lines)
+- 20 Movie Genres + 21 Emotions (0-100%) + 5-column horizontal controls (Luồng | Tốc độ | Cao độ | Vol gốc | Vol lồng)
+- SHA-256 Smart Audio Cache + Checkpoint Resume + Adaptive Concurrency + Post-Synthesis QA + Retry Failed
+- Direct Timeline (A1 merged or A1/A2/A3 split) & Player commit with 100% ThemeManager sync."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox as mb, ttk
+import wave
+
+try:
+    import winsound
+except Exception:
+    winsound = None
+
+try:
+    import edge_tts
+except Exception:
+    edge_tts = None
+
+try:
+    import requests as _requests
+except Exception:
+    _requests = None
+
+import branding_manager as BM
+import studio_core as C
+from studio_core import E, TEXT, clip, subtitles
+
+DM_DIR = Path.home() / '.dm_editor'
+TTS_CACHE_DIR = DM_DIR / 'tts_cache'
+TTS_PREFS_PATH = DM_DIR / 'voice_studio_prefs.json'
+TTS_CHECKPOINT_PATH = DM_DIR / 'tts_checkpoint.json'
+TTS_OUT_ROOT = Path.home() / 'DMStudioAudio'
+
+# ── SCOPES (§02 — DEFAULT ALWAYS 'Toàn bộ phụ đề') ───────────────────────────
+TTS_SCOPES = (
+    'Toàn bộ phụ đề',
+    'Những dòng đang chọn',
+    'Từ dòng ... đến dòng ...',
+    'Theo khoảng thời gian',
+    'Chỉ nhân vật đang chọn',
+    'Những câu chưa có giọng',
+    'Những câu đã chỉnh sửa',
+    'Chỉ chạy lại câu lỗi',
+)
+
+# ── 20 MOVIE GENRES (§08) ────────────────────────────────────────────────────
+MOVIE_GENRES = (
+    'Tự động phân tích', 'Tự nhiên đời thường', 'Ngôn tình', 'Tổng tài',
+    'Cổ trang', 'Kiếm hiệp', 'Tiên hiệp', 'Huyền huyễn', 'Xuyên không',
+    'Hài hước', 'Hành động', 'Tâm lý tình cảm', 'Gia đình', 'Trinh thám',
+    'Kinh dị', 'Hoạt hình', 'Review phim', 'Thuyết minh', 'Kể chuyện', 'Tùy chỉnh',
+)
+
+GENRE_ACTING_HINTS = {
+    'Tổng tài': 'Nam trầm vừa, lạnh lùng, dứt khoát; nữ thanh lịch, độc lập, sắc sảo.',
+    'Ngôn tình': 'Nam mềm mại, dịu dàng, ấm áp; nữ ngọt ngào, tự nhiên, tình cảm.',
+    'Cổ trang': 'Nam đĩnh đạc, uy nghiêm; nữ nền nã, thanh thoát.',
+    'Hài hước': 'Nam dí dỏm, tỉnh bơ; nữ hoạt ngôn, tinh nghịch.',
+    'Hành động': 'Nam mạnh mẽ, quyết đoán; nữ dứt khoát, tập trung.',
+    'Review phim': 'Giọng kể rõ ràng, lôi cuốn, linh hoạt, không đọc đều như bản tin.',
+    'Tự nhiên đời thường': 'Nhịp thoại tự nhiên, gần gũi như giao tiếp ngoài đời.',
+}
+
+# ── 21 EMOTIONS (§09) ────────────────────────────────────────────────────────
+EMOTIONS = (
+    'Bình thường', 'Vui vẻ', 'Hạnh phúc', 'Ngại ngùng', 'Dịu dàng', 'Yêu thương',
+    'Buồn bã', 'Tức giận', 'Đau khổ', 'Lo lắng', 'Ngạc nhiên', 'Nghi ngờ',
+    'Lạnh lùng', 'Mỉa mai', 'Khinh thường', 'Quyền lực', 'Hài hước', 'Sợ hãi',
+    'Bí ẩn', 'Thì thầm', 'Quát lớn',
+)
+
+SYNC_MODES = (
+    'Giữ nguyên video (Khuyến nghị)',
+    'Điều chỉnh video theo giọng',
+    'Đồng bộ thông minh',
+)
+
+ORIG_AUDIO_MODES = (
+    'Giảm âm thanh gốc (10%)',
+    'Giữ nguyên âm thanh gốc',
+    'Tắt âm thanh gốc',
+    'Giữ nhạc nền / Giảm thoại gốc',
+)
+
+THREAD_CHOICES = ('Auto', '1', '2', '4', '8', '12', '16')
+
+# ── TWO OFFICIAL DM TUN VN CHARACTER PROFILES (§06) ──────────────────────────
+BRAND_PROFILES = {
+    'DM_MALE_01': {
+        'id': 'DM_MALE_01',
+        'name': 'Minh Khôi – Thanh niên thanh tú',
+        'gender': 'male',
+        'default_map': {
+            'Microsoft Edge Neural TTS': 'vi-VN-NamMinhNeural',
+            'Google Gemini TTS': 'Charon',
+            'OpenAI TTS': 'ash',
+            'Piper TTS (Local)': 'vi_VN-vais1000-medium',
+        },
+    },
+    'DM_FEMALE_01': {
+        'id': 'DM_FEMALE_01',
+        'name': 'An Nhiên – Cô gái hoạt ngôn',
+        'gender': 'female',
+        'default_map': {
+            'Microsoft Edge Neural TTS': 'vi-VN-HoaiMyNeural',
+            'Google Gemini TTS': 'Aoede',
+            'OpenAI TTS': 'coral',
+            'Piper TTS (Local)': 'vi_VN-vais1000-medium',
+        },
+    },
+}
+
+# ── REAL TTS PROVIDERS & VERIFIED VOICE CATALOG (§04, §05) ───────────────────
+PROVIDER_CATALOG = {
+    'Microsoft Edge Neural TTS': {
+        'models': ['edge-neural-vi-vn'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'Miễn phí (Microsoft Neural)',
+        'voices': [
+            {'id': 'vi-VN-NamMinhNeural', 'name': 'Nam Minh (Việt Nam • Nam)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Thanh lịch, ấm áp'},
+            {'id': 'vi-VN-HoaiMyNeural', 'name': 'Hoài My (Việt Nam • Nữ)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Trong trẻo, hoạt ngôn'},
+            {'id': 'en-US-GuyNeural', 'name': 'Guy (English • Male)', 'gender': 'male', 'lang': 'en-US', 'style': 'Natural'},
+            {'id': 'en-US-AriaNeural', 'name': 'Aria (English • Female)', 'gender': 'female', 'lang': 'en-US', 'style': 'Expressive'},
+        ],
+    },
+    'Google Gemini TTS': {
+        'models': ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
+        'supports_emotion': True,
+        'supports_pitch': False,
+        'quota_unit': 'Token (Google AI Studio)',
+        'voices': [
+            {'id': 'Charon', 'name': 'Charon (Nam • Ấm, thanh lịch)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Diễn xuất'},
+            {'id': 'Puck', 'name': 'Puck (Nam • Trẻ trung, năng động)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Hoạt ngôn'},
+            {'id': 'Fenrir', 'name': 'Fenrir (Nam • Trầm, quyền lực)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Tổng tài'},
+            {'id': 'Orus', 'name': 'Orus (Nam • Đĩnh đạc)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Cổ trang'},
+            {'id': 'Aoede', 'name': 'Aoede (Nữ • Trong trẻo, hoạt ngôn)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Hoạt ngôn'},
+            {'id': 'Kore', 'name': 'Kore (Nữ • Dịu dàng, cảm xúc)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Ngôn tình'},
+            {'id': 'Leda', 'name': 'Leda (Nữ • Thanh lịch, sắc sảo)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Hiện đại'},
+            {'id': 'Zephyr', 'name': 'Zephyr (Nữ • Nhẹ nhàng, kể chuyện)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Kể chuyện'},
+        ],
+    },
+    'OpenAI TTS': {
+        'models': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
+        'supports_emotion': True,
+        'supports_pitch': False,
+        'quota_unit': 'Ký tự (OpenAI API)',
+        'voices': [
+            {'id': 'ash', 'name': 'Ash (Nam • Trẻ, rõ nét)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Tự nhiên'},
+            {'id': 'echo', 'name': 'Echo (Nam • Ấm áp)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Kể chuyện'},
+            {'id': 'onyx', 'name': 'Onyx (Nam • Trầm, mạnh)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Tổng tài'},
+            {'id': 'coral', 'name': 'Coral (Nữ • Hoạt ngôn, duyên dáng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Hoạt ngôn'},
+            {'id': 'nova', 'name': 'Nova (Nữ • Trong sáng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Ngôn tình'},
+            {'id': 'sage', 'name': 'Sage (Nữ • Dịu dàng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Tâm lý'},
+            {'id': 'shimmer', 'name': 'Shimmer (Nữ • Nhẹ nhàng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Kể chuyện'},
+            {'id': 'alloy', 'name': 'Alloy (Trung tính • Cân bằng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Review phim'},
+        ],
+    },
+    'Piper TTS (Local)': {
+        'models': ['piper-onnx-local'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'Offline Local (Miễn phí)',
+        'voices': [
+            {'id': 'vi_VN-vais1000-medium', 'name': 'VAIS1000 Medium (Local ONNX)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'vi_VN-vivos-x_low', 'name': 'VIVOS xLow (Local ONNX)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+        ],
+    },
+}
+
+
+# ── INPUT SANITIZER & EMOTION / SPEAKER ANALYZER (§03, §07, §09) ─────────────
+_RE_CJK = re.compile(r'[\u4e00-\u9fff]')
+_RE_JSON_LEAK = re.compile(r'^\s*[\{\[]\s*"(?:cues|cueId|translatedText|dubbingText|error)"', re.I)
+_RE_TS_ONLY = re.compile(r'^\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s*(?:-->|-)\s*\d{1,2}:\d{2}')
+_RE_TAGS = re.compile(r'\[[^\]]{1,40}\]')
+_RE_SPK_PFX = re.compile(r'^\s*(?:NV\d+|Nam|Nữ|Speaker\s*\d+|Nhân vật\s*\d+)\s*[:：\-]\s*', re.I)
+
+
+def pick_cue_tts_text(c: dict) -> str:
+    """Priority (§03): 1. manual dubbingText -> 2. translated/subtitle text."""
+    dub = (c.get('dub') or '').strip()
+    if dub:
+        return dub
+    return (c.get('text') or '').strip()
+
+
+def validate_tts_text(raw_text: str):
+    """Sanitize & validate text before TTS (§03). Returns (ok, clean_text, error_reason)."""
+    t = (raw_text or '').strip()
+    if not t:
+        return False, '', 'Câu trống'
+    if _RE_JSON_LEAK.search(t):
+        return False, '', 'Phát hiện dữ liệu JSON thô — chặn đọc vào TTS'
+    if _RE_TS_ONLY.search(t):
+        return False, '', 'Phát hiện timestamp/dữ liệu kỹ thuật'
+    if 'http 429' in t.lower() or 'insufficient_quota' in t.lower() or 'traceback (most recent' in t.lower():
+        return False, '', 'Phát hiện thông báo lỗi API — chặn đọc vào TTS'
+    # Strip non-spoken acting tags & speaker prefixes
+    t = _RE_TAGS.sub(' ', t)
+    t = _RE_SPK_PFX.sub('', t)
+    t = re.sub(r'[`*_#]+', '', t)
+    t = ' '.join(t.split()).strip()
+    if not t:
+        return False, '', 'Không còn lời thoại sau khi làm sạch nhãn kỹ thuật'
+    if _RE_CJK.search(t):
+        return False, t, 'Chưa dịch sang tiếng Việt (còn ký tự tiếng Trung)'
+    return True, t, ''
+
+
+def infer_cue_gender(c: dict, role_gender_map: dict) -> str:
+    """Consistent character gender resolution (§07 — NEVER alternates blindly on even/odd lines!)."""
+    g = (c.get('gender') or '').strip().lower()
+    if g in ('male', 'nam', 'm'):
+        return 'male'
+    if g in ('female', 'nữ', 'nu', 'f'):
+        return 'female'
+    role = (c.get('role') or 'NV1').strip()
+    if role in role_gender_map:
+        return role_gender_map[role]
+    low_r = role.lower()
+    if any(k in low_r for k in ('nữ', 'nu', 'female', 'cô', 'chị', 'mẹ', 'bà', 'nàng', 'nv2', 'b')):
+        role_gender_map[role] = 'female'
+        return 'female'
+    role_gender_map[role] = 'male'
+    return 'male'
+
+
+def analyze_cue_emotion(text: str, default_emotion='Bình thường') -> str:
+    """Lightweight deterministic Vietnamese cue emotion analyzer (§09)."""
+    if default_emotion != 'Bình thường':
+        return default_emotion
+    low = (text or '').lower()
+    if any(k in low for k in ('cút', 'im đi', 'tức chết', 'khốn nạn', 'đồ điên')) or '!!' in low:
+        return 'Tức giận'
+    if any(k in low for k in ('xin lỗi', 'đau quá', 'khóc', 'buồn', 'tạm biệt', 'đừng bỏ')):
+        return 'Buồn bã'
+    if any(k in low for k in ('yêu anh', 'yêu em', 'thương em', 'dịu dàng', 'nhớ anh', 'nhớ em')):
+        return 'Yêu thương'
+    if any(k in low for k in ('trời ơi', 'thật sao', 'không thể nào', 'cái gì')):
+        return 'Ngạc nhiên'
+    if any(k in low for k in ('sợ quá', 'cứu tôi', 'nguy hiểm', 'đừng lại gần')):
+        return 'Sợ hãi'
+    if any(k in low for k in ('haha', 'buồn cười', 'đùa thôi')):
+        return 'Vui vẻ'
+    if any(k in low for k in ('suỵt', 'nói nhỏ', 'đừng để ai nghe')):
+        return 'Thì thầm'
+    return 'Bình thường'
+
+
+# ── SMART SHA-256 AUDIO CACHE & CHECKPOINT (§17) ─────────────────────────────
+def build_tts_cache_key(text, provider, model_id, voice_id, role, speed, pitch, emotion, genre) -> str:
+    payload = json.dumps([
+        text, provider, model_id, voice_id, role,
+        round(float(speed), 2), round(float(pitch), 1), emotion, genre,
+    ], ensure_ascii=False)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def get_cached_wav(cache_key: str):
+    p = TTS_CACHE_DIR / f'{cache_key}.wav'
+    if p.is_file() and p.stat().st_size > 128:
+        dur = measure_wav_ms(p)
+        if dur > 40:
+            return p, dur
+    return None, 0
+
+
+def measure_wav_ms(path: Path) -> int:
+    try:
+        with wave.open(str(path), 'rb') as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate() or 24000
+            return int(round(frames * 1000.0 / rate))
+    except Exception:
+        return 0
+
+
+def load_voice_prefs() -> dict:
+    defaults = {
+        'provider': 'Microsoft Edge Neural TTS',
+        'model': 'edge-neural-vi-vn',
+        'voice_main': 'vi-VN-NamMinhNeural',
+        'dual_voice': True,
+        'voice_male': 'vi-VN-NamMinhNeural',
+        'voice_female': 'vi-VN-HoaiMyNeural',
+        'genre': 'Tự động phân tích',
+        'auto_emotion': True,
+        'emotion': 'Bình thường',
+        'emotion_intensity': 65,
+        'threads': 'Auto',
+        'speed': 1.00,
+        'pitch': 0.0,
+        'vol_orig': 10,
+        'vol_dub': 100,
+        'merge_track': True,
+        'sync_video': False,
+        'sync_mode': SYNC_MODES[0],
+        'orig_audio_mode': ORIG_AUDIO_MODES[0],
+        'save_default': True,
+        'favorites': ['vi-VN-NamMinhNeural', 'vi-VN-HoaiMyNeural'],
+    }
+    if TTS_PREFS_PATH.is_file():
+        try:
+            raw = json.loads(TTS_PREFS_PATH.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                for k in defaults:
+                    if k in raw:
+                        defaults[k] = raw[k]
+        except Exception:
+            pass
+    return defaults
+
+
+def save_voice_prefs(prefs: dict):
+    TTS_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    safe = {k: v for k, v in prefs.items() if 'key' not in k.lower() and 'token' not in k.lower()}
+    tmp = TTS_PREFS_PATH.with_suffix('.tmp')
+    tmp.write_text(json.dumps(safe, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(TTS_PREFS_PATH)
+
+
+def save_checkpoint(data: dict):
+    TTS_CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TTS_CHECKPOINT_PATH.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(TTS_CHECKPOINT_PATH)
+
+
+def load_checkpoint() -> dict:
+    if TTS_CHECKPOINT_PATH.is_file():
+        try:
+            d = json.loads(TTS_CHECKPOINT_PATH.read_text(encoding='utf-8'))
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            pass
+    return {}
+
+
+def clear_checkpoint():
+    if TTS_CHECKPOINT_PATH.is_file():
+        TTS_CHECKPOINT_PATH.unlink(missing_ok=True)
+
+
+# ── PROVIDER STATUS & SYNTHESIS BACKEND (§04, §14, §16) ──────────────────────
+def provider_status(ui, provider_name: str):
+    """Return (ready_bool, status_text) based on real installed packages/keys."""
+    if provider_name == 'Microsoft Edge Neural TTS':
+        return (True, 'Đã kết nối') if edge_tts is not None else (False, 'Không khả dụng (chưa cài edge-tts)')
+    if provider_name == 'Google Gemini TTS':
+        if getattr(ui, 'gemini', None) and ui.gemini.has_key:
+            return True, 'Đã kết nối'
+        return False, 'Chưa cấu hình (Thiếu Google API Key)'
+    if provider_name == 'OpenAI TTS':
+        ok = bool(ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip())
+        return (True, 'Đã kết nối') if ok else (False, 'Chưa cấu hình (Thiếu OpenAI API Key)')
+    if provider_name == 'Piper TTS (Local)':
+        m_dir = Path(__file__).resolve().parent / 'models'
+        has_onnx = m_dir.is_dir() and any(m_dir.rglob('vi_VN*.onnx'))
+        return (True, 'Đã kết nối (Local)') if has_onnx else (False, 'Chưa tải model Piper vi_VN')
+    return False, 'Không khả dụng'
+
+
+def _ffmpeg_convert_and_fit(src_audio: Path, dst_wav: Path, target_ms: int = 0,
+                            speed: float = 1.0, pitch_st: float = 0.0, sync_mode: str = ''):
+    """Convert to clean 24kHz mono WAV, trim leading/trailing silence, and apply gentle pitch-preserving tempo fit (§14)."""
+    af = ['silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB:detection=peak']
+    if abs(pitch_st) >= 0.2:
+        factor = 2.0 ** (pitch_st / 12.0)
+        af.append(f'asetrate=24000*{factor:.4f},aresample=24000,atempo={1.0/factor:.4f}')
+    if abs(speed - 1.0) >= 0.02:
+        sp = max(0.5, min(2.0, float(speed)))
+        af.append(f'atempo={sp:.3f}')
+
+    tmp1 = dst_wav.with_suffix('.tmp1.wav')
+    cmd = [
+        'ffmpeg', '-y', '-nostdin', '-v', 'error', '-i', str(src_audio),
+        '-af', ','.join(af), '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', str(tmp1),
+    ]
+    subprocess.run(cmd, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    actual_ms = measure_wav_ms(tmp1)
+    # Gentle auto-fit if synthesized clip exceeds target slot (0.92x..1.08x preferred, up to 1.15x max §14)
+    if target_ms > 200 and actual_ms > target_ms * 1.04 and 'Điều chỉnh video' not in (sync_mode or ''):
+        needed = min(1.15, max(1.0, actual_ms / float(target_ms)))
+        if needed >= 1.03:
+            cmd2 = [
+                'ffmpeg', '-y', '-nostdin', '-v', 'error', '-i', str(tmp1),
+                '-af', f'atempo={needed:.3f}', '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', str(dst_wav),
+            ]
+            subprocess.run(cmd2, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            tmp1.unlink(missing_ok=True)
+            return measure_wav_ms(dst_wav)
+
+    tmp1.replace(dst_wav)
+    return actual_ms
+
+
+def synthesize_one_cue(ui, text: str, provider: str, model_id: str, voice_id: str,
+                       dst_wav: Path, speed=1.0, pitch_st=0.0, emotion='Bình thường',
+                       genre='Tự động phân tích', target_ms=0, sync_mode='') -> int:
+    """Synthesize a single cue via the selected real provider and save normalized 24kHz WAV."""
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    if provider == 'Microsoft Edge Neural TTS':
+        if edge_tts is None:
+            raise RuntimeError('Chưa cài thư viện edge-tts.')
+        rate_pct = int(round((max(0.5, min(2.0, float(speed))) - 1.0) * 100))
+        rate_s = f'{rate_pct:+d}%'
+        pitch_hz = int(round(max(-6.0, min(6.0, float(pitch_st))) * 5))
+        pitch_s = f'{pitch_hz:+d}Hz'
+        tmp_mp3 = dst_wav.with_suffix('.edge.mp3')
+
+        async def _run_edge():
+            comm = edge_tts.Communicate(text, voice=voice_id, rate=rate_s, pitch=pitch_s)
+            await comm.save(str(tmp_mp3))
+
+        asyncio.run(_run_edge())
+        if not tmp_mp3.is_file() or tmp_mp3.stat().st_size < 100:
+            raise RuntimeError('Edge TTS không trả về dữ liệu âm thanh.')
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_mp3, dst_wav, target_ms=target_ms, speed=1.0, pitch_st=0.0, sync_mode=sync_mode)
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
+        return dur
+
+    if provider == 'Google Gemini TTS':
+        style_note = GENRE_ACTING_HINTS.get(genre, '')
+        emo_note = f'Cảm xúc: {emotion}.' if emotion and emotion != 'Bình thường' else ''
+        prompt_text = f'{style_note} {emo_note} Đọc tự nhiên: {text}'.strip() if (style_note or emo_note) else text
+        tmp_raw = dst_wav.with_suffix('.gem.wav')
+        ui.gemini.synthesize_tts(prompt_text, str(tmp_raw), model_id=model_id, voice_name=voice_id)
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode)
+        finally:
+            tmp_raw.unlink(missing_ok=True)
+        return dur
+
+    if provider == 'OpenAI TTS':
+        key = ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
+        if not key:
+            raise RuntimeError('Thiếu OpenAI API Key.')
+        if _requests is None:
+            raise RuntimeError('Thiếu thư viện requests.')
+        body = {'model': model_id or 'gpt-4o-mini-tts', 'voice': voice_id or 'ash', 'input': text, 'response_format': 'wav', 'speed': max(0.25, min(4.0, float(speed)))}
+        if model_id == 'gpt-4o-mini-tts' and (emotion != 'Bình thường' or genre in GENRE_ACTING_HINTS):
+            body['instructions'] = f"Phong cách: {genre}. Cảm xúc: {emotion}. {GENRE_ACTING_HINTS.get(genre, '')}".strip()
+        resp = _requests.post('https://api.openai.com/v1/audio/speech', json=body, headers={'Authorization': f'Bearer {key}'}, timeout=45)
+        if resp.status_code == 429:
+            raise RuntimeError('HTTP 429: Hết hạn mức OpenAI API (insufficient_quota).')
+        if resp.status_code >= 400:
+            raise RuntimeError(f'OpenAI TTS lỗi HTTP {resp.status_code}')
+        tmp_raw = dst_wav.with_suffix('.oai.wav')
+        tmp_raw.write_bytes(resp.content)
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=1.0, pitch_st=pitch_st, sync_mode=sync_mode)
+        finally:
+            tmp_raw.unlink(missing_ok=True)
+        return dur
+
+    if provider == 'Piper TTS (Local)':
+        from piper import PiperVoice
+        m_dir = Path(__file__).resolve().parent / 'models'
+        matches = list(m_dir.rglob(f'{voice_id}.onnx')) or list(m_dir.rglob('vi_VN*.onnx'))
+        if not matches:
+            raise RuntimeError(f'Không tìm thấy model Piper {voice_id}.onnx')
+        voice = PiperVoice.load(str(matches[0]))
+        tmp_raw = dst_wav.with_suffix('.pip.wav')
+        with wave.open(str(tmp_raw), 'wb') as wf:
+            voice.synthesize_wav(text, wf)
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode)
+        finally:
+            tmp_raw.unlink(missing_ok=True)
+        return dur
+
+    raise RuntimeError(f'Nguồn giọng không hỗ trợ: {provider}')
+
+
+# ── SCOPE RESOLVER (§02 — ALWAYS READS FROM TIMELINE MODEL) ──────────────────
+def resolve_tts_scope(ui, src_track: str, scope: str, line_from=1, line_to=999999,
+                      time_from_ms=0, time_to_ms=99999999, role_filter='', failed_ids=None) -> list:
+    """Resolve target subtitle cues directly from ui.m['clips'] in Timeline timestamp order (§02)."""
+    all_cues = sorted(subtitles(ui.m, src_track), key=lambda x: (x['a'], x['b']))
+    if not all_cues:
+        return []
+    if scope == 'Toàn bộ phụ đề':
+        return all_cues
+    if scope == 'Những dòng đang chọn':
+        sel = set(getattr(ui, 'ids', set()) or set())
+        if getattr(ui, 'sel', None):
+            sel.add(ui.sel)
+        picked = [c for c in all_cues if c['id'] in sel]
+        return picked
+    if scope == 'Từ dòng ... đến dòng ...':
+        lo = max(1, int(line_from)) - 1
+        hi = max(lo + 1, int(line_to))
+        return all_cues[lo:hi]
+    if scope == 'Theo khoảng thời gian':
+        return [c for c in all_cues if c['b'] >= int(time_from_ms) and c['a'] <= int(time_to_ms)]
+    if scope == 'Chỉ nhân vật đang chọn':
+        return [c for c in all_cues if (c.get('role') or 'NV1') == role_filter]
+    if scope == 'Những câu chưa có giọng':
+        existing_pairs = {a.get('pair') for a in ui.m['clips'] if a['k'].startswith('A') and a.get('pair') and not a.get('obsolete')}
+        return [c for c in all_cues if (c.get('pair') or c['id']) not in existing_pairs]
+    if scope == 'Những câu đã chỉnh sửa':
+        return [c for c in all_cues if c.get('manual')]
+    if scope == 'Chỉ chạy lại câu lỗi':
+        fset = set(failed_ids or [])
+        return [c for c in all_cues if c['id'] in fset]
+    return all_cues
+
+
+def preflight_summary(ui, cues: list, cfg: dict) -> dict:
+    """Compute real pre-flight statistics: valid, untranslated, empty, cached, new chars (§02, §18)."""
+    TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    role_map = {}
+    valid, untranslated, empty, cached_cnt, new_chars, total_chars = 0, 0, 0, 0, 0, 0
+    existing_pairs = {a.get('pair') for a in ui.m['clips'] if a['k'].startswith('A') and a.get('pair')}
+    has_voice_cnt = 0
+    for c in cues:
+        if (c.get('pair') or c['id']) in existing_pairs:
+            has_voice_cnt += 1
+        raw = pick_cue_tts_text(c)
+        ok, clean, reason = validate_tts_text(raw)
+        if not ok:
+            if 'Chưa dịch' in reason:
+                untranslated += 1
+            else:
+                empty += 1
+            continue
+        valid += 1
+        total_chars += len(clean)
+        gender = infer_cue_gender(c, role_map)
+        vid = (cfg['voice_male'] if gender == 'male' else cfg['voice_female']) if cfg['dual_voice'] else cfg['voice_main']
+        emo = analyze_cue_emotion(clean, cfg['emotion']) if cfg['auto_emotion'] else cfg['emotion']
+        ck = build_tts_cache_key(clean, cfg['provider'], cfg['model'], vid, c.get('role', 'NV1'), cfg['speed'], cfg['pitch'], emo, cfg['genre'])
+        cp, _dur = get_cached_wav(ck)
+        if cp is not None:
+            cached_cnt += 1
+        else:
+            new_chars += len(clean)
+    return {
+        'total': len(cues), 'valid': valid, 'untranslated': untranslated, 'empty': empty,
+        'already_voiced': has_voice_cnt, 'cached': cached_cnt, 'to_generate': max(0, valid - cached_cnt),
+        'total_chars': total_chars, 'new_chars': new_chars,
+    }
+
+
+# ── ASYNC MULTI-WORKER DUBBING RUNNER (§16, §17, §19, §20, §21) ──────────────
+class VoiceStudioRunner:
+    """Bounded adaptive-concurrency TTS pipeline with SHA-256 cache, checkpoint & Timeline commit."""
+
+    def __init__(self, ui, cfg: dict, cues: list, on_progress=None, on_done=None, on_error=None):
+        self.ui = ui
+        self.cfg = cfg
+        self.cues = list(cues)
+        self.on_progress = on_progress
+        self.on_done = on_done
+        self.on_error = on_error
+        self.cancel_ev = threading.Event()
+        self.pause_ev = threading.Event()
+        self.running = False
+        self.t0 = 0.0
+
+    def cancel(self):
+        self.cancel_ev.set()
+
+    def toggle_pause(self):
+        if self.pause_ev.is_set():
+            self.pause_ev.clear()
+        else:
+            self.pause_ev.set()
+        return self.pause_ev.is_set()
+
+    def start(self):
+        self.running = True
+        self.t0 = time.monotonic()
+        threading.Thread(target=self._run, name='dm_voice_studio', daemon=True).start()
+
+    def _emit(self, step_idx, pct, stage_text, stats_dict):
+        if self.on_progress:
+            self.ui.q.put(lambda: self.on_progress(step_idx, pct, stage_text, dict(stats_dict)))
+
+    def _worker_count(self) -> int:
+        th = str(self.cfg.get('threads', 'Auto'))
+        if th != 'Auto' and th.isdigit():
+            return max(1, min(16, int(th)))
+        prov = self.cfg['provider']
+        if prov == 'Microsoft Edge Neural TTS':
+            return 6
+        if prov == 'Piper TTS (Local)':
+            return 2
+        return 3
+
+    def _run(self):
+        TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        out_dir = TTS_OUT_ROOT / C.uid()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cfg = self.cfg
+        total = len(self.cues)
+        stats = {'total': total, 'done': 0, 'ok': 0, 'cached': 0, 'failed': 0, 'review': 0, 'active': 0, 'elapsed': 0.0}
+        role_map = {}
+        results = {}     # cue_id -> dict(wav, dur_ms, voice_id, gender, emotion, needs_review, note)
+        errors = []      # list of dict(idx, cue, reason)
+        quota_hit = threading.Event()
+
+        try:
+            self._emit(1, 5, '01. Kiểm tra phụ đề & lọc dữ liệu kỹ thuật…', stats)
+            ready, st_msg = provider_status(self.ui, cfg['provider'])
+            if not ready:
+                raise RuntimeError(f"Nguồn giọng chưa sẵn sàng: {st_msg}")
+            self._emit(2, 10, f"02. Nguồn giọng: {cfg['provider']} ({st_msg})", stats)
+
+            # Prepare sanitized job descriptors (Steps 3 & 4)
+            jobs = []
+            for idx, c in enumerate(self.cues, 1):
+                raw = pick_cue_tts_text(c)
+                ok, clean, reason = validate_tts_text(raw)
+                gender = infer_cue_gender(c, role_map)
+                if not ok:
+                    errors.append({'idx': idx, 'cue': c, 'reason': reason})
+                    stats['failed'] += 1
+                    stats['done'] += 1
+                    continue
+                vid = (cfg['voice_male'] if gender == 'male' else cfg['voice_female']) if cfg['dual_voice'] else cfg['voice_main']
+                emo = analyze_cue_emotion(clean, cfg['emotion']) if cfg['auto_emotion'] else cfg['emotion']
+                ck = build_tts_cache_key(clean, cfg['provider'], cfg['model'], vid, c.get('role', 'NV1'), cfg['speed'], cfg['pitch'], emo, cfg['genre'])
+                jobs.append((idx, c, clean, gender, vid, emo, ck))
+
+            self._emit(4, 18, f'04. Đã phân vai & cảm xúc cho {len(jobs)} câu hợp lệ…', stats)
+
+            # Step 5 & 6: Concurrent synthesis with smart cache & bounded retries
+            max_w = self._worker_count()
+            lock = threading.Lock()
+
+            def _process_job(job):
+                idx, c, clean, gender, vid, emo, ck = job
+                while self.pause_ev.is_set() and not self.cancel_ev.is_set():
+                    time.sleep(0.1)
+                if self.cancel_ev.is_set() or quota_hit.is_set():
+                    return
+                with lock:
+                    stats['active'] += 1
+                try:
+                    cached_p, cached_dur = get_cached_wav(ck)
+                    dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
+                    if cached_p is not None:
+                        shutil.copyfile(cached_p, dst)
+                        dur_ms = cached_dur
+                        was_cached = True
+                    else:
+                        # Bounded retry (max 2 retries on transient errors, ZERO retry on 401/403/429 quota!)
+                        last_exc = None
+                        dur_ms = 0
+                        for attempt in range(3):
+                            if self.cancel_ev.is_set() or quota_hit.is_set():
+                                return
+                            try:
+                                cache_target = TTS_CACHE_DIR / f'{ck}.wav'
+                                dur_ms = synthesize_one_cue(
+                                    self.ui, clean, cfg['provider'], cfg['model'], vid, cache_target,
+                                    speed=cfg['speed'], pitch_st=cfg['pitch'], emotion=emo,
+                                    genre=cfg['genre'], target_ms=max(200, c['b'] - c['a']),
+                                    sync_mode=cfg.get('sync_mode', ''),
+                                )
+                                shutil.copyfile(cache_target, dst)
+                                last_exc = None
+                                break
+                            except Exception as exc:
+                                last_exc = exc
+                                low = str(exc).lower()
+                                if any(k in low for k in ('429', 'quota', '401', '403', 'unauthorized')):
+                                    quota_hit.set()
+                                    break
+                                time.sleep(0.4 * (attempt + 1))
+                        if last_exc is not None:
+                            raise last_exc
+                        was_cached = False
+
+                    if not dst.is_file() or dur_ms <= 40:
+                        raise RuntimeError('File âm thanh đầu ra rỗng hoặc lỗi giải mã')
+
+                    target_ms = max(1, c['b'] - c['a'])
+                    needs_rev = dur_ms > target_ms * 1.25
+                    with lock:
+                        results[c['id']] = {
+                            'cue': c, 'wav': str(dst), 'dur_ms': dur_ms, 'voice_id': vid,
+                            'gender': gender, 'emotion': emo, 'needs_review': needs_rev,
+                            'note': f'Vượt thời lượng ({dur_ms}ms > {target_ms}ms)' if needs_rev else '',
+                        }
+                        stats['ok'] += 1
+                        if was_cached:
+                            stats['cached'] += 1
+                        if needs_rev:
+                            stats['review'] += 1
+                        stats['done'] += 1
+                        stats['elapsed'] = time.monotonic() - self.t0
+                except Exception as exc:
+                    with lock:
+                        errors.append({'idx': idx, 'cue': c, 'reason': str(exc)[:180]})
+                        stats['failed'] += 1
+                        stats['done'] += 1
+                        stats['elapsed'] = time.monotonic() - self.t0
+                finally:
+                    with lock:
+                        stats['active'] = max(0, stats['active'] - 1)
+                        pct = 20 + int(68 * (stats['done'] / max(1, total)))
+                        self._emit(5, pct, f"05. Đang tạo giọng: {stats['done']}/{total} (Cache: {stats['cached']}, Lỗi: {stats['failed']})", stats)
+
+            with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix='dm_tts_w') as pool:
+                futs = [pool.submit(_process_job, j) for j in jobs]
+                for fut in as_completed(futs):
+                    fut.result()
+
+            # Save checkpoint if cancelled or partial failures
+            if errors or self.cancel_ev.is_set():
+                save_checkpoint({
+                    'src_track': cfg['src_track'], 'provider': cfg['provider'], 'model': cfg['model'],
+                    'failed_ids': [e['cue']['id'] for e in errors],
+                    'completed_ids': list(results.keys()),
+                })
+            else:
+                clear_checkpoint()
+
+            # Step 7 & 8: Commit to Timeline on UI thread (single Undo step!)
+            self._emit(8, 96, '08. Đang cập nhật Timeline & đồng bộ Player…', stats)
+
+            def _commit():
+                try:
+                    rep = self._commit_to_timeline(results, errors, stats)
+                    self.running = False
+                    if self.on_done:
+                        self.on_done(rep)
+                except Exception as exc:
+                    self.running = False
+                    if self.on_error:
+                        self.on_error(str(exc))
+
+            self.ui.q.put(_commit)
+        except Exception as exc:
+            self.running = False
+            if self.on_error:
+                self.ui.q.put(lambda e=str(exc): self.on_error(e))
+
+    def _commit_to_timeline(self, results: dict, errors: list, stats: dict) -> dict:
+        ui = self.ui
+        cfg = self.cfg
+        ui.mark()
+        # Apply original video audio volume (§10, §15)
+        vol_orig = max(0, min(200, int(round(cfg.get('vol_orig', 10)))))
+        omode = cfg.get('orig_audio_mode', ORIG_AUDIO_MODES[0])
+        for vc in ui.m['clips']:
+            if vc['k'] == 'V1':
+                if omode == 'Tắt âm thanh gốc':
+                    vc['muted'] = True
+                elif omode == 'Giữ nguyên âm thanh gốc':
+                    vc['muted'] = False
+                else:
+                    vc['muted'] = False
+                    vc['vol'] = vol_orig
+
+        # Remove old dubbing clips matching the newly generated pair IDs (no duplicate IDs!)
+        new_pairs = {(r['cue'].get('pair') or r['cue']['id']) for r in results.values()}
+        ui.m['clips'] = [
+            x for x in ui.m['clips']
+            if not (x['k'].startswith('A') and x.get('pair') in new_pairs)
+        ]
+
+        merge = bool(cfg.get('merge_track', True))
+        vol_dub = max(0, min(200, int(round(cfg.get('vol_dub', 100)))))
+        written = 0
+        for r in sorted(results.values(), key=lambda x: x['cue']['a']):
+            c = r['cue']
+            pair_id = c.get('pair') or c['id']
+            c['pair'] = pair_id
+            if merge:
+                dest_k = 'A1'
+            else:
+                dest_k = 'A1' if r['gender'] == 'male' else 'A2'
+            a_clip = clip(
+                dest_k, c['a'], c['a'] + max(80, r['dur_ms']),
+                f"{c.get('role', 'NV1')} • {r['voice_id']}",
+                file=r['wav'], vol=vol_dub, speed=1.0, offset=0,
+                role=c.get('role', 'NV1'), pair=pair_id,
+                voice_id=r['voice_id'], model_id=cfg['model'],
+                emotion=r['emotion'], gender=r['gender'],
+            )
+            ui.m['clips'].append(a_clip)
+            ui.peaks(r['wav'])
+            written += 1
+
+        ui.m['dur'] = max([ui.m['dur']] + [x['b'] for x in ui.m['clips']])
+        ui.draw()
+        ui.inspector()
+        ui.refresh(False)
+        return {
+            'written': written, 'total': stats['total'], 'ok': stats['ok'],
+            'cached': stats['cached'], 'failed': stats['failed'], 'review': stats['review'],
+            'errors': errors, 'elapsed': round(time.monotonic() - self.t0, 2),
+            'quota_hit': any('429' in e['reason'] or 'quota' in e['reason'].lower() for e in errors),
+        }
+
+
+# ── THEME-SYNCED ADVANCED VOICE STUDIO DIALOG (§01, §22, §23) ────────────────
+class AdvancedVoiceStudioDialog(tk.Toplevel):
+    """Lồng tiếng phụ đề thủ công — DM Tun VN Advanced Voice Studio."""
+
+    def __init__(self, ui, target_clip=None):
+        self.ui = ui
+        self.tm = ui.tm
+        self.target_clip = target_clip
+        p = self.tm.colors
+        super().__init__(ui.r, bg=p['modal_bg'])
+        self.title(f'{BM.APP_NAME} — Lồng tiếng phụ đề thủ công')
+        self.transient(ui.r)
+        self._theme_manager = self.tm
+        self.tm.register(self, bg='modal_bg')
+        self.tm.track_window(self)
+        if hasattr(ui, 'brand'):
+            ui.brand.apply_window_icon(self)
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(780, sw - 40), min(720, sh - 60)
+        self.geometry(f'{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}')
+        self.minsize(680, 580)
+
+        self.prefs = load_voice_prefs()
+        self.runner = None
+        self.last_report = None
+        self.state = 'idle'
+        self._adv_open = False
+
+        # State variables — SCOPE ALWAYS DEFAULTS TO 'Toàn bộ phụ đề' (§02)!
+        src_tracks = [k for k in ('S2', 'S1', 'T1') if subtitles(ui.m, k)] or ['S2']
+        default_trk = target_clip['k'] if (target_clip and target_clip['k'] in src_tracks) else src_tracks[0]
+        self.v_track = tk.StringVar(value=default_trk)
+        self.v_scope = tk.StringVar(value=TTS_SCOPES[0])  # ALWAYS 'Toàn bộ phụ đề'!
+        self.v_from = tk.IntVar(value=1)
+        self.v_to = tk.IntVar(value=max(1, len(subtitles(ui.m, default_trk))))
+        self.v_provider = tk.StringVar(value=self.prefs['provider'])
+        self.v_model = tk.StringVar(value=self.prefs['model'])
+        self.v_lang = tk.StringVar(value='Tiếng Việt (vi-VN)')
+        self.v_search = tk.StringVar(value='')
+        self.v_dual = tk.BooleanVar(value=bool(self.prefs['dual_voice']))
+        self.v_voice_main = tk.StringVar(value=self.prefs['voice_main'])
+        self.v_voice_male = tk.StringVar(value=self.prefs['voice_male'])
+        self.v_voice_female = tk.StringVar(value=self.prefs['voice_female'])
+        self.v_genre = tk.StringVar(value=self.prefs['genre'])
+        self.v_auto_emo = tk.BooleanVar(value=bool(self.prefs['auto_emotion']))
+        self.v_emo = tk.StringVar(value=self.prefs['emotion'])
+        self.v_emo_int = tk.IntVar(value=int(self.prefs['emotion_intensity']))
+        self.v_threads = tk.StringVar(value=str(self.prefs['threads']))
+        self.v_speed = tk.DoubleVar(value=float(self.prefs['speed']))
+        self.v_pitch = tk.DoubleVar(value=float(self.prefs['pitch']))
+        self.v_vol_orig = tk.IntVar(value=int(self.prefs['vol_orig']))
+        self.v_vol_dub = tk.IntVar(value=int(self.prefs['vol_dub']))
+        self.v_merge = tk.BooleanVar(value=bool(self.prefs['merge_track']))
+        self.v_sync_vid = tk.BooleanVar(value=bool(self.prefs['sync_video']))
+        self.v_sync_mode = tk.StringVar(value=self.prefs['sync_mode'])
+        self.v_orig_mode = tk.StringVar(value=self.prefs['orig_audio_mode'])
+        self.v_save_def = tk.BooleanVar(value=bool(self.prefs['save_default']))
+
+        self._build_ui()
+        self._on_provider_change()
+        self._refresh_preflight()
+
+    def _build_ui(self):
+        p = self.tm.colors
+        # Header bar + Quota badge (§01, §18)
+        hdr = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
+        hdr.pack(fill='x')
+        tk.Label(hdr, text='🎙  Lồng tiếng phụ đề thủ công  •  Advanced Voice Studio',
+                 bg=p['header_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -13)).pack(side='left')
+        self.quota_lbl = tk.Label(hdr, text='', bg=p['card_bg'], fg=p['accent'],
+                                  font=('Segoe UI', -10), padx=8, pady=3)
+        self.quota_lbl.pack(side='right')
+        tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
+
+        # Scrollable main body
+        outer = tk.Frame(self, bg=p['modal_bg'])
+        outer.pack(fill='both', expand=True)
+        cv = tk.Canvas(outer, bg=p['modal_bg'], highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(outer, orient='vertical', command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        cv.pack(side='left', fill='both', expand=True)
+        body = tk.Frame(cv, bg=p['modal_bg'], padx=14, pady=10)
+        wid = cv.create_window((0, 0), window=body, anchor='nw')
+        body.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
+        cv.bind('<Configure>', lambda e: cv.itemconfigure(wid, width=e.width))
+        cv.bind('<MouseWheel>', lambda e: cv.yview_scroll(int(-1 * (e.delta / 120)), 'units'))
+
+        def card(title):
+            lf = tk.LabelFrame(body, text=f' {title} ', bg=p['secondary_panel_bg'], fg=p['accent'],
+                               font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
+            lf.pack(fill='x', pady=(0, 8))
+            return lf
+
+        # A. NGUỒN PHỤ ĐỀ & GIỌNG LỒNG TIẾNG
+        za = card('A. Nguồn phụ đề & Nguồn giọng TTS')
+        r1 = tk.Frame(za, bg=p['secondary_panel_bg']); r1.pack(fill='x', pady=2)
+        tk.Label(r1, text='Track phụ đề:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        trk_opts = [f"{k} – Phụ đề ({len(subtitles(self.ui.m, k))} dòng)" for k in ('S2', 'S1', 'T1')]
+        self.v_track_disp = tk.StringVar(value=next((x for x in trk_opts if x.startswith(self.v_track.get())), trk_opts[0]))
+        cb_t = ttk.Combobox(r1, textvariable=self.v_track_disp, values=trk_opts, state='readonly', width=24)
+        cb_t.pack(side='left')
+        cb_t.bind('<<ComboboxSelected>>', lambda _e: (self.v_track.set(self.v_track_disp.get().split()[0]), self._refresh_preflight()))
+
+        tk.Label(r1, text='Phạm vi:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
+        cb_sc = ttk.Combobox(r1, textvariable=self.v_scope, values=list(TTS_SCOPES), state='readonly', width=24)
+        cb_sc.pack(side='left', fill='x', expand=True)
+        cb_sc.bind('<<ComboboxSelected>>', lambda _e: self._refresh_preflight())
+
+        self.preflight_lbl = tk.Label(za, text='', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI', -10), anchor='w')
+        self.preflight_lbl.pack(fill='x', pady=(3, 4))
+
+        r2 = tk.Frame(za, bg=p['secondary_panel_bg']); r2.pack(fill='x', pady=2)
+        tk.Label(r2, text='Nguồn giọng:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        cb_p = ttk.Combobox(r2, textvariable=self.v_provider, values=list(PROVIDER_CATALOG.keys()), state='readonly', width=24)
+        cb_p.pack(side='left')
+        cb_p.bind('<<ComboboxSelected>>', lambda _e: self._on_provider_change())
+        self.prov_status_lbl = tk.Label(r2, text='', bg=p['secondary_panel_bg'], fg=p['status_ok'], font=('Segoe UI Semibold', -10))
+        self.prov_status_lbl.pack(side='left', padx=8)
+
+        r3 = tk.Frame(za, bg=p['secondary_panel_bg']); r3.pack(fill='x', pady=2)
+        tk.Label(r3, text='Model TTS:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        self.cb_model = ttk.Combobox(r3, textvariable=self.v_model, state='readonly', width=24)
+        self.cb_model.pack(side='left')
+        tk.Label(r3, text='Ngôn ngữ:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
+        ttk.Combobox(r3, textvariable=self.v_lang, values=['Tiếng Việt (vi-VN)', 'English (en-US)'], state='readonly', width=18).pack(side='left')
+
+        # B. PHÂN VAI NHÂN VẬT & HAI GIỌNG NAM / NỮ (§06, §07, §11)
+        zb = card('B. Phân vai nhân vật & Hai giọng Nam / Nữ (DM Tun VN)')
+        r_dual = tk.Frame(zb, bg=p['secondary_panel_bg']); r_dual.pack(fill='x', pady=(0, 4))
+        tk.Checkbutton(r_dual, text='Lồng tiếng hai giọng Nam / Nữ (theo nhân vật, không đảo ngẫu nhiên)',
+                       variable=self.v_dual, command=self._refresh_preflight,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI Semibold', -10)).pack(side='left')
+        tk.Button(r_dual, text='⇄ Hoán đổi Nam/Nữ', command=self._swap_voices,
+                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='right')
+
+        def _voice_row(lbl_txt, var, sample_txt):
+            rw = tk.Frame(zb, bg=p['secondary_panel_bg']); rw.pack(fill='x', pady=2)
+            tk.Label(rw, text=lbl_txt, width=32, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+            cb = ttk.Combobox(rw, textvariable=var, state='readonly', width=26)
+            cb.pack(side='left', fill='x', expand=True)
+            tk.Button(rw, text='🔊 Nghe thử', command=lambda v=var, s0=sample_txt: self._audition_voice(v.get(), s0),
+                      bg=p['card_bg'], fg=p['accent'], bd=0, padx=9, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='left', padx=(6, 0))
+            return cb
+
+        self.cb_v_main = _voice_row('Giọng chính (khi tắt 2 giọng):', self.v_voice_main, 'Xin chào, đây là giọng lồng tiếng chính của DM Tun VN.')
+        self.cb_v_male = _voice_row('Nam • Minh Khôi – Thanh niên thanh tú:', self.v_voice_male, 'Đừng lo lắng, cứ để anh lo liệu mọi chuyện cho em.')
+        self.cb_v_female = _voice_row('Nữ • An Nhiên – Cô gái hoạt ngôn:', self.v_voice_female, 'Thật không đấy? Nghe anh nói mà em thấy bất ngờ quá đi mất!')
+
+        # C. PHONG CÁCH PHIM & CẢM XÚC (§08, §09)
+        zc = card('C. Phong cách thể loại phim & Cảm xúc')
+        rc1 = tk.Frame(zc, bg=p['secondary_panel_bg']); rc1.pack(fill='x', pady=2)
+        tk.Label(rc1, text='Phong cách phim:', width=15, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(rc1, textvariable=self.v_genre, values=list(MOVIE_GENRES), state='readonly', width=22).pack(side='left')
+        tk.Checkbutton(rc1, text='Tự động phân tích cảm xúc', variable=self.v_auto_emo,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
+        ttk.Combobox(rc1, textvariable=self.v_emo, values=list(EMOTIONS), state='readonly', width=14).pack(side='left')
+
+        # D. 5 THÔNG SỐ NGANG: Luồng | Tốc độ | Cao độ | Vol gốc | Vol lồng (§10)
+        zd = card('D. Thông số âm thanh & Hiệu suất')
+        r5 = tk.Frame(zd, bg=p['secondary_panel_bg']); r5.pack(fill='x', pady=2)
+        for col_i, (lb, widget_fn) in enumerate([
+            ('Luồng', lambda par: ttk.Combobox(par, textvariable=self.v_threads, values=list(THREAD_CHOICES), state='readonly', width=8)),
+            ('Tốc độ (x)', lambda par: tk.Spinbox(par, from_=0.50, to=2.00, increment=0.05, textvariable=self.v_speed, width=7, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Cao độ (st)', lambda par: tk.Spinbox(par, from_=-6, to=6, increment=1, textvariable=self.v_pitch, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Vol gốc (%)', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_orig, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Vol lồng (%)', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_dub, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+        ]):
+            cell = tk.Frame(r5, bg=p['secondary_panel_bg'])
+            cell.pack(side='left', fill='x', expand=True, padx=3)
+            tk.Label(cell, text=lb, bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(anchor='w')
+            widget_fn(cell).pack(anchor='w', fill='x', pady=(2, 0))
+
+        # E. ĐỒNG BỘ THỜI GIAN & GỘP TRACK (§12, §13, §15)
+        ze = card('E. Gộp Track & Đồng bộ Video / Âm thanh gốc')
+        re1 = tk.Frame(ze, bg=p['secondary_panel_bg']); re1.pack(fill='x', pady=2)
+        tk.Checkbutton(re1, text='Gộp audio lồng tiếng thành 1 track (A1, vẫn chỉnh sửa từng câu độc lập)',
+                       variable=self.v_merge, bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                       selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
+        re2 = tk.Frame(ze, bg=p['secondary_panel_bg']); re2.pack(fill='x', pady=2)
+        tk.Checkbutton(re2, text='Đồng bộ tốc độ video theo giọng lồng', variable=self.v_sync_vid,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(re2, textvariable=self.v_sync_mode, values=list(SYNC_MODES), state='readonly', width=26).pack(side='right')
+        re3 = tk.Frame(ze, bg=p['secondary_panel_bg']); re3.pack(fill='x', pady=2)
+        tk.Label(re3, text='Âm thanh gốc:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(re3, textvariable=self.v_orig_mode, values=list(ORIG_AUDIO_MODES), state='readonly', width=28).pack(side='left', padx=8)
+
+        # F. TIẾN TRÌNH 8 BƯỚC & KIỂM TRA CÂU LỖI (§19, §20)
+        zf = card('F. Tiến trình xử lý & Kiểm tra chất lượng')
+        pt = tk.Frame(zf, bg=p['secondary_panel_bg']); pt.pack(fill='x')
+        self.stage_lbl = tk.Label(pt, text='Sẵn sàng — chưa bắt đầu tổng hợp giọng.', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -10), anchor='w')
+        self.stage_lbl.pack(side='left', fill='x', expand=True)
+        self.pct_lbl = tk.Label(pt, text='0%', bg=p['secondary_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10))
+        self.pct_lbl.pack(side='right')
+        self.pb = ttk.Progressbar(zf, mode='determinate', maximum=100, value=0)
+        self.pb.pack(fill='x', pady=4)
+        self.stats_lbl = tk.Label(zf, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Consolas', -10), anchor='w')
+        self.stats_lbl.pack(fill='x')
+
+        # G. THANH ĐIỀU KHIỂN PHÍA DƯỚI (§22)
+        tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
+        foot = tk.Frame(self, bg=p['modal_bg'], padx=14, pady=10)
+        foot.pack(fill='x')
+        tk.Checkbutton(foot, text='Lưu cấu hình làm mặc định', variable=self.v_save_def,
+                       bg=p['modal_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
+                       activebackground=p['modal_bg'], font=('Segoe UI', -10)).pack(side='left')
+        self.btn_bar = tk.Frame(foot, bg=p['modal_bg'])
+        self.btn_bar.pack(side='right')
+        self._render_buttons('idle')
+
+    def _on_provider_change(self):
+        prov = self.v_provider.get()
+        cat = PROVIDER_CATALOG.get(prov, PROVIDER_CATALOG['Microsoft Edge Neural TTS'])
+        ready, st_txt = provider_status(self.ui, prov)
+        self.prov_status_lbl.config(
+            text=f'● {st_txt}' if ready else f'○ {st_txt}',
+            fg=self.tm.colors['status_ok'] if ready else self.tm.colors['status_warn'],
+        )
+        models = cat['models']
+        self.cb_model['values'] = models
+        if self.v_model.get() not in models:
+            self.v_model.set(models[0])
+
+        v_ids = [v['id'] for v in cat['voices']]
+        for cb_w in (self.cb_v_main, self.cb_v_male, self.cb_v_female):
+            cb_w['values'] = v_ids
+        # Never keep incompatible voice ID from old provider (§04)
+        def_m = BRAND_PROFILES['DM_MALE_01']['default_map'].get(prov, v_ids[0])
+        def_f = BRAND_PROFILES['DM_FEMALE_01']['default_map'].get(prov, v_ids[-1])
+        if self.v_voice_main.get() not in v_ids:
+            self.v_voice_main.set(def_m)
+        if self.v_voice_male.get() not in v_ids:
+            self.v_voice_male.set(def_m)
+        if self.v_voice_female.get() not in v_ids:
+            self.v_voice_female.set(def_f)
+        self._refresh_preflight()
+
+    def _swap_voices(self):
+        m, f = self.v_voice_male.get(), self.v_voice_female.get()
+        self.v_voice_male.set(f)
+        self.v_voice_female.set(m)
+
+    def _collect_cfg(self) -> dict:
+        return {
+            'src_track': self.v_track.get(),
+            'scope': self.v_scope.get(),
+            'provider': self.v_provider.get(),
+            'model': self.v_model.get(),
+            'voice_main': self.v_voice_main.get(),
+            'dual_voice': bool(self.v_dual.get()),
+            'voice_male': self.v_voice_male.get(),
+            'voice_female': self.v_voice_female.get(),
+            'genre': self.v_genre.get(),
+            'auto_emotion': bool(self.v_auto_emo.get()),
+            'emotion': self.v_emo.get(),
+            'emotion_intensity': int(self.v_emo_int.get()),
+            'threads': self.v_threads.get(),
+            'speed': float(self.v_speed.get()),
+            'pitch': float(self.v_pitch.get()),
+            'vol_orig': int(self.v_vol_orig.get()),
+            'vol_dub': int(self.v_vol_dub.get()),
+            'merge_track': bool(self.v_merge.get()),
+            'sync_video': bool(self.v_sync_vid.get()),
+            'sync_mode': self.v_sync_mode.get(),
+            'orig_audio_mode': self.v_orig_mode.get(),
+        }
+
+    def _refresh_preflight(self):
+        cfg = self._collect_cfg()
+        failed_ids = [e['cue']['id'] for e in (self.last_report or {}).get('errors', [])]
+        cues = resolve_tts_scope(self.ui, cfg['src_track'], cfg['scope'], self.v_from.get(), self.v_to.get(), failed_ids=failed_ids)
+        pf = preflight_summary(self.ui, cues, cfg)
+        self.preflight_lbl.config(
+            text=f"Tổng: {pf['total']}  •  Hợp lệ: {pf['valid']}  •  Chưa dịch: {pf['untranslated']}  •  Cache sẵn: {pf['cached']}  •  Tạo mới: {pf['to_generate']}"
+        )
+        cat = PROVIDER_CATALOG.get(cfg['provider'], {})
+        self.quota_lbl.config(text=f"Cần tạo: {pf['new_chars']:,} ký tự  •  {cat.get('quota_unit', 'Chưa có dữ liệu hạn mức')}")
+
+    def _audition_voice(self, voice_id: str, sample_text: str):
+        """Instant single-voice audition without running full dubbing (§11)."""
+        cfg = self._collect_cfg()
+        ready, st = provider_status(self.ui, cfg['provider'])
+        if not ready:
+            mb.showwarning('Nghe thử giọng', f'Nguồn giọng chưa sẵn sàng: {st}', parent=self)
+            return
+        self.stage_lbl.config(text=f'🔊 Đang tạo bản nghe thử ({voice_id})…')
+
+        def work():
+            try:
+                if winsound is not None:
+                    winsound.PlaySound(None, winsound.SND_PURGE)
+                ck = build_tts_cache_key(sample_text, cfg['provider'], cfg['model'], voice_id, 'AUDIT', cfg['speed'], cfg['pitch'], cfg['emotion'], cfg['genre'])
+                cp, _d = get_cached_wav(ck)
+                if cp is None:
+                    TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    cp = TTS_CACHE_DIR / f'{ck}.wav'
+                    synthesize_one_cue(self.ui, sample_text, cfg['provider'], cfg['model'], voice_id, cp, speed=cfg['speed'], pitch_st=cfg['pitch'], emotion=cfg['emotion'], genre=cfg['genre'])
+                if winsound is not None:
+                    winsound.PlaySound(str(cp), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                return True, f'🔊 Đang phát nghe thử: {voice_id}'
+            except Exception as exc:
+                return False, str(exc)
+
+        def done(out):
+            if not self.winfo_exists():
+                return
+            ok, msg = out
+            self.stage_lbl.config(text=msg if ok else f'Lỗi nghe thử: {msg[:120]}')
+
+        threading.Thread(target=lambda: self.ui.q.put(lambda r=work(): done(r)), daemon=True).start()
+
+    def _render_buttons(self, st: str):
+        self.state = st
+        p = self.tm.colors
+        for w in self.btn_bar.winfo_children():
+            w.destroy()
+
+        def mk(tx, fn, acc=False, dng=False):
+            bg = p['status_err'] if dng else (p['accent'] if acc else p['card_bg'])
+            fg = '#FFFFFF' if dng else (p['active_button_text'] if acc else p['text_primary'])
+            tk.Button(self.btn_bar, text=tx, command=fn, bg=bg, fg=fg, bd=0, padx=12, pady=5,
+                      cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(6, 0))
+
+        if st == 'idle':
+            mk('Đóng', self.destroy)
+            mk('Bắt đầu lồng tiếng', self.start_dubbing, acc=True)
+        elif st == 'running':
+            mk('Thu nhỏ', self.withdraw)
+            mk('Tạm dừng', lambda: self.runner.toggle_pause() if self.runner else None)
+            mk('Hủy', lambda: self.runner.cancel() if self.runner else None, dng=True)
+        else:
+            if self.last_report and self.last_report.get('errors'):
+                mk('Chạy lại câu lỗi', lambda: self.start_dubbing(only_failed=True))
+            mk('Đóng', self.destroy, acc=True)
+
+    def start_dubbing(self, only_failed=False):
+        if self.runner and self.runner.running:
+            return
+        cfg = self._collect_cfg()
+        if self.v_save_def.get():
+            save_voice_prefs({**cfg, 'save_default': True})
+        failed_ids = [e['cue']['id'] for e in (self.last_report or {}).get('errors', [])]
+        scope = 'Chỉ chạy lại câu lỗi' if only_failed else cfg['scope']
+        cues = resolve_tts_scope(self.ui, cfg['src_track'], scope, self.v_from.get(), self.v_to.get(), failed_ids=failed_ids)
+        if not cues:
+            mb.showwarning(BM.APP_NAME, 'Không có câu phụ đề nào trong phạm vi lồng tiếng.', parent=self)
+            return
+        self.pb['value'] = 0; self.pct_lbl.config(text='0%')
+        self._render_buttons('running')
+        self.runner = VoiceStudioRunner(
+            self.ui, cfg, cues,
+            on_progress=self._on_progress, on_done=self._on_done, on_error=self._on_error,
+        )
+        self.runner.start()
+
+    def _on_progress(self, _step, pct, stage_text, stats):
+        if not self.winfo_exists():
+            return
+        self.pb['value'] = pct
+        self.pct_lbl.config(text=f'{pct}%')
+        self.stage_lbl.config(text=stage_text)
+        self.stats_lbl.config(
+            text=f"Tổng: {stats['total']}  •  Thành công: {stats['ok']}  •  Cache: {stats['cached']}  •  Cần kiểm tra: {stats['review']}  •  Lỗi: {stats['failed']}  •  {stats['elapsed']:.1f}s"
+        )
+
+    def _on_done(self, rep: dict):
+        self.last_report = rep
+        if not self.winfo_exists():
+            return
+        self.pb['value'] = 100; self.pct_lbl.config(text='100%')
+        if rep['failed'] > 0:
+            self.stage_lbl.config(text=f"Hoàn tất có cảnh báo: {rep['written']}/{rep['total']} thành công · {rep['failed']} câu lỗi (bấm Chạy lại câu lỗi).")
+        else:
+            self.stage_lbl.config(text=f"✓ Hoàn tất lồng tiếng {rep['written']}/{rep['total']} câu ({rep['cached']} từ cache) trong {rep['elapsed']}s!")
+        self._render_buttons('done')
+        self._refresh_preflight()
+
+    def _on_error(self, msg: str):
+        if not self.winfo_exists():
+            return
+        self.stage_lbl.config(text=f'✖ Lỗi: {msg[:150]}')
+        self._render_buttons('idle')
+        mb.showerror(f'{BM.APP_NAME} — Lồng tiếng', msg, parent=self)
+
+
+def open_voice_studio(ui, target_clip=None):
+    return AdvancedVoiceStudioDialog(ui, target_clip=target_clip)

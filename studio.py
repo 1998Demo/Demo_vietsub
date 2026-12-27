@@ -1,4 +1,5 @@
 import branding_manager
+import voice_studio
 import themes
 import icons
 import icon_system
@@ -2506,6 +2507,8 @@ class Studio:
         if action:self.dialog(action)
     btn(f,'Đến câu',jump);btn(f,'Dịch lại',lambda:jump('Dịch'));btn(f,'Tạo giọng',lambda:jump('Lồng tiếng'));btn(f,'Đóng',p.destroy)
  def dialog(self,op,ocr=False):
+    if op=='Lồng tiếng':
+        return voice_studio.open_voice_studio(self,self.current())
     if not self.m['file']:return self.status('Mở video trước')
     if op=='Sửa lỗi':return self.errors()
     if self.busy:return self.status('Một tác vụ đang chạy')

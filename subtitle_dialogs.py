@@ -297,8 +297,12 @@ def open_translate_subtitle_dialog(ui, target_clip):
     return win
 
 
-# ── 10-11. MANUAL TTS SUBTITLE DIALOG (WITH PREVIEW & A1 SYNC) ───────────────
+# ── 10-11. MANUAL TTS SUBTITLE DIALOG (ADVANCED VOICE STUDIO) ────────────────
 def open_tts_subtitle_dialog(ui, target_clip):
+    import voice_studio
+    return voice_studio.open_voice_studio(ui, target_clip=target_clip)
+
+def _legacy_open_tts_subtitle_dialog(ui, target_clip):
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
     win.title('Lồng tiếng phụ đề thủ công (TTS) — DM Tool')
