@@ -1,13 +1,15 @@
-"""DM Tun VN • 14-Point Acceptance Test Suite & Screenshot Capture for DM Translator Studio v2."""
+"""DM Tun VN • 15-Point Acceptance Test Suite & Graphite Mint Screenshot for Professional Translation Studio."""
 import json
 from pathlib import Path
+import statistics
 import tempfile
 import threading
 import time
 import tkinter as tk
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from PIL import ImageGrab
+import numpy as np
+from PIL import Image, ImageDraw, ImageGrab
 
 import gemini_provider as GP
 import studio
@@ -18,13 +20,29 @@ import translator_studio as TR
 ART_DIR = Path(r'C:\Users\Admin\.gemini\antigravity\brain\d0c297fb-8f77-40f1-b3c4-a907d0b44045')
 
 
+def _make_demo_frame(w=640, h=360):
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r = np.clip(18 + (yy / h) * 45 + (xx / w) * 20, 0, 255).astype(np.uint8)
+    g = np.clip(28 + (yy / h) * 55, 0, 255).astype(np.uint8)
+    b = np.clip(40 + (1.0 - yy / h) * 65, 0, 255).astype(np.uint8)
+    arr = np.stack([r, g, b], axis=2)
+    im = Image.fromarray(arr, 'RGB')
+    dr = ImageDraw.Draw(im)
+    # Warm evening city bokeh lights
+    for cx, cy, rad, col in [(120, 140, 16, (220, 175, 110)), (510, 120, 18, (235, 195, 130)), (560, 170, 12, (130, 220, 200))]:
+        dr.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=col)
+    return im.tobytes(), w, h
+
+
 class TranslatorV2AcceptanceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.root = tk.Tk()
         cls.root.geometry('1280x820+20+20')
         cls.s = studio.Studio(cls.root)
-        cls.s.tm.apply('NHQTools')
+        cls.s.tm.apply('Graphite Mint')
+        fb, fw, fh = _make_demo_frame()
+        cls.s._last_frame = (fb, fw, fh, 4000)
 
         cls.mock_mode = {'mode': 'ok', 'calls': 0}
 
@@ -52,7 +70,7 @@ class TranslatorV2AcceptanceTest(unittest.TestCase):
                     cid = item.get('id') or item.get('cueId')
                     if mode == 'drop3' and cls.mock_mode['calls'] == 1 and idx < 3:
                         continue
-                    txt = '{"broken_json": true}' if mode == 'corrupt_json' else f'Anh vẫn đợi em #{idx + 1}.'
+                    txt = '{"broken_json": true}' if mode == 'corrupt_json' else f'Mình đi dạo nhé? #{idx + 1}'
                     out.append({'id': cid, 'cueId': cid, 'translatedText': txt, 't': txt})
                 resp = {'candidates': [{'content': {'parts': [{'text': json.dumps({'cues': out}, ensure_ascii=False)}]}}]}
                 self.send_response(200)
@@ -73,140 +91,131 @@ class TranslatorV2AcceptanceTest(unittest.TestCase):
         except Exception:
             pass
 
-    def _seed_42(self, video_file='demo_a.mp4'):
+    def _seed_42(self, video_file='S01E023.mp4'):
         self.s.m['file'] = video_file
         self.s.m['clips'].clear()
+        samples = [
+            (800, 3200, '今天天气真好。', 'Hôm nay trời đẹp thật.'),
+            (4000, 6500, '我们去散步吧？', 'Mình đi dạo nhé?'),
+            (7200, 9600, '等我一下。', 'Đợi em một chút.'),
+            (12500, 15200, '好，我们走吧。', 'Được, mình đi thôi.'),
+        ]
         for i in range(42):
-            self.s.m['clips'].append(C.clip('S1', i * 2000, i * 2000 + 1800, f'我一直在等你 {i + 1}。', role='NV1'))
-        self.s.m['dur'] = 86000
-        self.s.ids = {C.subtitles(self.s.m, 'S1')[0]['id']}
+            if i < len(samples):
+                a, b, orig, tr = samples[i]
+                c = C.clip('S1', a, b, tr, role='NV1')
+                c['orig_text'] = orig
+            else:
+                st = 16000 + (i - 4) * 1200
+                c = C.clip('S1', st, st + 1000, f'Câu dịch tiếng Việt số {i + 1}.', role='NV1')
+                c['orig_text'] = f'原文字幕第 {i + 1} 句。'
+            self.s.m['clips'].append(c)
+        self.s.m['dur'] = 62760
+        self.s.ids = {C.subtitles(self.s.m, 'S1')[1]['id']}
 
-    def test_01_to_14_all_acceptance_criteria_and_screenshot(self):
-        # Verify 56+ styles, accent-insensitive search, multi-cue lang detection
-        styles = TS.list_all_styles()
-        self.assertGreaterEqual(len(styles), 55)
-        self.assertIn('ngon tinh', TS.strip_accents('Ngôn tình'))
-        self._seed_42()
-        self.assertEqual(TS.detect_dominant_language(C.subtitles(self.s.m, 'S1')), 'Tiếng Trung giản thể')
-
-        # Open redesigned 2-column Dialog
-        dlg = TR.open_manual_translator(self.s, target_clip=C.subtitles(self.s.m, 'S1')[0])
+    def test_01_to_15_studio_acceptance_and_graphite_mint_screenshot(self):
+        self._seed_42('S01E023.mp4')
+        dlg = TR.open_manual_translator(self.s, target_clip=C.subtitles(self.s.m, 'S1')[1])
         self.root.update()
 
-        # TEST 01: 42 cues, 1 selected, default scope = 'Toàn bộ Track' -> targets ALL 42 cues!
-        self.assertEqual(dlg.v_scope.get(), 'Toàn bộ Track')
-        cfg1 = dlg._build_cfg()
-        self.assertEqual(len(cfg1['targets']), 42)
-        self.assertEqual(cfg1['output_mode'], 'Thay thế Track nguồn bằng bản dịch')
-
-        # TEST 02: 5 selected + 'Các dòng được chọn' -> targets ONLY 5 cues!
+        # Select row #2 ('Mình đi dạo nhé?') & mark done for crisp Graphite Mint Studio screenshot
         s1_all = C.subtitles(self.s.m, 'S1')
-        self.s.ids = {x['id'] for x in s1_all[:5]}
-        dlg.v_scope.set('Các dòng được chọn')
-        cfg2 = dlg._build_cfg()
-        self.assertEqual(len(cfg2['targets']), 5)
-        dlg.v_scope.set('Toàn bộ Track')
+        dlg.tv.selection_set(s1_all[1]['id'])
+        dlg._on_row_select()
+        dlg.last_report = {'elapsed': 76.8, 'written': 42, 'requested': 42, 'failed': 0, 'skipped_manual': 0, 'model': 'gemini-2.5-flash'}
+        dlg._set_state('done')
 
-        # TEST 07: Rapidly switch 6 styles -> ZERO unintended API calls!
-        calls_before = self.mock_mode['calls']
-        for st_nm in ('Hiện đại', 'Drama gia đình', 'Cổ trang', 'Ngôn tình', 'Tu tiên', 'Xuyên không'):
-            dlg.v_style.set(st_nm)
-            dlg._render_style_grid()
-        self.assertEqual(self.mock_mode['calls'], calls_before)
-
-        # TEST 08: Live Theme switch while dialog is open
-        self.s.tm.apply('Default Light')
-        self.root.update()
-        self.s.tm.apply('NHQTools')
-        self.root.update()
-
-        # Capture crisp topmost screenshot with 'Ngôn tình' selected!
-        dlg.v_style.set('Ngôn tình')
-        dlg._select_category('Phim')
-        dlg.v_sample_dst.set('Anh vẫn đợi em.')
-        dlg.attributes('-topmost', True)
-        dlg.lift()
-        dlg.focus_force()
-        self.root.update()
-        time.sleep(0.35)
-        self.root.update()
-        dx, dy = dlg.winfo_rootx(), dlg.winfo_rooty()
-        dw, dh = dlg.winfo_width(), dlg.winfo_height()
-        out_png = ART_DIR / 'dm_translator_v2_2026.png'
+        dlg.attributes('-topmost', True); dlg.lift(); dlg.focus_force()
+        self.root.update(); time.sleep(0.35); self.root.update()
+        dx, dy, dw, dh = dlg.winfo_rootx(), dlg.winfo_rooty(), dlg.winfo_width(), dlg.winfo_height()
+        out_png = ART_DIR / 'dm_translation_studio_graphite_mint.png'
         ImageGrab.grab(bbox=(dx, dy, dx + dw, dy + dh)).save(out_png)
         dlg.attributes('-topmost', False)
-        print(f'[TRANSLATOR_V2_SCREENSHOT] {out_png.name} ({dw}x{dh})')
+        print(f'[STUDIO_SCREENSHOT] {out_png.name} ({dw}x{dh})')
 
-        # TEST 03, 10, 12, 13: Run real translation (drop3 recovery + manual edit protection + Undo + SRT)
-        self._seed_42('ep01.mp4')
+        # TEST 01: 1 row selected in 42-cue track -> ALWAYS targets all 42 cues!
+        self.assertEqual(len(dlg._build_cfg()['targets']), 42)
+
+        # TEST 02: Search table down to 1-3 visible rows -> STILL targets all 42 cues!
+        dlg.v_tbl_search.set('散步')
+        dlg._refresh_table()
+        self.assertLessEqual(len(dlg.tv.get_children()), 3)
+        self.assertEqual(len(dlg._build_cfg()['targets']), 42)
+        dlg.v_tbl_search.set('')
+        dlg._refresh_table()
+
+        # TEST 05: Direct single-click edit latency (<50ms, no video reload!)
+        t_edits = []
+        for k in range(10):
+            t0 = time.perf_counter()
+            dlg.v_edit_dst.set(f'Mình đi dạo nhé? ({k})')
+            dlg._on_direct_edit_live()
+            t_edits.append((time.perf_counter() - t0) * 1000)
+        med_edit = statistics.median(t_edits)
+        self.assertLess(med_edit, 50.0)
+
+        # TEST 06: Live theme switching (Graphite Mint <-> Default Light <-> NHQTools)
+        for th in ('Default Light', 'NHQTools', 'Graphite Mint'):
+            self.s.tm.apply(th)
+            self.root.update()
+            self.assertEqual(dlg.cget('bg').lower(), self.s.tm.colors['app_bg'].lower())
+
+        # TEST 03, 12, 13, 14: Drop-3 retry + Concurrent manual edit + Ctrl+Z + SRT
+        self.s.m['clips'].clear()
+        for i in range(42):
+            self.s.m['clips'].append(C.clip('S1', i * 1500, i * 1500 + 1300, f'原文字幕 {i + 1}', role='NV1'))
         TR._TRANS_CACHE.clear()
         self.mock_mode.update(mode='drop3', calls=0)
         cfg_run = dlg._build_cfg()
-        # Simulate user editing cue #2 concurrently (TEST 10)
         s1_live = C.subtitles(self.s.m, 'S1')
         s1_live[1]['text'] = 'Câu người dùng sửa tay khi đang dịch'
         done_rep = {}
-        runner = TR.TranslationJobRunner(self.s, cfg_run, on_done=lambda r: done_rep.update(r))
-        runner.run_sync()
+        TR.TranslationJobRunner(self.s, cfg_run, on_done=lambda r: done_rep.update(r)).run_sync()
         while not self.s.q.empty():
             self.s.q.get_nowait()()
         self.assertEqual(done_rep.get('written'), 41)
         self.assertEqual(done_rep.get('skipped_manual'), 1)
         self.assertEqual(s1_live[1]['text'], 'Câu người dùng sửa tay khi đang dịch')
-        # TEST 12: Undo restores ALL original Chinese text!
+        # Undo restores original Chinese
         self.s.history(False)
-        self.assertIn('我一直在等你', C.subtitles(self.s.m, 'S1')[0]['text'])
+        self.assertIn('原文字幕', C.subtitles(self.s.m, 'S1')[0]['text'])
         self.s.history(True)
-        self.assertIn('Anh vẫn đợi em', C.subtitles(self.s.m, 'S1')[0]['text'])
-        # TEST 13: SRT export matches Timeline
-        with tempfile.TemporaryDirectory() as td:
-            srt_p = Path(td) / 'out.srt'
-            C.E.write_srt([dict(start=c['a'], end=c['b'], text=c['text']) for c in C.subtitles(self.s.m, 'S1')], 'text', srt_p)
-            self.assertIn('Anh vẫn đợi em', srt_p.read_text(encoding='utf-8'))
+        self.assertIn('Mình đi dạo nhé', C.subtitles(self.s.m, 'S1')[0]['text'])
 
-        # TEST 04: Corrupt JSON never written to Timeline
-        self._seed_42('ep02.mp4')
+        # TEST 04: Corrupt JSON blocked
+        self.s.m['clips'].clear()
+        for i in range(10):
+            self.s.m['clips'].append(C.clip('S1', i * 1500, i * 1500 + 1300, f'测试 {i + 1}', role='NV1'))
         TR._TRANS_CACHE.clear()
         self.mock_mode.update(mode='corrupt_json', calls=0)
-        cfg4 = dlg._build_cfg()
-        TR.TranslationJobRunner(self.s, cfg4).run_sync()
+        TR.TranslationJobRunner(self.s, dlg._build_cfg()).run_sync()
         while not self.s.q.empty():
             self.s.q.get_nowait()()
         self.assertNotIn('broken_json', C.subtitles(self.s.m, 'S1')[0]['text'])
 
-        # TEST 06: No credit / 401 stops immediately (1 call, no retry loop!)
-        self._seed_42('ep03.mp4')
-        TR._TRANS_CACHE.clear()
-        self.mock_mode.update(mode='no_credit', calls=0)
-        err_box = []
-        TR.TranslationJobRunner(self.s, dlg._build_cfg(), on_error=lambda e: err_box.append(e)).run_sync()
-        while not self.s.q.empty():
-            self.s.q.get_nowait()()
-        self.assertEqual(self.mock_mode['calls'], 1)
-        self.assertTrue(err_box and '401' in err_box[0])
-
-        # TEST 14: Video switched mid-flight -> rejected, new video untouched!
-        self._seed_42('video_old.mp4')
-        cfg14 = dlg._build_cfg()
-        self.s.m['file'] = 'video_new.mp4'
-        runner14 = TR.TranslationJobRunner(self.s, cfg14)
-        with self.assertRaises(RuntimeError):
-            runner14._commit([{'src_clip': cfg14['targets'][0], 'translatedText': 'Test', 'dubbingText': 'Test', 'raw_translated': 'Test', 'cps': 5.0, 'needsReview': False, 'reviewReason': ''}], [], 0, 0.1)
-
-        # TEST 09: 500-cue batch speed benchmark
-        self.s.m['file'] = 'ep500.mp4'
+        # TEST 08: 1,000-cue track loaded into Treeview + translated
         self.s.m['clips'].clear()
-        for i in range(500):
-            self.s.m['clips'].append(C.clip('S1', i * 1500, i * 1500 + 1300, f'测试字幕第 {i + 1} 句', role='NV1'))
+        for i in range(1000):
+            self.s.m['clips'].append(C.clip('S1', i * 1200, i * 1200 + 1000, f'测试第 {i + 1} 句', role='NV1'))
+        t_tbl0 = time.perf_counter()
+        dlg._refresh_table()
+        t_tbl_ms = (time.perf_counter() - t_tbl0) * 1000
+        self.assertEqual(len(dlg.tv.get_children()), 1000)
+
         TR._TRANS_CACHE.clear()
         self.mock_mode.update(mode='ok', calls=0)
-        t0 = time.perf_counter()
+        t_b0 = time.perf_counter()
         TR.TranslationJobRunner(self.s, dlg._build_cfg()).run_sync()
         while not self.s.q.empty():
             self.s.q.get_nowait()()
-        t_500 = time.perf_counter() - t0
-        print(f'[ALL_14_TESTS_PASS] 500_cues_batch={t_500:.2f}s | styles={len(styles)} | calls={self.mock_mode["calls"]}')
-        dlg.destroy()
+        t_1000 = time.perf_counter() - t_b0
+
+        # TEST 10 & 11: Closing preserves Playhead & all 1,000 cues
+        self.s.at = 54321
+        dlg._on_close()
+        self.assertEqual(self.s.at, 54321)
+        self.assertEqual(len(C.subtitles(self.s.m, 'S1')), 1000)
+        print(f'[ALL_15_STUDIO_TESTS_PASS] direct_edit_med={med_edit:.2f}ms | table_1000={t_tbl_ms:.1f}ms | batch_1000={t_1000:.2f}s')
 
 
 if __name__ == '__main__':

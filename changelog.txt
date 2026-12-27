@@ -14,3 +14,9 @@
 
 ## v3.1.2 (2026-12-27 17:47:11)
 - fix: đồng bộ Theme trực tiếp toàn bộ cửa sổ Bóc phụ đề thủ công (STT)
+
+## v3.2.0 (2026-12-27 17:59:59)
+- feat: nâng cấp DM Translation Studio 5 khu vực (Preview + Đối chiếu + Sửa trực tiếp + Theme Graphite Mint)
+
+## v3.2.0 (2026-12-27 18:03:39)
+- feat: nâng cấp DM Translation Studio 5 khu vực (Preview + Đối chiếu + Sửa trực tiếp + Theme Graphite Mint)

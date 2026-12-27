@@ -31,3 +31,10 @@ Chỉnh sửa mã nguồn
 2. **Bảo toàn dữ liệu người dùng 100%**: API Keys (DPAPI trong `%USERPROFILE%\.dm_editor`), cấu hình, presets, font cá nhân, `models/`, video & SRT của người dùng không bao giờ bị xóa hoặc ghi đè.
 3. **Chỉ cập nhật `TunVN` sau khi `origin/main` đã nhận đúng Commit ID**. Nếu Push thất bại → giữ nguyên bản `TunVN` cũ.
 4. **Không báo hoàn thành nếu chưa kiểm tra khởi động trực tiếp `TunVN\TunVN.exe`**.
+
+## Bản đồ mở nhanh các bảng điều khiển chính
+- **Bóc phụ đề thủ công (STT)** (`stt_studio.ManualSTTDialog`): mở bằng cách **chuột phải vào clip Video trên Timeline → chọn `Bóc phụ đề (STT)...`** (`timeline_context.py:1536` → `stt_studio.open_manual_stt`).
+- **Dịch phụ đề thủ công v2** (`translator_dialog_v2.ManualTranslatorDialog`): mở từ chuột phải phụ đề hoặc nút `Dịch toàn bộ N dòng` sau khi bóc STT.
+- **Lồng tiếng phụ đề thủ công** (`voice_studio.AdvancedVoiceStudioDialog`): mở từ chuột phải phụ đề hoặc thanh công cụ TTS.
+- **Che phụ đề gốc — DM Smart Blur** (`blur_panel.SmartBlurPanel`): mở từ nút `Blur` trên thanh công cụ bên trái hoặc nhấp chọn vùng `C1` trên Timeline/Player.
+- **Phụ đề & Văn bản** (`subtitle_style_panel.LiveSubtitleStylePanel`): mở từ nút `Phụ đề` trên thanh công cụ bên trái hoặc nhấp trực tiếp vào phụ đề trên Player.

@@ -24,6 +24,7 @@ DENSITY_METRICS = {
 # 16 built-in themes (13 Dark + 3 Light).
 _PRESET_TUPLES = {
     'NHQTools':         ('#F43F5E', '#0F1016', '#161822', '#1C1F2B', '#252A3A', '#F1F5F9', '#94A3B8'),
+    'Graphite Mint':    ('#59E4BB', '#101214', '#111315', '#171A1D', '#23272B', '#F4F6F8', '#A6AFB8'),
     'Default Dark':     ('#3B82F6', '#111216', '#181A20', '#20222A', '#2A2D37', '#EAECEF', '#9AA0AE'),
     'Legacy Dark':      ('#E94366', '#14151B', '#1B1D24', '#22252E', '#2D313D', '#ECEFF6', '#949BAE'),
     'Catppuccin':       ('#CBA6F7', '#181825', '#1E1E2E', '#242538', '#313244', '#CDD6F4', '#9399B2'),
@@ -46,13 +47,23 @@ PRESETS = {
 }
 
 DARK_PRESETS = [
-    'NHQTools', 'Default Dark', 'Legacy Dark', 'Catppuccin', 'Dracula',
+    'NHQTools', 'Graphite Mint', 'Default Dark', 'Legacy Dark', 'Catppuccin', 'Dracula',
     'Everforest', 'Gruvbox Material', 'Monokai', 'Nord', 'One Dark Pro',
     'Tokyo Night', 'Solarized Dark', 'Vesper',
 ]
 LIGHT_PRESETS = ['Default Light', 'Catppuccin Latte', 'Solarized Light']
 
 PRESET_OVERRIDES = {
+    'Graphite Mint': {
+        'app_bg': '#101214', 'window_bg': '#101214', 'title_bar_bg': '#111315', 'header_bg': '#111315',
+        'toolbar_bg': '#171A1D', 'sidebar_bg': '#171A1D', 'main_panel_bg': '#171A1D',
+        'secondary_panel_bg': '#1B1E22', 'card_bg': '#23272B', 'input_bg': '#23272B',
+        'hover_bg': '#2B3035', 'active_bg': '#173A34', 'accent_bg': '#173A34',
+        'border_primary': '#343A40', 'border_secondary': '#2A2F35', 'divider': '#2A2F35',
+        'focus_border': '#59E4BB', 'accent': '#59E4BB', 'accent_hover': '#79F0CD',
+        'active_button_text': '#0D1412', 'text_primary': '#F4F6F8', 'text_secondary': '#A6AFB8',
+        'text_muted': '#727B85', 'status_ok': '#4ADE80', 'status_warn': '#F8BB50', 'status_err': '#FF5C70',
+    },
     'Gruvbox Material': {
         'app_bg': '#1D2021',
         'window_bg': '#202020',
