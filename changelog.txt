@@ -8,3 +8,6 @@
 
 ## v3.1.0 (2026-12-27 17:27:01)
 - feat: thiết lập quy trình phát hành tự động TunVN.exe và đóng gói phiên bản chính thức
+
+## v3.1.1 (2026-12-27 17:39:19)
+- feat: bổ sung nút Đóng, Bóc lại toàn bộ, Dịch toàn bộ N dòng và Tự động đóng khi hoàn thành STT

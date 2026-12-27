@@ -603,6 +603,7 @@ class ManualSTTDialog(tk.Toplevel):
         self._refresh_models()
         self._set_state('idle')
         self.protocol('WM_DELETE_WINDOW', self._on_close_btn)
+        self.bind('<Escape>', lambda _e: self._on_close_btn())
 
     def _init_vars(self):
         pr = self.prefs
@@ -621,6 +622,7 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_clean = tk.BooleanVar(value=bool(pr.get('clean_stt', True)))
         self.v_protect_manual = tk.BooleanVar(value=bool(pr.get('protect_manual', True)))
         self.v_save_def = tk.BooleanVar(value=bool(pr.get('save_default', False)))
+        self.v_auto_close = tk.BooleanVar(value=bool(pr.get('auto_close', False)))
 
     def _build_ui(self):
         p = self.tm.colors
@@ -636,11 +638,18 @@ class ManualSTTDialog(tk.Toplevel):
         # Footer (fixed bottom — Zone C)
         self.footer = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
         self.footer.pack(side='bottom', fill='x')
+        chk_wrap = tk.Frame(self.footer, bg=p['header_bg'])
+        chk_wrap.pack(side='left')
         tk.Checkbutton(
-            self.footer, text='Lưu cấu hình làm mặc định', variable=self.v_save_def,
+            chk_wrap, text='Lưu cấu hình mặc định', variable=self.v_save_def,
             bg=p['header_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'],
             activebackground=p['header_bg'], font=('Segoe UI', -10),
-        ).pack(side='left')
+        ).pack(anchor='w')
+        tk.Checkbutton(
+            chk_wrap, text='Tự động đóng khi hoàn thành', variable=self.v_auto_close,
+            bg=p['header_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'],
+            activebackground=p['header_bg'], font=('Segoe UI', -10),
+        ).pack(anchor='w')
         self.btn_bar = tk.Frame(self.footer, bg=p['header_bg'])
         self.btn_bar.pack(side='right')
 
@@ -817,18 +826,30 @@ class ManualSTTDialog(tk.Toplevel):
         for w in self.btn_bar.winfo_children():
             w.destroy()
 
-        def mk(text, cmd, accent=False, danger=False):
-            bg = p['status_err'] if danger else (p['accent'] if accent else p['card_bg'])
-            fg = '#FFFFFF' if danger else (p['active_button_text'] if accent else p['text_primary'])
-            b = tk.Button(self.btn_bar, text=text, command=cmd, bg=bg, fg=fg, bd=0, padx=12, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10))
-            b.pack(side='left', padx=(6, 0))
+        def mk(text, cmd, accent=False, danger=False, outline=False):
+            if danger:
+                bg, fg, hl = p['status_err'], '#FFFFFF', 0
+            elif accent:
+                bg, fg, hl = p['accent'], p['active_button_text'], 0
+            elif outline:
+                bg, fg, hl = p['header_bg'], p['text_primary'], 1
+            else:
+                bg, fg, hl = p['card_bg'], p['text_primary'], 0
+            b = tk.Button(
+                self.btn_bar, text=text, command=cmd, bg=bg, fg=fg,
+                activebackground=p['accent_hover'] if accent else p['hover_bg'],
+                activeforeground=p['active_button_text'] if accent else p['text_primary'],
+                bd=0, highlightthickness=hl, highlightbackground=p['border_primary'],
+                padx=14, pady=8, cursor='hand2', font=('Segoe UI Semibold', -11),
+            )
+            b.pack(side='left', padx=(8, 0))
             return b
 
         badge_map = {
             'idle': ('Sẵn sàng', p['accent_bg'], p['accent']),
             'running': ('Đang chạy STT…', p['accent_bg'], p['accent']),
             'stopped': ('Đã dừng', p['card_bg'], p['status_warn']),
-            'done': ('✓ Hoàn tất 100%', p['accent_bg'], p['status_ok']),
+            'done': ('✓ Hoàn tất', p['accent_bg'], p['status_ok']),
             'partial': ('Hoàn thành một phần', p['card_bg'], p['status_warn']),
             'failed': ('Thất bại', p['card_bg'], p['status_err']),
         }
@@ -845,16 +866,40 @@ class ManualSTTDialog(tk.Toplevel):
             mk('Dừng', self.stop_stt, danger=True)
         elif st == 'stopped':
             mk('Đóng', self._on_close_btn)
-            mk('Chạy lại', self.start_stt, accent=True)
+            mk('Bóc lại toàn bộ', self.start_stt, outline=True)
         elif st == 'done':
+            trk = (self.last_report or {}).get('track') or self.v_track.get()
+            n_real = len(C.subtitles(self.ui.m, trk)) or int((self.last_report or {}).get('added', 0))
             mk('Đóng', self._on_close_btn)
-            mk('Chạy lại', self.start_stt, accent=True)
+            mk('Bóc lại toàn bộ', self._reboc_all, outline=True)
+            mk(f'Dịch toàn bộ {n_real} dòng', self._open_translate_after_stt, accent=True)
         elif st == 'partial':
             mk('Đóng', self._on_close_btn)
-            mk('Chạy lại câu lỗi', self.start_stt, accent=True)
+            mk('Bóc lại toàn bộ', self._reboc_all, outline=True)
+            mk('Dịch toàn bộ', self._open_translate_after_stt, accent=True)
         elif st == 'failed':
             mk('Đóng', self._on_close_btn)
             mk('Thử lại', self.start_stt, accent=True)
+
+    def _reboc_all(self):
+        """Re-run STT across full scope safely (never duplicates, respects protect_manual)."""
+        self.v_conflict.set('Ghi đè Track hiện tại' if 'Ghi đè Track hiện tại' in CONFLICT_MODES else CONFLICT_MODES[0])
+        self.start_stt()
+
+    def _open_translate_after_stt(self):
+        """Open DM Manual Translator pre-configured with the extracted Track & ALL TRACK scope (never auto-starts)."""
+        trk = (self.last_report or {}).get('track') or self.v_track.get()
+        cues = C.subtitles(self.ui.m, trk)
+        first_c = cues[0] if cues else None
+        self._on_close_btn()
+        import translator_studio as TR
+        dlg = TR.open_manual_translator(self.ui, target_clip=first_c)
+        if dlg and dlg.winfo_exists():
+            dlg.v_src.set(trk)
+            dlg._refresh_tracks()
+            dlg.v_scope.set('Toàn bộ Track')
+            dlg._update_scope_ui()
+            dlg._refresh_sample_preview()
 
     def start_stt(self):
         if self.runner and self.runner.running:
@@ -873,6 +918,7 @@ class ManualSTTDialog(tk.Toplevel):
                 'device': self.v_device.get(), 'target_track': self.v_track.get(),
                 'conflict_mode': self.v_conflict.get(), 'clean_stt': bool(self.v_clean.get()),
                 'protect_manual': bool(self.v_protect_manual.get()), 'save_default': True,
+                'auto_close': bool(self.v_auto_close.get()),
             })
 
         lang_code = dict(LANGUAGES).get(self.v_lang.get(), 'auto')
@@ -917,17 +963,22 @@ class ManualSTTDialog(tk.Toplevel):
             return
         self.pb['value'] = 100
         self.pct_lbl.config(text='100%')
-        self.stage_lbl.config(text=f"✓ BÓC PHỤ ĐỀ HOÀN TẤT — Đã cập nhật vào Track {report['track']}")
-        self.stats_lbl.config(text=f"Thời gian: {report['elapsed']:.1f}s  •  Tổng số câu: {report['total']}  •  Đã ghi: {report['added']}")
-        self.done_title.config(text=f"✓ Đã cập nhật phụ đề vào Track {report['track']}")
+        tot = int(report.get('total', 0))
+        added = int(report.get('added', 0))
+        trk = report.get('track', self.v_track.get())
+        self.stage_lbl.config(text=f"✓ Bóc phụ đề hoàn tất — Đã cập nhật {added}/{tot} câu vào Track {trk}")
+        self.stats_lbl.config(text=f"Thời gian: {report['elapsed']:.1f}s  •  Tổng số câu: {tot}  •  Đã ghi: {added}")
+        self.done_title.config(text='✓ Bóc phụ đề hoàn tất')
         self.done_body.config(text=(
-            f"Nguồn: {report['source']}  •  Model: {report['model']}  •  Ngôn ngữ: {report['language']}\n"
-            f"Tổng số câu: {report['total']}  •  Thành công: {report['added']}  •  Cần kiểm tra: {report['review']}  •  Bỏ qua/Giữ tay: {report['skipped']}\n"
-            "Phụ đề đã sẵn sàng chỉnh sửa trực tiếp trên Timeline & Preview."
+            f"✓ Đã cập nhật {added}/{tot} câu vào Timeline (Track {trk})\n"
+            f"✓ Sẵn sàng chỉnh sửa  •  Nguồn: {report['source']}  •  Model: {report['model']}"
         ))
         self.done_card.pack(fill='x', pady=(6, 4), before=self.log_box)
-        self._log(f"✓ Hoàn tất 6/6 bước trong {report['elapsed']:.1f}s — Track {report['track']} (+{report['added']} câu).")
-        self._set_state('done' if report['errors'] == 0 else 'partial')
+        self._log(f"✓ Hoàn tất 6/6 bước trong {report['elapsed']:.1f}s — Track {trk} (+{added}/{tot} câu).")
+        is_clean_ok = (int(report.get('errors', 0)) == 0 and added > 0)
+        self._set_state('done' if report.get('errors', 0) == 0 else 'partial')
+        if self.v_auto_close.get() and is_clean_ok:
+            self.after(250, self._on_close_btn)
 
     def _on_error(self, err):
         self.last_error = err
