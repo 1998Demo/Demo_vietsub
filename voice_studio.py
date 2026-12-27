@@ -21,7 +21,14 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox as mb, ttk
+import unicodedata
 import wave
+
+
+def _strip_accents(s: str) -> str:
+    """Normalize Vietnamese text for accent-insensitive search (e.g. 'nu' -> 'nữ', 'hai dang' -> 'hải đăng')."""
+    s = (s or '').replace('đ', 'd').replace('Đ', 'D')
+    return ''.join(ch for ch in unicodedata.normalize('NFD', s) if unicodedata.category(ch) != 'Mn').lower()
 
 try:
     import winsound
@@ -905,9 +912,9 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
             ui.brand.apply_window_icon(self)
 
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = min(780, sw - 40), min(720, sh - 60)
+        w, h = min(720, sw - 40), min(630, sh - 60)
         self.geometry(f'{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}')
-        self.minsize(680, 580)
+        self.minsize(660, 540)
 
         self.prefs = load_voice_prefs()
         self.runner = None
@@ -915,16 +922,16 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         self.state = 'idle'
         self._adv_open = False
 
-        # State variables — SCOPE ALWAYS DEFAULTS TO 'Toàn bộ phụ đề' (§02)!
+        # State variables — SCOPE ALWAYS DEFAULTS TO 'Toàn bộ phụ đề' (§03)!
         src_tracks = [k for k in ('S2', 'S1', 'T1') if subtitles(ui.m, k)] or ['S2']
         default_trk = target_clip['k'] if (target_clip and target_clip['k'] in src_tracks) else src_tracks[0]
         self.v_track = tk.StringVar(value=default_trk)
-        self.v_scope = tk.StringVar(value=TTS_SCOPES[0])  # ALWAYS 'Toàn bộ phụ đề'!
+        self.v_scope = tk.StringVar(value=TTS_SCOPES[0])
         self.v_from = tk.IntVar(value=1)
         self.v_to = tk.IntVar(value=max(1, len(subtitles(ui.m, default_trk))))
         self.v_provider = tk.StringVar(value=self.prefs['provider'])
         self.v_model = tk.StringVar(value=self.prefs['model'])
-        self.v_lang = tk.StringVar(value='Tiếng Việt (vi-VN)')
+        self.v_lang = tk.StringVar(value='Tiếng Việt')
         self.v_search = tk.StringVar(value='')
         self.v_dual = tk.BooleanVar(value=bool(self.prefs['dual_voice']))
         self.v_voice_main = tk.StringVar(value=self.prefs['voice_main'])
@@ -944,24 +951,48 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         self.v_sync_mode = tk.StringVar(value=self.prefs['sync_mode'])
         self.v_orig_mode = tk.StringVar(value=self.prefs['orig_audio_mode'])
         self.v_save_def = tk.BooleanVar(value=bool(self.prefs['save_default']))
+        # Advanced toggles (§15)
+        self.v_adv_char = tk.BooleanVar(value=True)
+        self.v_adv_align = tk.BooleanVar(value=True)
+        self.v_adv_missing = tk.BooleanVar(value=True)
+        self.v_adv_trim = tk.BooleanVar(value=True)
+        self.v_adv_pitch_keep = tk.BooleanVar(value=True)
+        self.v_adv_cache = tk.BooleanVar(value=True)
+        self.v_adv_norm = tk.BooleanVar(value=True)
 
         self._build_ui()
         self._on_provider_change()
         self._refresh_preflight()
 
+    def _draw_mini_wave(self, parent, color_hex):
+        cv = tk.Canvas(parent, width=42, height=22, bg=self.tm.colors['secondary_panel_bg'], highlightthickness=0, bd=0)
+        bars = (4, 8, 14, 18, 11, 16, 9, 13, 6, 10, 5)
+        for i, bh in enumerate(bars):
+            x = 2 + i * 3.6
+            y0 = (22 - bh) / 2
+            cv.create_line(x, y0, x, y0 + bh, fill=color_hex, width=2, capstyle='round')
+        return cv
+
+    def _draw_avatar_badge(self, parent, bg_hex, glyph_txt):
+        cv = tk.Canvas(parent, width=26, height=26, bg=self.tm.colors['secondary_panel_bg'], highlightthickness=0, bd=0)
+        cv.create_oval(2, 2, 24, 24, fill=bg_hex, outline=self.tm.colors['border_primary'], width=1)
+        cv.create_text(13, 13, text=glyph_txt, fill='#FFFFFF', font=('Segoe UI Semibold', -11))
+        return cv
+
     def _build_ui(self):
         p = self.tm.colors
-        # Header bar + Quota badge (§01, §18)
-        hdr = tk.Frame(self, bg=p['header_bg'], padx=14, pady=10)
+        # Top Title Bar (Logo | Lồng tiếng phụ đề thủ công ... ✕)
+        hdr = tk.Frame(self, bg=p['header_bg'], padx=14, pady=9)
         hdr.pack(fill='x')
-        tk.Label(hdr, text='🎙  Lồng tiếng phụ đề thủ công  •  Advanced Voice Studio',
-                 bg=p['header_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -13)).pack(side='left')
-        self.quota_lbl = tk.Label(hdr, text='', bg=p['card_bg'], fg=p['accent'],
-                                  font=('Segoe UI', -10), padx=8, pady=3)
-        self.quota_lbl.pack(side='right')
+        tk.Label(hdr, text='DM', bg=p['accent'], fg=p['active_button_text'],
+                 font=('Segoe UI Bold', -11), padx=5, pady=1).pack(side='left', padx=(0, 8))
+        tk.Label(hdr, text='|  Lồng tiếng phụ đề thủ công', bg=p['header_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13)).pack(side='left')
+        tk.Button(hdr, text='✕', command=self.destroy, bg=p['header_bg'], fg=p['text_secondary'],
+                  activebackground=p['hover_bg'], bd=0, padx=6, pady=1, cursor='hand2', font=('Segoe UI', -12)).pack(side='right')
         tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
 
-        # Scrollable main body
+        # Scrollable single clean card body matching DM Voice Studio reference
         outer = tk.Frame(self, bg=p['modal_bg'])
         outer.pack(fill='both', expand=True)
         cv = tk.Canvas(outer, bg=p['modal_bg'], highlightthickness=0, bd=0)
@@ -969,140 +1000,245 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         cv.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
         cv.pack(side='left', fill='both', expand=True)
-        body = tk.Frame(cv, bg=p['modal_bg'], padx=14, pady=10)
-        wid = cv.create_window((0, 0), window=body, anchor='nw')
-        body.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
+        wrap = tk.Frame(cv, bg=p['modal_bg'], padx=14, pady=10)
+        wid = cv.create_window((0, 0), window=wrap, anchor='nw')
+        wrap.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
         cv.bind('<Configure>', lambda e: cv.itemconfigure(wid, width=e.width))
         cv.bind('<MouseWheel>', lambda e: cv.yview_scroll(int(-1 * (e.delta / 120)), 'units'))
 
-        def card(title):
-            lf = tk.LabelFrame(body, text=f' {title} ', bg=p['secondary_panel_bg'], fg=p['accent'],
-                               font=('Segoe UI Semibold', -10), padx=10, pady=8, bd=1)
-            lf.pack(fill='x', pady=(0, 8))
-            return lf
+        card = tk.Frame(wrap, bg=p['secondary_panel_bg'], padx=14, pady=12,
+                        highlightthickness=1, highlightbackground=p['border_secondary'])
+        card.pack(fill='x')
 
-        # A. NGUỒN PHỤ ĐỀ & GIỌNG LỒNG TIẾNG
-        za = card('A. Nguồn phụ đề & Nguồn giọng TTS')
-        r1 = tk.Frame(za, bg=p['secondary_panel_bg']); r1.pack(fill='x', pady=2)
-        tk.Label(r1, text='Track phụ đề:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        trk_opts = [f"{k} – Phụ đề ({len(subtitles(self.ui.m, k))} dòng)" for k in ('S2', 'S1', 'T1')]
+        # Card Header: Waveform + NGUỒN PHỤ ĐỀ & GIỌNG LỒNG TIẾNG  |  Status Pill + Quota
+        chdr = tk.Frame(card, bg=p['secondary_panel_bg'])
+        chdr.pack(fill='x', pady=(0, 9))
+        self._draw_mini_wave(chdr, p['accent']).pack(side='left', padx=(0, 6))
+        tk.Label(chdr, text='NGUỒN PHỤ ĐỀ & GIỌNG LỒNG TIẾNG', bg=p['secondary_panel_bg'],
+                 fg=p['text_primary'], font=('Segoe UI Semibold', -12)).pack(side='left')
+        self.prov_status_lbl = tk.Label(chdr, text='● Local • Sẵn sàng', bg=p['card_bg'], fg=p['status_ok'],
+                                        font=('Segoe UI Semibold', -10), padx=9, pady=2)
+        self.prov_status_lbl.pack(side='right')
+        self.quota_lbl = tk.Label(chdr, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'],
+                                  font=('Segoe UI', -9), padx=8)
+        self.quota_lbl.pack(side='right')
+
+        def mkrow(lbl_txt, pady=4):
+            r = tk.Frame(card, bg=p['secondary_panel_bg'])
+            r.pack(fill='x', pady=pady)
+            tk.Label(r, text=lbl_txt, width=13, anchor='w', bg=p['secondary_panel_bg'],
+                     fg=p['text_secondary'], font=('Segoe UI', -11)).pack(side='left')
+            return r
+
+        # Row 1: Track phụ đề | Phạm vi
+        r1 = mkrow('Track phụ đề')
+        trk_opts = [f"{k} • Tiếng Việt ({len(subtitles(self.ui.m, k))} dòng)" for k in ('S2', 'S1', 'T1')]
         self.v_track_disp = tk.StringVar(value=next((x for x in trk_opts if x.startswith(self.v_track.get())), trk_opts[0]))
-        cb_t = ttk.Combobox(r1, textvariable=self.v_track_disp, values=trk_opts, state='readonly', width=24)
-        cb_t.pack(side='left')
+        cb_t = ttk.Combobox(r1, textvariable=self.v_track_disp, values=trk_opts, state='readonly', width=26)
+        cb_t.pack(side='left', fill='x', expand=True)
         cb_t.bind('<<ComboboxSelected>>', lambda _e: (self.v_track.set(self.v_track_disp.get().split()[0]), self._refresh_preflight()))
-
-        tk.Label(r1, text='Phạm vi:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
         cb_sc = ttk.Combobox(r1, textvariable=self.v_scope, values=list(TTS_SCOPES), state='readonly', width=24)
-        cb_sc.pack(side='left', fill='x', expand=True)
+        cb_sc.pack(side='left', fill='x', expand=True, padx=(8, 0))
         cb_sc.bind('<<ComboboxSelected>>', lambda _e: self._refresh_preflight())
 
-        self.preflight_lbl = tk.Label(za, text='', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI', -10), anchor='w')
-        self.preflight_lbl.pack(fill='x', pady=(3, 4))
-
-        r2 = tk.Frame(za, bg=p['secondary_panel_bg']); r2.pack(fill='x', pady=2)
-        tk.Label(r2, text='Nguồn giọng:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        cb_p = ttk.Combobox(r2, textvariable=self.v_provider, values=list(PROVIDER_CATALOG.keys()), state='readonly', width=26)
-        cb_p.pack(side='left')
+        # Row 2: Nguồn giọng | Model | Kho Model & CapCut
+        r2 = mkrow('Nguồn giọng')
+        cb_p = ttk.Combobox(r2, textvariable=self.v_provider, values=list(PROVIDER_CATALOG.keys()), state='readonly', width=24)
+        cb_p.pack(side='left', fill='x', expand=True)
         cb_p.bind('<<ComboboxSelected>>', lambda _e: self._on_provider_change())
-        tk.Button(r2, text='📦 Kho Model Local', command=lambda: LTH.open_local_model_manager(self.ui),
-                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='right', padx=(4, 0))
-        tk.Button(r2, text='🎬 CapCut Audio', command=lambda: LTH.open_capcut_import_dialog(self.ui),
-                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='right')
-        self.prov_status_lbl = tk.Label(za, text='', bg=p['secondary_panel_bg'], fg=p['status_ok'], font=('Segoe UI Semibold', -9), anchor='w')
-        self.prov_status_lbl.pack(fill='x', padx=(104, 0))
+        tk.Label(r2, text='Model', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -11)).pack(side='left', padx=(10, 6))
+        self.cb_model = ttk.Combobox(r2, textvariable=self.v_model, state='readonly', width=18)
+        self.cb_model.pack(side='left', fill='x', expand=True)
+        tk.Button(r2, text='📦', command=lambda: LTH.open_local_model_manager(self.ui, on_changed=self._on_provider_change),
+                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=7, pady=3, cursor='hand2', font=('Segoe UI', -11)).pack(side='left', padx=(6, 0))
+        tk.Button(r2, text='🎬', command=lambda: LTH.open_capcut_import_dialog(self.ui),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=3, cursor='hand2', font=('Segoe UI', -11)).pack(side='left', padx=(4, 0))
 
-        r3 = tk.Frame(za, bg=p['secondary_panel_bg']); r3.pack(fill='x', pady=2)
-        tk.Label(r3, text='Model TTS:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        self.cb_model = ttk.Combobox(r3, textvariable=self.v_model, state='readonly', width=24)
-        self.cb_model.pack(side='left')
-        tk.Label(r3, text='Ngôn ngữ:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
-        ttk.Combobox(r3, textvariable=self.v_lang, values=['Tiếng Việt (vi-VN)', 'English (en-US)'], state='readonly', width=18).pack(side='left')
+        # Row 3: Ngôn ngữ | Tìm giọng đọc (accent-insensitive!) | Làm mới
+        r3 = mkrow('Ngôn ngữ')
+        self.cb_lang = ttk.Combobox(r3, textvariable=self.v_lang, values=['Tất cả', 'Tiếng Việt', 'English'], state='readonly', width=18)
+        self.cb_lang.pack(side='left')
+        self.cb_lang.bind('<<ComboboxSelected>>', lambda _e: self._filter_voices())
+        ent_s = tk.Entry(r3, textvariable=self.v_search, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                         bd=0, highlightthickness=1, highlightbackground=p['input_border'], font=('Segoe UI', -10))
+        ent_s.pack(side='left', fill='x', expand=True, padx=(8, 4), ipady=4)
+        self.v_search.trace_add('write', lambda *_: self._filter_voices())
+        tk.Button(r3, text='↻', command=self._refresh_voices_list, bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, padx=8, pady=3, cursor='hand2', font=('Segoe UI', -11)).pack(side='left')
 
-        # B. PHÂN VAI NHÂN VẬT & HAI GIỌNG NAM / NỮ (§06, §07, §11)
-        zb = card('B. Phân vai nhân vật & Hai giọng Nam / Nữ (DM Tun VN)')
-        r_dual = tk.Frame(zb, bg=p['secondary_panel_bg']); r_dual.pack(fill='x', pady=(0, 4))
-        tk.Checkbutton(r_dual, text='Lồng tiếng hai giọng Nam / Nữ (theo nhân vật, không đảo ngẫu nhiên)',
-                       variable=self.v_dual, command=self._refresh_preflight,
-                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
-                       activebackground=p['secondary_panel_bg'], font=('Segoe UI Semibold', -10)).pack(side='left')
-        tk.Button(r_dual, text='⇄ Hoán đổi Nam/Nữ', command=self._swap_voices,
+        # Row 4: Giọng chính | Thử giọng
+        r4 = mkrow('Giọng chính')
+        self.cb_v_main = ttk.Combobox(r4, textvariable=self.v_voice_main, state='readonly', width=34)
+        self.cb_v_main.pack(side='left', fill='x', expand=True)
+        tk.Button(r4, text='🔊 Thử giọng',
+                  command=lambda: self._audition_voice(self.v_voice_main.get(), 'Xin chào, đây là giọng lồng tiếng chính của DM Tun VN.'),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=10, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(8, 0))
+
+        # Row 5: Checkbox Lồng tiếng 2 giọng Nam / Nữ
+        tk.Frame(card, bg=p['divider'], height=1).pack(fill='x', pady=(6, 4))
+        self._r_dual_hdr = tk.Frame(card, bg=p['secondary_panel_bg'])
+        self._r_dual_hdr.pack(fill='x', pady=2)
+        tk.Checkbutton(self._r_dual_hdr, text='Lồng tiếng 2 giọng Nam / Nữ', variable=self.v_dual, command=self._toggle_dual_rows,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI Semibold', -11)).pack(side='left')
+        tk.Button(self._r_dual_hdr, text='⇄ Đảo giọng Nam/Nữ', command=self._swap_voices,
                   bg=p['card_bg'], fg=p['accent'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='right')
 
-        def _voice_row(lbl_txt, var, sample_txt):
-            rw = tk.Frame(zb, bg=p['secondary_panel_bg']); rw.pack(fill='x', pady=2)
-            tk.Label(rw, text=lbl_txt, width=32, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-            cb = ttk.Combobox(rw, textvariable=var, state='readonly', width=26)
-            cb.pack(side='left', fill='x', expand=True)
-            tk.Button(rw, text='🔊 Nghe thử', command=lambda v=var, s0=sample_txt: self._audition_voice(v.get(), s0),
-                      bg=p['card_bg'], fg=p['accent'], bd=0, padx=9, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='left', padx=(6, 0))
-            return cb
+        # Collapsible Male/Female dual voice rows with Avatar + Waveform + ▶ button
+        self.dual_box = tk.Frame(card, bg=p['secondary_panel_bg'])
+        self.dual_box.pack(fill='x')
 
-        self.cb_v_main = _voice_row('Giọng chính (khi tắt 2 giọng):', self.v_voice_main, 'Xin chào, đây là giọng lồng tiếng chính của DM Tun VN.')
-        self.cb_v_male = _voice_row('Nam • Minh Khôi – Thanh niên thanh tú:', self.v_voice_male, 'Đừng lo lắng, cứ để anh lo liệu mọi chuyện cho em.')
-        self.cb_v_female = _voice_row('Nữ • An Nhiên – Cô gái hoạt ngôn:', self.v_voice_female, 'Thật không đấy? Nghe anh nói mà em thấy bất ngờ quá đi mất!')
+        rm = tk.Frame(self.dual_box, bg=p['secondary_panel_bg']); rm.pack(fill='x', pady=3)
+        tk.Label(rm, text='Giọng nam', width=13, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -11)).pack(side='left')
+        self._draw_avatar_badge(rm, '#2B5B84', '♂').pack(side='left', padx=(0, 6))
+        self.cb_v_male = ttk.Combobox(rm, textvariable=self.v_voice_male, state='readonly', width=28)
+        self.cb_v_male.pack(side='left', fill='x', expand=True)
+        self._draw_mini_wave(rm, p['accent']).pack(side='left', padx=(6, 4))
+        tk.Button(rm, text='▶', command=lambda: self._audition_voice(self.v_voice_male.get(), 'Cuối cùng thì em cũng đến. Anh đã đợi em ở đây từ rất lâu rồi.'),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, width=3, pady=3, cursor='hand2', font=('Segoe UI', -10)).pack(side='left')
 
-        # C. PHONG CÁCH PHIM & CẢM XÚC (§08, §09)
-        zc = card('C. Phong cách thể loại phim & Cảm xúc')
-        rc1 = tk.Frame(zc, bg=p['secondary_panel_bg']); rc1.pack(fill='x', pady=2)
-        tk.Label(rc1, text='Phong cách phim:', width=15, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(rc1, textvariable=self.v_genre, values=list(MOVIE_GENRES), state='readonly', width=22).pack(side='left')
-        tk.Checkbutton(rc1, text='Tự động phân tích cảm xúc', variable=self.v_auto_emo,
-                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
-                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left', padx=(12, 4))
-        ttk.Combobox(rc1, textvariable=self.v_emo, values=list(EMOTIONS), state='readonly', width=14).pack(side='left')
+        rf = tk.Frame(self.dual_box, bg=p['secondary_panel_bg']); rf.pack(fill='x', pady=3)
+        tk.Label(rf, text='Giọng nữ', width=13, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -11)).pack(side='left')
+        self._draw_avatar_badge(rf, '#9D3C6B', '♀').pack(side='left', padx=(0, 6))
+        self.cb_v_female = ttk.Combobox(rf, textvariable=self.v_voice_female, state='readonly', width=28)
+        self.cb_v_female.pack(side='left', fill='x', expand=True)
+        self._draw_mini_wave(rf, p['accent']).pack(side='left', padx=(6, 4))
+        tk.Button(rf, text='▶', command=lambda: self._audition_voice(self.v_voice_female.get(), 'Anh nghĩ em sẽ dễ dàng bỏ cuộc như vậy sao? Còn lâu nhé!'),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, width=3, pady=3, cursor='hand2', font=('Segoe UI', -10)).pack(side='left')
 
-        # D. 5 THÔNG SỐ NGANG: Luồng | Tốc độ | Cao độ | Vol gốc | Vol lồng (§10)
-        zd = card('D. Thông số âm thanh & Hiệu suất')
-        r5 = tk.Frame(zd, bg=p['secondary_panel_bg']); r5.pack(fill='x', pady=2)
-        for col_i, (lb, widget_fn) in enumerate([
-            ('Luồng', lambda par: ttk.Combobox(par, textvariable=self.v_threads, values=list(THREAD_CHOICES), state='readonly', width=8)),
-            ('Tốc độ (x)', lambda par: tk.Spinbox(par, from_=0.50, to=2.00, increment=0.05, textvariable=self.v_speed, width=7, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
-            ('Cao độ (st)', lambda par: tk.Spinbox(par, from_=-6, to=6, increment=1, textvariable=self.v_pitch, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
-            ('Vol gốc (%)', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_orig, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
-            ('Vol lồng (%)', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_dub, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
-        ]):
+        # Row 8: Phong cách | Theo ngữ cảnh | Cảm xúc
+        r8 = mkrow('Phong cách', pady=5)
+        ttk.Combobox(r8, textvariable=self.v_genre, values=list(MOVIE_GENRES), state='readonly', width=20).pack(side='left', fill='x', expand=True)
+        tk.Checkbutton(r8, text='Theo ngữ cảnh', variable=self.v_auto_emo, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['accent'], activebackground=p['secondary_panel_bg'],
+                       font=('Segoe UI', -10)).pack(side='left', padx=(10, 6))
+        ttk.Combobox(r8, textvariable=self.v_emo, values=list(EMOTIONS), state='readonly', width=13).pack(side='left')
+
+        # Row 9: 5 Horizontal Controls (Luồng | Tốc độ | Cao độ | Vol gốc | Vol lồng)
+        r5 = tk.Frame(card, bg=p['secondary_panel_bg'])
+        r5.pack(fill='x', pady=(4, 6))
+        for lb, wfn in [
+            ('Luồng', lambda par: ttk.Combobox(par, textvariable=self.v_threads, values=list(THREAD_CHOICES), state='readonly', width=7)),
+            ('Tốc độ', lambda par: tk.Spinbox(par, from_=0.50, to=2.00, increment=0.05, textvariable=self.v_speed, width=7, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Cao độ', lambda par: tk.Spinbox(par, from_=-6, to=6, increment=1, textvariable=self.v_pitch, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Vol gốc %', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_orig, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+            ('Vol lồng %', lambda par: tk.Spinbox(par, from_=0, to=200, increment=5, textvariable=self.v_vol_dub, width=6, bg=p['input_bg'], fg=p['text_primary'], bd=0)),
+        ]:
             cell = tk.Frame(r5, bg=p['secondary_panel_bg'])
             cell.pack(side='left', fill='x', expand=True, padx=3)
-            tk.Label(cell, text=lb, bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(anchor='w')
-            widget_fn(cell).pack(anchor='w', fill='x', pady=(2, 0))
+            tk.Label(cell, text=lb, bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(anchor='w')
+            wfn(cell).pack(anchor='w', fill='x', pady=(2, 0))
 
-        # E. ĐỒNG BỘ THỜI GIAN & GỘP TRACK (§12, §13, §15)
-        ze = card('E. Gộp Track & Đồng bộ Video / Âm thanh gốc')
-        re1 = tk.Frame(ze, bg=p['secondary_panel_bg']); re1.pack(fill='x', pady=2)
-        tk.Checkbutton(re1, text='Gộp audio lồng tiếng thành 1 track (A1, vẫn chỉnh sửa từng câu độc lập)',
-                       variable=self.v_merge, bg=p['secondary_panel_bg'], fg=p['text_primary'],
-                       selectcolor=p['input_bg'], activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
-        re2 = tk.Frame(ze, bg=p['secondary_panel_bg']); re2.pack(fill='x', pady=2)
-        tk.Checkbutton(re2, text='Đồng bộ tốc độ video theo giọng lồng', variable=self.v_sync_vid,
-                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
-                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(re2, textvariable=self.v_sync_mode, values=list(SYNC_MODES), state='readonly', width=26).pack(side='right')
-        re3 = tk.Frame(ze, bg=p['secondary_panel_bg']); re3.pack(fill='x', pady=2)
-        tk.Label(re3, text='Âm thanh gốc:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(re3, textvariable=self.v_orig_mode, values=list(ORIG_AUDIO_MODES), state='readonly', width=28).pack(side='left', padx=8)
+        # Row 10: Gộp audio thành 1 track | Đồng bộ tốc độ video
+        r10 = tk.Frame(card, bg=p['secondary_panel_bg'])
+        r10.pack(fill='x', pady=2)
+        tk.Checkbutton(r10, text='Gộp audio thành 1 track', variable=self.v_merge, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['accent'], activebackground=p['secondary_panel_bg'],
+                       font=('Segoe UI', -10)).pack(side='left')
+        tk.Checkbutton(r10, text='Đồng bộ tốc độ video', variable=self.v_sync_vid, bg=p['secondary_panel_bg'],
+                       fg=p['text_primary'], selectcolor=p['accent'], activebackground=p['secondary_panel_bg'],
+                       font=('Segoe UI', -10)).pack(side='left', padx=(18, 0))
 
-        # F. TIẾN TRÌNH 8 BƯỚC & KIỂM TRA CÂU LỖI (§19, §20)
-        zf = card('F. Tiến trình xử lý & Kiểm tra chất lượng')
-        pt = tk.Frame(zf, bg=p['secondary_panel_bg']); pt.pack(fill='x')
-        self.stage_lbl = tk.Label(pt, text='Sẵn sàng — chưa bắt đầu tổng hợp giọng.', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -10), anchor='w')
-        self.stage_lbl.pack(side='left', fill='x', expand=True)
-        self.pct_lbl = tk.Label(pt, text='0%', bg=p['secondary_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10))
+        # Row 11: Collapsible Cài đặt nâng cao (§15)
+        self.adv_btn = tk.Button(card, text='▸  Cài đặt nâng cao', command=self._toggle_adv, anchor='w',
+                                 bg=p['card_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
+                                 bd=0, padx=10, pady=6, cursor='hand2', font=('Segoe UI Semibold', -10))
+        self.adv_btn.pack(fill='x', pady=(6, 4))
+        self.adv_box = tk.Frame(card, bg=p['main_panel_bg'], padx=10, pady=8,
+                                highlightthickness=1, highlightbackground=p['border_secondary'])
+        adv_grid = tk.Frame(self.adv_box, bg=p['main_panel_bg'])
+        adv_grid.pack(fill='x')
+        for idx, (var, tx) in enumerate([
+            (self.v_adv_char, 'Nhận diện nhân vật'),
+            (self.v_adv_align, 'Căn chỉnh thời gian'),
+            (self.v_adv_missing, 'Kiểm tra câu bị thiếu'),
+            (self.v_adv_trim, 'Loại bỏ khoảng lặng thừa'),
+            (self.v_adv_pitch_keep, 'Bảo toàn cao độ'),
+            (self.v_adv_cache, 'Sử dụng bộ nhớ đệm'),
+            (self.v_adv_norm, 'Chuẩn hóa âm lượng'),
+        ]):
+            tk.Checkbutton(adv_grid, text=tx, variable=var, bg=p['main_panel_bg'], fg=p['text_primary'],
+                           selectcolor=p['input_bg'], activebackground=p['main_panel_bg'], font=('Segoe UI', -10)).grid(
+                row=idx // 2, column=idx % 2, sticky='w', padx=(0, 14), pady=1)
+        r_sync = tk.Frame(self.adv_box, bg=p['main_panel_bg']); r_sync.pack(fill='x', pady=(6, 0))
+        tk.Label(r_sync, text='Chế độ đồng bộ:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(r_sync, textvariable=self.v_sync_mode, values=list(SYNC_MODES), state='readonly', width=24).pack(side='left', padx=6)
+        ttk.Combobox(r_sync, textvariable=self.v_orig_mode, values=list(ORIG_AUDIO_MODES), state='readonly', width=22).pack(side='left')
+
+        # Row 12: Compact Ready Status + Progress Bar (§18)
+        r_st = tk.Frame(card, bg=p['secondary_panel_bg'])
+        r_st.pack(fill='x', pady=(4, 2))
+        self.preflight_lbl = tk.Label(r_st, text='✓ Sẵn sàng lồng tiếng', bg=p['secondary_panel_bg'],
+                                      fg=p['status_ok'], font=('Segoe UI Semibold', -10), anchor='w')
+        self.preflight_lbl.pack(side='left', fill='x', expand=True)
+        self.pct_lbl = tk.Label(r_st, text='', bg=p['secondary_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10))
         self.pct_lbl.pack(side='right')
-        self.pb = ttk.Progressbar(zf, mode='determinate', maximum=100, value=0)
-        self.pb.pack(fill='x', pady=4)
-        self.stats_lbl = tk.Label(zf, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Consolas', -10), anchor='w')
+
+        self.prog_wrap = tk.Frame(card, bg=p['secondary_panel_bg'])
+        self.stage_lbl = tk.Label(self.prog_wrap, text='', bg=p['secondary_panel_bg'], fg=p['text_primary'], font=('Segoe UI', -10), anchor='w')
+        self.stage_lbl.pack(fill='x')
+        self.pb = ttk.Progressbar(self.prog_wrap, mode='determinate', maximum=100, value=0)
+        self.pb.pack(fill='x', pady=3)
+        self.stats_lbl = tk.Label(self.prog_wrap, text='', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Consolas', -9), anchor='w')
         self.stats_lbl.pack(fill='x')
 
-        # G. THANH ĐIỀU KHIỂN PHÍA DƯỚI (§22)
+        # Fixed Footer (§19)
         tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
         foot = tk.Frame(self, bg=p['modal_bg'], padx=14, pady=10)
         foot.pack(fill='x')
-        tk.Checkbutton(foot, text='Lưu cấu hình làm mặc định', variable=self.v_save_def,
+        tk.Checkbutton(foot, text='Lưu cấu hình mặc định', variable=self.v_save_def,
                        bg=p['modal_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
                        activebackground=p['modal_bg'], font=('Segoe UI', -10)).pack(side='left')
         self.btn_bar = tk.Frame(foot, bg=p['modal_bg'])
         self.btn_bar.pack(side='right')
         self._render_buttons('idle')
+        self._toggle_dual_rows()
+
+    def _toggle_dual_rows(self):
+        if self.v_dual.get():
+            if not self.dual_box.winfo_ismapped():
+                self.dual_box.pack(fill='x', after=self._r_dual_hdr)
+        else:
+            self.dual_box.pack_forget()
+        self._refresh_preflight()
+
+    def _toggle_adv(self):
+        self._adv_open = not self._adv_open
+        if self._adv_open:
+            self.adv_btn.config(text='▾  Cài đặt nâng cao')
+            self.adv_box.pack(fill='x', after=self.adv_btn, pady=(0, 6))
+        else:
+            self.adv_btn.config(text='▸  Cài đặt nâng cao')
+            self.adv_box.pack_forget()
+
+    def _refresh_voices_list(self):
+        LTH.PIPER_ENGINE.scan_voices(force=True)
+        LTH.WIN_TTS_ENGINE.scan_voices(force=True)
+        PROVIDER_CATALOG['Piper TTS (Local)']['voices'] = _build_piper_voice_entries()
+        PROVIDER_CATALOG['Windows System TTS (Offline)']['voices'] = _build_windows_voice_entries()
+        self._on_provider_change()
+
+    def _filter_voices(self):
+        prov = self.v_provider.get()
+        cat = PROVIDER_CATALOG.get(prov, PROVIDER_CATALOG['Microsoft Edge Neural TTS'])
+        q = _strip_accents(self.v_search.get().strip())
+        lang_sel = self.v_lang.get()
+        all_v = cat['voices']
+        filtered = []
+        for v in all_v:
+            if lang_sel.startswith('Tiếng Việt') and not str(v.get('lang', '')).lower().startswith('vi'):
+                continue
+            if lang_sel.startswith('English') and not str(v.get('lang', '')).lower().startswith('en'):
+                continue
+            if q:
+                hay = _strip_accents(f"{v.get('id', '')} {v.get('name', '')} {v.get('gender', '')} {v.get('style', '')} {prov}")
+                if q not in hay:
+                    continue
+            filtered.append(v['id'])
+        if not filtered:
+            filtered = [v['id'] for v in all_v]
+        for cb_w in (self.cb_v_main, self.cb_v_male, self.cb_v_female):
+            cb_w['values'] = filtered
 
     def _on_provider_change(self):
         prov = self.v_provider.get()
@@ -1117,10 +1253,14 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         if self.v_model.get() not in models:
             self.v_model.set(models[0])
 
+        total_v = len(cat['voices'])
+        vi_v = sum(1 for v in cat['voices'] if str(v.get('lang', '')).lower().startswith('vi'))
+        self.cb_lang['values'] = [f'Tất cả ({total_v})', f'Tiếng Việt ({vi_v})', 'English']
+        if not self.v_lang.get().startswith(('Tất cả', 'Tiếng Việt', 'English')):
+            self.v_lang.set(f'Tiếng Việt ({vi_v})' if vi_v else f'Tất cả ({total_v})')
+
         v_ids = [v['id'] for v in cat['voices']]
-        for cb_w in (self.cb_v_main, self.cb_v_male, self.cb_v_female):
-            cb_w['values'] = v_ids
-        # Never keep incompatible voice ID from old provider (§04)
+        self._filter_voices()
         def_m = BRAND_PROFILES['DM_MALE_01']['default_map'].get(prov, v_ids[0])
         def_f = BRAND_PROFILES['DM_FEMALE_01']['default_map'].get(prov, v_ids[-1])
         if self.v_voice_main.get() not in v_ids:
@@ -1167,10 +1307,11 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         cues = resolve_tts_scope(self.ui, cfg['src_track'], cfg['scope'], self.v_from.get(), self.v_to.get(), failed_ids=failed_ids)
         pf = preflight_summary(self.ui, cues, cfg)
         self.preflight_lbl.config(
-            text=f"Tổng: {pf['total']}  •  Hợp lệ: {pf['valid']}  •  Chưa dịch: {pf['untranslated']}  •  Cache sẵn: {pf['cached']}  •  Tạo mới: {pf['to_generate']}"
+            text=f"✓ {pf['valid']}/{pf['total']} câu sẵn sàng lồng tiếng  •  Cache: {pf['cached']}  •  Tạo mới: {pf['to_generate']}"
+            if pf['total'] > 0 else 'Chưa có phụ đề. Vui lòng bóc tách hoặc nhập phụ đề.'
         )
         cat = PROVIDER_CATALOG.get(cfg['provider'], {})
-        self.quota_lbl.config(text=f"Cần tạo: {pf['new_chars']:,} ký tự  •  {cat.get('quota_unit', 'Chưa có dữ liệu hạn mức')}")
+        self.quota_lbl.config(text=f"Cần: {pf['new_chars']:,} ký tự  •  {cat.get('quota_unit', 'Chưa xác định hạn mức')}")
 
     def _audition_voice(self, voice_id: str, sample_text: str):
         """Instant single-voice audition without running full dubbing (§11)."""
@@ -1241,6 +1382,8 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         if not cues:
             mb.showwarning(BM.APP_NAME, 'Không có câu phụ đề nào trong phạm vi lồng tiếng.', parent=self)
             return
+        if not self.prog_wrap.winfo_ismapped():
+            self.prog_wrap.pack(fill='x', pady=(4, 0))
         self.pb['value'] = 0; self.pct_lbl.config(text='0%')
         self._render_buttons('running')
         self.runner = VoiceStudioRunner(
