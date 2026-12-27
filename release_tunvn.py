@@ -195,6 +195,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'edge_tts',
         '--hidden-import', 'translator_dialog_v2',
         '--hidden-import', 'stt_dialog_v2',
+        '--hidden-import', 'workspace_reset',
         '--hidden-import', 'translation_styles',
         '--hidden-import', 'blur_engine',
         '--hidden-import', 'blur_panel',

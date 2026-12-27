@@ -978,6 +978,7 @@ class ManualTranslatorDialog(tk.Toplevel):
             'targets': targets, 'scene': all_scene,
             '_src_text_snap': {c['id']: c.get('text', '') for c in targets},
             '_video_file_snap': self.ui.m.get('file', ''),
+            '_session_id': getattr(self.ui, 'session_id', ''),
         }
 
     def _start_translation(self, retry_ids=None):

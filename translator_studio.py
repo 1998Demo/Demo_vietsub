@@ -508,7 +508,10 @@ class TranslationJobRunner:
             raise ValueError('Video trong phiên đã đổi — hủy ghi bản dịch cũ.')
 
         src_trk = cfg['src_track']
-        # Guard against switching video while API request was in flight (TEST 14)
+        # Guard against session reset or video switch while API request was in flight (TEST 04 & TEST 14)
+        import workspace_reset as WR
+        if not WR.is_session_valid(ui, cfg.get('_session_id')):
+            raise RuntimeError('Phiên làm việc đã được làm mới — hủy ghi kết quả cũ.')
         snap_file = cfg.get('_video_file_snap')
         if snap_file and m.get('file') and m.get('file') != snap_file:
             raise RuntimeError('Video đã thay đổi trong lúc dịch — đã hủy ghi để bảo vệ dự án hiện tại.')

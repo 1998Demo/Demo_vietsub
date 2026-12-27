@@ -23,3 +23,6 @@
 
 ## v3.2.1 (2026-12-27 20:22:11)
 - feat: nâng cấp giao diện 2 cột STT Studio (Waveform + Phụ đề gốc trực tiếp + sửa đường dẫn models/ cho TunVN.exe)
+
+## v3.3.0 (2026-12-27 20:34:08)
+- feat: nâng cấp xóa video Media tự động Full Workspace Reset với cô lập Session ID

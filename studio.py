@@ -20,6 +20,7 @@ import hardware_manager
 import subtitle_style_panel
 import blur_engine
 import blur_panel
+import workspace_reset
 import ui_perf_monitor
 from bisect import bisect_right
 import tkinter as tk
@@ -159,6 +160,7 @@ class Studio:
     r.minsize(1100,640);r.option_add('*Font',f'{{{self.tm.font_family}}} -{self.tm.font_size}')
     self.tm.apply_ttk();self.widget_styles();self.tm.track_window(r)
     self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
+    self.session_id=workspace_reset.new_session_id()
     self.at=0;self.sel=None;self.ids=set();self.undo=[];self.redo=[];self.media=[];self.q=queue.Queue()
     self.epoch=0;self.playing=False;self.procs=[];self.snap=True;self.zoom=1;self.busy=False;self.thumb={};self.thumb_raw={};self.thumb_scaled={};self.wave={};self.link=True;self.ripple=False
     self.track_heights=dict(timeline.DEFAULT_TRACK_HEIGHTS)
@@ -695,19 +697,14 @@ class Studio:
         self.status('Chế độ Editor')
     self.ui_diag.record_op('tab:workspace_'+mode,(time.perf_counter()-t0)*1000.0)
 
+ def reset_workspace(self,clear_media=False,show_toast=True):
+    return workspace_reset.reset_workspace(self,clear_media=clear_media,show_toast=show_toast)
+
  def new_session(self):
-    if self.busy:return self.status('Chờ tác vụ kết thúc')
-    if self.m['file'] or self.m['clips'] or self.undo:
-        ans=mb.askyesnocancel('Tạo phiên mới','Lưu phiên hiện tại trước khi tạo phiên mới?\n\nYes: Lưu và tiếp tục\nNo: Tiếp tục không lưu\nCancel: Hủy')
-        if ans is None:return
-        if ans is True:self.save()
-    self.stop()
-    self.m=dict(clips=[],dur=10000,hidden=[],locked=[],file='',audio='',w=0,h=0,fps=25,context='')
-    self.at=0;self.sel=None;self.ids.clear();self.undo=[];self.redo=[];self.region=None;self.bounds=[]
-    self.project_name='Untitled Project'
-    self.header.update_project_info('Untitled Project',self.canvas_cfg['w'],self.canvas_cfg['h'],self.canvas_cfg['fps'])
-    self.details.config(text='')
-    self.update();self.status('Đã tạo phiên mới')
+    if workspace_reset.has_active_session_content(self):
+        if not workspace_reset.confirm_workspace_reset(self,title='Làm mới phiên làm việc?'):
+            return
+    self.reset_workspace(clear_media=False,show_toast=True)
 
  def toggle_ai_panel(self):
     if self._ai_hidden:

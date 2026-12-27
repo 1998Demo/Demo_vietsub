@@ -1437,13 +1437,14 @@ class MediaLibraryPanel(tk.Frame):
             if first_vid:
                 self.ui.open(first_vid)
 
-    def delete_selected(self):
+    def delete_selected(self, confirm=True):
+        import workspace_reset as WR
         ids = list(self.mgr.selected_ids)
         if not ids:
             return
         vis_ids = {x['id'] for x in self.mgr.visible_items()}
         hidden_sel = [i for i in ids if i not in vis_ids]
-        if hidden_sel:
+        if hidden_sel and confirm:
             ans = mb.askyesnocancel(
                 'Phạm vi xóa',
                 f'Có {len(ids) - len(hidden_sel)} tệp đang hiển thị và {len(hidden_sel)} tệp đang ẩn bởi bộ lọc.\n\n'
@@ -1456,44 +1457,47 @@ class MediaLibraryPanel(tk.Frame):
                 if not ids:
                     return
 
-        if len(ids) == 1:
-            it = self.mgr.items[ids[0]]
-            ok = mb.askyesno(
-                'Xóa khỏi thư viện?',
-                f"Xóa '{it['display_name']}' khỏi thư viện?\n\nTệp gốc trên máy tính và các clip đã có trên Timeline vẫn được giữ nguyên.",
-            )
-        else:
-            counts = {'Video': 0, 'Audio': 0, 'Image': 0, 'Subtitle': 0}
-            in_tl = 0
-            for i in ids:
-                counts[self.mgr.items[i]['kind']] += 1
-                if self.mgr.is_used_in_timeline(i):
-                    in_tl += 1
-            detail = ', '.join(f'{v} {k}' for k, v in counts.items() if v)
-            ok = mb.askyesno(
-                f'Xóa {len(ids)} tệp khỏi thư viện?',
-                f'Tổng số tệp chọn: {len(ids)} ({detail})\n'
-                f'Đang sử dụng trên Timeline: {in_tl}\n\n'
-                'Tệp gốc trên ổ cứng và các clip trên Timeline vẫn được giữ nguyên.',
-            )
-        if not ok:
-            return
-        n = self.mgr.remove_ids(ids)
-        self.render()
-        self.ui.status(f'Đã xóa {n} tệp khỏi thư viện (Ctrl+Z để hoàn tác)')
+        del_paths = [self.mgr.items[i]['path'] for i in ids if i in self.mgr.items]
+        affects_active = WR.is_media_used_in_session(self.ui, del_paths)
 
-    def clear_all_library(self):
+        if confirm:
+            if affects_active:
+                ok = WR.confirm_workspace_reset(self.ui)
+            elif len(ids) == 1:
+                it = self.mgr.items[ids[0]]
+                ok = mb.askyesno(
+                    'Xóa khỏi thư viện?',
+                    f"Xóa '{it['display_name']}' khỏi thư viện?\n\nTệp chưa sử dụng trên Timeline — phiên làm việc hiện tại và tệp gốc trên ổ cứng vẫn được giữ nguyên.",
+                )
+            else:
+                ok = mb.askyesno(
+                    f'Xóa {len(ids)} tệp khỏi thư viện?',
+                    f'Xóa {len(ids)} tệp chưa sử dụng khỏi thư viện?\n\nTệp gốc trên ổ cứng vẫn được giữ nguyên.',
+                )
+            if not ok:
+                return
+
+        n = self.mgr.remove_ids(ids)
+        if affects_active:
+            WR.reset_workspace(self.ui, clear_media=False, show_toast=True)
+        else:
+            self.render()
+            self.ui.status(f'Đã xóa {n} tệp chưa sử dụng khỏi thư viện')
+
+    def clear_all_library(self, confirm=True):
+        import workspace_reset as WR
         n = len(self.mgr.items)
-        if not n:
+        if not n and not WR.has_active_session_content(self.ui):
             return
-        if not mb.askyesno(
-            'Xóa toàn bộ thư viện?',
-            f'Bạn có chắc muốn xóa toàn bộ {n} tệp khỏi thư viện?\n\nTệp gốc và nội dung đã đưa lên Timeline vẫn được giữ lại.',
-        ):
-            return
-        self.mgr.clear_all()
-        self.render()
-        self.ui.status(f'Đã xóa toàn bộ {n} tệp khỏi thư viện (Ctrl+Z để hoàn tác)')
+        if confirm:
+            ok = WR.confirm_workspace_reset(
+                self.ui,
+                title='Xóa toàn bộ Media và làm mới phiên?',
+                body=f'Xóa toàn bộ {n} tệp trong Thư viện Media và làm sạch hoàn toàn Timeline, phụ đề, bản dịch, giọng lồng tiếng & hiệu ứng?\n\nTệp gốc trên máy tính vẫn được giữ nguyên.',
+            )
+            if not ok:
+                return
+        WR.reset_workspace(self.ui, clear_media=True, show_toast=True)
 
     def undo_library(self):
         if self.mgr.undo():
