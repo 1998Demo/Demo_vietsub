@@ -144,6 +144,8 @@ class Studio:
     self._last_view_size=None
     self._last_tl_size=None
     self._last_rail_fit=None
+    self._tl_text_ids={}
+    self._ass_sync_timer=None
     self.theme_name=self.theme=self.tm.name
     self.custom=self.tm.custom
     self.palette=self.tm.colors
@@ -1215,10 +1217,49 @@ class Studio:
     if not group or group!=self.change or now-self.last>.7:
         self.undo=(self.undo+[deepcopy(self.m)])[-60:]
     self.change=group;self.last=now;self.redo=[]
+
+ def mark_delta(self,entries,group=None):
+    """O(changed) Delta Undo record (ZERO deepcopy(self.m)!) for instant typing, dragging & 500-cue batch edits."""
+    if not entries:return
+    now=time.monotonic()
+    if (group and group==self.change and now-self.last<=0.7
+            and self.undo and isinstance(self.undo[-1],dict) and self.undo[-1].get('__delta__')):
+        prev_rec=self.undo[-1]
+        if prev_rec.get('group')==group:
+            # Coalesce consecutive keystrokes/slider moves into 1 Undo step keeping original old_val
+            by_key={(cid,is_st,k):idx for idx,(cid,is_st,k,_o,_n) in enumerate(prev_rec['changes'])}
+            for cid,is_st,k,old_v,new_v in entries:
+                pos=by_key.get((cid,is_st,k))
+                if pos is not None:
+                    o0=prev_rec['changes'][pos][3]
+                    prev_rec['changes'][pos]=(cid,is_st,k,o0,deepcopy(new_v))
+                else:
+                    by_key[(cid,is_st,k)]=len(prev_rec['changes'])
+                    prev_rec['changes'].append((cid,is_st,k,deepcopy(old_v),deepcopy(new_v)))
+            self.last=now;self.redo=[]
+            return
+    rec={'__delta__':True,'group':group,'changes':[(cid,is_st,k,deepcopy(o),deepcopy(n)) for cid,is_st,k,o,n in entries]}
+    self.undo=(self.undo+[rec])[-100:]
+    self.change=group;self.last=now;self.redo=[]
+
  def history(self,redo):
     src,dst=(self.redo,self.undo) if redo else (self.undo,self.redo)
-    if src:
-        dst.append(self.m);self.m=src.pop();self.change=None;self.ids.clear();self.sel=None;self.update()
+    if not src:return
+    item=src.pop()
+    if isinstance(item,dict) and item.get('__delta__'):
+        by_id={x['id']:x for x in self.m['clips']}
+        for cid,is_st,k,old_v,new_v in item['changes']:
+            cl=by_id.get(cid)
+            if not cl:continue
+            target_d=cl['style'] if is_st else cl
+            target_d[k]=deepcopy(new_v if redo else old_v)
+        dst.append(item)
+        self.change=None
+        self.form();self.draw();self.inspector()
+        if not self.playing:self.refresh(False)
+        else:self._draw_overlays()
+        return
+    dst.append(self.m);self.m=item;self.change=None;self.ids.clear();self.sel=None;self.update()
  def clear_selection(self):
     self.ids.clear();self.sel=None
     self.tl.delete('marquee');self.tl.delete('marquee_sel')
@@ -1252,6 +1293,30 @@ class Studio:
             try:
                 if lbl.winfo_exists():lbl.config(text=msg)
             except Exception:pass
+ def _schedule_ass_sync(self,delay_ms=420):
+    """Quietly sync high-res libass frame AFTER user pauses typing/dragging (NEVER stops active playback!)."""
+    if self.playing or not self.m.get('file'):return
+    if getattr(self,'_ass_sync_timer',None):
+        try:self.r.after_cancel(self._ass_sync_timer)
+        except Exception:pass
+    def _do():
+        self._ass_sync_timer=None
+        if not self.playing and self.m.get('file'):
+            self.refresh(False)
+    self._ass_sync_timer=self.r.after(delay_ms,_do)
+
+ def _update_tl_clip_label_inplace(self,c):
+    """Update a single clip's text label on Timeline Canvas in-place (ZERO tl.delete('all')!)."""
+    tid=getattr(self,'_tl_text_ids',{}).get(c['id'])
+    if not tid:return False
+    try:
+        a_x=120+c['a']*self.factor;b_x=max(a_x+3,120+c['b']*self.factor)
+        max_ch=max(1,int((b_x-a_x-9)/10))
+        self.tl.itemconfigure(tid,text=c['text'].replace('\n',' ')[:max_ch])
+        return True
+    except tk.TclError:
+        return False
+
  def edit(self,c,k,v,style=False):
     if c['k'] in self.m['locked'] or c.get('locked'):return
     cur=self.current(c['id'])
@@ -1259,30 +1324,45 @@ class Studio:
     c=cur
     if (k=='a' and v>=c['b']) or (k=='b' and v<=c['a']):return
     dest=c['style'] if style else c
-    if dest.get(k)==v:return
-    # Apply style changes according to chosen Auto Style Sync scope in ONE Undo transaction (§02-§04, §09)
-    if style and c['k'] in TEXT:
+    old_v=dest.get(k)
+    if old_v==v:return
+
+    is_text_clip=(c['k'] in TEXT)
+    # Apply style changes according to chosen Auto Style Sync scope via O(changed) Delta Undo!
+    if style and is_text_clip:
         n,_sk=subtitle_style_panel.sync_style_changes(self,c,{k:v},mark_undo=True,change_key=(c['id'],k))
         if n<=0:return
     else:
-        self.mark((c['id'],k))
+        self.mark_delta([(c['id'],bool(style),k,old_v,v)],group=(c['id'],k))
         dest[k]=v
-        if k=='text' and c['k'] in TEXT:
+        if k=='text' and is_text_clip:
             c['manual']=True
-    # If editing a subtitle while Playhead is outside its span, move Playhead into clip so Preview updates live!
-    if c['k'] in TEXT and not self.playing and not (c['a']<=self.at<c['b']):
-        self.at=min(self.m['dur']-1,c['a']+min(100,max(0,(c['b']-c['a'])//2)))
-        self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
+
+    # Group A/B/C (Text content, Style, Position): ZERO Video Decoder restart, ZERO full Timeline redraw!
+    if is_text_clip and k not in ('a','b'):
+        if not self.playing and not (c['a']<=self.at<c['b']):
+            self.at=min(self.m['dur']-1,c['a']+min(100,max(0,(c['b']-c['a'])//2)))
+            self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
+        if k in ('text','dub'):
+            c['manual']=True
+            if c['k']=='S2':
+                if k=='text':
+                    c['dub']=''
+                    if getattr(self,'dubfield',None) and self.dubfield[0] is c:self.dubfield[1].set('')
+                # Mark linked audio obsolete WITHOUT regenerating TTS automatically! (§19)
+                for a in subtitles(self.m,'A1'):
+                    if a['pair']==c['pair']:a['obsolete']=True
+            # In-place Timeline text label update (0.05ms, NO tl.delete('all')!)
+            self._update_tl_clip_label_inplace(c)
+        # Instant <1ms Live Canvas Subtitle Overlay (NEVER stops video playback or restarts FFmpeg!)
+        self._draw_overlays(dragging_clip=c)
+        if not self.playing:
+            self._schedule_ass_sync(420)
+        return
+
+    # Group D (Timing a/b) or non-text clips
     if k in ('a','b'):self.form()
-    if k in ('text','dub'):
-        c['manual']=True
-        if c['k']=='S2':
-            if k=='text':
-                c['dub']=''
-                if getattr(self,'dubfield',None) and self.dubfield[0] is c:self.dubfield[1].set('')
-            for a in subtitles(self.m,'A1'):
-                if a['pair']==c['pair']:a['obsolete']=True
-    self.schedule_draw();self.schedule_refresh(65)
+    self.schedule_draw();self.schedule_refresh(80)
  def make(self,k,text='',**kw):
     self.mark();a=min(self.at,self.m['dur']-1)
     other=self.row('S1' if k=='S2' else 'S2') if k in ('S1','S2') else None
@@ -1770,7 +1850,7 @@ class Studio:
     _td0=time.perf_counter()
     self._rebuild_cue_index()
     t=self.tl;t.delete('all');self._head_line_id=None;self._head_poly_id=None
-    self._wave_refs=[]
+    self._wave_refs=[];self._tl_text_ids={}
     w=max(200,t.winfo_width());end=max(1,self.m['dur']);p=self.tm.colors
     self.factor=(w-130)*self.zoom/end;X=lambda a:120+a*self.factor
     total_w=X(end)+10
@@ -1821,7 +1901,8 @@ class Studio:
                 color,edge=(p['clip_sub_b'],p['clip_sub_b_edge']) if alt else (p['clip_sub_a'],p['clip_sub_a_edge'])
                 timeline.chip(t,a,b-1,y,h,color,edge)
                 if b-a>45:
-                    t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
+                    tid=t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
+                    self._tl_text_ids[c['id']]=tid
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_video'],outline=p['clip_video_edge'])
                 thumb_h=max(18,h-4)

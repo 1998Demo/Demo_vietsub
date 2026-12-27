@@ -136,12 +136,19 @@ def sync_style_changes(ui, c, changes, mark_undo=True, change_key=None, scope=No
         ui.status(msg)
         return 0, skipped
 
-    if mark_undo:
-        ui.mark(change_key)
+    delta_entries = []
     for x in targets:
         st = x.setdefault('style', {})
         for k, v in safe_changes.items():
+            old_v = st.get(k)
+            if old_v != v:
+                delta_entries.append((x['id'], True, k, old_v, v))
             st[k] = deepcopy(v)
+    if mark_undo and delta_entries:
+        if hasattr(ui, 'mark_delta'):
+            ui.mark_delta(delta_entries, group=change_key)
+        else:
+            ui.mark(change_key)
 
     n = len(targets)
     if skipped > 0:

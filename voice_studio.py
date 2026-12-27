@@ -39,6 +39,8 @@ except Exception:
     _requests = None
 
 import branding_manager as BM
+import channels
+import local_tts_hub as LTH
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
 
@@ -111,7 +113,10 @@ BRAND_PROFILES = {
             'Microsoft Edge Neural TTS': 'vi-VN-NamMinhNeural',
             'Google Gemini TTS': 'Charon',
             'OpenAI TTS': 'ash',
-            'Piper TTS (Local)': 'vi_VN-vais1000-medium',
+            'Piper TTS (Local)': 'ngochuyen1-manh_dung',
+            'VieNeu-TTS v3 (Local)': 'Hải Đăng',
+            'Kokoro Vietnamese (Local)': 'hung_thinh',
+            'Windows System TTS (Offline)': '',
         },
     },
     'DM_FEMALE_01': {
@@ -122,18 +127,82 @@ BRAND_PROFILES = {
             'Microsoft Edge Neural TTS': 'vi-VN-HoaiMyNeural',
             'Google Gemini TTS': 'Aoede',
             'OpenAI TTS': 'coral',
-            'Piper TTS (Local)': 'vi_VN-vais1000-medium',
+            'Piper TTS (Local)': 'ngoc-huyen',
+            'VieNeu-TTS v3 (Local)': 'Ngọc Linh',
+            'Kokoro Vietnamese (Local)': 'diem_trinh',
+            'Windows System TTS (Offline)': '',
         },
     },
 }
 
-# ── REAL TTS PROVIDERS & VERIFIED VOICE CATALOG (§04, §05) ───────────────────
+
+def _build_piper_voice_entries():
+    scanned = LTH.PIPER_ENGINE.scan_voices()
+    if scanned:
+        return [
+            {'id': v['id'], 'name': v['label'], 'gender': v['gender'], 'lang': 'vi-VN', 'style': f"Offline • {v['size_mb']}MB"}
+            for v in scanned
+        ]
+    return [
+        {'id': 'vi_VN-vais1000-medium', 'name': 'VAIS1000 Medium [Chưa cài đặt]', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+        {'id': 'vi_VN-vivos-x_low', 'name': 'VIVOS xLow [Chưa cài đặt]', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+    ]
+
+
+def _build_windows_voice_entries():
+    scanned = LTH.WIN_TTS_ENGINE.scan_voices()
+    if scanned:
+        return [
+            {'id': v['id'], 'name': v['label'], 'gender': v['gender'], 'lang': v['culture'], 'style': 'Offline OS'}
+            for v in scanned
+        ]
+    return [{'id': '', 'name': 'Không tìm thấy giọng Windows TTS', 'gender': 'female', 'lang': '', 'style': 'Offline OS'}]
+
+
+# ── REAL TTS PROVIDERS & VERIFIED VOICE CATALOG (§04, §05, §16) ──────────────
 PROVIDER_CATALOG = {
+    'Piper TTS (Local)': {
+        'models': ['piper-onnx-local'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'Miễn phí Local • Offline',
+        'voices': _build_piper_voice_entries(),
+    },
+    'VieNeu-TTS v3 (Local)': {
+        'models': ['vieneu-v3-turbo', 'vieneu-v3-nano'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'Miễn phí Local • CPU / NVIDIA GPU',
+        'voices': [
+            {'id': 'Hải Đăng', 'name': 'Hải Đăng (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
+            {'id': 'Minh Quân', 'name': 'Minh Quân (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
+            {'id': 'Xuân Vĩnh', 'name': 'Xuân Vĩnh (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
+            {'id': 'Ngọc Linh', 'name': 'Ngọc Linh (Nữ • VieNeu Local)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Local'},
+        ],
+    },
+    'Kokoro Vietnamese (Local)': {
+        'models': ['kokoro-vi-v1.0-onnx'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'Miễn phí Local • Offline',
+        'voices': [
+            {'id': 'diem_trinh', 'name': 'Diễm Trinh (Nữ • Kokoro VI)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Local'},
+            {'id': 'hung_thinh', 'name': 'Hưng Thịnh (Nam • Kokoro VI)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
+            {'id': 'mai_linh', 'name': 'Mai Linh (Nữ • Kokoro VI)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Local'},
+        ],
+    },
+    'Windows System TTS (Offline)': {
+        'models': ['windows-sapi-offline'],
+        'supports_emotion': False,
+        'supports_pitch': False,
+        'quota_unit': 'Miễn phí Local • Windows OS',
+        'voices': _build_windows_voice_entries(),
+    },
     'Microsoft Edge Neural TTS': {
         'models': ['edge-neural-vi-vn'],
         'supports_emotion': False,
         'supports_pitch': True,
-        'quota_unit': 'Miễn phí (Microsoft Neural)',
+        'quota_unit': 'Trực tuyến miễn phí (Microsoft Neural)',
         'voices': [
             {'id': 'vi-VN-NamMinhNeural', 'name': 'Nam Minh (Việt Nam • Nam)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Thanh lịch, ấm áp'},
             {'id': 'vi-VN-HoaiMyNeural', 'name': 'Hoài My (Việt Nam • Nữ)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Trong trẻo, hoạt ngôn'},
@@ -145,7 +214,7 @@ PROVIDER_CATALOG = {
         'models': ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
         'supports_emotion': True,
         'supports_pitch': False,
-        'quota_unit': 'Token (Google AI Studio)',
+        'quota_unit': 'Cần API Key (Google AI Studio)',
         'voices': [
             {'id': 'Charon', 'name': 'Charon (Nam • Ấm, thanh lịch)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Diễn xuất'},
             {'id': 'Puck', 'name': 'Puck (Nam • Trẻ trung, năng động)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Hoạt ngôn'},
@@ -161,7 +230,7 @@ PROVIDER_CATALOG = {
         'models': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
         'supports_emotion': True,
         'supports_pitch': False,
-        'quota_unit': 'Ký tự (OpenAI API)',
+        'quota_unit': 'Cần API Key (OpenAI)',
         'voices': [
             {'id': 'ash', 'name': 'Ash (Nam • Trẻ, rõ nét)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Tự nhiên'},
             {'id': 'echo', 'name': 'Echo (Nam • Ấm áp)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Kể chuyện'},
@@ -171,16 +240,6 @@ PROVIDER_CATALOG = {
             {'id': 'sage', 'name': 'Sage (Nữ • Dịu dàng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Tâm lý'},
             {'id': 'shimmer', 'name': 'Shimmer (Nữ • Nhẹ nhàng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Kể chuyện'},
             {'id': 'alloy', 'name': 'Alloy (Trung tính • Cân bằng)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Review phim'},
-        ],
-    },
-    'Piper TTS (Local)': {
-        'models': ['piper-onnx-local'],
-        'supports_emotion': False,
-        'supports_pitch': True,
-        'quota_unit': 'Offline Local (Miễn phí)',
-        'voices': [
-            {'id': 'vi_VN-vais1000-medium', 'name': 'VAIS1000 Medium (Local ONNX)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
-            {'id': 'vi_VN-vivos-x_low', 'name': 'VIVOS xLow (Local ONNX)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
         ],
     },
 }
@@ -475,20 +534,29 @@ def synthesize_one_cue(ui, text: str, provider: str, model_id: str, voice_id: st
         return dur
 
     if provider == 'Piper TTS (Local)':
-        from piper import PiperVoice
-        m_dir = Path(__file__).resolve().parent / 'models'
-        matches = list(m_dir.rglob(f'{voice_id}.onnx')) or list(m_dir.rglob('vi_VN*.onnx'))
-        if not matches:
-            raise RuntimeError(f'Không tìm thấy model Piper {voice_id}.onnx')
-        voice = PiperVoice.load(str(matches[0]))
         tmp_raw = dst_wav.with_suffix('.pip.wav')
-        with wave.open(str(tmp_raw), 'wb') as wf:
-            voice.synthesize_wav(text, wf)
+        LTH.PIPER_ENGINE.synthesize_to_wav(text, tmp_raw, voice_id=voice_id or 'ngoc-huyen', speed=speed)
         try:
-            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode)
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=1.0, pitch_st=pitch_st, sync_mode=sync_mode)
         finally:
             tmp_raw.unlink(missing_ok=True)
         return dur
+
+    if provider == 'Windows System TTS (Offline)':
+        tmp_raw = dst_wav.with_suffix('.win.wav')
+        LTH.WIN_TTS_ENGINE.synthesize_to_wav(text, tmp_raw, voice_name=voice_id, speed=speed)
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=1.0, pitch_st=pitch_st, sync_mode=sync_mode)
+        finally:
+            tmp_raw.unlink(missing_ok=True)
+        return dur
+
+    if provider in ('VieNeu-TTS v3 (Local)', 'Kokoro Vietnamese (Local)'):
+        eng_k = 'vieneu' if 'VieNeu' in provider else 'kokoro'
+        with tempfile.TemporaryDirectory() as td:
+            channels.generate(eng_k, [{'id': 1, 'voice': voice_id, 'text': text}], Path(td), lambda _m: None)
+            tmp_raw = Path(td) / '0001.wav'
+            return _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode)
 
     raise RuntimeError(f'Nguồn giọng không hỗ trợ: {provider}')
 
@@ -933,11 +1001,15 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
 
         r2 = tk.Frame(za, bg=p['secondary_panel_bg']); r2.pack(fill='x', pady=2)
         tk.Label(r2, text='Nguồn giọng:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        cb_p = ttk.Combobox(r2, textvariable=self.v_provider, values=list(PROVIDER_CATALOG.keys()), state='readonly', width=24)
+        cb_p = ttk.Combobox(r2, textvariable=self.v_provider, values=list(PROVIDER_CATALOG.keys()), state='readonly', width=26)
         cb_p.pack(side='left')
         cb_p.bind('<<ComboboxSelected>>', lambda _e: self._on_provider_change())
-        self.prov_status_lbl = tk.Label(r2, text='', bg=p['secondary_panel_bg'], fg=p['status_ok'], font=('Segoe UI Semibold', -10))
-        self.prov_status_lbl.pack(side='left', padx=8)
+        tk.Button(r2, text='📦 Kho Model Local', command=lambda: LTH.open_local_model_manager(self.ui),
+                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='right', padx=(4, 0))
+        tk.Button(r2, text='🎬 CapCut Audio', command=lambda: LTH.open_capcut_import_dialog(self.ui),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='right')
+        self.prov_status_lbl = tk.Label(za, text='', bg=p['secondary_panel_bg'], fg=p['status_ok'], font=('Segoe UI Semibold', -9), anchor='w')
+        self.prov_status_lbl.pack(fill='x', padx=(104, 0))
 
         r3 = tk.Frame(za, bg=p['secondary_panel_bg']); r3.pack(fill='x', pady=2)
         tk.Label(r3, text='Model TTS:', width=14, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
