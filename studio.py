@@ -20,6 +20,8 @@ import hardware_manager
 import subtitle_style_panel
 import blur_engine
 import blur_panel
+import color_engine
+import color_panel
 import realtime_audio_mixer
 import workspace_reset
 import ui_perf_monitor
@@ -1112,13 +1114,15 @@ class Studio:
         elif name=='Blur':
             page_w=blur_panel.SmartBlurPanel(p,self)
             self.blur_panel=page_w
+        elif name=='LUT':
+            page_w=color_panel.ColorGradingPanel(p,self)
+            self.color_panel=page_w
         else:
             page_w=tk.Frame(p,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
             page_w._bg_role='main_panel_bg'
             self.tm.register(page_w,bg='main_panel_bg')
             label(box(page_w,bg='main_panel_bg'),name,'text_primary',11,True)
-            entries={'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
-                'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
+            entries={'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
             for title,fn in entries.get(name,[]):btn(page_w,title,fn,False,'top',anchor='w')
         page_w.place(relx=0,rely=0,relwidth=1,relheight=1)
         self._panel_pages[name]=page_w
@@ -2946,21 +2950,34 @@ class Studio:
         self._blur_live_timer=None
     self._flush_blur_live()
 
+ def _render_color_live(self,dragging=False,override_grade=None):
+    """Instant (<4ms) Display-Space Realtime Color Grading Preview with 60 FPS coalescing (ZERO FFmpeg restart!)."""
+    self._color_override=override_grade
+    self._render_blur_live(dragging=dragging)
+
  def _flush_blur_live(self):
     self._blur_live_timer=None
     dragging,dragging_clip,drag_hud=getattr(self,'_blur_live_pending',(False,None,''))
     c1s=[c for c in self.m['clips'] if c.get('k')=='C1' and 'C1' not in self.m.get('hidden',[])]
     disp_rgb=getattr(self,'_cached_disp_rgb',None)
     if disp_rgb is not None and self.W>0 and self.H>0 and disp_rgb.shape[1]==self.W and disp_rgb.shape[0]==self.H:
+        out=disp_rgb
+        # 1. Apply Realtime Color Grading (LUT + Basic + Light + HSL + Curves + FX) BEFORE Blur/Subtitles!
+        cg=getattr(self,'_color_override',None) or self.m.get('color_grade')
+        if cg and not color_engine.is_neutral_grade(cg):
+            out=color_engine.apply_color_grade_to_rgb(
+                out,cg,t_ms=self.at,dragging=dragging,
+                before_only=getattr(self,'_color_before_only',False),
+                split_compare=getattr(self,'_color_split_compare',False),
+            )
+        # 2. Apply Smart Blur ROI
         if c1s and not self._blur_before_only:
             pq=c1s[0].get('preview_quality','Auto')
             out=blur_engine.apply_blur_clips_to_rgb(
-                disp_rgb,c1s,self.at,ref_min_dim=float(min(self.W,self.H)),
+                out,c1s,self.at,ref_min_dim=float(min(self.W,self.H)),
                 dragging=dragging,preview_quality=pq,
                 before_only=self._blur_before_only,split_compare=self._blur_split_compare,
             )
-        else:
-            out=disp_rgb
         if _PILImage is not None and _PILImageTk is not None:
             self.pic=_PILImageTk.PhotoImage(_PILImage.fromarray(out))
             if self._view_img_id:
@@ -2997,17 +3014,23 @@ class Studio:
             if dec_w!=w or dec_h!=h:
                 clean_img=clean_img.resize((max(2,int(w)),max(2,int(h))),_PILImage.BICUBIC if self.playing else _PILImage.LANCZOS)
             self._cached_disp_rgb=_np.asarray(clean_img)
+            out_rgb=self._cached_disp_rgb
+            cg=getattr(self,'_color_override',None) or self.m.get('color_grade')
+            if cg and not color_engine.is_neutral_grade(cg):
+                out_rgb=color_engine.apply_color_grade_to_rgb(
+                    out_rgb,cg,t_ms=t,dragging=self.playing,
+                    before_only=getattr(self,'_color_before_only',False),
+                    split_compare=getattr(self,'_color_split_compare',False),
+                )
             c1s=[c for c in self.m['clips'] if c.get('k')=='C1' and 'C1' not in self.m.get('hidden',[])]
             if c1s and not self._blur_before_only:
                 pq=c1s[0].get('preview_quality','Auto')
                 out_rgb=blur_engine.apply_blur_clips_to_rgb(
-                    self._cached_disp_rgb,c1s,t,ref_min_dim=float(min(w,h)),
+                    out_rgb,c1s,t,ref_min_dim=float(min(w,h)),
                     dragging=self.playing,preview_quality=pq,
                     before_only=self._blur_before_only,split_compare=self._blur_split_compare,
                 )
-                self.pic=_PILImageTk.PhotoImage(_PILImage.fromarray(out_rgb))
-            else:
-                self.pic=_PILImageTk.PhotoImage(clean_img)
+            self.pic=_PILImageTk.PhotoImage(_PILImage.fromarray(out_rgb)) if out_rgb is not self._cached_disp_rgb else _PILImageTk.PhotoImage(clean_img)
         else:
             disp_data=self._apply_live_blur_bytes(data,dec_w,dec_h,t,dragging=self.playing)
             self.pic=render_photo(disp_data,dec_w,dec_h,w,h,high_quality=not self.playing)

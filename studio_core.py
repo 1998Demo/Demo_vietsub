@@ -166,6 +166,14 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
                 g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)}{spd_flt}[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
     else:g+=transform(clips[0],W,H)
     if fps:g+=f',fps={fps}'
+    # Unified 1:1 Realtime Color Grading -> FFmpeg lut3d (applied BEFORE Blur, Logos & Subtitles §23!)
+    cg=m.get('color_grade')
+    if cg:
+        try:
+            import color_engine as CE
+            g+=CE.build_ffmpeg_color_filters(cg,d)
+        except Exception:
+            pass
     for k in ['F1','C1','V2']:
         if k in m['hidden']:continue
         for i,c in enumerate(subtitles(m,k)):

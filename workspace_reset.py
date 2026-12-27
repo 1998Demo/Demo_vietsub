@@ -288,6 +288,8 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
             ui.char_memory.reset_session()
         if hasattr(ui, 'audio_mixer_bar') and ui.audio_mixer_bar is not None:
             ui.audio_mixer_bar.reset_for_new_session(has_video=False)
+        if hasattr(ui, 'color_panel') and ui.color_panel is not None:
+            ui.color_panel.reset_for_new_session()
         if hasattr(ui, 'tl_actions') and ui.tl_actions is not None:
             ui.tl_actions.clipboard = []
             if hasattr(ui.tl_actions, 'bump_revision'):
