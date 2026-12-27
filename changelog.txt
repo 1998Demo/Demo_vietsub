@@ -50,3 +50,6 @@
 
 ## v4.2.0 (2026-12-27 23:06:46)
 - feat(color-lut): TunVN Realtime Color Engine v4.2.0 (36 presets, .cube 3D LUT, 32^3 L2 cache 3.85ms/frame, Basic/Light/HSL/Curves/FX & 1:1 FFmpeg Render sync)
+
+## v4.3.0 (2026-12-27 23:19:10)
+- feat(qwen3-offline): integrate Qwen3 Offline (Ollama 8B/4B) translation provider + Cai_Qwen3.cmd installer into TunVN v4.3.0

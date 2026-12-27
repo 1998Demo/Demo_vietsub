@@ -292,7 +292,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         tk.Label(r_pr, text='Nhà cung cấp', width=11, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
                  font=('Segoe UI', -11)).pack(side='left')
         cb_prov = ttk.Combobox(r_pr, textvariable=self.v_provider, state='readonly',
-                               values=['Google Gemini', 'ChatGPT Account (Không cần API Key)', 'OpenAI API'])
+                               values=['Google Gemini', 'Qwen3 Offline (Ollama Local)', 'ChatGPT Account (Không cần API Key)', 'OpenAI API'])
         cb_prov.pack(side='left', fill='x', expand=True)
         cb_prov.bind('<<ComboboxSelected>>', lambda _e: self._on_provider_change())
 
@@ -981,6 +981,25 @@ class ManualTranslatorDialog(tk.Toplevel):
                 text='● Đã kết nối Gemini' if self.ui.gemini.has_key else '● Chưa có API Key',
                 fg=p['status_ok'] if self.ui.gemini.has_key else p['status_warn'],
             )
+        elif prov == 'Qwen3 Offline (Ollama Local)':
+            models = ['qwen3:8b', 'qwen3:4b']
+            self.cb_model['values'] = models
+            if self.v_model.get() not in models:
+                self.v_model.set('qwen3:8b')
+            self.api_status_lbl.configure(text='● Đang kiểm tra Ollama (127.0.0.1:11434)…', fg=p['text_muted'])
+            def _probe_ol():
+                try:
+                    import qwen_local as QL
+                    tags = [x.get('name', '') for x in QL.request('/api/tags').get('models', [])]
+                    have = [m for m in models if m in tags]
+                    if have:
+                        msg, col = f'● OFFLINE • Ollama sẵn sàng ({", ".join(have)})', p['status_ok']
+                    else:
+                        msg, col = '● Ollama đang chạy — chưa tải qwen3 (mở Cai_Qwen3.cmd)', p['status_warn']
+                except Exception:
+                    msg, col = '● Chưa bật Ollama (127.0.0.1:11434) — mở Cai_Qwen3.cmd', p['status_warn']
+                self.ui.q.put(lambda m=msg, c=col: self.api_status_lbl.configure(text=m, fg=c) if self.winfo_exists() else None)
+            threading.Thread(target=_probe_ol, daemon=True).start()
         elif prov == 'ChatGPT Account (Không cần API Key)':
             models = self.ui.chatgpt.list_available_models() or ['gpt-4.1-mini', 'gpt-4.1']
             self.cb_model['values'] = models

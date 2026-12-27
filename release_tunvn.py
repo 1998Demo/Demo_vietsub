@@ -145,7 +145,7 @@ def _run_tests(skip_tests=False):
         print('[03/11] Bỏ qua unit test theo cờ --skip-tests')
         return 'Bỏ qua (--skip-tests)'
     print('[03/11] Chạy bộ kiểm thử tự động…')
-    suites = ['test_subtitle_text_redesign_2026.py', 'test_smart_blur_2026.py', 'test_translator_v2_2026.py', 'test_pro_ai_translation_2026.py']
+    suites = ['test_subtitle_text_redesign_2026.py', 'test_smart_blur_2026.py', 'test_translator_v2_2026.py', 'test_pro_ai_translation_2026.py', 'test_qwen.py']
     existing = [s for s in suites if (SRC_DIR / s).is_file()]
     _run([str(VENV_PY), '-m', 'unittest'] + existing + ['-v'], cwd=SRC_DIR, timeout=300)
     print(f'       ✓ Toàn bộ {len(existing)} bộ kiểm thử ĐẠT')
@@ -208,6 +208,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--collect-binaries', 'ctranslate2',
         '--collect-binaries', 'onnxruntime',
         '--hidden-import', 'translator_dialog_v2',
+        '--hidden-import', 'qwen_local',
         '--hidden-import', 'character_memory',
         '--hidden-import', 'stt_dialog_v2',
         '--hidden-import', 'workspace_reset',
@@ -231,6 +232,8 @@ def _build_temp_release(ver_str, tmp_root):
     # Copy clean top-level version.json & changelog.txt beside TunVN.exe
     shutil.copy2(SRC_DIR / 'version.json', built_dir / 'version.json')
     shutil.copy2(SRC_DIR / 'changelog.txt', built_dir / 'changelog.txt')
+    if (SRC_DIR / 'Cai_Qwen3.cmd').is_file():
+        shutil.copy2(SRC_DIR / 'Cai_Qwen3.cmd', built_dir / 'Cai_Qwen3.cmd')
     print(f'       ✓ Build thành công: {exe_p} ({exe_p.stat().st_size // 1024} KB)')
     return built_dir
 

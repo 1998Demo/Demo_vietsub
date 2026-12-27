@@ -239,6 +239,9 @@ class TranslationJobRunner:
                 ok_cap, cap_msg = self.ui.gemini.registry.validate_model_capability(cfg['model'], 'translation')
                 if not ok_cap:
                     raise ValueError(cap_msg)
+            elif prov == 'Qwen3 Offline (Ollama Local)':
+                import qwen_local as QL
+                QL.check(cfg['model'])
             elif prov == 'ChatGPT Account (Không cần API Key)':
                 ok_cg, cg_msg = self.ui.chatgpt.can_translate()
                 if not ok_cg:
@@ -304,6 +307,23 @@ class TranslationJobRunner:
                 self.active_model = t_res.get('active_model', cfg['model'])
                 self.partial_translated = dict(translated_map)
                 self.last_turbo_stats = t_res.get('stats', {})
+                batches_to_run = []
+            elif prov == 'Qwen3 Offline (Ollama Local)':
+                import qwen_local as QL
+                tmp_m = {'clips': [
+                    C.clip('S1', c['a'], c['b'], c.get('text', ''), role=c.get('role', 'A'), pair=str(c['id']))
+                    for c in targets
+                ]}
+                def _q_prog(dn, tot, st):
+                    pct = 18 + int(56 * (dn / max(1, tot)))
+                    self._emit(3, pct, f'03. Qwen3 Offline ({cfg["model"]}): {st} ({dn}/{tot})', st, dn)
+                q_done = QL.translate(tmp_m, cfg['model'], full_ctx, self.cancel_ev, _q_prog)
+                for idx_q, c in enumerate(targets, 1):
+                    if idx_q in q_done:
+                        q_txt, _q_spk = q_done[idx_q]
+                        translated_map[c['id']] = {'translatedText': q_txt, 'dubbingText': q_txt, 'needsReview': False}
+                    else:
+                        failed_ids.append(c['id'])
                 batches_to_run = []
             else:
                 w_cfg = str(cfg.get('workers', '16')).strip()
