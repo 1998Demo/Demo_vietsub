@@ -19,10 +19,30 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import wave
 try:
+    import orjson as _orjson
+except Exception:
+    _orjson = None
+try:
+    import httpx as _httpx
+except Exception:
+    _httpx = None
+try:
     import requests as _requests
     from requests.adapters import HTTPAdapter as _HTTPAdapter
 except Exception:
     _requests = None; _HTTPAdapter = None
+
+
+def _json_dumps_bytes(obj):
+    if _orjson is not None:
+        return _orjson.dumps(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+def _json_loads_fast(raw):
+    if _orjson is not None:
+        return _orjson.loads(raw)
+    return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
 
 BASE_URL = 'https://generativelanguage.googleapis.com'
 DM_DIR = Path.home() / '.dm_editor'
@@ -516,10 +536,26 @@ class GeminiProvider:
         self.max_retries = max_retries
         self.usage_stats = {'requests': 0, 'input_tokens': 0, 'output_tokens': 0}
         self._cancel_events = {}
+        self._stats_lock = threading.Lock()
+        self._httpx_client = None
         self._session = None
-        if _requests is not None:
+        self._http2_enabled = False
+        # Prefer httpx with true HTTP/2 multiplexing over a single persistent TLS pool (fastest!)
+        if _httpx is not None:
+            use_h2 = self.base_url.startswith('https://')
+            try:
+                self._httpx_client = _httpx.Client(
+                    http2=use_h2,
+                    limits=_httpx.Limits(max_connections=16, max_keepalive_connections=12, keepalive_expiry=60.0),
+                    timeout=_httpx.Timeout(connect=8.0, read=90.0, write=15.0, pool=15.0),
+                    headers={'Accept-Encoding': 'gzip, deflate'},
+                )
+                self._http2_enabled = use_h2
+            except Exception:
+                self._httpx_client = None
+        if self._httpx_client is None and _requests is not None:
             s = _requests.Session()
-            ad = _HTTPAdapter(pool_connections=4, pool_maxsize=8)
+            ad = _HTTPAdapter(pool_connections=8, pool_maxsize=16)
             s.mount('https://', ad)
             s.mount('http://', ad)
             self._session = s
@@ -539,33 +575,44 @@ class GeminiProvider:
             url += '?' + urlencode(params)
         # API Key ALWAYS in header (NEVER in URL!)
         headers = {'x-goog-api-key': self._api_key, 'Content-Type': 'application/json'}
-        data = json.dumps(body).encode('utf-8') if body is not None else None
+        data = _json_dumps_bytes(body) if body is not None else None
 
         ev = self._cancel_events.get(job_id) if job_id else None
         last_err = None
         for attempt in range(self.max_retries + 1):
             if ev and ev.is_set():
                 raise GeminiAPIError(0, 'Tác vụ đã bị hủy bởi người dùng.')
-            req = Request(url, data=data, headers=headers, method=method)
             try:
-                self.usage_stats['requests'] += 1
-                if self._session is not None:
+                with self._stats_lock:
+                    self.usage_stats['requests'] += 1
+                if self._httpx_client is not None:
+                    resp = self._httpx_client.request(method, url, headers=headers, content=data, timeout=timeout)
+                    if resp.status_code >= 400:
+                        last_err = classify_http_error(resp.status_code, resp.text, resp.headers.get('Retry-After', ''), self._api_key)
+                        if not last_err.retryable or attempt >= self.max_retries:
+                            raise last_err
+                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
+                        time.sleep(min(8.0, delay))
+                        continue
+                    payload = _json_loads_fast(resp.content)
+                elif self._session is not None:
                     resp = self._session.request(method, url, headers=headers, data=data, timeout=timeout)
                     if resp.status_code >= 400:
                         last_err = classify_http_error(resp.status_code, resp.text, resp.headers.get('Retry-After', ''), self._api_key)
                         if not last_err.retryable or attempt >= self.max_retries:
                             raise last_err
-                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.6 + random.uniform(0.05, 0.25))
-                        time.sleep(min(10.0, delay))
+                        delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
+                        time.sleep(min(8.0, delay))
                         continue
-                    payload = resp.json()
+                    payload = _json_loads_fast(resp.content)
                 else:
                     req = Request(url, data=data, headers=headers, method=method)
                     with urlopen(req, timeout=timeout) as resp:
-                        payload = json.loads(resp.read().decode('utf-8'))
+                        payload = _json_loads_fast(resp.read())
                 um = payload.get('usageMetadata') or {}
-                self.usage_stats['input_tokens'] += int(um.get('promptTokenCount') or 0)
-                self.usage_stats['output_tokens'] += int(um.get('candidatesTokenCount') or 0)
+                with self._stats_lock:
+                    self.usage_stats['input_tokens'] += int(um.get('promptTokenCount') or 0)
+                    self.usage_stats['output_tokens'] += int(um.get('candidatesTokenCount') or 0)
                 return payload
             except GeminiAPIError:
                 raise
@@ -579,10 +626,15 @@ class GeminiProvider:
                 last_err = classify_http_error(he.code, body_err, ra, self._api_key)
                 if not last_err.retryable or attempt >= self.max_retries:
                     raise last_err from None
-                delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.6 + random.uniform(0.05, 0.25))
-                time.sleep(min(10.0, delay))
-            except URLError as ue:
-                raise GeminiAPIError(0, f'Lỗi kết nối mạng tới Google Gemini: {redact_secret(ue, self._api_key)}') from None
+                delay = last_err.retry_after if last_err.retry_after > 0 else ((2 ** attempt) * 0.5 + random.uniform(0.05, 0.2))
+                time.sleep(min(8.0, delay))
+            except Exception as ue:
+                if isinstance(ue, URLError) or (_httpx is not None and isinstance(ue, _httpx.HTTPError)):
+                    if attempt < self.max_retries:
+                        time.sleep(0.4 * (attempt + 1))
+                        continue
+                    raise GeminiAPIError(0, f'Lỗi kết nối mạng tới Google Gemini: {redact_secret(ue, self._api_key)}') from None
+                raise
         raise last_err
 
     def cancel_job(self, job_id):
@@ -623,8 +675,20 @@ class GeminiProvider:
         self.registry.merge_api_models([j])
         return self.registry.models.get(mid, j)
 
-    # ── TRANSLATION & REVIEW WITH STRUCTURED JSON SCHEMA (§10) ───────────
-    def translate(self, cues, model_id='gemini-helium', context='', style_hint='Hội thoại tự nhiên', target_lang='Tiếng Việt', job_id=''):
+    # ── TRANSLATION & REVIEW WITH STRUCTURED JSON SCHEMA + TURBO MODE (§10) ──
+    def translate(
+        self,
+        cues,
+        model_id='gemini-helium',
+        context='',
+        style_hint='Hội thoại tự nhiên',
+        target_lang='Tiếng Việt',
+        job_id='',
+        prev_context=None,
+        next_context=None,
+        glossary=None,
+        fast_mode=True,
+    ):
         mid = normalize_model_id(model_id)
         ok, msg = self.registry.validate_model_capability(mid, 'translation')
         if not ok:
@@ -649,18 +713,43 @@ class GeminiProvider:
             'required': ['cues'],
         }
         user_payload = {'targetLanguage': target_lang, 'style': style_hint, 'context': context, 'cues': cues}
+        if prev_context:
+            user_payload['prevContextReadOnly'] = prev_context
+        if next_context:
+            user_payload['nextContextReadOnly'] = next_context
+        if glossary:
+            user_payload['glossary'] = glossary
+
+        gen_cfg = {'responseMimeType': 'application/json', 'responseSchema': schema, 'temperature': 0.15}
+        # Disable wasted internal thinking tokens on fast Flash/Helium/Lite translation models (50-75% lower latency!)
+        low_mid = mid.lower()
+        used_thinking_cfg = False
+        if fast_mode and any(k in low_mid for k in ('flash', 'helium', 'lite')):
+            gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
+            used_thinking_cfg = True
+
         body = {
             'systemInstruction': {'parts': [{'text': (
-                f'Bạn là biên dịch phim chuyên nghiệp sang {target_lang}. '
-                'Dịch sát nghĩa, tự nhiên, nhất quán tên riêng và xưng hô. '
-                'Giữ nguyên chính xác cueId cho từng câu, không bỏ sót và không bịa câu mới.'
+                f'Bạn là chuyên gia biên dịch phim điện ảnh Trung/Anh–Việt sang {target_lang}. '
+                'Dịch sát nghĩa nguyên bản, khẩu ngữ tiếng Việt tự nhiên giàu cảm xúc, nhất quán tên riêng và xưng hô theo vai diễn/ngữ cảnh. '
+                'CẤM bỏ sót câu, CẤM giữ lại chữ Hán/ngoại ngữ nguyên gốc, CẤM gộp dòng. '
+                'Các mục prevContextReadOnly/nextContextReadOnly chỉ dùng tham khảo ngữ cảnh — CHỈ trả về các câu trong mảng cues với đúng cueId.'
             )}]},
-            'contents': [{'role': 'user', 'parts': [{'text': json.dumps(user_payload, ensure_ascii=False)}]}],
-            'generationConfig': {'responseMimeType': 'application/json', 'responseSchema': schema, 'temperature': 0.2},
+            'contents': [{'role': 'user', 'parts': [{'text': json.dumps(user_payload, ensure_ascii=False, separators=(',', ':'))}]}],
+            'generationConfig': gen_cfg,
         }
-        resp = self._request_json('POST', f'/v1beta/models/{mid}:generateContent', body=body, timeout=90, job_id=job_id)
+        try:
+            resp = self._request_json('POST', f'/v1beta/models/{mid}:generateContent', body=body, timeout=90, job_id=job_id)
+        except GeminiAPIError as exc:
+            # Safe automatic fallback if a specific Gemini model endpoint does not accept thinkingConfig
+            if used_thinking_cfg and exc.status_code == 400:
+                body['generationConfig'].pop('thinkingConfig', None)
+                resp = self._request_json('POST', f'/v1beta/models/{mid}:generateContent', body=body, timeout=90, job_id=job_id)
+            else:
+                raise
+
         raw_txt = resp['candidates'][0]['content']['parts'][0]['text']
-        parsed = json.loads(raw_txt)
+        parsed = _json_loads_fast(raw_txt)
         out_cues = parsed.get('cues')
         if not isinstance(out_cues, list):
             raise ValueError('Phản hồi JSON dịch thuật sai schema (thiếu mảng cues).')

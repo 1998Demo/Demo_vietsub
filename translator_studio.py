@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import messagebox as mb, simpledialog, ttk
 
 import gemini_provider as GP
+import gemini_turbo_translator as GTT
 import chatgpt_oauth_provider as CGPT
 import chatgpt_account_dialog
 import studio_core as C
@@ -243,43 +244,59 @@ class TranslationJobRunner:
             full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg['extra_prompt']}".strip()
             self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)')
 
-            # STEP 03: High-Speed Parallel Batch Translation (25 cues/batch, 3-4 concurrent workers, disk cache!)
+            # STEP 03: High-Speed Parallel Batch Translation
             translated_map = {}
             failed_ids = []
             total = len(targets)
-            batch_sz = 25 if total >= 30 else max(12, total)
-            max_workers = 4 if prov == 'Google Gemini' else 3
             all_src = subtitles(self.ui.m, cfg['src_track'])
             idx_map = {x['id']: i for i, x in enumerate(all_src)}
             confirmed = [
                 {'source': x.get('text', ''), 'translation': y.get('text', '')}
                 for y in subtitles(self.ui.m, 'S2') if y.get('manual')
                 for x in all_src if x.get('pair') and x.get('pair') == y.get('pair')
-            ][:6]
+            ][:8]
 
-            batches_to_run = []
-            cache_hits = 0
-            for b_idx, pos in enumerate(range(0, total, batch_sz)):
-                batch = targets[pos:pos + batch_sz]
-                to_send = []
-                for c in batch:
-                    ckey = hashlib.sha256(f"{prov}|{cfg['model']}|{cfg['dst_lang']}|{full_ctx}|{c['text']}".encode()).hexdigest()
-                    with _TRANS_CACHE_LOCK:
-                        hit = _TRANS_CACHE.get(ckey)
-                    if hit is not None:
-                        translated_map[c['id']] = dict(hit)
-                        cache_hits += 1
-                    else:
-                        to_send.append((c, ckey))
-                if to_send:
-                    batches_to_run.append((b_idx, pos, batch, to_send))
+            if prov == 'Google Gemini':
+                turbo = GTT.GeminiTurboTranslator(
+                    self.ui.gemini, _TRANS_CACHE, _TRANS_CACHE_LOCK, save_cache_fn=_save_trans_cache,
+                )
+                t_res = turbo.translate_targets(
+                    targets, all_src,
+                    model_id=cfg['model'], dst_lang=cfg['dst_lang'], style=cfg['style'],
+                    full_ctx=full_ctx, ctx_win=ctx_win, confirmed_samples=confirmed,
+                    cancel_ev=self.cancel_ev,
+                    on_progress=lambda pct, st, lg, dn: self._emit(3, pct, st, lg, dn),
+                    auto_repair=True,
+                )
+                translated_map = t_res['translated_map']
+                failed_ids = t_res['failed_ids']
+                batches_to_run = []
+            else:
+                batch_sz = 25 if total >= 30 else max(12, total)
+                max_workers = 3
+                batches_to_run = []
+                cache_hits = 0
+                for b_idx, pos in enumerate(range(0, total, batch_sz)):
+                    batch = targets[pos:pos + batch_sz]
+                    to_send = []
+                    for c in batch:
+                        ckey = hashlib.sha256(f"{prov}|{cfg['model']}|{cfg['dst_lang']}|{full_ctx}|{c['text']}".encode()).hexdigest()
+                        with _TRANS_CACHE_LOCK:
+                            hit = _TRANS_CACHE.get(ckey)
+                        if hit is not None:
+                            translated_map[c['id']] = dict(hit)
+                            cache_hits += 1
+                        else:
+                            to_send.append((c, ckey))
+                    if to_send:
+                        batches_to_run.append((b_idx, pos, batch, to_send))
 
-            if cache_hits:
-                self._emit(3, 22, f'03. Nạp sẵn {cache_hits}/{total} câu từ cache — chạy song song {len(batches_to_run)} lô…',
-                           f'Cache hit: {cache_hits} câu • Cần gọi API: {total - cache_hits} câu ({len(batches_to_run)} lô)…', len(translated_map))
-            elif batches_to_run:
-                self._emit(3, 20, f'03. Đang dịch song song {total} câu ({len(batches_to_run)} lô × {min(max_workers, len(batches_to_run))} luồng)…',
-                           f'Gửi {len(batches_to_run)} lô (tối đa {batch_sz} câu/lô) tới {prov} ({cfg["model"]})…', 0)
+                if cache_hits:
+                    self._emit(3, 22, f'03. Nạp sẵn {cache_hits}/{total} câu từ cache — chạy song song {len(batches_to_run)} lô…',
+                               f'Cache hit: {cache_hits} câu • Cần gọi API: {total - cache_hits} câu ({len(batches_to_run)} lô)…', len(translated_map))
+                elif batches_to_run:
+                    self._emit(3, 20, f'03. Đang dịch song song {total} câu ({len(batches_to_run)} lô × {min(max_workers, len(batches_to_run))} luồng)…',
+                               f'Gửi {len(batches_to_run)} lô (tối đa {batch_sz} câu/lô) tới {prov} ({cfg["model"]})…', 0)
 
             map_lock = threading.Lock()
             fatal_err = []
