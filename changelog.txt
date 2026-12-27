@@ -56,3 +56,9 @@
 
 ## v4.4.0 (2026-12-27 23:29:36)
 - perf(subtitle-text): layered Subtitle Overlay (0 FFmpeg on edit, typing P95=0.78ms), 60 FPS slider coalescing & inline Preview double-click edit (v4.4.0)
+
+## v4.5.0 (2026-12-27 23:56:55)
+- feat(qwen3-offline): OllamaManager auto-start, in-app Qwen3 Model Manager, Local-only UI, Cho dich table & Local error modals (v4.5.0)
+
+## v4.5.0 (2026-12-28 06:36:52)
+- feat(qwen3-offline): OllamaManager auto-start, in-app Qwen3 Model Manager, Local-only UI, Cho dich table & Local error modals

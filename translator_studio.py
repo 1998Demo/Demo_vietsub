@@ -520,7 +520,8 @@ class TranslationJobRunner:
             self.ui.q.put(commit)
         except Exception as exc:
             self.running = False
-            msg = GP.redact_secret(exc)
+            kind = getattr(exc, 'kind', '')
+            msg = f'__OLLAMA__:{kind}:{exc}' if kind else GP.redact_secret(exc)
             if self.on_error:
                 self.ui.q.put(lambda m=msg: self.on_error(m))
 

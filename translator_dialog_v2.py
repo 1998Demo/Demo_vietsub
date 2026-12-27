@@ -310,16 +310,41 @@ class ManualTranslatorDialog(tk.Toplevel):
 
         # Quick model tools bar (§04, §09): Kiểm tra | Hạn mức | Nhân vật | Mặc định
         r_mt = tk.Frame(col, bg=p['main_panel_bg']); r_mt.pack(fill='x', pady=(0, 7))
+        self._r_mt = r_mt
+        self._btn_quota = None
         for txt, cmd in [
             ('Kiểm tra', self._test_connection),
             ('Hạn mức', self._open_quota_page),
             ('👤 Nhân vật', self._open_char_memory),
             ('Mặc định', self._reset_model_defaults),
         ]:
-            tk.Button(r_mt, text=txt, command=cmd, bg=p['card_bg'], fg=p['text_secondary'],
-                      activebackground=p['hover_bg'], activeforeground=p['text_primary'],
-                      bd=0, padx=6, pady=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(0, 4))
+            b = tk.Button(r_mt, text=txt, command=cmd, bg=p['card_bg'], fg=p['text_secondary'],
+                          activebackground=p['hover_bg'], activeforeground=p['text_primary'],
+                          bd=0, padx=6, pady=2, cursor='hand2', font=('Segoe UI', -9))
+            b.pack(side='left', padx=(0, 4))
+            if txt == 'Hạn mức':
+                self._btn_quota = b
         self.cb_model.bind('<<ComboboxSelected>>', lambda _e: self._update_model_badge())
+
+        # Dedicated AI LOCAL • OFFLINE status card (shown ONLY when Qwen3 Offline is selected §04, §11)
+        self.local_card = tk.Frame(col, bg=p['secondary_panel_bg'], padx=9, pady=7,
+                                   highlightthickness=1, highlightbackground=p['border_secondary'])
+        tk.Label(self.local_card, text='AI LOCAL • OFFLINE (Ollama)', bg=p['secondary_panel_bg'],
+                 fg=p['accent'], font=('Segoe UI Bold', -10), anchor='w').pack(fill='x')
+        self.local_info_lbl = tk.Label(self.local_card, text='Lô: 15 câu · 1 inference tuần tự · Không cần API Key',
+                                       bg=p['secondary_panel_bg'], fg=p['text_secondary'],
+                                       font=('Segoe UI', -9), justify='left', anchor='w')
+        self.local_info_lbl.pack(fill='x', pady=(2, 5))
+        r_lb = tk.Frame(self.local_card, bg=p['secondary_panel_bg']); r_lb.pack(fill='x')
+        tk.Button(r_lb, text='Kiểm tra', command=lambda: self._on_provider_change(),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2',
+                  font=('Segoe UI', -9)).pack(side='left', padx=(0, 4))
+        tk.Button(r_lb, text='Quản lý model', command=self._open_ollama_manager,
+                  bg=p['accent'], fg=p['active_button_text'], bd=0, padx=8, pady=2, cursor='hand2',
+                  font=('Segoe UI Semibold', -9)).pack(side='left', padx=(0, 4))
+        tk.Button(r_lb, text='Khởi động', command=self._start_ollama_bg,
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2',
+                  font=('Segoe UI', -9)).pack(side='left')
 
         # 06. Phong cách dịch (Floating 3-column Visual Library!)
         r_st = tk.Frame(col, bg=p['main_panel_bg']); r_st.pack(fill='x', pady=(0, 8))
@@ -348,6 +373,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         self._style_speed_btns()
 
         r_wk = tk.Frame(col, bg=p['main_panel_bg']); r_wk.pack(fill='x', pady=(0, 8))
+        self._r_wk = r_wk
         tk.Label(r_wk, text='Luồng dịch', width=11, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
                  font=('Segoe UI', -11)).pack(side='left')
         ttk.Combobox(r_wk, textvariable=self.v_workers, values=['16', '12', '8', '4', '2', '1', 'Auto'],
@@ -625,8 +651,10 @@ class ManualTranslatorDialog(tk.Toplevel):
             if q and q not in TS.strip_accents(orig) and q not in TS.strip_accents(dst):
                 continue
 
-            st_ic = '⚠' if has_err else ('✓' if is_translated else '·')
-            self.tv.insert('', 'end', iid=c['id'], values=(_fmt_tc(c['a']), orig[:70], dst[:80], f'{cps:.1f}', st_ic))
+            disp_dst = dst[:80] if is_translated else ('Đang xử lý...' if self.state == 'running' else 'Chờ dịch...')
+            disp_cps = f'{cps:.1f}' if is_translated else '—'
+            st_ic = '⚠' if has_err else ('✓' if is_translated else ('…' if self.state == 'running' else 'Chờ'))
+            self.tv.insert('', 'end', iid=c['id'], values=(_fmt_tc(c['a']), orig[:70], disp_dst, disp_cps, st_ic))
 
         self.lbl_tbl_stats.configure(
             text=f'✓ {done_cnt}/{len(cues)}  |  {err_cnt} lỗi',
@@ -969,36 +997,77 @@ class ManualTranslatorDialog(tk.Toplevel):
         if self.state == 'idle':
             self._set_state('idle')
 
+    def _open_ollama_manager(self):
+        import ollama_manager as OM
+        OM.open_ollama_model_manager(self, self.ui, on_changed=lambda _st: self._on_provider_change())
+
+    def _start_ollama_bg(self):
+        import ollama_manager as OM
+        self.api_status_lbl.configure(text='● Đang khởi động dịch vụ Ollama nền…', fg=self.tm.colors['accent'])
+        def _w():
+            try:
+                OM.OLLAMA.start_service(timeout_s=30.0)
+                self.ui.q.put(lambda: self._on_provider_change() if self.winfo_exists() else None)
+            except Exception as exc:
+                self.ui.q.put(lambda e=str(exc): self.api_status_lbl.configure(text=f'● {e[:70]}', fg=self.tm.colors['status_warn']) if self.winfo_exists() else None)
+        threading.Thread(target=_w, daemon=True).start()
+
     def _on_provider_change(self, init=False):
         prov = self.v_provider.get()
         p = self.tm.colors
+        is_local = (prov == 'Qwen3 Offline (Ollama Local)')
+        # Show/hide Cloud-only controls cleanly (§04, §11)
+        if hasattr(self, '_r_wk'):
+            if is_local:
+                self._r_wk.pack_forget()
+            elif not self._r_wk.winfo_ismapped():
+                self._r_wk.pack(fill='x', pady=(0, 8))
+        if hasattr(self, '_btn_quota') and self._btn_quota is not None:
+            if is_local:
+                self._btn_quota.pack_forget()
+            elif not self._btn_quota.winfo_ismapped():
+                self._btn_quota.pack(side='left', padx=(0, 4))
+        if hasattr(self, 'local_card'):
+            if is_local:
+                if not self.local_card.winfo_ismapped():
+                    self.local_card.pack(fill='x', pady=(0, 8), after=self._r_mt)
+            else:
+                self.local_card.pack_forget()
+
         if prov == 'Google Gemini':
             models = [m['id'] for m in self.ui.gemini.registry.models_for_task('translation')] or ['gemini-2.5-flash', 'gemini-2.5-pro']
             self.cb_model['values'] = models
             if self.v_model.get() not in models:
                 self.v_model.set(models[0])
-            self.api_status_lbl.configure(
-                text='● Đã kết nối Gemini' if self.ui.gemini.has_key else '● Chưa có API Key',
-                fg=p['status_ok'] if self.ui.gemini.has_key else p['status_warn'],
-            )
+            self._update_model_badge()
         elif prov == 'Qwen3 Offline (Ollama Local)':
-            models = ['qwen3:8b', 'qwen3:4b']
+            models = ['qwen3:8b', 'qwen3:4b', 'qwen3:14b', 'qwen3:32b']
             self.cb_model['values'] = models
             if self.v_model.get() not in models:
                 self.v_model.set('qwen3:8b')
             self.api_status_lbl.configure(text='● Đang kiểm tra Ollama (127.0.0.1:11434)…', fg=p['text_muted'])
             def _probe_ol():
-                try:
-                    import qwen_local as QL
-                    tags = [x.get('name', '') for x in QL.request('/api/tags').get('models', [])]
-                    have = [m for m in models if m in tags]
-                    if have:
-                        msg, col = f'● OFFLINE • Ollama sẵn sàng ({", ".join(have)})', p['status_ok']
-                    else:
-                        msg, col = '● Ollama đang chạy — chưa tải qwen3 (mở Cai_Qwen3.cmd)', p['status_warn']
-                except Exception:
-                    msg, col = '● Chưa bật Ollama (127.0.0.1:11434) — mở Cai_Qwen3.cmd', p['status_warn']
-                self.ui.q.put(lambda m=msg, c=col: self.api_status_lbl.configure(text=m, fg=c) if self.winfo_exists() else None)
+                import ollama_manager as OM
+                st = OM.OLLAMA.check_service(timeout=3.0)
+                cur_m = self.v_model.get()
+                if st['running']:
+                    has_cur = cur_m in st['models']
+                    msg = f"● Ollama v{st['version']} • {cur_m}: {'Sẵn sàng' if has_cur else 'Chưa tải'}"
+                    col = p['status_ok'] if has_cur else p['status_warn']
+                    sub = f"Thiết bị: {st['device_label']} • Lô: 15 câu · 1 inference tuần tự"
+                elif st['installed_exe']:
+                    msg, col = '● Ollama đã cài nhưng chưa chạy — nhấn Khởi động', p['status_warn']
+                    sub = '127.0.0.1:11434 chưa phản hồi • Không cần API Key'
+                else:
+                    msg, col = '● Chưa cài Ollama — mở Quản lý model để cài đặt', p['status_err']
+                    sub = 'Cần cài Ollama Windows để chạy Qwen3 Offline'
+                def _apply_ui():
+                    if not self.winfo_exists():
+                        return
+                    self.api_status_lbl.configure(text=msg, fg=col)
+                    if hasattr(self, 'local_info_lbl'):
+                        self.local_info_lbl.configure(text=sub)
+                self.ui.q.put(_apply_ui)
             threading.Thread(target=_probe_ol, daemon=True).start()
         elif prov == 'ChatGPT Account (Không cần API Key)':
             models = self.ui.chatgpt.list_available_models() or ['gpt-4.1-mini', 'gpt-4.1']
@@ -1279,7 +1348,20 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.prog_strip.pack_forget()
         if err != '__CANCELLED__':
             n_all = len(subtitles(self.ui.m, self.v_src.get()))
-            self._show_quota_modal('Tạm dừng dịch thuật', err, len(self._resume_translated), n_all)
+            s_err = str(err or '')
+            if s_err.startswith('__OLLAMA__:') or self.v_provider.get() == 'Qwen3 Offline (Ollama Local)':
+                import ollama_manager as OM
+                parts = s_err.split(':', 2)
+                ekind = parts[1] if (s_err.startswith('__OLLAMA__:') and len(parts) >= 3) else 'not_running'
+                emsg = parts[2] if (s_err.startswith('__OLLAMA__:') and len(parts) >= 3) else s_err
+                OM.show_ollama_error_modal(
+                    self, self.ui, ekind, self.v_model.get(), len(self._resume_translated), n_all, emsg,
+                    on_retry=self._start_translation,
+                    on_switch_4b=lambda: (self.v_model.set('qwen3:4b'), self._start_translation()),
+                    on_changed=lambda _st: self._on_provider_change(),
+                )
+            else:
+                self._show_quota_modal('Tạm dừng dịch thuật', s_err, len(self._resume_translated), n_all)
         self._set_state('error' if err != '__CANCELLED__' else 'idle')
 
     def _apply_treeview_style(self):
