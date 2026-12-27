@@ -1,5 +1,5 @@
 """Centralized role-based ThemeManager, 16 presets (Gruvbox Material default),
-2-column theme picker popup, and full customization dialog for DM Tool Editor."""
+2-column theme picker popup, and full customization dialog for TunVN."""
 import copy
 import ctypes
 import json
@@ -1026,7 +1026,7 @@ def custom_dialog(ui):
 
     p = ui.palette
     w = tk.Toplevel(ui.r)
-    w.title('Tùy chỉnh màu & phong cách — DM Tool Editor')
+    w.title('Tùy chỉnh màu & phong cách — TunVN')
     w.configure(bg=p['modal_bg'])
     w.resizable(False, False)
     w.transient(ui.r)

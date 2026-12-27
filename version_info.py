@@ -19,6 +19,15 @@ def get_bundle_dir():
     return Path(__file__).resolve().parent
 
 
+def get_resource_path(*parts):
+    """Resolve bundled asset path cleanly in both dev and frozen PyInstaller modes."""
+    for base in (get_bundle_dir(), get_app_root(), Path(__file__).resolve().parent):
+        p = base.joinpath(*parts)
+        if p.exists():
+            return p
+    return get_bundle_dir().joinpath(*parts)
+
+
 def setup_frozen_environment():
     """Ensure TunVN/bin (ffmpeg, ffprobe, ffplay) is on PATH and UTF-8 is enabled in frozen mode."""
     os.environ.setdefault('PYTHONUTF8', '1')
@@ -39,7 +48,7 @@ def load_version_meta():
                 return json.loads(vp.read_text(encoding='utf-8'))
             except Exception:
                 pass
-    return {'app_name': 'DM Tun VN', 'exe_name': 'TunVN.exe', 'version': '3.0.0', 'commit': '', 'branch': 'main'}
+    return {'app_name': 'TunVN', 'exe_name': 'TunVN.exe', 'version': '4.0.0', 'commit': '', 'branch': 'main'}
 
 
 def get_models_root():

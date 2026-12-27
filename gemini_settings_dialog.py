@@ -1,4 +1,4 @@
-"""DM Tool • Google Gemini API & Model Manager 2026 UI (Theme-synced, DPAPI Secure Storage)."""
+"""TunVN • Google Gemini API & Model Manager 2026 UI (Theme-synced, DPAPI Secure Storage)."""
 from datetime import datetime
 import threading
 import tkinter as tk
@@ -16,7 +16,7 @@ class GeminiManagerDialog(tk.Toplevel):
         self.tm = ui.tm
         p = self.tm.colors
         super().__init__(ui.r, bg=p['modal_bg'])
-        self.title('AI Providers → Google Gemini API & Model Manager 2026 — DM Tool')
+        self.title('AI Providers → Google Gemini API & Model Manager 2026 — TunVN')
         self.transient(ui.r)
         self._theme_manager = self.tm
         self.tm.register(self, bg='modal_bg')

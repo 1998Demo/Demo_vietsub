@@ -115,7 +115,7 @@ def combo(p,v,opts,width=12,free=False):
 def clock(ms):return E.stamp(int(ms))[3:8] if ms<3600000 else E.stamp(int(ms))[:8]
 def pop(root,name):
     tm=_tm(root)
-    p=tk.Toplevel(root,bg=tm.get('modal_bg') if tm else PANEL);p.title('DM Tool   /   '+name);p.transient(root)
+    p=tk.Toplevel(root,bg=tm.get('modal_bg') if tm else PANEL);p.title('TunVN   /   '+name);p.transient(root)
     p._bg_role='modal_bg'
     if tm:
         p._theme_manager=tm
@@ -190,7 +190,7 @@ class Studio:
     self.grid_on=False;self.region=None;self.assets={};self.pick=None;self.jobs=[];self.processing=False
     self.actions=['Tách phụ đề','Dịch','Kiểm duyệt','Lồng tiếng','Sửa lỗi']
     self.fields={k:value('') for k in ('S1','S2')}
-    self.railbuttons={};self.reply='Chào bạn! Mình là DM AI Editor.\nChọn clip để chỉnh sửa hoặc nhập lệnh bên dưới. Tôi có thể mở công cụ dịch, kiểm duyệt, lồng tiếng và chỉnh phụ đề.'
+    self.railbuttons={};self.reply='Xin chào! Tôi là trợ lý AI của TunVN.\nChọn clip để chỉnh sửa hoặc nhập lệnh bên dưới. Tôi có thể mở công cụ dịch, kiểm duyệt, lồng tiếng và chỉnh phụ đề.'
     self._user_sash=False
     self.project_name='Untitled Project'
     self.canvas_cfg={'ratio':'16:9','w':1920,'h':1080,'fps':30,'mode':'Fit'}
@@ -230,7 +230,7 @@ class Studio:
     self.header=header.HeaderBar(r,self,enable_frameless=True)
     self.header.pack(side='top',fill='x')
     foot=box(r,'bottom',bg='footer_bg');self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu','status_ok')
-    label(foot,'DM Editor   '+header.get_app_version(),'text_muted',9,side='right')
+    label(foot,'TunVN   '+header.get_app_version(),'text_muted',9,side='right')
     self.foot=foot
     # Persistent Stacked Workspace Container (Editor + lazy TTS) — zero pack_forget flicker!
     self.workspace_stack=tk.Frame(r,bg=self.tm.get('app_bg'),bd=0,highlightthickness=0)
@@ -1589,7 +1589,7 @@ class Studio:
             card=box(fr,bg='card_bg',padx=8,pady=8,highlightthickness=1,highlightbackground=self.tm.get('border_secondary'))
             self.tm.register(card,bg='card_bg',highlightbackground='border_secondary')
             card.pack_configure(pady=10,padx=4)
-            label(box(card,bg='card_bg'),'✦  DM AI Editor','accent',11,True)
+            label(box(card,bg='card_bg'),'✦  TunVN AI','accent',11,True)
             msg=label(box(card,bg='card_bg'),self.reply,'text_secondary',10,wraplength=210,justify='left')
             self._ai_reply_lbl=msg
             card.bind('<Configure>',lambda e,m=msg:m.config(wraplength=max(165,e.width-34)))
@@ -1634,7 +1634,7 @@ class Studio:
                     self.status('Vui lòng nhập API key cho '+n)
                     return
                 where=self.save_api_credentials(n,k_val,m_val)
-                self.status(f'Đã lưu {n} API Key ({where}) — tự động nạp khi mở lại DM Tool')
+                self.status(f'Đã lưu {n} API Key ({where}) — tự động nạp khi mở lại TunVN')
                 reload()
                 self.inspector('AI Edit')
             def remove_key():
@@ -2745,7 +2745,12 @@ class Studio:
         geom=playback_engine.compute_display_rect(vw-24,vh-24,cw,ch,'fit')
         x0=(vw-geom['display_w'])/2;y0=(vh-geom['display_h'])/2
         self.view.create_rectangle(x0,y0,x0+geom['display_w'],y0+geom['display_h'],fill=p['preview_empty_bg'],outline=p['border_secondary'])
-        self.view.create_text(vw/2,vh/2,text=f'Không có Video tại vị trí Playhead\n({cw} × {ch})',justify='center',fill=p['text_muted'],font=('Segoe UI',-13))
+        ph_empty=self.brand.horizontal_logo(height=36,max_width=185,alpha=0.22) if hasattr(self,'brand') else None
+        if ph_empty is not None:
+            self._empty_logo_ref=ph_empty
+            self.view.create_image(vw/2,vh/2-28,image=ph_empty,anchor='center')
+        self.view.create_text(vw/2,vh/2+14,text='Chưa có video',justify='center',fill=p['text_secondary'],font=('Segoe UI Semibold',-13))
+        self.view.create_text(vw/2,vh/2+38,text=f'Kéo thả video hoặc nhấn Nhập Media để bắt đầu ({cw} × {ch})',justify='center',fill=p['text_muted'],font=('Segoe UI',-10))
         return
     self.playing=play
     if hasattr(self,'icon_mgr'):

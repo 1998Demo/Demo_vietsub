@@ -19,12 +19,12 @@ def main():
         pass
 
     splash = branding_manager.DMSplashScreen(root)
-    splash.set_progress(30, 'Đang nạp giao diện & nhận diện thương hiệu DM Tun VN…', 'Khởi tạo')
+    splash.set_progress(30, '02. Nạp cấu hình & nhận diện thương hiệu TV TunVN…', 'Khởi tạo')
 
     try:
-        splash.set_progress(62, 'Đang khởi tạo Media Engine, Timeline & AI Providers…', 'Đang nạp')
+        splash.set_progress(62, '04. Khởi tạo Media Engine, Timeline & AI Providers…', 'Đang nạp')
         root.editor = Studio(root)
-        splash.set_progress(100, 'Sẵn sàng làm việc!', 'Hoàn tất')
+        splash.set_progress(100, '06. Sẵn sàng làm việc!', 'Hoàn tất')
     except Exception as exc:
         splash.close_safe()
         try:

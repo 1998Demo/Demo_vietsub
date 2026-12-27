@@ -1,4 +1,4 @@
-"""DM Tool • ChatGPT Account (Sign in with ChatGPT — No API Key) Settings Dialog (§02, §05)."""
+"""TunVN • ChatGPT Account (Sign in with ChatGPT — No API Key) Settings Dialog (§02, §05)."""
 import threading
 import tkinter as tk
 from tkinter import messagebox as mb, ttk
@@ -15,7 +15,7 @@ class ChatGPTAccountDialog(tk.Toplevel):
         self.tm = ui.tm
         p = self.tm.colors
         super().__init__(ui.r, bg=p['modal_bg'])
-        self.title('AI Providers → ChatGPT Account (Không cần API Key) — DM Tool')
+        self.title('AI Providers → ChatGPT Account (Không cần API Key) — TunVN')
         self.transient(ui.r)
         self._theme_manager = self.tm
         self.tm.register(self, bg='modal_bg')

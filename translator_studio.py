@@ -1,4 +1,4 @@
-"""DM Tool • Professional Manual Subtitle Translator 2026.
+"""TunVN • Professional Manual Subtitle Translator 2026.
 - 6-step real translation pipeline (Check -> Context/Characters -> Batch Translate -> Clean -> Optional AI Review -> Timeline Commit)
 - Supports Google Gemini 2026 Catalog (Carbon/Neon/Helium/Hydrogen/3.8/3.6/3.5/3.1) + dynamic Models API refresh + OpenAI
 - 17 real translation style presets, 5 demand presets, CPS optimizer, post-clean, manual-edit protection, and single-step Undo/Redo."""
@@ -625,7 +625,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.tm = ui.tm
         p = self.tm.colors
         super().__init__(ui.r, bg=p['modal_bg'])
-        self.title('🌐 Dịch phụ đề thủ công — DM Tool 2026')
+        self.title('🌐 Dịch phụ đề thủ công — TunVN')
         self.transient(ui.r)
         self._theme_manager = self.tm
         self.tm.register(self, bg='modal_bg')

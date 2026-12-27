@@ -1,4 +1,4 @@
-"""DM Tun VN • Free Local Vietnamese TTS Hub, Persistent Model Cache, Windows SAPI, CapCut Audio Import & Model Manager.
+"""TunVN • Free Local Vietnamese TTS Hub, Persistent Model Cache, Windows SAPI, CapCut Audio Import & Model Manager.
 
 Provides 100% real, verified local/offline TTS synthesis and honest model status:
 1. Piper Vietnamese ONNX (Persistent in-memory PiperVoice cache — loads once, synthesizes 1..500+ cues offline!)
@@ -495,7 +495,7 @@ def open_local_model_manager(ui, on_changed=None):
     """Local TTS Model Manager dialog (§17): real disk sizes, honest badges, test synthesis & background install."""
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Quản lý Model Giọng đọc Local — DM Tun VN')
+    win.title('Quản lý Model Giọng đọc Local — TunVN')
     win.geometry('740x500')
     win.minsize(640, 420)
     win.transient(ui.r)
@@ -552,7 +552,7 @@ def open_local_model_manager(ui, on_changed=None):
                     t0 = time.perf_counter()
                     with tempfile.TemporaryDirectory() as td:
                         out_w = Path(td) / 'test.wav'
-                        txt = 'Xin chào, đây là giọng tiếng Việt chạy hoàn toàn ngoại tuyến trên DM Tun VN.'
+                        txt = 'Xin chào, đây là giọng tiếng Việt chạy hoàn toàn ngoại tuyến trên TunVN.'
                         if eng_id == 'vieneu':
                             VIENEU_ENGINE.synthesize_to_wav(txt, out_w, voice_id='Xuân Vĩnh')
                         elif eng_id == 'piper':
@@ -635,7 +635,7 @@ def open_capcut_import_dialog(ui):
     - Batch-imports WAV/MP3/FLAC/M4A mapped by Cue ID or filename onto Timeline A1."""
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('CapCut TTS – Nhập âm thanh ngoài [Nhập thủ công] — DM Tun VN')
+    win.title('CapCut TTS – Nhập âm thanh ngoài [Nhập thủ công] — TunVN')
     win.geometry('660x480')
     win.transient(ui.r)
     ui.tm.register(win, bg='modal_bg')

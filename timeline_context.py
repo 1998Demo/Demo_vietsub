@@ -1,4 +1,4 @@
-"""DM Tool Timeline Context Menu & Unified Clip Action Engine.
+"""TunVN Timeline Context Menu & Unified Clip Action Engine.
 Implements all 21 Video Clip right-click actions, Compound Clips, Speed (0.5x..2.0x),
 Freeze Frame 3.000s, Detach Audio, Per-Clip Mute, Timeline Clipboard, and real
 Segment AI / Audio Export dialogs wired into Studio's Undo/Redo & ThemeManager."""
@@ -676,7 +676,7 @@ class TimelineActionEngine:
         cues.sort(key=lambda x: x['a'])
 
         win = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
-        win.title('Phân tách Nam/Nữ & Người nói — DM Tool')
+        win.title('Phân tách Nam/Nữ & Người nói — TunVN')
         win.transient(self.ui.r)
         win.geometry('660x440')
         self.ui.tm.register(win, bg='modal_bg')
@@ -871,7 +871,7 @@ class TimelineActionEngine:
 
         p = self.ui.tm.colors
         win = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
-        win.title('Xóa phụ đề AI (Segment này) — DM Tool')
+        win.title('Xóa phụ đề AI (Segment này) — TunVN')
         win.transient(self.ui.r)
         win.geometry('460x270')
         self.ui.tm.register(win, bg='modal_bg')
@@ -912,7 +912,7 @@ class TimelineActionEngine:
         models = _discover_audio_sep_models()
         p = self.ui.tm.colors
         win = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
-        win.title('Tách Audio AI theo Segment — DM Tool')
+        win.title('Tách Audio AI theo Segment — TunVN')
         win.transient(self.ui.r)
         win.geometry('480x360')
         self.ui.tm.register(win, bg='modal_bg')
@@ -1071,7 +1071,7 @@ class TimelineActionEngine:
         default_dir = str(Path(self.ui.m['file']).parent) if self.ui.m.get('file') else str(Path.home() / 'Music')
 
         win = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
-        win.title('Xuất âm thanh đoạn (Segment) — DM Tool')
+        win.title('Xuất âm thanh đoạn (Segment) — TunVN')
         win.transient(self.ui.r)
         win.geometry('500x410')
         self.ui.tm.register(win, bg='modal_bg')

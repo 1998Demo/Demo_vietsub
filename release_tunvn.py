@@ -30,7 +30,7 @@ SRC_DIR = Path(__file__).resolve().parent
 GIT_REPO_DIR = Path(r'C:\Users\Admin\Documents\GitHub\Demo_vietsub')
 TUNVN_DIR = SRC_DIR / 'TunVN'
 VENV_PY = SRC_DIR / '.venv' / 'Scripts' / 'python.exe'
-APP_ICON = SRC_DIR / 'assets' / 'branding' / 'dm-app.ico'
+APP_ICON = SRC_DIR / 'assets' / 'branding' / 'icons' / 'TunVN.ico'
 
 # Managed app entries replaced atomically on every release (user folders like models/, config/, outputs/ are NEVER touched!)
 MANAGED_APP_ENTRIES = ('TunVN.exe', '_internal', 'assets', 'version.json', 'changelog.txt', '.release_manifest.json')
@@ -91,12 +91,12 @@ def _write_exe_version_file(path, ver_str):
       StringTable(
         '040904B0',
         [
-          StringStruct('CompanyName', 'DM Tun VN'),
-          StringStruct('FileDescription', 'DM Tun VN - Video Editor & AI Dubbing Studio'),
+          StringStruct('CompanyName', 'TunVN'),
+          StringStruct('FileDescription', 'TunVN – Professional Video Editor'),
           StringStruct('FileVersion', '{ver_str}.0'),
           StringStruct('InternalName', 'TunVN'),
           StringStruct('OriginalFilename', 'TunVN.exe'),
-          StringStruct('ProductName', 'DM Tun VN'),
+          StringStruct('ProductName', 'TunVN'),
           StringStruct('ProductVersion', '{ver_str}')
         ]
       )
@@ -340,7 +340,7 @@ def _deploy_atomically_to_tunvn(built_dir, ver_str, commit_sha):
 
         # Write release manifest with SHA-256
         manifest = {
-            'app_name': 'DM Tun VN',
+            'app_name': 'TunVN',
             'version': ver_str,
             'commit': commit_sha,
             'deployed_at': datetime.now().isoformat(timespec='seconds'),
@@ -412,9 +412,9 @@ def main():
 
     elapsed = time.monotonic() - t0
     print('\n' + '=' * 56)
-    print('BÁO CÁO PHÁT HÀNH CHÍNH THỨC — DM TUN VN')
+    print('BÁO CÁO PHÁT HÀNH CHÍNH THỨC — TV TUNVN')
     print('=' * 56)
-    print(f'Tên phần mềm:              DM Tun VN')
+    print(f'Tên phần mềm:              TunVN (TV TunVN)')
     print(f'Phiên bản cũ:              v{old_ver}')
     print(f'Phiên bản mới:             v{new_ver}')
     print(f'Nội dung thay đổi:         {args.message}')

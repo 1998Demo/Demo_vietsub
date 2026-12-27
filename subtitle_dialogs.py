@@ -1,4 +1,4 @@
-"""DM Tool • Manual Subtitle Dialogs (Translate, TTS Dubbing with Preview, Summary & Character Bible).
+"""TunVN • Manual Subtitle Dialogs (Translate, TTS Dubbing with Preview, Summary & Character Bible).
 All dialogs run asynchronously with session/revision guards, never auto-trigger downstream stages,
 and preserve manually edited subtitles & custom styles."""
 from collections import Counter
@@ -68,7 +68,7 @@ def _resolve_scope_cues(ui, target_clip, scope_label, kind='translate'):
 def open_translate_subtitle_dialog(ui, target_clip):
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Dịch phụ đề thủ công — DM Tool')
+    win.title('Dịch phụ đề thủ công — TunVN')
     win.transient(ui.r)
     win.geometry('620x620')
     ui.tm.register(win, bg='modal_bg')
@@ -305,7 +305,7 @@ def open_tts_subtitle_dialog(ui, target_clip):
 def _legacy_open_tts_subtitle_dialog(ui, target_clip):
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Lồng tiếng phụ đề thủ công (TTS) — DM Tool')
+    win.title('Lồng tiếng phụ đề thủ công (TTS) — TunVN')
     win.transient(ui.r)
     win.geometry('580x540')
     ui.tm.register(win, bg='modal_bg')
@@ -378,9 +378,9 @@ def _legacy_open_tts_subtitle_dialog(ui, target_clip):
         log_box.config(state='disabled')
 
     def preview_voice():
-        sample = (target_clip.get('dub') or target_clip.get('text', '')).strip() if target_clip else 'Xin chào, đây là giọng thử DM Tool.'
+        sample = (target_clip.get('dub') or target_clip.get('text', '')).strip() if target_clip else 'Xin chào, đây là giọng thử TunVN.'
         if not sample:
-            sample = 'Xin chào, đây là giọng thử DM Tool.'
+            sample = 'Xin chào, đây là giọng thử TunVN.'
         log(f'Nghe thử ({v_eng.get()} · {v_voice.get()}): "{sample[:40]}"…')
         def work():
             with tempfile.TemporaryDirectory() as td:
@@ -493,7 +493,7 @@ def analyze_subtitles_factually(cues):
 def open_summary_characters_dialog(ui, target_clip):
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Tóm tắt & Liệt kê nhân vật — DM Tool')
+    win.title('Tóm tắt & Liệt kê nhân vật — TunVN')
     win.transient(ui.r)
     win.geometry('660x540')
     ui.tm.register(win, bg='modal_bg')

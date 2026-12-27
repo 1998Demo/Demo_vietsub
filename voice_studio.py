@@ -1,4 +1,4 @@
-"""DM Tun VN • Advanced Voice Studio (Lồng tiếng phụ đề thủ công).
+"""TunVN • Advanced Voice Studio (Lồng tiếng phụ đề thủ công).
 - Default scope ALWAYS 'Toàn bộ phụ đề' (8 scopes, direct from Timeline model)
 - Real TTS Providers: Microsoft Edge Neural TTS (vi-VN), Google Gemini 3.8 TTS, OpenAI TTS, Piper Local ONNX
 - 2 Brand Character Profiles: DM_MALE_01 (Minh Khôi – Thanh niên thanh tú) & DM_FEMALE_01 (An Nhiên – Cô gái hoạt ngôn)
@@ -945,7 +945,7 @@ class VoiceStudioRunner:
 
 # ── THEME-SYNCED ADVANCED VOICE STUDIO DIALOG (§01, §22, §23) ────────────────
 class AdvancedVoiceStudioDialog(tk.Toplevel):
-    """Lồng tiếng phụ đề thủ công — DM Tun VN Advanced Voice Studio."""
+    """Lồng tiếng phụ đề thủ công — TunVN Advanced Voice Studio."""
 
     def __init__(self, ui, target_clip=None):
         self.ui = ui
@@ -1121,7 +1121,7 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         self.cb_v_main = ttk.Combobox(r4, textvariable=self.v_voice_main, state='readonly', width=34)
         self.cb_v_main.pack(side='left', fill='x', expand=True)
         tk.Button(r4, text='🔊 Thử giọng',
-                  command=lambda: self._audition_voice(self.v_voice_main.get(), 'Xin chào, đây là giọng lồng tiếng chính của DM Tun VN.'),
+                  command=lambda: self._audition_voice(self.v_voice_main.get(), 'Xin chào, đây là giọng lồng tiếng chính của TunVN.'),
                   bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=10, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(8, 0))
 
         # Row 5: Checkbox Lồng tiếng 2 giọng Nam / Nữ

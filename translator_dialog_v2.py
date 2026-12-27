@@ -40,8 +40,10 @@ class ManualTranslatorDialog(tk.Toplevel):
         super().__init__(ui.r, bg=p['app_bg'])
         vid_name = Path(ui.m.get('file') or 'Untitled').name if ui.m.get('file') else 'Chưa mở video'
         self._vid_name = vid_name
-        self.title(f'DM | Dịch phụ đề | {vid_name}')
+        self.title(f'TV | Dịch phụ đề | {vid_name}')
         self.transient(ui.r)
+        if hasattr(ui, 'brand'):
+            ui.brand.apply_window_icon(self)
         self._theme_manager = self.tm
         self.tm.register(self, bg='app_bg')
         self.tm.track_window(self)
@@ -173,8 +175,10 @@ class ManualTranslatorDialog(tk.Toplevel):
         hdr = tk.Frame(self, bg=p['title_bar_bg'], padx=16, pady=10)
         hdr.pack(fill='x')
         self._hdr = hdr
-        tk.Label(hdr, text='DM', bg=p['accent'], fg=p['active_button_text'],
-                 font=('Segoe UI Bold', -13), padx=8, pady=2).pack(side='left')
+        if hasattr(self.ui, 'brand'):
+            self.ui.brand.make_dialog_logo_label(hdr, p['title_bar_bg'], size=24).pack(side='left')
+        else:
+            tk.Label(hdr, text='TV', bg='#FF1717', fg='#FFFFFF', font=('Segoe UI Bold', -13), padx=8, pady=2).pack(side='left')
         tk.Label(hdr, text='  |  Dịch phụ đề  |  ', bg=p['title_bar_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -15)).pack(side='left')
         self.lbl_vid_name = tk.Label(hdr, text=self._vid_name, bg=p['title_bar_bg'], fg=p['text_secondary'],
@@ -1081,7 +1085,7 @@ class ManualTranslatorDialog(tk.Toplevel):
         """Theme-synced Quota / Pause Modal (§12) — NEVER shows raw JSON popups!"""
         p = self.tm.colors
         win = tk.Toplevel(self, bg=p['modal_bg'])
-        win.title(f'DM | {title}')
+        win.title(f'TV | {title}')
         win.transient(self)
         win.grab_set()
         win.geometry('500x265')

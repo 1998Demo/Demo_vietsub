@@ -1,4 +1,4 @@
-"""DM Tool • Manual Speech-to-Text (STT) Engine & 3-Zone Dialog.
+"""TunVN • Manual Speech-to-Text (STT) Engine & 3-Zone Dialog.
 Real 6-step pipeline (Probe -> Prepare Audio/Model -> STT -> Clean STT -> Timecode Align -> Timeline Commit).
 Supports Faster-Whisper (CTranslate2 local), FunASR/SenseVoice (local), and explicit OpenAI Whisper API.
 Writes independent unlocked Subtitle Clips directly to Timeline via Studio's Undo/Redo without auto-translate/TTS/render."""
@@ -606,7 +606,7 @@ class ManualSTTDialog(tk.Toplevel):
         self.tm = ui.tm
         p = self.tm.colors
         super().__init__(ui.r, bg=p['modal_bg'])
-        self.title('🎙 Bóc phụ đề thủ công (STT) — DM Tool')
+        self.title('🎙 Bóc phụ đề thủ công (STT) — TunVN')
         self.transient(ui.r)
         self._theme_manager = self.tm
         self.tm.register(self, bg='modal_bg')

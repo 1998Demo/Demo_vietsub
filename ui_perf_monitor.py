@@ -1,4 +1,4 @@
-"""DM Tun VN — Anti-Flicker Engine, Native Win32 Window Move, Appearance Preferences & UI Diagnostics.
+"""TunVN — Anti-Flicker Engine, Native Win32 Window Move, Appearance Preferences & UI Diagnostics.
 
 Provides:
 - Win32RedrawGuard: atomic WM_SETREDRAW(False/True) + RedrawWindow batching (guaranteed restore on exception)
@@ -243,7 +243,7 @@ def open_appearance_perf_dialog(ui):
         return
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Giao diện & Hiệu suất hiển thị — DM Tun VN')
+    win.title('Giao diện & Hiệu suất hiển thị — TunVN')
     win.geometry('520x460')
     win.minsize(460, 400)
     win.transient(ui.r)

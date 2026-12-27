@@ -1,4 +1,4 @@
-"""DM Tun VN • Clean Real OS & Custom Font Manager (.TTF / .OTF, A–Z Sorted, Vietnamese Glyph Verification & Real-Typeface Preview)."""
+"""TunVN • Clean Real OS & Custom Font Manager (.TTF / .OTF, A–Z Sorted, Vietnamese Glyph Verification & Real-Typeface Preview)."""
 import collections
 import os
 from pathlib import Path
@@ -117,7 +117,7 @@ def get_font_weights(family):
 
 
 def list_real_fonts(root=None, force_refresh=False):
-    """Return the 10 curated DM Tun VN font families (never scans thousands of Windows OS fonts)."""
+    """Return the 10 curated TunVN font families (never scans thousands of Windows OS fonts)."""
     global _CACHED_FONT_LIST
     if _CACHED_FONT_LIST is not None and not force_refresh:
         return list(_CACHED_FONT_LIST)
@@ -319,7 +319,7 @@ def check_vietnamese_support(font_name, root=None):
 
 
 def import_custom_font_file(src_path):
-    """Copy a user-selected .TTF/.OTF file into DM Tun VN's fonts folder so Preview & Export load it."""
+    """Copy a user-selected .TTF/.OTF file into TunVN's fonts folder so Preview & Export load it."""
     p = Path(src_path)
     if not p.is_file() or p.suffix.lower() not in ('.ttf', '.otf'):
         raise ValueError('Chỉ hỗ trợ tệp font .TTF hoặc .OTF hợp lệ.')
@@ -400,7 +400,7 @@ def open_font_picker(ui, current_font, on_select):
     """Clean A–Z Font Manager dialog with Search, real-typeface preview, Refresh & TTF/OTF import."""
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Chọn Font chữ — DM Tun VN')
+    win.title('Chọn Font chữ — TunVN')
     win.transient(ui.r)
     win.geometry('480x480')
     ui.tm.register(win, bg='modal_bg')

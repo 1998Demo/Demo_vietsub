@@ -320,7 +320,7 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
             except Exception:
                 pass
         if hasattr(ui, 'reply'):
-            ui.reply = 'Chào bạn! Mình là DM AI Editor.\nChưa có video — hãy nhập Media để bắt đầu phiên làm việc mới.'
+            ui.reply = 'Xin chào! Tôi là trợ lý AI của TunVN.\nChưa có video — hãy nhập Media để bắt đầu phiên làm việc mới.'
 
         # STEP 10: Single clean UI refresh across Preview, Timeline & side panels
         render_empty_preview(ui)

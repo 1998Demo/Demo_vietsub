@@ -1,4 +1,4 @@
-"""DM Tool • Smart Export Dialog — 5-Tab Theme-synced Export Window wired to export_engine.py."""
+"""TunVN • Smart Export Dialog — 5-Tab Theme-synced Export Window wired to export_engine.py."""
 from copy import deepcopy
 import os
 import shutil
@@ -32,7 +32,7 @@ class SmartExportDialog(tk.Toplevel):
         self.tm = ui.tm
         p = self.tm.colors
         super().__init__(ui.r, bg=p['modal_bg'])
-        self.title('DM Tool • Xuất Video')
+        self.title('TV | Xuất Video')
         self.transient(ui.r)
         self._bg_role = 'modal_bg'
         self._theme_manager = self.tm
@@ -155,7 +155,7 @@ class SmartExportDialog(tk.Toplevel):
         self.tm.register(logo, bg='header_bg')
         logo.pack(side='left', padx=(0, 8))
 
-        t1 = tk.Label(top, text='DM Tool  •  Xuất Video', bg=p['header_bg'], fg=p['text_primary'],
+        t1 = tk.Label(top, text='TV  |  Xuất Video', bg=p['header_bg'], fg=p['text_primary'],
                       font=('Segoe UI Semibold', -14))
         self.tm.register(t1, bg='header_bg', fg='text_primary')
         t1.pack(side='left')

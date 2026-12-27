@@ -41,3 +41,6 @@
 
 ## v3.5.1 (2026-12-27 22:28:25)
 - perf(text+blur): display-space ROI blur (6.3x faster), 60 FPS drag coalescing & zero mid-drag deepcopy/panel rebuild (v3.5.1)
+
+## v4.0.0 (2026-12-27 22:44:10)
+- feat(branding): complete TV TunVN visual identity v4.0.0 (vector SVGs, transparent PNGs, 10-layer TunVN.ico, Dark/Light auto-sync, Splash & all dialogs)

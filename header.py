@@ -1,6 +1,6 @@
 """Professional single-row HeaderBar, 4x supersampled outline vector icons,
 Win32 frameless-with-taskbar window controller, and integrated TTS Workspace
-for DM Tool Editor."""
+for TunVN."""
 import ctypes
 import json
 import os
@@ -652,7 +652,7 @@ class HeaderBar(tk.Frame):
         self.tm.register(self.left_zone, bg='header_bg')
         self.left_zone.pack(side='left', fill='y', padx=(12, 0))
 
-        # 1. Brand group: Official Horizontal DM Tun VN Logo (transparent on header_bg) + Version Badge (§03, §04)
+        # 1. Brand group: Official Horizontal TunVN Logo (transparent on header_bg) + Version Badge (§03, §04)
         brand = tk.Frame(self.left_zone, bg=p['header_bg'], cursor='hand2')
         self.tm.register(brand, bg='header_bg')
         brand.pack(side='left', fill='y', padx=(0, 12))
@@ -928,7 +928,7 @@ class HeaderBar(tk.Frame):
             )
 
     def refresh_brand_logo(self):
-        """Swap horizontal DM Tun VN logo immediately on Theme/Mode change with zero flicker (§05, §12)."""
+        """Swap horizontal TunVN logo immediately on Theme/Mode change with zero flicker (§05, §12)."""
         if not hasattr(self, 'logo_lbl') or not self.logo_lbl.winfo_exists():
             return
         bm = getattr(self.ui, 'brand', None)
@@ -1196,7 +1196,7 @@ class HeaderBar(tk.Frame):
     def open_canvas_dialog(self):
         p = self.tm.colors
         win = tk.Toplevel(self.root, bg=p['modal_bg'])
-        win.title('Thiết lập Canvas — DM Tool')
+        win.title('Thiết lập Canvas — TunVN')
         win.resizable(False, False)
         win.transient(self.root)
         self.tm.register(win, bg='modal_bg')
@@ -1269,7 +1269,7 @@ class HeaderBar(tk.Frame):
     def open_connection_dialog(self):
         p = self.tm.colors
         win = tk.Toplevel(self.root, bg=p['modal_bg'])
-        win.title('Kết nối AI & API — DM Tool')
+        win.title('Kết nối AI & API — TunVN')
         win.resizable(False, False)
         win.transient(self.root)
         self.tm.register(win, bg='modal_bg')

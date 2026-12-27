@@ -1,4 +1,4 @@
-"""DM Tun VN • Per-Video Character & Pronoun Memory Store (§09, §16).
+"""TunVN • Per-Video Character & Pronoun Memory Store (§09, §16).
 - Stores characters (id, orig_name, vi_name, gender, age_rel, role, voice, confidence)
   and pairwise pronoun rules (speaker -> listener: relation, pronoun_rule).
 - Sends ONLY characters/rules relevant to the current batch to avoid prompt bloat.
@@ -144,7 +144,7 @@ def open_character_memory_dialog(parent, tm, store):
     """Compact Theme-synced modal to edit per-video characters & pronoun rules (§09)."""
     p = tm.colors
     win = tk.Toplevel(parent, bg=p['modal_bg'])
-    win.title('DM | Bộ nhớ nhân vật & Xưng hô')
+    win.title('TV | Bộ nhớ nhân vật & Xưng hô')
     win.transient(parent)
     win.grab_set()
     win.geometry('680x480')
