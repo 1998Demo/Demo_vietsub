@@ -193,6 +193,9 @@ class Win32WindowController:
         if sys.platform != 'win32':
             return False
         try:
+            # Never strip window frame / call SetWindowLongW while root is withdrawn (causes Windows startup freeze/hidden window!)
+            if self.root.state() == 'withdrawn':
+                return False
             self.root.overrideredirect(True)
             self.root.update_idletasks()
             hwnd = self._hwnd()

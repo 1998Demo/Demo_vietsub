@@ -534,10 +534,6 @@ class DMSplashScreen(tk.Toplevel):
         super().__init__(root, bg='#181a20')
         self.overrideredirect(True)
         self.attributes('-topmost', True)
-        try:
-            self.attributes('-alpha', 0.0)
-        except Exception:
-            pass
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         w, h = 480, 260
         self.geometry(f'{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}')
@@ -577,19 +573,16 @@ class DMSplashScreen(tk.Toplevel):
         self.st_lbl = tk.Label(foot, text='Đang nạp tài nguyên', bg='#181a20', fg='#788296', font=('Segoe UI', -9))
         self.st_lbl.pack(side='right')
 
-        self._alpha = 0.0
-        self._fade_in()
+        self.update_idletasks()
+        self.update()
 
-    def _fade_in(self):
-        if not self.winfo_exists():
-            return
-        self._alpha = min(1.0, self._alpha + 0.14)
+    def close_safe(self):
         try:
-            self.attributes('-alpha', self._alpha)
+            if self.winfo_exists():
+                self.attributes('-topmost', False)
+                self.destroy()
         except Exception:
-            return
-        if self._alpha < 1.0:
-            self.after(28, self._fade_in)
+            pass
 
     def set_progress(self, pct: int, step_text: str, status_text: str = ''):
         if not self.winfo_exists():
@@ -600,3 +593,4 @@ class DMSplashScreen(tk.Toplevel):
         if status_text:
             self.st_lbl.config(text=status_text)
         self.update_idletasks()
+        self.update()
