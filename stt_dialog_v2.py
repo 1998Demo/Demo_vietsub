@@ -108,12 +108,17 @@ class ManualSTTDialog(tk.Toplevel):
 
         tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
 
-        # ---------- FIXED FOOTER ----------
-        tk.Frame(self, bg=p['divider'], height=1).pack(side='bottom', fill='x')
-        self.footer = tk.Frame(self, bg=p['title_bar_bg'], padx=16, pady=11)
+        # ---------- FIXED FOOTER (GUARANTEED VISIBLE) ----------
+        self.footer = tk.Frame(self, bg=p['title_bar_bg'], padx=16, height=58)
         self.footer.pack(side='bottom', fill='x')
+        self.footer.pack_propagate(False)
+        self.footer.columnconfigure(0, weight=1)
+        self.footer.columnconfigure(1, weight=0)
+        self.footer.rowconfigure(0, weight=1)
+        tk.Frame(self, bg=p['divider'], height=1).pack(side='bottom', fill='x')
+
         chk_wrap = tk.Frame(self.footer, bg=p['title_bar_bg'])
-        chk_wrap.pack(side='left')
+        chk_wrap.grid(row=0, column=0, sticky='w')
         self._chk_wrap = chk_wrap
         tk.Checkbutton(
             chk_wrap, text='Tự động đóng khi hoàn thành', variable=self.v_auto_close,
@@ -126,7 +131,7 @@ class ManualSTTDialog(tk.Toplevel):
             activebackground=p['title_bar_bg'], font=('Segoe UI', -10),
         ).pack(side='left')
         self.btn_bar = tk.Frame(self.footer, bg=p['title_bar_bg'])
-        self.btn_bar.pack(side='right')
+        self.btn_bar.grid(row=0, column=1, sticky='e')
 
         # ---------- 2-COLUMN BODY (38% LEFT / 62% RIGHT) ----------
         body = tk.Frame(self, bg=p['app_bg'], padx=14, pady=12)
@@ -229,7 +234,7 @@ class ManualSTTDialog(tk.Toplevel):
                   padx=10, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
 
         # Waveform Canvas
-        self.wave_cv = tk.Canvas(right, height=82, bg=p['app_bg'], highlightthickness=1, highlightbackground=p['border_secondary'])
+        self.wave_cv = tk.Canvas(right, height=64, bg=p['app_bg'], highlightthickness=1, highlightbackground=p['border_secondary'])
         self.wave_cv.pack(fill='x', pady=(0, 6))
         self.wave_cv.bind('<Configure>', lambda _e: self._draw_waveform())
 
@@ -256,7 +261,7 @@ class ManualSTTDialog(tk.Toplevel):
         self._apply_tv_style()
         tv_f = tk.Frame(right, bg=p['secondary_panel_bg'])
         tv_f.pack(fill='both', expand=True, pady=(0, 4))
-        self.tv = ttk.Treeview(tv_f, columns=('tc', 'txt'), show='headings', selectmode='browse', style='DMStt.Treeview')
+        self.tv = ttk.Treeview(tv_f, columns=('tc', 'txt'), show='headings', selectmode='browse', style='DMStt.Treeview', height=6)
         self.tv.heading('tc', text='Thời gian')
         self.tv.heading('txt', text='Nội dung nhận diện')
         self.tv.column('tc', width=92, minwidth=80, stretch=False, anchor='center')
@@ -278,9 +283,9 @@ class ManualSTTDialog(tk.Toplevel):
         ent_ed.bind('<KeyRelease>', self._on_edit_cue_live)
 
         # Progress & Green Completion Banner
-        self.done_card = tk.Frame(right, bg=p['accent_bg'], padx=12, pady=8,
+        self.done_card = tk.Frame(right, bg=p['accent_bg'], padx=12, pady=6,
                                   highlightthickness=1, highlightbackground=p['status_ok'])
-        self.done_card.pack(fill='x', pady=(0, 6))
+        self.done_card.pack(fill='x', pady=(0, 4))
         r_dc = tk.Frame(self.done_card, bg=p['accent_bg']); r_dc.pack(fill='x')
         self.done_title = tk.Label(r_dc, text='Sẵn sàng bóc phụ đề', bg=p['accent_bg'], fg=p['text_primary'],
                                    font=('Segoe UI Semibold', -11), anchor='w')
@@ -322,13 +327,22 @@ class ManualSTTDialog(tk.Toplevel):
         p = self.tm.colors
         acc = p['accent']
         cv.create_line(0, h // 2, w, h // 2, fill=p['divider'], width=1)
-        peaks = getattr(self.ui, 'wave', None) or []
+        raw_peaks = getattr(self.ui, 'wave', None)
+        peaks = raw_peaks if (raw_peaks is not None and len(raw_peaks) > 0) else None
         n_bars = max(40, min(140, w // 4))
         for i in range(n_bars):
             x = int(i * (w / n_bars)) + 2
-            if peaks:
-                idx = int(i * len(peaks) / n_bars)
-                amp = min(1.0, max(0.08, float(peaks[idx])))
+            amp = 0.25
+            if peaks is not None:
+                try:
+                    item = peaks[int(i * len(peaks) / n_bars)]
+                    if isinstance(item, (tuple, list)):
+                        val = max((abs(float(v)) for v in item), default=0.1)
+                    else:
+                        val = abs(float(item))
+                    amp = min(1.0, max(0.08, val))
+                except Exception:
+                    amp = 0.25
             else:
                 import math
                 amp = 0.22 + 0.58 * abs(math.sin(i * 0.37) * math.cos(i * 0.13))
@@ -483,7 +497,7 @@ class ManualSTTDialog(tk.Toplevel):
 
         if st == 'idle':
             mk('Đóng', self._on_close_btn)
-            mk('Bắt đầu bóc phụ đề', self.start_stt, accent=True)
+            mk('▶  Bắt đầu bóc phụ đề', self.start_stt, accent=True)
         elif st == 'running':
             mk('Thu nhỏ chạy nền', self.withdraw)
             mk('Dừng', self.stop_stt, danger=True)

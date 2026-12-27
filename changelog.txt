@@ -26,3 +26,6 @@
 
 ## v3.3.0 (2026-12-27 20:34:08)
 - feat: nâng cấp xóa video Media tự động Full Workspace Reset với cô lập Session ID
+
+## v3.3.1 (2026-12-27 20:55:10)
+- feat(stt): bundle faster-whisper/ctranslate2/onnxruntime, fix waveform crash & guaranteed STT footer buttons (v3.3.1)

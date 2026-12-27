@@ -162,10 +162,10 @@ def _build_temp_release(ver_str, tmp_root):
 
     excludes = [
         'torch', 'torchaudio', 'torchvision', 'scipy', 'matplotlib', 'pandas', 'sklearn',
-        'transformers', 'tokenizers', 'huggingface_hub', 'PyQt5', 'PyQt6', 'PySide6', 'PySide2',
+        'transformers', 'PyQt5', 'PyQt6', 'PySide6', 'PySide2',
         'IPython', 'jupyter', 'notebook', 'pytest', 'playwright', 'selenium', 'sympy', 'numba',
-        'llvmlite', 'tensorboard', 'tensorflow', 'keras', 'paddle', 'paddleocr', 'faster_whisper',
-        'ctranslate2', 'librosa', 'triton', 'bitsandbytes', 'accelerate', 'diffusers',
+        'llvmlite', 'tensorboard', 'tensorflow', 'keras', 'paddle', 'paddleocr',
+        'librosa', 'triton', 'bitsandbytes', 'accelerate', 'diffusers',
     ]
     exclude_args = []
     for ex in excludes:
@@ -193,6 +193,14 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'h2',
         '--hidden-import', 'orjson',
         '--hidden-import', 'edge_tts',
+        '--hidden-import', 'faster_whisper',
+        '--hidden-import', 'ctranslate2',
+        '--hidden-import', 'onnxruntime',
+        '--hidden-import', 'tokenizers',
+        '--hidden-import', 'av',
+        '--collect-data', 'faster_whisper',
+        '--collect-binaries', 'ctranslate2',
+        '--collect-binaries', 'onnxruntime',
         '--hidden-import', 'translator_dialog_v2',
         '--hidden-import', 'stt_dialog_v2',
         '--hidden-import', 'workspace_reset',
@@ -227,8 +235,8 @@ def _smoke_test_exe(exe_path, expected_ver):
         if proc.returncode != 0 or not out_f.is_file():
             raise RuntimeError(f'Smoke test thất bại cho {exe_path} (rc={proc.returncode}): {proc.stderr[-400:]}')
         txt = out_f.read_text(encoding='utf-8').strip()
-        if 'TUNVN_SMOKE_OK' not in txt or f'version={expected_ver}' not in txt:
-            raise RuntimeError(f'Smoke test không khớp phiên bản ({expected_ver}): {txt}')
+        if 'TUNVN_SMOKE_OK' not in txt or f'version={expected_ver}' not in txt or 'stt_fw=ok' not in txt:
+            raise RuntimeError(f'Smoke test không khớp phiên bản/STT ({expected_ver}): {txt}')
         return txt
 
 

@@ -99,14 +99,25 @@ def discover_models(engine_name, ui=None):
         except Exception:
             has_pkg = False
         root = MODELS_ROOT / 'stt_whisper'
+        catalog = {
+            'whisper-large-v3-turbo': (0, 'Khuyên dùng • Nhanh & Chính xác nhất'),
+            'faster-whisper-large-v3': (1, 'Chính xác cao nhất • Phim dài'),
+            'faster-whisper-medium': (2, 'Cân bằng tốc độ & độ chính xác'),
+            'faster-whisper-small': (3, 'Nhẹ, mượt trên cả CPU & GPU'),
+            'faster-whisper-base': (4, 'Siêu nhanh, rất nhẹ máy'),
+            'faster-whisper-tiny': (5, 'Tốc độ tối đa • Bóc nháp'),
+            'kotoba-whisper-v2': (6, 'Chuyên tiếng Nhật (JP)'),
+        }
         if root.is_dir():
-            for d in sorted(root.iterdir()):
-                if not d.is_dir():
-                    continue
+            dirs = [d for d in root.iterdir() if d.is_dir()]
+            dirs.sort(key=lambda d: (catalog.get(d.name, (99, ''))[0], d.name))
+            for d in dirs:
                 has_bin = (d / 'model.bin').is_file()
                 status = 'Sẵn sàng' if (has_pkg and has_bin) else ('Thiếu gói faster-whisper' if not has_pkg else 'Chưa tải model')
+                desc = catalog.get(d.name, (99, ''))[1]
+                tag = f' • {desc}' if desc else ''
                 out.append({
-                    'label': f'{d.name}  ({status})',
+                    'label': f'{d.name}{tag}  ({status})',
                     'name': d.name,
                     'path': str(d),
                     'backend': 'Faster-Whisper / CTranslate2',
@@ -310,43 +321,62 @@ class STTJobRunner:
 
     def _run_faster_whisper(self, wav_path, model_path, device, lang_code, audio_dur_s):
         from faster_whisper import WhisperModel
-        dev = 'cuda' if 'CUDA' in device else 'cpu'
-        ctype = 'float16' if dev == 'cuda' else 'int8'
-        cache_key = ('fw', model_path, dev)
-        wm = _MODEL_CACHE.get(cache_key)
-        if wm is None:
-            try:
-                wm = WhisperModel(model_path, device=dev, compute_type=ctype, local_files_only=True)
-            except Exception:
-                dev, ctype = 'cpu', 'int8'
-                cache_key = ('fw', model_path, dev)
-                wm = _MODEL_CACHE.get(cache_key) or WhisperModel(model_path, device='cpu', compute_type='int8', local_files_only=True)
-            _MODEL_CACHE[cache_key] = wm
-
+        want_cuda = 'CUDA' in (device or '')
+        attempts = [('cuda', 'float16'), ('cuda', 'int8_float16'), ('cpu', 'int8')] if want_cuda else [('cpu', 'int8')]
         lang = None if lang_code == 'auto' else lang_code
-        segs, info = wm.transcribe(
-            str(wav_path), language=lang, beam_size=5,
-            word_timestamps=True, vad_filter=True, condition_on_previous_text=False,
-        )
-        detected_lang = getattr(info, 'language', lang or 'auto')
-        raw = []
-        for sg in segs:
-            if self.cancel_ev.is_set():
-                break
-            txt = (sg.text or '').strip()
-            if not txt:
-                continue
-            avg_lp = getattr(sg, 'avg_logprob', None)
-            conf = round(max(0.0, min(1.0, 2.71828 ** avg_lp)), 3) if avg_lp is not None else None
-            raw.append({
-                'start_ms': round(sg.start * 1000.0),
-                'end_ms': round(sg.end * 1000.0),
-                'text': txt,
-                'confidence': conf,
-            })
-            pct = 25 + int(50 * min(1.0, (sg.end / max(0.2, audio_dur_s))))
-            self._emit(3, pct, '03. Đang bóc phụ đề bằng Faster-Whisper…', f'  [{E.stamp(round(sg.start * 1000))}] {txt[:48]}', len(raw))
-        return raw, detected_lang
+        last_err = None
+
+        for dev, ctype in attempts:
+            try:
+                cache_key = ('fw', model_path, dev, ctype)
+                wm = _MODEL_CACHE.get(cache_key)
+                if wm is None:
+                    self._emit(2, 26, f'02. Đang nạp model ({dev.upper()} / {ctype})…', f'Nạp Faster-Whisper trên {dev.upper()} ({ctype})…', 0)
+                    wm = WhisperModel(model_path, device=dev, compute_type=ctype, local_files_only=True)
+                    _MODEL_CACHE[cache_key] = wm
+
+                beam = 5 if dev == 'cuda' else 3
+                try:
+                    segs, info = wm.transcribe(
+                        str(wav_path), language=lang, beam_size=beam,
+                        word_timestamps=True, vad_filter=True, condition_on_previous_text=False,
+                    )
+                except Exception as vad_exc:
+                    if 'onnx' in str(vad_exc).lower() or 'silero' in str(vad_exc).lower() or 'vad' in str(vad_exc).lower():
+                        self._emit(3, 28, '03. Bóc phụ đề (tắt VAD dự phòng)…', f'VAD dự phòng ({vad_exc}); tiếp tục bóc trực tiếp.', 0)
+                        segs, info = wm.transcribe(
+                            str(wav_path), language=lang, beam_size=beam,
+                            word_timestamps=True, vad_filter=False, condition_on_previous_text=False,
+                        )
+                    else:
+                        raise
+
+                detected_lang = getattr(info, 'language', lang or 'auto')
+                raw = []
+                for sg in segs:
+                    if self.cancel_ev.is_set():
+                        break
+                    txt = (sg.text or '').strip()
+                    if not txt:
+                        continue
+                    avg_lp = getattr(sg, 'avg_logprob', None)
+                    conf = round(max(0.0, min(1.0, 2.71828 ** avg_lp)), 3) if avg_lp is not None else None
+                    raw.append({
+                        'start_ms': round(sg.start * 1000.0),
+                        'end_ms': round(sg.end * 1000.0),
+                        'text': txt,
+                        'confidence': conf,
+                    })
+                    pct = 25 + int(50 * min(1.0, (sg.end / max(0.2, audio_dur_s))))
+                    self._emit(3, pct, f'03. Đang bóc phụ đề ({dev.upper()})…', f'  [{E.stamp(round(sg.start * 1000))}] {txt[:48]}', len(raw))
+                return raw, detected_lang
+            except Exception as exc:
+                last_err = exc
+                if dev == 'cuda':
+                    self._emit(3, 27, '03. Tự động chuyển sang chế độ ổn định…', f'⚠ CUDA ({ctype}) không khả dụng ({exc}) — chuyển dự phòng tiếp theo…', 0)
+                    continue
+                raise
+        raise RuntimeError(f'Không chạy được Faster-Whisper: {last_err}')
 
     def _run_funasr(self, wav_path, model_path, device, lang_code):
         from funasr import AutoModel

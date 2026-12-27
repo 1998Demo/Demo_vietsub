@@ -57,9 +57,14 @@ def main():
                 out_f = Path(sys.argv[idx + 1])
         def _finish_smoke():
             try:
+                fw_ok = 'ok'
+                try:
+                    import faster_whisper, ctranslate2  # noqa: F401
+                except Exception as fw_exc:
+                    fw_ok = f'err:{fw_exc}'
                 if out_f is not None:
                     out_f.write_text(
-                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|exe={sys.executable}\n",
+                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|stt_fw={fw_ok}|exe={sys.executable}\n",
                         encoding='utf-8',
                     )
             finally:
