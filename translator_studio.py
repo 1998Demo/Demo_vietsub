@@ -2,6 +2,7 @@
 - 6-step real translation pipeline (Check -> Context/Characters -> Batch Translate -> Clean -> Optional AI Review -> Timeline Commit)
 - Supports Google Gemini 2026 Catalog (Carbon/Neon/Helium/Hydrogen/3.8/3.6/3.5/3.1) + dynamic Models API refresh + OpenAI
 - 17 real translation style presets, 5 demand presets, CPS optimizer, post-clean, manual-edit protection, and single-step Undo/Redo."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 import hashlib
 import json
@@ -21,8 +22,34 @@ from studio_core import E, TEXT, clip, subtitles
 
 TRANS_PREFS_PATH = Path.home() / '.dm_editor' / 'translator_prefs.json'
 PROMPT_PRESETS_PATH = Path.home() / '.dm_editor' / 'translator_prompts.json'
+TRANS_CACHE_PATH = Path.home() / '.dm_editor' / 'translation_cache.json'
+_TRANS_CACHE_LOCK = threading.Lock()
 
-_TRANS_CACHE = {}  # sha256(provider|model|style|prompt|src) -> dict
+
+def _load_trans_cache():
+    if TRANS_CACHE_PATH.is_file():
+        try:
+            d = json.loads(TRANS_CACHE_PATH.read_text(encoding='utf-8'))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {}
+
+
+def _save_trans_cache():
+    try:
+        TRANS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _TRANS_CACHE_LOCK:
+            data = dict(list(_TRANS_CACHE.items())[-8000:])
+        tmp = TRANS_CACHE_PATH.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        tmp.replace(TRANS_CACHE_PATH)
+    except Exception:
+        pass
+
+
+_TRANS_CACHE = _load_trans_cache()  # persistent disk+RAM sha256(provider|model|style|prompt|src) -> dict
 
 STYLE_PRESETS = {
     'Không sử dụng preset': 'Dịch trung lập, chính xác, giữ đúng ý nghĩa nguyên bản.',
@@ -216,32 +243,51 @@ class TranslationJobRunner:
             full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg['extra_prompt']}".strip()
             self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)')
 
-            # STEP 03: Batch Translate
+            # STEP 03: High-Speed Parallel Batch Translation (25 cues/batch, 3-4 concurrent workers, disk cache!)
             translated_map = {}
             failed_ids = []
-            batch_sz = 12
             total = len(targets)
-            for pos in range(0, total, batch_sz):
-                if self.cancel_ev.is_set():
-                    return self._cancelled()
-                batch = targets[pos:pos + batch_sz]
-                pct = 18 + int(56 * (pos / max(1, total)))
-                self._emit(3, pct, f'03. Đang dịch câu {pos + 1}–{pos + len(batch)} / {total}…',
-                           f'Gửi lô {pos + 1}–{pos + len(batch)} tới {prov} ({cfg["model"]})…', len(translated_map))
+            batch_sz = 25 if total >= 30 else max(12, total)
+            max_workers = 4 if prov == 'Google Gemini' else 3
+            all_src = subtitles(self.ui.m, cfg['src_track'])
+            idx_map = {x['id']: i for i, x in enumerate(all_src)}
+            confirmed = [
+                {'source': x.get('text', ''), 'translation': y.get('text', '')}
+                for y in subtitles(self.ui.m, 'S2') if y.get('manual')
+                for x in all_src if x.get('pair') and x.get('pair') == y.get('pair')
+            ][:6]
 
-                # Check cache first
+            batches_to_run = []
+            cache_hits = 0
+            for b_idx, pos in enumerate(range(0, total, batch_sz)):
+                batch = targets[pos:pos + batch_sz]
                 to_send = []
                 for c in batch:
                     ckey = hashlib.sha256(f"{prov}|{cfg['model']}|{cfg['dst_lang']}|{full_ctx}|{c['text']}".encode()).hexdigest()
-                    hit = _TRANS_CACHE.get(ckey)
+                    with _TRANS_CACHE_LOCK:
+                        hit = _TRANS_CACHE.get(ckey)
                     if hit is not None:
                         translated_map[c['id']] = dict(hit)
+                        cache_hits += 1
                     else:
                         to_send.append((c, ckey))
+                if to_send:
+                    batches_to_run.append((b_idx, pos, batch, to_send))
 
-                if not to_send:
-                    continue
+            if cache_hits:
+                self._emit(3, 22, f'03. Nạp sẵn {cache_hits}/{total} câu từ cache — chạy song song {len(batches_to_run)} lô…',
+                           f'Cache hit: {cache_hits} câu • Cần gọi API: {total - cache_hits} câu ({len(batches_to_run)} lô)…', len(translated_map))
+            elif batches_to_run:
+                self._emit(3, 20, f'03. Đang dịch song song {total} câu ({len(batches_to_run)} lô × {min(max_workers, len(batches_to_run))} luồng)…',
+                           f'Gửi {len(batches_to_run)} lô (tối đa {batch_sz} câu/lô) tới {prov} ({cfg["model"]})…', 0)
 
+            map_lock = threading.Lock()
+            fatal_err = []
+
+            def _run_batch(item_tuple):
+                _b_idx, pos, batch, to_send = item_tuple
+                if self.cancel_ev.is_set() or fatal_err:
+                    return
                 if prov == 'Google Gemini':
                     req_cues = [
                         {'cueId': c['id'], 'timestamp': f"{E.stamp(c['a'])}-{E.stamp(c['b'])}",
@@ -252,16 +298,16 @@ class TranslationJobRunner:
                         req_cues, model_id=cfg['model'], context=full_ctx,
                         style_hint=cfg['style'], target_lang=cfg['dst_lang'],
                     )
-                    for c, ckey in to_send:
-                        item = res['valid'].get(c['id'])
-                        if item:
-                            _TRANS_CACHE[ckey] = dict(item)
-                            translated_map[c['id']] = dict(item)
-                        else:
-                            failed_ids.append(c['id'])
+                    with map_lock:
+                        for c, ckey in to_send:
+                            item = res['valid'].get(c['id'])
+                            if item:
+                                with _TRANS_CACHE_LOCK:
+                                    _TRANS_CACHE[ckey] = dict(item)
+                                translated_map[c['id']] = dict(item)
+                            else:
+                                failed_ids.append(c['id'])
                 elif prov == 'ChatGPT Account (Không cần API Key)':
-                    all_src = subtitles(self.ui.m, cfg['src_track'])
-                    idx_map = {x['id']: i for i, x in enumerate(all_src)}
                     first_i = idx_map.get(batch[0]['id'], 0)
                     last_i = idx_map.get(batch[-1]['id'], first_i)
                     prev_ctx = [
@@ -272,11 +318,6 @@ class TranslationJobRunner:
                         {'cueId': x['id'], 'speaker': x.get('role', 'NV1'), 'text': x['text']}
                         for x in all_src[last_i + 1:last_i + 1 + ctx_win]
                     ]
-                    confirmed = [
-                        {'source': x.get('text', ''), 'translation': y.get('text', '')}
-                        for y in subtitles(self.ui.m, 'S2') if y.get('manual')
-                        for x in all_src if x.get('pair') and x.get('pair') == y.get('pair')
-                    ][:6]
                     req_cues = [
                         {'cueId': c['id'], 'timestamp': f"{E.stamp(c['a'])}-{E.stamp(c['b'])}",
                          'durationMs': c['b'] - c['a'], 'speakerId': c.get('role', 'NV1'), 'sourceText': c['text']}
@@ -292,13 +333,15 @@ class TranslationJobRunner:
                         prev_context=prev_ctx, next_context=next_ctx,
                         confirmed_samples=confirmed, frames_b64=frames_b64,
                     )
-                    for c, ckey in to_send:
-                        item = res['valid'].get(c['id'])
-                        if item:
-                            _TRANS_CACHE[ckey] = dict(item)
-                            translated_map[c['id']] = dict(item)
-                        else:
-                            failed_ids.append(c['id'])
+                    with map_lock:
+                        for c, ckey in to_send:
+                            item = res['valid'].get(c['id'])
+                            if item:
+                                with _TRANS_CACHE_LOCK:
+                                    _TRANS_CACHE[ckey] = dict(item)
+                                translated_map[c['id']] = dict(item)
+                            else:
+                                failed_ids.append(c['id'])
                 else:
                     okey = self.ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip()
                     ids = [c['id'] for c, _ck in to_send]
@@ -308,13 +351,36 @@ class TranslationJobRunner:
                     ])
                     reply = C.ask('OpenAI', cfg['model'], okey, E.SYSTEM + C.dialogue.RULES + ' ' + full_ctx + ' Giữ nguyên ID chuỗi.', payload)
                     valid = C.collect(reply, ids)
-                    for c, ckey in to_send:
-                        if c['id'] in valid:
-                            item = {'translatedText': valid[c['id']][0], 'dubbingText': valid[c['id']][1], 'needsReview': False}
-                            _TRANS_CACHE[ckey] = dict(item)
-                            translated_map[c['id']] = dict(item)
-                        else:
-                            failed_ids.append(c['id'])
+                    with map_lock:
+                        for c, ckey in to_send:
+                            if c['id'] in valid:
+                                item = {'translatedText': valid[c['id']][0], 'dubbingText': valid[c['id']][1], 'needsReview': False}
+                                with _TRANS_CACHE_LOCK:
+                                    _TRANS_CACHE[ckey] = dict(item)
+                                translated_map[c['id']] = dict(item)
+                            else:
+                                failed_ids.append(c['id'])
+
+                done_now = len(translated_map) + len(failed_ids)
+                pct = 20 + int(56 * (done_now / max(1, total)))
+                self._emit(3, pct, f'03. Đã dịch {done_now} / {total} câu…',
+                           f'Hoàn tất lô {pos + 1}–{pos + len(batch)} ({done_now}/{total})', len(translated_map))
+
+            if batches_to_run:
+                n_workers = min(max_workers, len(batches_to_run))
+                if n_workers <= 1:
+                    _run_batch(batches_to_run[0])
+                else:
+                    with ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix='dm_tr_w') as pool:
+                        futs = [pool.submit(_run_batch, b) for b in batches_to_run]
+                        for fut in as_completed(futs):
+                            try:
+                                fut.result()
+                            except Exception as exc:
+                                fatal_err.append(exc)
+                _save_trans_cache()
+                if fatal_err and not translated_map:
+                    raise fatal_err[0]
 
             if self.cancel_ev.is_set():
                 return self._cancelled()

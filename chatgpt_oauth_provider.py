@@ -28,8 +28,9 @@ import webbrowser
 
 try:
     import requests as _requests
+    from requests.adapters import HTTPAdapter as _HTTPAdapter
 except Exception:
-    _requests = None
+    _requests = None; _HTTPAdapter = None
 
 # ── OFFICIAL OPENAI SIWC / OIDC ENDPOINTS ────────────────────────────────────
 OIDC_ISSUER = 'https://auth.openai.com'
@@ -330,6 +331,13 @@ class ChatGPTAccountProvider:
         self.models = self._load_models_cache()
         self.status_override = ''  # e.g. STATUS_QUOTA_EXCEEDED or STATUS_REAUTH_REQUIRED
         self._active_server = None
+        self._http = None
+        if _requests is not None and _HTTPAdapter is not None:
+            sess = _requests.Session()
+            ad = _HTTPAdapter(pool_connections=6, pool_maxsize=12)
+            sess.mount('https://', ad)
+            sess.mount('http://', ad)
+            self._http = sess
 
     # ── Status & Capability Properties (§02) ─────────────────────────────────
     @property
@@ -804,7 +812,8 @@ class ChatGPTAccountProvider:
 
         if _requests is not None:
             try:
-                with _requests.post(
+                poster = self._http.post if getattr(self, '_http', None) is not None else _requests.post
+                with poster(
                     f'{OPENAI_API_BASE}/responses', json=payload, headers=headers, stream=True, timeout=timeout
                 ) as resp:
                     if resp.status_code >= 400:

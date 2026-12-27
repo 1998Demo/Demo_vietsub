@@ -258,6 +258,21 @@ def export(m,dest,res=0,fps=None,crf=19):
     return checked
 def bad(s):
     return not isinstance(s,str) or not s.strip() or bool(re.search(r'^\s*[\[{]|"(items|translated_text|dubbing_text|cue_id)"\s*:|^\s*'+'```',s))
+_HTTP_SESSION=None
+def _get_http_session():
+    global _HTTP_SESSION
+    if _HTTP_SESSION is None:
+        try:
+            import requests
+            from requests.adapters import HTTPAdapter
+            s=requests.Session()
+            ad=HTTPAdapter(pool_connections=6,pool_maxsize=12)
+            s.mount('https://',ad);s.mount('http://',ad)
+            _HTTP_SESSION=s
+        except Exception:
+            _HTTP_SESSION=False
+    return _HTTP_SESSION or None
+
 def ask(provider,model,key,system,payload):
     if not key or not re.fullmatch(r'[A-Za-z0-9_.-]+',model):raise ValueError('Kiểm tra key và ID model')
     text=json.dumps(payload,ensure_ascii=False)
@@ -270,9 +285,15 @@ def ask(provider,model,key,system,payload):
         url='https://api.openai.com/v1/chat/completions'
         headers['Authorization']='Bearer '+key
         body=dict(model=model,response_format={'type':'json_object'},messages=[dict(role='system',content=system),dict(role='user',content=text)])
-    try:
-        with urlopen(Request(url,json.dumps(body).encode(),headers),timeout=90) as r:j=json.load(r)
-    except HTTPError as e:raise ValueError(f'{provider} HTTP {e.code} · kiểm tra model, quyền, hạn mức hoặc tốc độ. Đã dừng.') from None
+    sess=_get_http_session()
+    if sess is not None:
+        r=sess.post(url,json=body,headers=headers,timeout=90)
+        if r.status_code>=400:raise ValueError(f'{provider} HTTP {r.status_code} · kiểm tra model, quyền, hạn mức hoặc tốc độ. Đã dừng.')
+        j=r.json()
+    else:
+        try:
+            with urlopen(Request(url,json.dumps(body).encode(),headers),timeout=90) as r:j=json.load(r)
+        except HTTPError as e:raise ValueError(f'{provider} HTTP {e.code} · kiểm tra model, quyền, hạn mức hoặc tốc độ. Đã dừng.') from None
     try:
         raw=j['candidates'][0]['content']['parts'][-1]['text'] if provider=='Gemini' else j['choices'][0]['message']['content']
         return json.loads(raw)
