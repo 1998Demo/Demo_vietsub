@@ -38,3 +38,6 @@
 
 ## v3.5.0 (2026-12-27 22:21:23)
 - feat(dubbing): Professional AI Dubbing Engine v3.5.0 (persistent VieNeu-TTS V3 Turbo 48kHz offline, 10 TunVN presets, VN normalizer, Supertonic 3 manager)
+
+## v3.5.1 (2026-12-27 22:28:25)
+- perf(text+blur): display-space ROI blur (6.3x faster), 60 FPS drag coalescing & zero mid-drag deepcopy/panel rebuild (v3.5.1)

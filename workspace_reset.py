@@ -269,6 +269,7 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
         ui.view_zoom = 1.0
         ui.view_pan = [0.0, 0.0]
         ui._last_frame = None
+        ui._cached_disp_rgb = None
         ui.pic = None
         ui._blur_before_only = False
         ui._blur_split_compare = False
