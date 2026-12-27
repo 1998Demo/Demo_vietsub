@@ -35,3 +35,6 @@
 
 ## v3.4.0 (2026-12-27 22:04:48)
 - feat(ai-translate): Professional AI Translation Engine v3.4.0 (4 verified Gemini models, film prompt, character memory, 429 quota shield, resume & fallback)
+
+## v3.5.0 (2026-12-27 22:21:23)
+- feat(dubbing): Professional AI Dubbing Engine v3.5.0 (persistent VieNeu-TTS V3 Turbo 48kHz offline, 10 TunVN presets, VN normalizer, Supertonic 3 manager)

@@ -1,8 +1,8 @@
 {
   "app_name": "DM Tun VN",
   "exe_name": "TunVN.exe",
-  "version": "3.4.0",
-  "commit": "2476080",
-  "built_at": "2026-12-27 22:04:48",
+  "version": "3.5.0",
+  "commit": "e916e14",
+  "built_at": "2026-12-27 22:21:23",
   "branch": "main"
 }

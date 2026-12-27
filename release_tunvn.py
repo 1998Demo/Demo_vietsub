@@ -192,7 +192,13 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'httpx',
         '--hidden-import', 'h2',
         '--hidden-import', 'orjson',
+        '--paths', str(SRC_DIR / 'runtime' / 'ai-runtime-py311-win64' / 'site-packages'),
         '--hidden-import', 'edge_tts',
+        '--hidden-import', 'vieneu',
+        '--hidden-import', 'vieneu.v3turbo',
+        '--hidden-import', 'vn_tts_normalizer',
+        '--hidden-import', 'piper',
+        '--collect-data', 'vieneu',
         '--hidden-import', 'faster_whisper',
         '--hidden-import', 'ctranslate2',
         '--hidden-import', 'onnxruntime',
@@ -236,8 +242,8 @@ def _smoke_test_exe(exe_path, expected_ver):
         if proc.returncode != 0 or not out_f.is_file():
             raise RuntimeError(f'Smoke test thất bại cho {exe_path} (rc={proc.returncode}): {proc.stderr[-400:]}')
         txt = out_f.read_text(encoding='utf-8').strip()
-        if 'TUNVN_SMOKE_OK' not in txt or f'version={expected_ver}' not in txt or 'stt_fw=ok' not in txt:
-            raise RuntimeError(f'Smoke test không khớp phiên bản/STT ({expected_ver}): {txt}')
+        if 'TUNVN_SMOKE_OK' not in txt or f'version={expected_ver}' not in txt or 'stt_fw=ok' not in txt or 'tts_vn=ok' not in txt:
+            raise RuntimeError(f'Smoke test không khớp phiên bản/STT/TTS ({expected_ver}): {txt}')
         return txt
 
 

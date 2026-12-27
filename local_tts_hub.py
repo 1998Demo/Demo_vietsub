@@ -238,20 +238,176 @@ class WindowsSystemTTSEngine:
         return str(dest)
 
 
+# ── 10 OFFICIAL TUNVN BRAND VOICE PRESETS (§08) ──────────────────────────────
+TUNVN_VOICE_PRESETS = [
+    {'id': 'tunvn_thanh_tu', 'name': 'Thanh niên thanh tú', 'base_voice': 'Xuân Vĩnh', 'gender': 'male', 'region': 'Miền Nam', 'speed': 1.02, 'pitch': 0.5, 'desc': 'Nam trẻ trung, giọng sáng, tự tin, rõ dấu'},
+    {'id': 'tunvn_hoat_ngon', 'name': 'Cô gái hoạt ngôn', 'base_voice': 'Trúc Ly', 'gender': 'female', 'region': 'Miền Bắc', 'speed': 1.06, 'pitch': 0.5, 'desc': 'Nữ trẻ trung, linh hoạt, vui vẻ, hoạt bát'},
+    {'id': 'tunvn_tong_tai', 'name': 'Nam chính tổng tài', 'base_voice': 'Phạm Tuyên', 'gender': 'male', 'region': 'Miền Bắc', 'speed': 0.96, 'pitch': -0.5, 'desc': 'Nam trầm vừa, dứt khoát, khí chất tổng tài'},
+    {'id': 'tunvn_ngon_tinh', 'name': 'Nữ chính ngôn tình', 'base_voice': 'Đoan Trang', 'gender': 'female', 'region': 'Miền Bắc', 'speed': 1.00, 'pitch': 0.0, 'desc': 'Nữ mềm mại, tình cảm, tự nhiên'},
+    {'id': 'tunvn_chien_than', 'name': 'Nam chính chiến thần', 'base_voice': 'Thái Sơn', 'gender': 'male', 'region': 'Miền Nam', 'speed': 0.97, 'pitch': -0.5, 'desc': 'Nam mạnh mẽ, vang, uy lực'},
+    {'id': 'tunvn_diu_dang', 'name': 'Cô gái dịu dàng', 'base_voice': 'Thục Đoan', 'gender': 'female', 'region': 'Miền Nam', 'speed': 0.98, 'pitch': 0.0, 'desc': 'Nữ nhẹ nhàng, ấm áp, dễ chịu'},
+    {'id': 'tunvn_nam_review', 'name': 'Nam review phim', 'base_voice': 'Minh Đức', 'gender': 'male', 'region': 'Miền Bắc', 'speed': 1.08, 'pitch': 0.0, 'desc': 'Nhịp nhanh, rõ chữ, lôi cuốn review phim'},
+    {'id': 'tunvn_nu_review', 'name': 'Nữ review phim', 'base_voice': 'Mai Anh', 'gender': 'female', 'region': 'Miền Bắc', 'speed': 1.10, 'pitch': 0.0, 'desc': 'Nữ sáng giọng, nhịp review hiện đại'},
+    {'id': 'tunvn_nam_ke_chuyen', 'name': 'Nam kể chuyện', 'base_voice': 'Thanh Bình', 'gender': 'male', 'region': 'Miền Bắc', 'speed': 1.00, 'pitch': 0.0, 'desc': 'Trầm ấm, truyền cảm, hợp kể chuyện'},
+    {'id': 'tunvn_nu_ke_chuyen', 'name': 'Nữ kể chuyện', 'base_voice': 'Ngọc Linh', 'gender': 'female', 'region': 'Miền Bắc', 'speed': 1.03, 'pitch': 0.0, 'desc': 'Trong trẻo, giàu cảm xúc, hợp kể chuyện'},
+]
+
+
+class PersistentVieNeuEngine:
+    """Persistent in-memory VieNeu-TTS V3 Turbo (48kHz, ONNX INT8 / CUDA) engine (§03, §07).
+    Loads ONCE into RAM and reuses the live session & cached voice embeddings across all cues!"""
+
+    def __init__(self, models_root=MODELS_DIR):
+        self.models_root = Path(models_root)
+        self._tts = None
+        self._voice_cache = {}
+        self._voices_list = None
+        self._lock = threading.Lock()
+        self._device_used = 'CPU (ONNX INT8)'
+        self._init_elapsed_s = 0.0
+
+    def find_onnx_dir(self):
+        candidates = [
+            self.models_root / 'vieneu_v3' / 'vieneu-v3-turbo' / 'onnx_int8',
+            self.models_root / 'tts' / 'vieneu-v3-turbo' / 'onnx_int8',
+            self.models_root / 'vieneu_v3' / 'vieneu-v3-turbo-coherent' / 'onnx_int8',
+        ]
+        for c in candidates:
+            if c.is_dir() and (c / 'config.json').is_file():
+                return c
+        return None
+
+    def is_sdk_installed(self):
+        try:
+            import vieneu  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def is_available(self):
+        return self.is_sdk_installed() and (self.find_onnx_dir() is not None)
+
+    def _ensure_loaded(self, device='auto'):
+        with self._lock:
+            if self._tts is not None:
+                return self._tts
+            onnx_dir = self.find_onnx_dir()
+            if onnx_dir is None:
+                raise RuntimeError('Chưa tìm thấy trọng số VieNeu-TTS V3 Turbo (onnx_int8) trong thư mục models/vieneu_v3.')
+            os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
+            from vieneu.v3turbo import V3TurboVieNeuTTS
+            t0 = time.perf_counter()
+            dev_arg = 'cpu' if str(device or '').lower() == 'cpu' else 'auto'
+            self._tts = V3TurboVieNeuTTS(onnx_dir=str(onnx_dir), device=dev_arg)
+            self._init_elapsed_s = round(time.perf_counter() - t0, 2)
+            self._device_used = 'NVIDIA GPU (CUDA)' if ('cuda' in str(getattr(self._tts, 'device', '')).lower()) else 'CPU (ONNX INT8)'
+            return self._tts
+
+    def scan_voices(self, force=False):
+        """Query exact preset voices from installed VieNeu-TTS V3 Turbo SDK (§07)."""
+        if self._voices_list is not None and not force:
+            return list(self._voices_list)
+        if not self.is_available():
+            return []
+        try:
+            tts = self._ensure_loaded()
+            raw = tts.list_preset_voices() or []
+            out = []
+            for item in raw:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    desc, vid = str(item[0]), str(item[1])
+                elif isinstance(item, dict):
+                    vid = str(item.get('id') or item.get('name') or '')
+                    desc = str(item.get('label') or vid)
+                else:
+                    vid = desc = str(item)
+                low = desc.lower()
+                gender = 'female' if ('nữ' in low or 'female' in low) else 'male'
+                region = 'Miền Trung' if 'trung' in low else ('Miền Nam' if '· nam' in low or 'miền nam' in low else 'Miền Bắc')
+                out.append({
+                    'id': vid,
+                    'name': f'{desc}  [VieNeu V3 • Offline 48kHz]',
+                    'short_name': vid,
+                    'gender': gender,
+                    'region': region,
+                    'lang': 'vi-VN',
+                    'style': f'{region} • 48kHz Offline',
+                })
+            self._voices_list = out
+            return list(out)
+        except Exception:
+            return []
+
+    def _get_voice_obj(self, voice_id):
+        tts = self._ensure_loaded()
+        vid = str(voice_id or '').strip()
+        # Resolve TunVN Brand Preset name -> base voice if passed
+        for pr in TUNVN_VOICE_PRESETS:
+            if vid in (pr['id'], pr['name']):
+                vid = pr['base_voice']
+                break
+        with self._lock:
+            if vid in self._voice_cache:
+                return self._voice_cache[vid], vid
+            try:
+                vobj = tts.get_preset_voice(vid)
+                self._voice_cache[vid] = vobj
+                return vobj, vid
+            except Exception:
+                voices = tts.list_preset_voices() or []
+                if not voices:
+                    raise RuntimeError('VieNeu-TTS V3 Turbo không trả về giọng mẫu nào.')
+                fb_id = voices[0][1] if isinstance(voices[0], (tuple, list)) else str(voices[0])
+                vobj = tts.get_preset_voice(fb_id)
+                self._voice_cache[fb_id] = vobj
+                return vobj, fb_id
+
+    def synthesize_to_wav(self, text, dest_wav, voice_id='Xuân Vĩnh', device='auto'):
+        """Synthesize clean 48,000 Hz PCM WAV using the persistent VieNeu-TTS V3 Turbo session."""
+        spoken = (text or '').strip()
+        if not spoken:
+            raise ValueError('Nội dung lồng tiếng trống.')
+        tts = self._ensure_loaded(device=device)
+        vobj, used_vid = self._get_voice_obj(voice_id)
+        with self._lock:
+            wav_arr = tts.infer(text=spoken, voice=vobj)
+        import numpy as np
+        arr = np.asarray(wav_arr, dtype=np.float32).flatten()
+        if arr.size < 400:
+            raise RuntimeError(f'VieNeu-TTS V3 Turbo trả về audio quá ngắn cho giọng {used_vid}.')
+        peak = float(np.max(np.abs(arr))) if arr.size else 1.0
+        if peak > 0.98:
+            arr = arr * (0.95 / peak)
+        pcm16 = np.clip(arr * 32767.0, -32768, 32767).astype(np.int16)
+        sr = int(getattr(tts, 'sample_rate', 48000) or 48000)
+        dest = Path(dest_wav)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(dest), 'wb') as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm16.tobytes())
+        return str(dest), sr
+
+
 # Shared singletons (zero reload across dialogs / cues!)
+VIENEU_ENGINE = PersistentVieNeuEngine()
 PIPER_ENGINE = PersistentPiperEngine()
 WIN_TTS_ENGINE = WindowsSystemTTSEngine()
 
 
 def get_local_engines_inventory():
-    """Return honest, real disk & runtime status for every Free Local TTS engine (§16–§17)."""
+    """Return honest, real disk & runtime status for every Free Local TTS engine (§03-§06)."""
     piper_voices = PIPER_ENGINE.scan_voices()
     piper_ready = PIPER_ENGINE.is_available()
 
     vieneu_dir = MODELS_DIR / 'vieneu_v3'
-    vieneu_weights = vieneu_dir.is_dir() and any(vieneu_dir.rglob('*.onnx'))
-    vieneu_py = channels.interpreter('vieneu')
-    vieneu_ready = vieneu_py.is_file() and vieneu_weights
+    vieneu_onnx = VIENEU_ENGINE.find_onnx_dir()
+    vieneu_ready = VIENEU_ENGINE.is_available()
+    vieneu_cnt = len(VIENEU_ENGINE._voices_list) if VIENEU_ENGINE._voices_list else (14 if vieneu_ready else 0)
+
+    supertonic_dir = MODELS_DIR / 'tts' / 'supertonic-3'
+    supertonic_ready = supertonic_dir.is_dir() and any(supertonic_dir.rglob('*.onnx'))
 
     kokoro_dir = MODELS_DIR / 'kokoro' / 'kokoro-vietnamese'
     kokoro_weights = (kokoro_dir / 'kokoro_vi.onnx').is_file()
@@ -263,6 +419,34 @@ def get_local_engines_inventory():
 
     return [
         {
+            'id': 'vieneu',
+            'name': 'VieNeu-TTS V3 Turbo (Ưu tiên mặc định)',
+            'version': 'v3 Turbo • 48 kHz ONNX INT8',
+            'developer': 'pnnbao97 / VieNeu-TTS',
+            'language': 'Tiếng Việt (vi-VN • Bắc / Trung / Nam)',
+            'size_mb': _dir_size_mb(vieneu_dir),
+            'device': VIENEU_ENGINE._device_used if vieneu_ready else 'CPU (ONNX) / NVIDIA GPU',
+            'status': 'OFFLINE • Sẵn sàng (48 kHz)' if vieneu_ready else ('Đã có trọng số • Thiếu SDK vieneu' if vieneu_onnx else 'NOT INSTALLED'),
+            'ready': vieneu_ready,
+            'voices_count': vieneu_cnt,
+            'license': 'Apache-2.0 / Open',
+            'folder': str(vieneu_dir),
+        },
+        {
+            'id': 'supertonic3',
+            'name': 'Supertonic 3 (Dự phòng Offline nhẹ)',
+            'version': 'Supertone/supertonic-3 • ONNX',
+            'developer': 'Supertone',
+            'language': 'Đa ngôn ngữ (ONNX Runtime)',
+            'size_mb': _dir_size_mb(supertonic_dir),
+            'device': 'CPU (ONNX Runtime — máy cấu hình thấp)',
+            'status': 'OFFLINE • Sẵn sàng' if supertonic_ready else 'NOT INSTALLED (Nhấn Tải xuống)',
+            'ready': supertonic_ready,
+            'voices_count': len(list(supertonic_dir.rglob('*.json'))) if supertonic_ready else 0,
+            'license': 'Open Weights (HuggingFace)',
+            'folder': str(supertonic_dir),
+        },
+        {
             'id': 'piper',
             'name': 'Piper Vietnamese ONNX',
             'version': '1.8 / ONNX',
@@ -270,25 +454,11 @@ def get_local_engines_inventory():
             'language': 'Tiếng Việt (vi-VN)',
             'size_mb': _dir_size_mb(MODELS_DIR / 'piper'),
             'device': 'CPU (Siêu nhẹ, ~20× realtime)',
-            'status': 'Sẵn sàng [Miễn phí Local • Offline]' if piper_ready else 'Chưa cài đặt',
+            'status': 'OFFLINE • Sẵn sàng' if piper_ready else 'NOT INSTALLED',
             'ready': piper_ready,
             'voices_count': len(piper_voices),
             'license': 'MIT / CC-BY',
             'folder': str(MODELS_DIR / 'piper'),
-        },
-        {
-            'id': 'vieneu',
-            'name': 'VieNeu-TTS v3 Turbo / Nano',
-            'version': 'v3 Turbo (ONNX / CUDA)',
-            'developer': 'pnnbao97 / VieNeu-TTS',
-            'language': 'Tiếng Việt (vi-VN)',
-            'size_mb': _dir_size_mb(vieneu_dir),
-            'device': 'CPU & NVIDIA GPU (CUDA)',
-            'status': 'Sẵn sàng [Miễn phí Local • Offline]' if vieneu_ready else ('Đã có trọng số ONNX • Chưa cài runtime' if vieneu_weights else 'Chưa cài đặt'),
-            'ready': vieneu_ready,
-            'voices_count': 4 if vieneu_ready else 0,
-            'license': 'Apache-2.0 / Open',
-            'folder': str(vieneu_dir),
         },
         {
             'id': 'kokoro',
@@ -298,7 +468,7 @@ def get_local_engines_inventory():
             'language': 'Tiếng Việt (diem_trinh, hung_thinh, mai_linh)',
             'size_mb': _dir_size_mb(kokoro_dir),
             'device': 'CPU & GPU',
-            'status': 'Sẵn sàng [Miễn phí Local • Offline]' if kokoro_ready else ('Đã có kokoro_vi.onnx • Chưa cài runtime' if kokoro_weights else 'Chưa cài đặt'),
+            'status': 'OFFLINE • Sẵn sàng' if kokoro_ready else ('Đã có kokoro_vi.onnx • Chưa cài runtime' if kokoro_weights else 'NOT INSTALLED'),
             'ready': kokoro_ready,
             'voices_count': 3 if kokoro_ready else 0,
             'license': 'Apache-2.0',
@@ -312,7 +482,7 @@ def get_local_engines_inventory():
             'language': f"vi-VN ({len(win_vi)}) / Tổng ({len(win_voices)})",
             'size_mb': 0.0,
             'device': 'CPU (Offline hệ thống)',
-            'status': f"Sẵn sàng ({len(win_vi)} giọng vi-VN)" if win_vi else (f"Có {len(win_voices)} giọng (chưa cài gói vi-VN)" if win_voices else 'Không có giọng'),
+            'status': f"OFFLINE • Sẵn sàng ({len(win_vi)} giọng vi-VN)" if win_vi else (f"Có {len(win_voices)} giọng (chưa cài gói vi-VN)" if win_voices else 'UNAVAILABLE'),
             'ready': len(win_voices) > 0,
             'voices_count': len(win_voices),
             'license': 'Windows OS',
@@ -383,13 +553,17 @@ def open_local_model_manager(ui, on_changed=None):
                     with tempfile.TemporaryDirectory() as td:
                         out_w = Path(td) / 'test.wav'
                         txt = 'Xin chào, đây là giọng tiếng Việt chạy hoàn toàn ngoại tuyến trên DM Tun VN.'
-                        if eng_id == 'piper':
+                        if eng_id == 'vieneu':
+                            VIENEU_ENGINE.synthesize_to_wav(txt, out_w, voice_id='Xuân Vĩnh')
+                        elif eng_id == 'piper':
                             PIPER_ENGINE.synthesize_to_wav(txt, out_w, voice_id='ngoc-huyen')
                         elif eng_id == 'windows':
                             vs = WIN_TTS_ENGINE.scan_voices()
                             if not vs:
                                 raise RuntimeError('Không tìm thấy giọng Windows SAPI nào.')
                             WIN_TTS_ENGINE.synthesize_to_wav(txt, out_w, voice_name=vs[0]['id'])
+                        elif eng_id == 'supertonic3':
+                            raise RuntimeError('Supertonic 3 chưa tải trọng số ONNX. Nhấn "Tải xuống" để tải từ HuggingFace.')
                         else:
                             channels.generate(eng_id, [{'id': 1, 'voice': channels.VOICES[eng_id][0], 'text': txt}], Path(td), lambda m: None)
                             out_w = Path(td) / '0001.wav'
@@ -409,6 +583,23 @@ def open_local_model_manager(ui, on_changed=None):
                     mb.showinfo('Cài giọng Tiếng Việt Windows',
                                 'Mở Windows Settings → Time & Language → Speech → Add voices → chọn Vietnamese (Microsoft An / HoaiMy) để cài gói giọng tiếng Việt offline.',
                                 parent=win)
+                    return
+                if eng_id == 'supertonic3':
+                    log('Đang tải Supertonic 3 (Supertone/supertonic-3) từ HuggingFace vào thư mục tạm…')
+                    def run_st():
+                        try:
+                            from huggingface_hub import snapshot_download
+                            tmp_d = MODELS_DIR / 'tts' / '_tmp_supertonic3'
+                            dst_d = MODELS_DIR / 'tts' / 'supertonic-3'
+                            tmp_d.mkdir(parents=True, exist_ok=True)
+                            snapshot_download(repo_id='Supertone/supertonic-3', local_dir=str(tmp_d))
+                            if dst_d.exists():
+                                shutil.rmtree(dst_d, ignore_errors=True)
+                            tmp_d.replace(dst_d)
+                            ui.q.put(lambda: (log('✓ Đã tải xong Supertonic 3!'), render_cards(), on_changed() if on_changed else None))
+                        except Exception as exc:
+                            ui.q.put(lambda e=str(exc): log(f'✖ Lỗi tải Supertonic 3: {e}'))
+                    threading.Thread(target=run_st, daemon=True).start()
                     return
                 log(f'Đang cài môi trường riêng cho {ename} trong nền (.tts/{eng_id})…')
                 def run_inst():

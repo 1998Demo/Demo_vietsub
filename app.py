@@ -62,9 +62,14 @@ def main():
                     import faster_whisper, ctranslate2  # noqa: F401
                 except Exception as fw_exc:
                     fw_ok = f'err:{fw_exc}'
+                vn_ok = 'ok'
+                try:
+                    import vieneu, vn_tts_normalizer  # noqa: F401
+                except Exception as vn_exc:
+                    vn_ok = f'err:{vn_exc}'
                 if out_f is not None:
                     out_f.write_text(
-                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|stt_fw={fw_ok}|exe={sys.executable}\n",
+                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|stt_fw={fw_ok}|tts_vn={vn_ok}|exe={sys.executable}\n",
                         encoding='utf-8',
                     )
             finally:

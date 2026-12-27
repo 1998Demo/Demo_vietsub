@@ -50,6 +50,7 @@ import channels
 import local_tts_hub as LTH
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
+import vn_tts_normalizer as VTN
 
 DM_DIR = Path.home() / '.dm_editor'
 TTS_CACHE_DIR = DM_DIR / 'tts_cache'
@@ -166,26 +167,54 @@ def _build_windows_voice_entries():
     return [{'id': '', 'name': 'Không tìm thấy giọng Windows TTS', 'gender': 'female', 'lang': '', 'style': 'Offline OS'}]
 
 
-# ── REAL TTS PROVIDERS & VERIFIED VOICE CATALOG (§04, §05, §16) ──────────────
+def _build_vieneu_voice_entries():
+    entries = []
+    # 10 Official TunVN Brand Voice Presets (§08) mapped to real VieNeu V3 Turbo voices
+    for pr in LTH.TUNVN_VOICE_PRESETS:
+        entries.append({
+            'id': pr['base_voice'],
+            'name': f"★ {pr['name']} ({pr['base_voice']} • {pr['region']})",
+            'gender': pr['gender'],
+            'lang': 'vi-VN',
+            'style': f"TunVN Preset • {pr['speed']:.2f}x",
+        })
+    # Real 14 VieNeu-TTS V3 Turbo SDK preset voices (§07)
+    base_14 = [
+        ('Xuân Vĩnh', 'Xuân Vĩnh — Nam · Nam · Tự nhiên', 'male', 'Miền Nam'),
+        ('Trúc Ly', 'Trúc Ly — Nữ · Bắc · Tự nhiên', 'female', 'Miền Bắc'),
+        ('Minh Đức', 'Minh Đức — Nam · Bắc · Tin tức', 'male', 'Miền Bắc'),
+        ('Phạm Tuyên', 'Phạm Tuyên — Nam · Bắc · Tự nhiên', 'male', 'Miền Bắc'),
+        ('Thanh Bình', 'Thanh Bình — Nam · Bắc · Kể chuyện', 'male', 'Miền Bắc'),
+        ('Thái Sơn', 'Thái Sơn — Nam · Nam · Kể chuyện', 'male', 'Miền Nam'),
+        ('Minh Triết', 'Minh Triết — Nam · Nam · Tin tức', 'male', 'Miền Nam'),
+        ('Quang Sơn', 'Quang Sơn — Nam · Trung · Tự nhiên', 'male', 'Miền Trung'),
+        ('Đoan Trang', 'Đoan Trang — Nữ · Bắc · Tự nhiên', 'female', 'Miền Bắc'),
+        ('Ngọc Linh', 'Ngọc Linh — Nữ · Bắc · Kể chuyện', 'female', 'Miền Bắc'),
+        ('Mai Anh', 'Mai Anh — Nữ · Bắc · Tin tức', 'female', 'Miền Bắc'),
+        ('Thục Đoan', 'Thục Đoan — Nữ · Nam · Kể chuyện', 'female', 'Miền Nam'),
+        ('Thùy Dung', 'Thùy Dung — Nữ · Nam · Tin tức', 'female', 'Miền Nam'),
+        ('Ngọc Trân', 'Ngọc Trân — Nữ · Trung · Tự nhiên', 'female', 'Miền Trung'),
+    ]
+    for vid, disp, gen, reg in base_14:
+        entries.append({'id': vid, 'name': f'{disp}  [Offline 48kHz]', 'gender': gen, 'lang': 'vi-VN', 'style': reg})
+    return entries
+
+
+# ── REAL TTS PROVIDERS & VERIFIED VOICE CATALOG (§03, §04, §05, §07, §08) ────
 PROVIDER_CATALOG = {
+    'VieNeu-TTS v3 (Local)': {
+        'models': ['pnnbao-ump/VieNeu-TTS-v3-Turbo (ONNX 48kHz)'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'OFFLINE • 48 kHz • Không cần API',
+        'voices': _build_vieneu_voice_entries(),
+    },
     'Piper TTS (Local)': {
         'models': ['piper-onnx-local'],
         'supports_emotion': False,
         'supports_pitch': True,
-        'quota_unit': 'Miễn phí Local • Offline',
+        'quota_unit': 'OFFLINE • Siêu nhẹ CPU',
         'voices': _build_piper_voice_entries(),
-    },
-    'VieNeu-TTS v3 (Local)': {
-        'models': ['vieneu-v3-turbo', 'vieneu-v3-nano'],
-        'supports_emotion': False,
-        'supports_pitch': True,
-        'quota_unit': 'Miễn phí Local • CPU / NVIDIA GPU',
-        'voices': [
-            {'id': 'Hải Đăng', 'name': 'Hải Đăng (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
-            {'id': 'Minh Quân', 'name': 'Minh Quân (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
-            {'id': 'Xuân Vĩnh', 'name': 'Xuân Vĩnh (Nam • VieNeu Local)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Local'},
-            {'id': 'Ngọc Linh', 'name': 'Ngọc Linh (Nữ • VieNeu Local)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Local'},
-        ],
     },
     'Kokoro Vietnamese (Local)': {
         'models': ['kokoro-vi-v1.0-onnx'],
@@ -360,13 +389,14 @@ def measure_wav_ms(path: Path) -> int:
 
 
 def load_voice_prefs() -> dict:
+    has_vn = LTH.VIENEU_ENGINE.is_available()
     defaults = {
-        'provider': 'Microsoft Edge Neural TTS',
-        'model': 'edge-neural-vi-vn',
-        'voice_main': 'vi-VN-NamMinhNeural',
+        'provider': 'VieNeu-TTS v3 (Local)' if has_vn else 'Microsoft Edge Neural TTS',
+        'model': 'pnnbao-ump/VieNeu-TTS-v3-Turbo (ONNX 48kHz)' if has_vn else 'edge-neural-vi-vn',
+        'voice_main': 'Xuân Vĩnh' if has_vn else 'vi-VN-NamMinhNeural',
         'dual_voice': True,
-        'voice_male': 'vi-VN-NamMinhNeural',
-        'voice_female': 'vi-VN-HoaiMyNeural',
+        'voice_male': 'Xuân Vĩnh' if has_vn else 'vi-VN-NamMinhNeural',
+        'voice_female': 'Trúc Ly' if has_vn else 'vi-VN-HoaiMyNeural',
         'genre': 'Tự động phân tích',
         'auto_emotion': True,
         'emotion': 'Bình thường',
@@ -427,30 +457,36 @@ def clear_checkpoint():
 
 # ── PROVIDER STATUS & SYNTHESIS BACKEND (§04, §14, §16) ──────────────────────
 def provider_status(ui, provider_name: str):
-    """Return (ready_bool, status_text) based on real installed packages/keys."""
+    """Return (ready_bool, status_text) based on real installed packages/keys (§05)."""
+    if provider_name == 'VieNeu-TTS v3 (Local)':
+        return (True, f'OFFLINE • Sẵn sàng 48kHz ({LTH.VIENEU_ENGINE._device_used})') if LTH.VIENEU_ENGINE.is_available() else (False, 'NOT INSTALLED (Thiếu SDK/trọng số VieNeu V3)')
+    if provider_name == 'Piper TTS (Local)':
+        return (True, f'OFFLINE • Sẵn sàng ({len(LTH.PIPER_ENGINE.scan_voices())} giọng)') if LTH.PIPER_ENGINE.is_available() else (False, 'NOT INSTALLED (Chưa tải model Piper vi_VN)')
+    if provider_name == 'Windows System TTS (Offline)':
+        vs = LTH.WIN_TTS_ENGINE.scan_voices()
+        return (True, f'OFFLINE • Windows OS ({len(vs)} giọng)') if vs else (False, 'UNAVAILABLE')
     if provider_name == 'Microsoft Edge Neural TTS':
-        return (True, 'Đã kết nối') if edge_tts is not None else (False, 'Không khả dụng (chưa cài edge-tts)')
+        return (True, 'FREE TIER • Trực tuyến (Microsoft Neural)') if edge_tts is not None else (False, 'UNAVAILABLE (chưa cài edge-tts)')
     if provider_name == 'Google Gemini TTS':
         if getattr(ui, 'gemini', None) and ui.gemini.has_key:
-            return True, 'Đã kết nối'
+            return True, 'ONLINE • Đã kết nối Google API'
         return False, 'Chưa cấu hình (Thiếu Google API Key)'
     if provider_name == 'OpenAI TTS':
         ok = bool(ui.keys.get('OpenAI', os.getenv('OPENAI_API_KEY', '')).strip())
-        return (True, 'Đã kết nối') if ok else (False, 'Chưa cấu hình (Thiếu OpenAI API Key)')
-    if provider_name == 'Piper TTS (Local)':
-        m_dir = Path(__file__).resolve().parent / 'models'
-        has_onnx = m_dir.is_dir() and any(m_dir.rglob('vi_VN*.onnx'))
-        return (True, 'Đã kết nối (Local)') if has_onnx else (False, 'Chưa tải model Piper vi_VN')
-    return False, 'Không khả dụng'
+        return (True, 'PAID • Đã kết nối OpenAI API') if ok else (False, 'Chưa cấu hình (Thiếu OpenAI API Key)')
+    return False, 'UNAVAILABLE'
 
 
 def _ffmpeg_convert_and_fit(src_audio: Path, dst_wav: Path, target_ms: int = 0,
-                            speed: float = 1.0, pitch_st: float = 0.0, sync_mode: str = ''):
-    """Convert to clean 24kHz mono WAV, trim leading/trailing silence, and apply gentle pitch-preserving tempo fit (§14)."""
-    af = ['silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB:detection=peak']
+                            speed: float = 1.0, pitch_st: float = 0.0, sync_mode: str = '',
+                            out_sr: int = 48000):
+    """Preserve high-fidelity 48kHz mono WAV, trim gentle leading silence (NEVER cuts final syllable!),
+    and apply pitch-preserving tempo fit (0.90x..1.12x preferred, 1.20x max §14)."""
+    sr = int(out_sr or 48000)
+    af = ['silenceremove=start_periods=1:start_silence=0.03:start_threshold=-48dB:detection=peak']
     if abs(pitch_st) >= 0.2:
         factor = 2.0 ** (pitch_st / 12.0)
-        af.append(f'asetrate=24000*{factor:.4f},aresample=24000,atempo={1.0/factor:.4f}')
+        af.append(f'asetrate={sr}*{factor:.4f},aresample={sr},atempo={1.0/factor:.4f}')
     if abs(speed - 1.0) >= 0.02:
         sp = max(0.5, min(2.0, float(speed)))
         af.append(f'atempo={sp:.3f}')
@@ -458,18 +494,18 @@ def _ffmpeg_convert_and_fit(src_audio: Path, dst_wav: Path, target_ms: int = 0,
     tmp1 = dst_wav.with_suffix('.tmp1.wav')
     cmd = [
         'ffmpeg', '-y', '-nostdin', '-v', 'error', '-i', str(src_audio),
-        '-af', ','.join(af), '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', str(tmp1),
+        '-af', ','.join(af), '-ar', str(sr), '-ac', '1', '-c:a', 'pcm_s16le', str(tmp1),
     ]
     subprocess.run(cmd, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     actual_ms = measure_wav_ms(tmp1)
-    # Gentle auto-fit if synthesized clip exceeds target slot (0.92x..1.08x preferred, up to 1.15x max §14)
+    # Gentle auto-fit if synthesized clip exceeds target slot (0.90x..1.12x preferred, max 1.20x — NEVER 1.5x/2.0x!)
     if target_ms > 200 and actual_ms > target_ms * 1.04 and 'Điều chỉnh video' not in (sync_mode or ''):
-        needed = min(1.15, max(1.0, actual_ms / float(target_ms)))
+        needed = min(1.20, max(1.0, actual_ms / float(target_ms)))
         if needed >= 1.03:
             cmd2 = [
                 'ffmpeg', '-y', '-nostdin', '-v', 'error', '-i', str(tmp1),
-                '-af', f'atempo={needed:.3f}', '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', str(dst_wav),
+                '-af', f'atempo={needed:.3f}', '-ar', str(sr), '-ac', '1', '-c:a', 'pcm_s16le', str(dst_wav),
             ]
             subprocess.run(cmd2, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             tmp1.unlink(missing_ok=True)
@@ -482,8 +518,20 @@ def _ffmpeg_convert_and_fit(src_audio: Path, dst_wav: Path, target_ms: int = 0,
 def synthesize_one_cue(ui, text: str, provider: str, model_id: str, voice_id: str,
                        dst_wav: Path, speed=1.0, pitch_st=0.0, emotion='Bình thường',
                        genre='Tự động phân tích', target_ms=0, sync_mode='') -> int:
-    """Synthesize a single cue via the selected real provider and save normalized 24kHz WAV."""
+    """Synthesize a single cue via the selected real provider (with Vietnamese TTS normalizer §17)."""
     dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    text = VTN.normalize_vn_tts_text(text)
+    if not text:
+        raise ValueError('Nội dung lồng tiếng trống sau khi chuẩn hóa.')
+
+    if provider == 'VieNeu-TTS v3 (Local)':
+        tmp_raw = dst_wav.with_suffix('.vn3.wav')
+        _p, sr = LTH.VIENEU_ENGINE.synthesize_to_wav(text, tmp_raw, voice_id=voice_id or 'Xuân Vĩnh')
+        try:
+            dur = _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode, out_sr=sr)
+        finally:
+            tmp_raw.unlink(missing_ok=True)
+        return dur
     if provider == 'Microsoft Edge Neural TTS':
         if edge_tts is None:
             raise RuntimeError('Chưa cài thư viện edge-tts.')
@@ -678,6 +726,8 @@ class VoiceStudioRunner:
         if th != 'Auto' and th.isdigit():
             return max(1, min(16, int(th)))
         prov = self.cfg['provider']
+        if prov == 'VieNeu-TTS v3 (Local)':
+            return 1  # Persistent in-memory ONNX session — optimal single worker with zero lock contention
         if prov == 'Microsoft Edge Neural TTS':
             return 6
         if prov == 'Piper TTS (Local)':
