@@ -591,7 +591,11 @@ class IconManager:
                 return
             st = 'hover' if entering else (info['state_fn']() if info['state_fn'] else 'normal')
             sz = self.cfg['sidebar_size'] if info['size'] == 'sidebar' else info['size']
+            state_key = (info['icon_id'], sz, st, info['circular'], self.tm.name)
+            if getattr(widget, '_icon_state_key', None) == state_key:
+                return
             ph = self.get(info['icon_id'], size=sz, state=st, circular=info['circular'])
+            widget._icon_state_key = state_key
             widget._icon_ref = ph
             widget.configure(image=ph)
         except tk.TclError:
@@ -605,6 +609,7 @@ class IconManager:
             st = info['state_fn']() if info['state_fn'] else 'normal'
             sz = self.cfg['sidebar_size'] if info['size'] == 'sidebar' else info['size']
             ph = self.get(info['icon_id'], size=sz, state=st, circular=info['circular'])
+            widget._icon_state_key = (info['icon_id'], sz, st, info['circular'], self.tm.name)
             widget._icon_ref = ph
             widget.configure(image=ph)
         except tk.TclError:

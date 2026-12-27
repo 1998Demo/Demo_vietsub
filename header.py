@@ -19,6 +19,7 @@ import branding_manager
 import icons as base_icons
 import studio_core as C
 import themes
+import ui_perf_monitor
 
 APP_NAME = branding_manager.APP_NAME
 APP_VERSION = branding_manager.APP_VERSION
@@ -291,6 +292,11 @@ class Win32WindowController:
             nw = self.root.winfo_width()
             nx = max(0, rx - nw // 2)
             self.root.geometry(f'+{nx}+0')
+        # Prefer OS-native Win32 system move (WM_NCLBUTTONDOWN / HTCAPTION):
+        # zero Tk geometry() flicker, full Windows Snap Layout, multi-monitor & DPI support.
+        if sys.platform == 'win32' and ui_perf_monitor.native_system_move(self.root):
+            self._drag_origin = None
+            return
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def do_drag(self, event):
@@ -1096,6 +1102,8 @@ class HeaderBar(tk.Frame):
             ('Ẩn / Hiện Timeline', lambda: self.ui.apply_layout_preset('toggle_timeline')),
             None,
             ('Khôi phục bố cục', lambda: self.ui.apply_layout_preset('reset')),
+            None,
+            ('Giao diện & Chống nhấp nháy…', lambda: ui_perf_monitor.open_appearance_perf_dialog(self.ui)),
         ]
         for it in items:
             if it is None:

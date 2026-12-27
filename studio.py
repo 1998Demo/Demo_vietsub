@@ -18,6 +18,7 @@ import chatgpt_account_dialog
 import performance_engine
 import hardware_manager
 import subtitle_style_panel
+import ui_perf_monitor
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -131,6 +132,18 @@ class Studio:
     self.brand.apply_window_icon(r)
     self.icon_mgr=icon_system.IconManager(r,self.tm)
     r._icon_manager=self.icon_mgr
+    self.ui_perf_prefs=ui_perf_monitor.load_ui_perf_prefs()
+    self.ui_diag=ui_perf_monitor.UIPerfDiagnostics(self.ui_perf_prefs)
+    if self.ui_perf_prefs.get('disable_all_fx',False):
+        self.icon_mgr.cfg['hover_effect']=False
+    self._panel_pages={}
+    self._right_tab_btns={}
+    self._right_static_pages={}
+    self._right_scroll_y={}
+    self._last_insp_sig=None
+    self._last_view_size=None
+    self._last_tl_size=None
+    self._last_rail_fit=None
     self.theme_name=self.theme=self.tm.name
     self.custom=self.tm.custom
     self.palette=self.tm.colors
@@ -210,7 +223,13 @@ class Studio:
     foot=box(r,'bottom',bg='footer_bg');self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu','status_ok')
     label(foot,'DM Editor   '+header.get_app_version(),'text_muted',9,side='right')
     self.foot=foot
-    outer=tk.PanedWindow(r,bg=self.tm.get('divider'),bd=0,sashwidth=4);outer.pack(fill='both',expand=True)
+    # Persistent Stacked Workspace Container (Editor + lazy TTS) — zero pack_forget flicker!
+    self.workspace_stack=tk.Frame(r,bg=self.tm.get('app_bg'),bd=0,highlightthickness=0)
+    self.workspace_stack._bg_role='app_bg'
+    self.tm.register(self.workspace_stack,bg='app_bg')
+    self.workspace_stack.pack(fill='both',expand=True)
+    outer=tk.PanedWindow(self.workspace_stack,bg=self.tm.get('divider'),bd=0,sashwidth=4)
+    outer.place(relx=0,rely=0,relwidth=1,relheight=1)
     self.tm.register(outer,bg='divider')
     left=tk.PanedWindow(outer,orient='vertical',bg=self.tm.get('divider'),bd=0,sashwidth=4)
     self.tm.register(left,bg='divider')
@@ -265,8 +284,13 @@ class Studio:
         show_lbl=self.icon_mgr.cfg.get('show_labels',True) and e.height>=420
         avail=max(20,(e.height-8)//n-(18 if show_lbl else 6))
         sz=min(self.icon_mgr.cfg.get('sidebar_size',32),avail)
+        fit_key=(sz,show_lbl,avail>=28)
+        if fit_key==self._last_rail_fit:return
+        self._last_rail_fit=fit_key
         for name,w in self.railbuttons.items():
-            ph=self.icon_mgr.get('rail_'+w.glyph,size=sz,state='active' if getattr(self,'page',None)==name else 'normal',circular=True)
+            st='active' if getattr(self,'page',None)==name else 'normal'
+            ph=self.icon_mgr.get('rail_'+w.glyph,size=sz,state=st,circular=True)
+            w._icon_state_key=('rail_'+w.glyph,sz,st,True,self.tm.name)
             w._icon_ref=ph
             w.configure(image=ph,pady=1 if avail>=28 else 0,compound='top',text=name if show_lbl else '')
     rail.bind('<Configure>',fitrail)
@@ -394,7 +418,12 @@ class Studio:
         else:self.vertical=sc
         self.tl.configure(**{('x' if ori=='horizontal' else 'y')+'scrollcommand':sc.set})
     self.tl.pack(fill='both',expand=True)
-    for event,fn in [('<Configure>',lambda e:self.draw()),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),('<Control-MouseWheel>',self._tl_ctrl_wheel)]:
+    def _on_tl_configure(e):
+        sz=(e.width,e.height)
+        if sz==self._last_tl_size:return
+        self._last_tl_size=sz
+        self.schedule_draw()
+    for event,fn in [('<Configure>',_on_tl_configure),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),('<Control-MouseWheel>',self._tl_ctrl_wheel)]:
         self.tl.bind(event,fn)
     def _global_key(e,fn,kname):
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
@@ -528,11 +557,18 @@ class Studio:
  def _on_pan_end(self,_e):
     self._pan_drag=None
 
- def _on_view_configure(self,_e):
+ def _on_view_configure(self,e):
+    sz=(e.width,e.height)
+    if sz==self._last_view_size:return
+    prev=self._last_view_size
+    self._last_view_size=sz
     if not self.m.get('file'):
         self.refresh();return
     if self._last_frame and not self.playing:
         self._repaint_cached_frame()
+    # Never interrupt/restart active video playback on minor resize jitter!
+    if self.playing and prev is not None and abs(sz[0]-prev[0])<96 and abs(sz[1]-prev[1])<96:
+        return
     if getattr(self,'_view_cfg_timer',None):
         self.r.after_cancel(self._view_cfg_timer)
     self._view_cfg_timer=self.r.after(140,lambda:(setattr(self,'_view_cfg_timer',None),self.refresh(self.playing)))
@@ -620,15 +656,17 @@ class Studio:
     self.status('Đã quay lại Timeline')
 
  def switch_workspace(self,mode):
+    t0=time.perf_counter()
     if mode=='TTS':
-        self.outer.pack_forget()
-        if self.tts_view is None:self.tts_view=header.TTSWorkspace(self.r,self)
-        self.tts_view.pack(fill='both',expand=True,before=self.foot)
+        if self.tts_view is None:
+            self.tts_view=header.TTSWorkspace(self.workspace_stack,self)
+            self.tts_view.place(relx=0,rely=0,relwidth=1,relheight=1)
+        self.tts_view.tkraise()
         self.status('Không gian TTS Studio')
     else:
-        if self.tts_view is not None:self.tts_view.pack_forget()
-        self.outer.pack(fill='both',expand=True,before=self.foot)
+        self.outer.tkraise()
         self.status('Chế độ Editor')
+    self.ui_diag.record_op('tab:workspace_'+mode,(time.perf_counter()-t0)*1000.0)
 
  def new_session(self):
     if self.busy:return self.status('Chờ tác vụ kết thúc')
@@ -750,27 +788,35 @@ class Studio:
     return self.theme_name+(' *' if self.custom else '')+'  ▾'
 
  def theme_change(self,name,custom=None,density=None,font_size=None,font_family=None,icon_size=None,icon_cfg=None,save_now=True):
+    # Skip redundant theme apply when nothing actually changed
+    if (name==self.tm.name and custom is None and density is None and font_size is None
+            and font_family is None and icon_size is None and icon_cfg is None):
+        return
+    t0=time.perf_counter()
     xv=self.tl.xview() if hasattr(self,'tl') else (0.0,1.0)
     yv=self.tl.yview() if hasattr(self,'tl') else (0.0,1.0)
-    try:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=save_now)
-    except OSError:
-        self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=False)
-        save_err=True
-    else:
-        save_err=False
-    self.theme_name=self.theme=self.tm.name
-    self.custom=self.tm.custom
-    globals().update(self.palette)
-    self.r.option_add('*Font',f'{{{self.tm.font_family}}} -{self.tm.font_size}')
-    self.widget_styles()
-    self.themebutton.config(text=self.theme_label())
-    self.dot.itemconfig('dot',fill=self.palette['accent'])
-    self.draw();self.tiles()
-    try:
-        self.tl.xview_moveto(xv[0]);self.tl.yview_moveto(yv[0])
-    except Exception:pass
-    if not self.m['file']:self.refresh()
+    save_err=False
+    opt_disp=self.ui_perf_prefs.get('optimize_display',True)
+    with ui_perf_monitor.win32_redraw_batch(self.r,enabled=opt_disp):
+        try:
+            self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=save_now)
+        except OSError:
+            self.palette=self.tm.apply(name=name,custom=custom,density=density,font_size=font_size,font_family=font_family,icon_size=icon_size,icon_cfg=icon_cfg,save_now=False)
+            save_err=True
+        self.theme_name=self.theme=self.tm.name
+        self.custom=self.tm.custom
+        globals().update(self.palette)
+        self.r.option_add('*Font',f'{{{self.tm.font_family}}} -{self.tm.font_size}')
+        self.widget_styles()
+        self.themebutton.config(text=self.theme_label())
+        self.dot.itemconfig('dot',fill=self.palette['accent'])
+        self._last_rail_fit=None
+        self.draw();self.tiles()
+        try:
+            self.tl.xview_moveto(xv[0]);self.tl.yview_moveto(yv[0])
+        except Exception:pass
+        if not self.m['file']:self.refresh()
+    self.ui_diag.record_op('theme_apply',(time.perf_counter()-t0)*1000.0)
     if save_err:self.status('Đã đổi theme nhưng không ghi được tùy chọn');return
     self.status('Giao diện   •   '+self.theme_name)
  def status(self,s):self.state.config(text=str(s)[:126])
@@ -1014,25 +1060,42 @@ class Studio:
     if name=='Sticker':return self.add('V2')
     if name=='Blur' or name=='Xóa sub':return self.draw_blur()
     if name=='Text':return self.add('T1')
+    t0=time.perf_counter()
+    prev_page=getattr(self,'page',None)
     self.page=name
     for n,w in self.railbuttons.items():
         if n==name:self.tm.rebind(w,bg='active_bg',fg='accent',activebackground='active_bg',activeforeground='accent')
-        else:self.tm.rebind(w,bg='sidebar_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
-    p=self.lib;clear(p)
-    if name=='Media':
-        self.media_panel=media_library.MediaLibraryPanel(p,self,self.media_mgr)
-        self.media_panel.pack(fill='both',expand=True)
-        return
-    self.media_panel=None
-    if name=='Phụ đề':
-        self.sub_style_panel=subtitle_style_panel.LiveSubtitleStylePanel(p,self)
-        self.sub_style_panel.pack(fill='both',expand=True)
-        return
-    self.sub_style_panel=None
-    label(box(p,bg='main_panel_bg'),name,'text_primary',11,True)
-    entries={'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
-        'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
-    for title,fn in entries[name]:btn(p,title,fn,False,'top',anchor='w')
+        elif n==prev_page or prev_page is None:
+            self.tm.rebind(w,bg='sidebar_bg',fg='text_secondary',activebackground='hover_bg',activeforeground='text_primary')
+    # Persistent Lazy Widget Stack: create each sidebar page ONCE and switch via tkraise()!
+    page_w=self._panel_pages.get(name)
+    if page_w is None or not page_w.winfo_exists():
+        p=self.lib
+        if name=='Media':
+            page_w=media_library.MediaLibraryPanel(p,self,self.media_mgr)
+            self.media_panel=page_w
+        elif name=='Phụ đề':
+            page_w=subtitle_style_panel.LiveSubtitleStylePanel(p,self)
+            self.sub_style_panel=page_w
+        else:
+            page_w=tk.Frame(p,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
+            page_w._bg_role='main_panel_bg'
+            self.tm.register(page_w,bg='main_panel_bg')
+            label(box(page_w,bg='main_panel_bg'),name,'text_primary',11,True)
+            entries={'LUT':[('Nhập LUT .cube',self.lut),('Chỉnh màu',lambda:self.add('F1'))],
+                'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
+            for title,fn in entries.get(name,[]):btn(page_w,title,fn,False,'top',anchor='w')
+        page_w.place(relx=0,rely=0,relwidth=1,relheight=1)
+        self._panel_pages[name]=page_w
+    else:
+        if name=='Media':self.media_panel=page_w
+        elif name=='Phụ đề':
+            self.sub_style_panel=page_w
+            if hasattr(page_w,'sync_from_selection'):
+                try:page_w.sync_from_selection()
+                except Exception:pass
+    page_w.tkraise()
+    self.ui_diag.record_op('tab:left_'+name,(time.perf_counter()-t0)*1000.0)
  def folder(self):
     if self.media_panel:return self.media_panel.import_folder(False)
     d=fd.askdirectory()
@@ -1367,73 +1430,139 @@ class Studio:
     if not self.m['audio']:return self.status('Không có âm thanh')
     p=fd.asksaveasfilename(defaultextension='.wav')
     if p:self.job(lambda:L.run(C.base()+['-i',self.m['file'],'-vn','-n',p]),lambda _:self.status('Đã tách âm'))
+ def _ensure_right_tab_bar(self,active_tab):
+    if not self._right_tab_btns:
+        for name in ('AI Edit','Inspector','API'):
+            w=btn(self.tabs,name,lambda n=name:self.inspector(n),name==active_tab)
+            self._right_tab_btns[name]=w
+        return
+    for name,w in self._right_tab_btns.items():
+        if name==active_tab:
+            self.tm.rebind(w,bg='accent',fg='active_button_text',activebackground='accent_hover',activeforeground='active_button_text')
+        else:
+            self.tm.rebind(w,bg='button_bg',fg='button_text',activebackground='hover_bg',activeforeground='text_primary')
+
  def inspector(self,tab=None):
+    t0=time.perf_counter()
     c=self.current()
+    prev_tab=getattr(self,'tab',None)
+    if prev_tab in ('AI Edit','Inspector','API'):
+        try:self._right_scroll_y[prev_tab]=self.rc.yview()[0]
+        except Exception:pass
     tab=tab or ('Inspector' if c else 'AI Edit')
-    self.tab=tab;clear(self.tabs);clear(self.prop);self.rc.yview_moveto(0)
-    for name in ('AI Edit','Inspector','API'):
-        btn(self.tabs,name,lambda n=name:self.inspector(n),name==tab)
-    p=self.prop
-    def caption(s):label(box(p,bg='main_panel_bg'),s,'text_primary',12,True)
+    self.tab=tab
+    self._ensure_right_tab_bar(tab)
+
+    # Persistent container cache inside self.prop for AI Edit & API (zero widget destroy/rebuild!)
+    def show_right_page(key):
+        for k_p,fr in list(self._right_static_pages.items()):
+            if fr.winfo_exists():
+                if k_p==key:
+                    if not fr.winfo_ismapped():fr.pack(fill='both',expand=True)
+                else:
+                    if fr.winfo_ismapped():fr.pack_forget()
+
+    def caption_in(parent,s):label(box(parent,bg='main_panel_bg'),s,'text_primary',12,True)
+
     if tab=='AI Edit':
-        card=box(p,bg='card_bg',padx=8,pady=8,highlightthickness=1,highlightbackground=self.tm.get('border_secondary'))
-        self.tm.register(card,bg='card_bg',highlightbackground='border_secondary')
-        card.pack_configure(pady=10,padx=4)
-        label(box(card,bg='card_bg'),'✦  DM AI Editor','accent',11,True)
-        msg=label(box(card,bg='card_bg'),self.reply,'text_secondary',10,wraplength=210,justify='left')
-        card.bind('<Configure>',lambda e:msg.config(wraplength=max(165,e.width-34)))
-        label(box(p,bg='main_panel_bg'),'Công cụ nhanh','text_muted',9,True)
-        for title in ['Dịch','Kiểm duyệt','Lồng tiếng']:
-            btn(p,title,lambda t=title:self.dialog(t),False,'top',anchor='w')
+        fr=self._right_static_pages.get('AI Edit')
+        if fr is None or not fr.winfo_exists():
+            fr=tk.Frame(self.prop,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
+            fr._bg_role='main_panel_bg';self.tm.register(fr,bg='main_panel_bg')
+            card=box(fr,bg='card_bg',padx=8,pady=8,highlightthickness=1,highlightbackground=self.tm.get('border_secondary'))
+            self.tm.register(card,bg='card_bg',highlightbackground='border_secondary')
+            card.pack_configure(pady=10,padx=4)
+            label(box(card,bg='card_bg'),'✦  DM AI Editor','accent',11,True)
+            msg=label(box(card,bg='card_bg'),self.reply,'text_secondary',10,wraplength=210,justify='left')
+            self._ai_reply_lbl=msg
+            card.bind('<Configure>',lambda e,m=msg:m.config(wraplength=max(165,e.width-34)))
+            label(box(fr,bg='main_panel_bg'),'Công cụ nhanh','text_muted',9,True)
+            for title in ['Dịch','Kiểm duyệt','Lồng tiếng']:
+                btn(fr,title,lambda t=title:self.dialog(t),False,'top',anchor='w')
+            self._right_static_pages['AI Edit']=fr
+        elif getattr(self,'_ai_reply_lbl',None) and self._ai_reply_lbl.winfo_exists():
+            self._ai_reply_lbl.config(text=self.reply)
+        show_right_page('AI Edit')
+        self.rc.yview_moveto(self._right_scroll_y.get('AI Edit',0.0))
+        self.ui_diag.record_op('tab:right_AI Edit',(time.perf_counter()-t0)*1000.0)
         return
+
     if tab=='API':
-        caption('Kết nối AI (Lưu 1 lần · Tự nạp)')
-        btn(p,'✦ Google Gemini Manager 2026…',lambda:gemini_settings_dialog.open_gemini_manager(self),True,'top')
-        btn(p,'💬 ChatGPT Account (Không cần API Key)…',lambda:chatgpt_account_dialog.open_chatgpt_account_dialog(self),False,'top')
-        _cg_st=self.chatgpt.get_status()
-        label(box(p),f'ChatGPT Account: {_cg_st}','status_ok' if self.chatgpt.has_plan_permission else 'text_muted',9,wraplength=210,justify='left')
-        provider=value(self.defaults.get('provider','Gemini'));model=value('');key=value('')
-        combo(box(p),provider,['Gemini','OpenAI'],18)
-        label(box(p),'ID model',DIM);entry(box(p),model,20)
-        label(box(p),'API key',DIM);entry(box(p),key,20).config(show='•')
-        st_lbl=label(box(p),'',DIM,wraplength=210,justify='left')
-        def reload(*_):
-            n=provider.get()
-            saved_k,src=gemini_provider.ApiCredentialStore.load_provider_key(n,allow_env=True)
-            cur_k=self.keys.get(n,saved_k)
-            key.set(cur_k);model.set(self.defaults.get(n,''))
-            if cur_k:
-                st_lbl.config(text=f'✓ Đã lưu ({src}): {gemini_provider.GeminiKeyStore.mask(cur_k)}',fg=self.tm.colors.get('status_ok',GREEN))
-            else:
-                st_lbl.config(text='Chưa lưu API key cho '+n,fg=self.tm.colors.get('text_muted',DIM))
-        def apply():
-            n=provider.get();k_val=key.get().strip();m_val=model.get().strip()
-            if not k_val:
-                self.status('Vui lòng nhập API key cho '+n)
-                return
-            where=self.save_api_credentials(n,k_val,m_val)
-            self.status(f'Đã lưu {n} API Key ({where}) — tự động nạp khi mở lại DM Tool')
-            reload()
-            self.inspector('AI Edit')
-        def remove_key():
-            n=provider.get()
-            self.delete_api_credentials(n)
-            key.set('')
-            self.status(f'Đã xóa {n} API Key khỏi máy')
-            reload()
-        provider.trace_add('write',reload);reload()
-        arow=box(p)
-        btn(arow,'Lưu & Áp dụng',apply,True,'left')
-        btn(arow,'Xóa Key',remove_key,False,'left')
-        label(box(p),'API Key được mã hóa bằng Windows DPAPI trên máy, chỉ cần nhập 1 lần — mở lại tool tự động kết nối.',DIM,wraplength=210,justify='left')
+        fr=self._right_static_pages.get('API')
+        if fr is None or not fr.winfo_exists():
+            fr=tk.Frame(self.prop,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
+            fr._bg_role='main_panel_bg';self.tm.register(fr,bg='main_panel_bg')
+            caption_in(fr,'Kết nối AI (Lưu 1 lần · Tự nạp)')
+            btn(fr,'✦ Google Gemini Manager 2026…',lambda:gemini_settings_dialog.open_gemini_manager(self),True,'top')
+            btn(fr,'💬 ChatGPT Account (Không cần API Key)…',lambda:chatgpt_account_dialog.open_chatgpt_account_dialog(self),False,'top')
+            _cg_st=self.chatgpt.get_status()
+            self._api_cg_lbl=label(box(fr),f'ChatGPT Account: {_cg_st}','status_ok' if self.chatgpt.has_plan_permission else 'text_muted',9,wraplength=210,justify='left')
+            provider=value(self.defaults.get('provider','Gemini'));model=value('');key=value('')
+            combo(box(fr),provider,['Gemini','OpenAI'],18)
+            label(box(fr),'ID model',DIM);entry(box(fr),model,20)
+            label(box(fr),'API key',DIM);entry(box(fr),key,20).config(show='•')
+            st_lbl=label(box(fr),'',DIM,wraplength=210,justify='left')
+            def reload(*_):
+                n=provider.get()
+                saved_k,src=gemini_provider.ApiCredentialStore.load_provider_key(n,allow_env=True)
+                cur_k=self.keys.get(n,saved_k)
+                key.set(cur_k);model.set(self.defaults.get(n,''))
+                if cur_k:
+                    st_lbl.config(text=f'✓ Đã lưu ({src}): {gemini_provider.GeminiKeyStore.mask(cur_k)}',fg=self.tm.colors.get('status_ok',GREEN))
+                else:
+                    st_lbl.config(text='Chưa lưu API key cho '+n,fg=self.tm.colors.get('text_muted',DIM))
+            def apply():
+                n=provider.get();k_val=key.get().strip();m_val=model.get().strip()
+                if not k_val:
+                    self.status('Vui lòng nhập API key cho '+n)
+                    return
+                where=self.save_api_credentials(n,k_val,m_val)
+                self.status(f'Đã lưu {n} API Key ({where}) — tự động nạp khi mở lại DM Tool')
+                reload()
+                self.inspector('AI Edit')
+            def remove_key():
+                n=provider.get()
+                self.delete_api_credentials(n)
+                key.set('')
+                self.status(f'Đã xóa {n} API Key khỏi máy')
+                reload()
+            provider.trace_add('write',reload);reload()
+            self._api_reload_fn=reload
+            arow=box(fr)
+            btn(arow,'Lưu & Áp dụng',apply,True,'left')
+            btn(arow,'Xóa Key',remove_key,False,'left')
+            label(box(fr),'API Key được mã hóa bằng Windows DPAPI trên máy, chỉ cần nhập 1 lần — mở lại tool tự động kết nối.',DIM,wraplength=210,justify='left')
+            self._right_static_pages['API']=fr
+        else:
+            if getattr(self,'_api_cg_lbl',None) and self._api_cg_lbl.winfo_exists():
+                self._api_cg_lbl.config(text=f'ChatGPT Account: {self.chatgpt.get_status()}')
+            if getattr(self,'_api_reload_fn',None):
+                try:self._api_reload_fn()
+                except Exception:pass
+        show_right_page('API')
+        self.rc.yview_moveto(self._right_scroll_y.get('API',0.0))
+        self.ui_diag.record_op('tab:right_API',(time.perf_counter()-t0)*1000.0)
         return
+
+    # Inspector tab (dynamic per selected clip)
+    p=self._right_static_pages.get('Inspector')
+    if p is None or not p.winfo_exists():
+        p=tk.Frame(self.prop,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
+        p._bg_role='main_panel_bg';self.tm.register(p,bg='main_panel_bg')
+        self._right_static_pages['Inspector']=p
+    show_right_page('Inspector')
+    clear(p)
+    self.rc.yview_moveto(0)
+    def caption(s):caption_in(p,s)
     if tab=='Inspector' and len(self.ids)>1:
         sel_clips=[x for x in self.m['clips'] if x['id'] in self.ids and x['k'] not in self.m['locked'] and not x.get('locked')]
         if len(sel_clips)>1:
             self._render_multi_inspector(p,caption,sel_clips)
+            self.ui_diag.record_op('tab:right_Inspector',(time.perf_counter()-t0)*1000.0)
             return
     if not c:
         caption('Chọn clip trên timeline')
+        self.ui_diag.record_op('tab:right_Inspector',(time.perf_counter()-t0)*1000.0)
         return
     k=c['k'];caption(k+'   /   '+TRACKS[k])
     if k in self.m['locked']:return btn(p,'Mở khóa track',lambda:self.flag(k,'locked'),True,'top')
@@ -1625,6 +1754,7 @@ class Studio:
     return None,38
 
  def draw(self):
+    _td0=time.perf_counter()
     self._rebuild_cue_index()
     t=self.tl;t.delete('all');self._head_line_id=None;self._head_poly_id=None
     self._wave_refs=[]
@@ -1740,11 +1870,12 @@ class Studio:
             else:
                 t.create_rectangle(a,y+1,b-1,y+h-2,fill=p['clip_other'].get(k,p['card_bg']),outline=p['clip_border'])
                 if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
-            if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=p['status_err'] if c.get('obsolete') else p['clip_selected'],width=1.5)
+            if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=p['status_err'] if c.get('obsolete') else p['clip_selected'],width=1.5,tags='sel_ov')
         y+=h
     t.configure(scrollregion=(0,0,total_w,y))
     self.selection.config(text=f'Đã chọn {len(self.ids)} clip' if self.ids else '')
     self.head()
+    self.ui_diag.record_op('timeline_draw',(time.perf_counter()-_td0)*1000.0)
  def head(self):
     t=self.tl;x=120+self.factor*self.at;p=self.tm.colors
     if self._head_line_id and self._head_poly_id:
