@@ -1,14 +1,15 @@
-"""DM Tun VN • Streamlined Subtitle & Text Panel (Left Panel).
-- Clean, compact layout synced with ThemeManager
-- Dual unlocked S1 (Original) + S2 (Translated) live editors
-- Single A–Z 'FONT CHỮ' selector with Search, real-typeface dropdown, + Thêm font & ↻ Làm mới
-  (NO Font Favorites, NO Stars, NO Bold Font Pack cards)
-- Direct Row-Count (Auto / 1–5), Box Width, Alignment, Colors, Outline/Shadow/BG, Position/Rotation, Effects & Scope Sync."""
+"""DM Tun VN • Professional Subtitle & Text Studio Panel (Left Panel).
+- Modern CapCut / Premiere / DaVinci-inspired flat layout synced 100% with ThemeManager
+- 5-Tab Bar: [ Phụ đề ] [ Văn bản ] [ Hiệu ứng ] [ Dịch ] [ STT ]
+- Professional Empty State with 3 quick actions + persistent Default Subtitle Style
+- Exact 10 curated Vietnamese-ready Google Fonts (real-typeface floating dropdown, hover live preview, 1-click apply, cached)
+- Zero-delay slider drag coalescing (live Canvas preview during drag, single Delta Undo batch commit on release)
+- Two-way sync with 8-handle Bounding Box & Scope Sync (NO Font Favorites, NO Stars, NO Bold Font Pack, NO Font OS)."""
 from copy import deepcopy
 import json
 from pathlib import Path
 import tkinter as tk
-from tkinter import colorchooser, filedialog as fd, messagebox as mb, ttk
+from tkinter import colorchooser, ttk
 
 import font_manager
 import lettering as L
@@ -17,50 +18,69 @@ from studio_core import TEXT, subtitles
 STYLE_SYNC_PREFS_PATH = Path.home() / '.dm_editor' / 'style_sync_prefs.json'
 
 SYNCABLE_STYLE_KEYS = frozenset({
-    'font', 'size', 'color', 'edge', 'outline', 'shadow',
-    'bold', 'italic', 'underline', 'strikeout', 'effect',
+    'font', 'weight', 'size', 'color', 'edge',
+    'outline', 'outline_enabled', 'outline_alpha', 'outline_join',
+    'shadow', 'shadow_enabled', 'shadow_color', 'shadow_alpha', 'shadow_blur', 'shadow_dist', 'shadow_angle',
+    'bold', 'italic', 'underline', 'strikeout', 'effect', 'fx_dur', 'fx_speed',
     'x', 'y', 'anchor', 'v_anchor', 'alpha', 'spacing', 'line_spacing',
-    'bg_enabled', 'bg_color', 'bg_alpha', 'angle', 'scale_x', 'scale_y',
-    'box_w', 'max_rows', 'wrap_mode', 'keep_ratio', 'scale_stroke', 'scale_shadow',
+    'bg_enabled', 'bg_color', 'bg_alpha', 'bg_radius', 'bg_pad_x', 'bg_pad_y', 'bg_mode',
+    'angle', 'scale_x', 'scale_y', 'box_w', 'max_rows', 'wrap_mode',
+    'keep_ratio', 'scale_stroke', 'scale_shadow',
 })
 
-QUICK_SUBTITLE_PRESETS = [
-    ('Vàng CapCut', {'font': 'Arial', 'color': '#FFE344', 'edge': '#000000', 'outline': 4, 'shadow': 2, 'bold': True, 'italic': False, 'bg_enabled': False, 'effect': 'Tĩnh'}),
-    ('Trắng cổ điển', {'font': 'Arial', 'color': '#FFFFFF', 'edge': '#101018', 'outline': 2, 'shadow': 2, 'bold': True, 'italic': False, 'bg_enabled': False, 'effect': 'Tĩnh'}),
-    ('Hộp đen', {'font': 'Segoe UI', 'color': '#FFFFFF', 'edge': '#000000', 'outline': 0, 'shadow': 0, 'bold': True, 'italic': False, 'bg_enabled': True, 'bg_color': '#000000', 'bg_alpha': 78, 'effect': 'Tĩnh'}),
-    ('Neon TikTok', {'font': 'Arial', 'color': '#00F2EA', 'edge': '#FF0050', 'outline': 3, 'shadow': 2, 'bold': True, 'italic': False, 'bg_enabled': False, 'effect': 'Phát sáng'}),
-]
+QUICK_COLORS = (
+    '#FFFFFF', '#FFE344', '#F97316', '#EF4444',
+    '#38BDF8', '#22C55E', '#EC4899', '#A855F7', '#000000',
+)
 
 SCOPE_MAP = [
     ('Chỉ câu hiện tại', 'current'),
     ('Các câu đang được chọn', 'selected'),
     ('Từ câu hiện tại đến cuối Track', 'from_current'),
     ('Toàn bộ Track', 'track'),
-    ('Toàn bộ phụ đề cùng nhân vật', 'same_speaker'),
+    ('Cùng nhân vật', 'same_speaker'),
 ]
 VALID_SCOPES = {v for _lbl, v in SCOPE_MAP}
 
 
-def _fmt_ms(ms):
+def _fmt_ms_full(ms):
     ms = max(0, int(ms or 0))
-    s = ms // 1000
-    return f'{s // 60:02d}:{s % 60:02d}.{ms % 1000 // 100}'
+    h = ms // 3600000
+    m = (ms // 60000) % 60
+    s = (ms // 1000) % 60
+    rem = ms % 1000
+    return f'{h:02d}:{m:02d}:{s:02d}.{rem:03d}'
+
+
+def _parse_ms_full(txt, fallback=0):
+    try:
+        s = (txt or '').strip().replace(',', '.')
+        parts = s.split(':')
+        if len(parts) == 3:
+            h, m, sec = int(parts[0]), int(parts[1]), float(parts[2])
+            return max(0, int(round((h * 3600 + m * 60 + sec) * 1000)))
+        if len(parts) == 2:
+            m, sec = int(parts[0]), float(parts[1])
+            return max(0, int(round((m * 60 + sec) * 1000)))
+        return max(0, int(round(float(s) * 1000)))
+    except Exception:
+        return int(fallback or 0)
 
 
 def load_style_scope(path=None):
     p = Path(path or STYLE_SYNC_PREFS_PATH)
     if p.is_file():
         try:
-            sc = json.loads(p.read_text(encoding='utf-8')).get('style_scope', 'from_current')
+            sc = json.loads(p.read_text(encoding='utf-8')).get('style_scope', 'track')
             if sc in VALID_SCOPES:
                 return sc
         except Exception:
             pass
-    return 'from_current'
+    return 'track'
 
 
 def save_style_scope(scope, path=None):
-    sc = scope if scope in VALID_SCOPES else 'from_current'
+    sc = scope if scope in VALID_SCOPES else 'track'
     p = Path(path or STYLE_SYNC_PREFS_PATH)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -79,9 +99,9 @@ def resolve_style_targets(ui, c, scope=None):
     if c['k'] in locked_tracks or c.get('locked'):
         return [], 1
 
-    sc = scope or getattr(ui, 'style_scope', 'from_current')
+    sc = scope or getattr(ui, 'style_scope', 'track')
     if sc not in VALID_SCOPES:
-        sc = 'from_current'
+        sc = 'track'
 
     same_track = sorted(
         enumerate(x for x in ui.m['clips'] if x.get('k') == c['k']),
@@ -152,9 +172,9 @@ def sync_style_changes(ui, c, changes, mark_undo=True, change_key=None, scope=No
 
     n = len(targets)
     if skipped > 0:
-        msg = f'✓ Đã áp dụng cho {n} câu phụ đề (bỏ qua {skipped} câu khóa).'
+        msg = f'Áp dụng cho {n} câu phụ đề (bỏ qua {skipped} câu khóa)'
     else:
-        msg = f'✓ Đã áp dụng cho {n} câu phụ đề.'
+        msg = f'Áp dụng cho {n} câu phụ đề'
     ui.last_style_sync_msg = msg
     if hasattr(ui, '_update_style_sync_badges'):
         ui._update_style_sync_badges(msg)
@@ -173,8 +193,39 @@ def apply_preset_to_scope(ui, c, preset_style):
     return True
 
 
+class _PillToggle(tk.Canvas):
+    """Crisp flat pill toggle switch synced to ThemeManager."""
+
+    def __init__(self, parent, var, command, tm):
+        p = tm.colors
+        super().__init__(parent, width=34, height=18, bg=p['main_panel_bg'], highlightthickness=0, bd=0, cursor='hand2')
+        self._var = var
+        self._cmd = command
+        self._tm = tm
+        self._draw()
+        self.bind('<Button-1>', self._toggle)
+
+    def _toggle(self, _e=None):
+        self._var.set(not self._var.get())
+        self._draw()
+        if self._cmd:
+            self._cmd()
+
+    def _draw(self):
+        self.delete('all')
+        p = self._tm.colors
+        on = bool(self._var.get())
+        fill = p['accent'] if on else p['input_bg']
+        bd = p['accent'] if on else p['border_primary']
+        self.create_oval(1, 1, 17, 17, fill=fill, outline=bd, width=1)
+        self.create_oval(17, 1, 33, 17, fill=fill, outline=bd, width=1)
+        self.create_rectangle(9, 1, 25, 17, fill=fill, outline=fill)
+        kx = 25 if on else 9
+        self.create_oval(kx - 6, 3, kx + 6, 15, fill='#FFFFFF', outline='')
+
+
 class LiveSubtitleStylePanel(tk.Frame):
-    """Streamlined 'Phụ đề & Văn bản' Panel with clean A–Z real-typeface Font Picker."""
+    """DM Tun VN • Professional 5-Tab 'Phụ đề & Văn bản' Panel."""
 
     def __init__(self, parent, ui):
         self.ui = ui
@@ -184,35 +235,119 @@ class LiveSubtitleStylePanel(tk.Frame):
         self._bg_role = 'main_panel_bg'
         self.tm.register(self, bg='main_panel_bg')
 
-        self._open_sections = {
-            'content': True,
-            'font_style': True,
-            'layout': True,
-            'position': False,
-            'effects': False,
-        }
-        self._font_picker_open = False
-        self._font_query = ''
-        self._font_page_limit = 30
-        self._search_timer = None
+        self._active_tab = 'text'  # 'sub' | 'text' | 'fx'
+        self._font_popup = None
+        self._hover_restore = None
         self._photo_refs = []
+        self._recent_colors = []
+        self._adv_outline_open = False
+        self._adv_shadow_open = False
+        self._adv_bg_open = False
+        self._adv_pos_open = True
+        self._drag_origin = {}
+        self._panel_expanded = False
+        if not hasattr(self.ui, 'default_sub_style'):
+            self.ui.default_sub_style = L.default('subtitle')
 
-        cv = tk.Canvas(self, bg=p['main_panel_bg'], highlightthickness=0, bd=0)
-        sb = ttk.Scrollbar(self, orient='vertical', command=cv.yview)
+        # ---------- FIXED HEADER (§02) ----------
+        hdr = tk.Frame(self, bg=p['main_panel_bg'], padx=10, pady=8)
+        hdr.pack(fill='x')
+        self._hdr = hdr
+        tk.Label(hdr, text='Phụ đề & Văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -14)).pack(side='left')
+        for ic, tip, fn in [
+            ('⤡', 'Thu gọn panel', lambda: self._resize_panel(265)),
+            ('⤢', 'Mở rộng panel', lambda: self._resize_panel(390)),
+            ('↺', 'Đặt lại định dạng mặc định', self._reset_format),
+        ]:
+            b = tk.Button(hdr, text=ic, command=fn, bg=p['main_panel_bg'], fg=p['text_secondary'],
+                          activebackground=p['hover_bg'], activeforeground=p['text_primary'],
+                          bd=0, padx=5, pady=2, cursor='hand2', font=('Segoe UI', -12))
+            b.pack(side='right', padx=(2, 0))
+            try:
+                import icons
+                icons.hint(b, tip)
+            except Exception:
+                pass
+
+        # ---------- FIXED 5-TAB BAR (§03) ----------
+        self._tab_bar = tk.Frame(self, bg=p['main_panel_bg'], padx=6)
+        self._tab_bar.pack(fill='x')
+        self._tab_btns = {}
+        self._tab_lines = {}
+        tabs_spec = [
+            ('sub', 'Phụ đề'),
+            ('text', 'Văn bản'),
+            ('fx', 'Hiệu ứng'),
+            ('trans', 'Dịch'),
+            ('stt', 'STT'),
+        ]
+        for tk_key, tk_lbl in tabs_spec:
+            col = tk.Frame(self._tab_bar, bg=p['main_panel_bg'])
+            col.pack(side='left', fill='x', expand=True)
+            btn = tk.Button(col, text=tk_lbl, command=lambda k=tk_key: self._select_tab(k),
+                            bg=p['main_panel_bg'], fg=p['text_secondary'],
+                            activebackground=p['hover_bg'], activeforeground=p['text_primary'],
+                            bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -11))
+            btn.pack(fill='x')
+            line = tk.Frame(col, bg=p['divider'], height=2)
+            line.pack(fill='x')
+            self._tab_btns[tk_key] = btn
+            self._tab_lines[tk_key] = line
+
+        tk.Frame(self, bg=p['divider'], height=1).pack(fill='x')
+
+        # ---------- SCROLLABLE BODY (NO HORIZONTAL SCROLL) ----------
+        body_wrap = tk.Frame(self, bg=p['main_panel_bg'])
+        body_wrap.pack(fill='both', expand=True)
+        cv = tk.Canvas(body_wrap, bg=p['main_panel_bg'], highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(body_wrap, orient='vertical', command=cv.yview)
         cv.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
         cv.pack(side='left', fill='both', expand=True)
         self.tm.register(cv, bg='main_panel_bg')
         self._cv = cv
 
-        self.inner = tk.Frame(cv, bg=p['main_panel_bg'], padx=8, pady=6)
+        self.inner = tk.Frame(cv, bg=p['main_panel_bg'], padx=10, pady=8)
         self.tm.register(self.inner, bg='main_panel_bg')
-        win_id = cv.create_window((0, 0), window=self.inner, anchor='nw')
+        self._win_id = cv.create_window((0, 0), window=self.inner, anchor='nw')
         self.inner.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
-        cv.bind('<Configure>', lambda e: cv.itemconfigure(win_id, width=e.width))
+        cv.bind('<Configure>', lambda e: cv.itemconfigure(self._win_id, width=e.width))
         cv.bind('<MouseWheel>', lambda e: cv.yview_scroll(int(-1 * (e.delta / 120)), 'units'))
 
+        self._style_tab_bar()
         self.render()
+
+    def _resize_panel(self, target_w):
+        try:
+            self.ui.work.paneconfigure(self.ui.lib, width=max(265, min(420, int(target_w))))
+        except Exception:
+            pass
+
+    def _select_tab(self, key):
+        self._close_font_popup()
+        c = self._active_sub()
+        if key == 'trans':
+            self.ui.tl_actions.open_translate_subtitle_dialog(c)
+            return
+        if key == 'stt':
+            self.ui.tl_actions.open_stt_dialog(None)
+            return
+        if self._active_tab == key:
+            return
+        self._active_tab = key
+        self._style_tab_bar()
+        self.render()
+
+    def _style_tab_bar(self):
+        p = self.tm.colors
+        for k, btn in self._tab_btns.items():
+            active = (k == self._active_tab)
+            btn.configure(
+                bg=p['accent_bg'] if active else p['main_panel_bg'],
+                fg=p['accent'] if active else p['text_secondary'],
+            )
+            self._tab_lines[k].configure(bg=p['accent'] if active else p['divider'])
 
     def _active_sub(self):
         c = self.ui.current()
@@ -230,46 +365,71 @@ class LiveSubtitleStylePanel(tk.Frame):
         s1_list = subtitles(self.ui.m, 'S1')
         s2_list = subtitles(self.ui.m, 'S2')
         if c['k'] == 'S2':
-            s2 = c
             pair_id = c.get('pair')
             s1 = next((x for x in s1_list if pair_id and x.get('pair') == pair_id), None)
             if s1 is None:
                 s1 = next((x for x in s1_list if x['a'] < c['b'] and x['b'] > c['a']), None)
-            return s1, s2
+            return s1, c
         if c['k'] == 'S1':
-            s1 = c
             pair_id = c.get('pair')
             s2 = next((x for x in s2_list if pair_id and x.get('pair') == pair_id), None)
             if s2 is None:
                 s2 = next((x for x in s2_list if x['a'] < c['b'] and x['b'] > c['a']), None)
-            return s1, s2
+            return c, s2
         return None, c
 
-    def _toggle_section(self, key):
-        self._open_sections[key] = not self._open_sections.get(key, False)
+    def _divider(self, parent, pady=7):
+        tk.Frame(parent, bg=self.tm.colors['divider'], height=1).pack(fill='x', pady=pady)
+
+    def _reset_format(self):
+        c = self._active_sub()
+        d = L.default('subtitle')
+        if c:
+            sync_style_changes(self.ui, c, d, mark_undo=True)
+            self.ui._draw_overlays(dragging_clip=c)
+            self.ui.inspector()
+        else:
+            self.ui.default_sub_style = d
+            self.ui.status('Đã đặt lại định dạng phụ đề mặc định (Be Vietnam Pro ExtraBold)')
         self.render()
 
-    def _section_frame(self, parent, key, title):
-        p = self.tm.colors
-        is_open = self._open_sections.get(key, False)
-        wrap = tk.Frame(parent, bg=p['secondary_panel_bg'], highlightthickness=1, highlightbackground=p['border_secondary'])
-        wrap.pack(fill='x', pady=(0, 6))
-        hdr = tk.Frame(wrap, bg=p['secondary_panel_bg'], cursor='hand2')
-        hdr.pack(fill='x', padx=8, pady=5)
-        arrow = '▾' if is_open else '▸'
-        lbl = tk.Label(hdr, text=f'{arrow}  {title}', bg=p['secondary_panel_bg'],
-                       fg=p['accent'] if is_open else p['text_primary'],
-                       font=('Segoe UI Semibold', -11), anchor='w', cursor='hand2')
-        lbl.pack(side='left', fill='x', expand=True)
-        hdr.bind('<Button-1>', lambda _e, k=key: self._toggle_section(k))
-        lbl.bind('<Button-1>', lambda _e, k=key: self._toggle_section(k))
-        if not is_open:
-            return None
-        body = tk.Frame(wrap, bg=p['secondary_panel_bg'], padx=8, pady=4)
-        body.pack(fill='x', pady=(0, 4))
-        return body
+    def _apply_style(self, c, changes, mark_undo=True, redraw_panel=False):
+        if c is None:
+            self.ui.default_sub_style.update(changes)
+            self.ui.status('Đã cập nhật định dạng mặc định cho phụ đề mới')
+            if redraw_panel:
+                self.render()
+            return
+        sync_style_changes(self.ui, c, changes, mark_undo=mark_undo)
+        self.ui._draw_overlays(dragging_clip=c)
+        if redraw_panel:
+            self.render()
+
+    def _begin_drag(self, c, key):
+        if c is None:
+            return
+        self._drag_origin[key] = deepcopy(c['style'].get(key))
+
+    def _live_drag(self, c, key, val):
+        if c is None:
+            self.ui.default_sub_style[key] = val
+            return
+        c['style'][key] = val
+        # Ultra-fast <1ms live Canvas overlay ONLY (zero FFmpeg, zero Timeline rebuild, zero Undo spam)
+        self.ui._draw_overlays(dragging_clip=c)
+
+    def _commit_drag(self, c, key, val):
+        if c is None:
+            self.ui.default_sub_style[key] = val
+            return
+        orig = self._drag_origin.pop(key, None)
+        if orig is not None:
+            c['style'][key] = orig  # Restore so Delta Undo records exact old -> new transition
+        sync_style_changes(self.ui, c, {key: val}, mark_undo=True, change_key=(c['id'], key))
+        self.ui._draw_overlays(dragging_clip=c)
 
     def sync_from_selection(self):
+        self._close_font_popup()
         self.render()
 
     def render(self):
@@ -277,92 +437,245 @@ class LiveSubtitleStylePanel(tk.Frame):
         for w in self.inner.winfo_children():
             w.destroy()
         self._photo_refs = []
+        self._style_tab_bar()
         p = self.tm.colors
         f = self.inner
         c = self._active_sub()
 
-        # ---------- HEADER & QUICK BAR ----------
-        tk.Label(f, text='Phụ đề & Văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
-                 font=('Segoe UI Semibold', -13)).pack(anchor='w', pady=(0, 5))
+        if self._active_tab == 'sub':
+            self._render_subtitle_tab(f, c, p)
+        elif self._active_tab == 'fx':
+            self._render_effects_tab(f, c, p)
+        else:
+            self._render_text_tab(f, c, p)
 
-        qbar = tk.Frame(f, bg=p['main_panel_bg'])
-        qbar.pack(fill='x', pady=(0, 6))
+        try:
+            self._cv.yview_moveto(y_prev)
+        except Exception:
+            pass
+
+    # =========================================================================
+    # EMPTY STATE (§04)
+    # =========================================================================
+    def _render_empty_state(self, f, p):
+        card = tk.Frame(f, bg=p['secondary_panel_bg'], padx=12, pady=14)
+        card.pack(fill='x', pady=(2, 8))
+        tk.Label(card, text='CC', bg=p['accent_bg'], fg=p['accent'],
+                 font=('Segoe UI Bold', -14), padx=10, pady=4).pack(pady=(0, 6))
+        tk.Label(card, text='Chưa có phụ đề', bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13)).pack()
+        tk.Label(card, text='Thêm phụ đề hoặc nhận diện lời thoại trực tiếp từ video.',
+                 bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10),
+                 wraplength=250, justify='center').pack(pady=(3, 10))
         for lbl, fn, accent_b in [
-            ('Phụ đề', lambda: (self.ui.add('S2'), self.render()), False),
-            ('Văn bản', lambda: (self.ui.add('T1'), self.render()), False),
-            ('Dịch', lambda: self.ui.tl_actions.open_translate_subtitle_dialog(c), False),
-            ('STT', lambda: self.ui.tl_actions.open_stt_dialog(None), True),
+            ('+ Thêm phụ đề', self._add_sub_with_defaults, True),
+            ('Bóc phụ đề bằng AI', lambda: self.ui.tl_actions.open_stt_dialog(None), False),
+            ('Nhập SRT / ASS', self.ui.import_sub, False),
         ]:
             tk.Button(
-                qbar, text=lbl, command=fn,
+                card, text=lbl, command=fn,
                 bg=p['accent'] if accent_b else p['card_bg'],
                 fg=p['active_button_text'] if accent_b else p['text_primary'],
-                bd=0, padx=6, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
-            ).pack(side='left', fill='x', expand=True, padx=(0, 3))
+                activebackground=p['accent_hover'] if accent_b else p['hover_bg'],
+                bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -11),
+            ).pack(fill='x', pady=2)
 
-        # ---------- 01. NỘI DUNG PHỤ ĐỀ (§04) ----------
-        b_cnt = self._section_frame(f, 'content', '01. Nội dung phụ đề')
-        if b_cnt is not None:
-            if not c:
-                tk.Label(b_cnt, text='Chọn hoặc thêm phụ đề để chỉnh sửa trực tiếp.',
-                         bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(anchor='w', pady=4)
-            else:
-                s1_clip, s2_clip = self._find_paired_s1_s2(c)
-                same_t = subtitles(self.ui.m, c['k'])
-                cue_idx = next((i + 1 for i, x in enumerate(same_t) if x['id'] == c['id']), 1)
-                dur_s = max(0.0, (c['b'] - c['a']) / 1000.0)
-                meta = f"Câu #{cue_idx}  •  {c.get('role', 'NV1')}  •  {_fmt_ms(c['a'])} → {_fmt_ms(c['b'])} ({dur_s:.1f}s)"
-                tk.Label(b_cnt, text=meta, bg=p['secondary_panel_bg'], fg=p['text_muted'],
-                         font=('Segoe UI', -10), anchor='w').pack(fill='x', pady=(0, 4))
+        tk.Label(f, text='THIẾT LẬP ĐỊNH DẠNG MẶC ĐỊNH', bg=p['main_panel_bg'], fg=p['text_muted'],
+                 font=('Segoe UI Semibold', -10), anchor='w').pack(fill='x', pady=(4, 4))
 
-                if s1_clip is not None:
-                    tk.Label(b_cnt, text='Phụ đề gốc (S1):', bg=p['secondary_panel_bg'],
-                             fg=p['text_secondary'], font=('Segoe UI', -10)).pack(anchor='w')
-                    t_s1 = tk.Text(b_cnt, height=2, bg=p['input_bg'], fg=p['text_primary'],
-                                   insertbackground=p['text_primary'], bd=0, highlightthickness=1,
-                                   highlightbackground=p['input_border'], padx=6, pady=4, wrap='word', font=('Segoe UI', -11))
-                    t_s1.pack(fill='x', pady=(2, 5))
-                    t_s1.insert('1.0', s1_clip.get('text', ''))
-                    t_s1.edit_modified(False)
-                    self._txt_s1 = t_s1
+    def _add_sub_with_defaults(self):
+        self.ui.add('S2')
+        c = self._active_sub()
+        if c and getattr(self.ui, 'default_sub_style', None):
+            c['style'].update(deepcopy(self.ui.default_sub_style))
+            self.ui._draw_overlays(dragging_clip=c)
+        self.render()
 
-                    def _on_s1(_e=None, cl=s1_clip, w=t_s1):
-                        if w.edit_modified():
-                            w.edit_modified(False)
-                            self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
-                            self.ui.form()
-                    t_s1.bind('<<Modified>>', _on_s1)
+    # =========================================================================
+    # TAB 1: PHỤ ĐỀ (§05)
+    # =========================================================================
+    def _render_subtitle_tab(self, f, c, p):
+        if not c:
+            self._render_empty_state(f, p)
+            self._render_text_controls(f, None, self.ui.default_sub_style, p)
+            return
 
-                target_edit = s2_clip or c
-                lbl_main = 'Phụ đề dịch (S2):' if target_edit['k'] == 'S2' else f"Nội dung ({target_edit['k']}):"
-                tk.Label(b_cnt, text=lbl_main, bg=p['secondary_panel_bg'],
-                         fg=p['text_secondary'], font=('Segoe UI', -10)).pack(anchor='w')
-                t_s2 = tk.Text(b_cnt, height=2, bg=p['input_bg'], fg=p['text_primary'],
-                               insertbackground=p['text_primary'], bd=0, highlightthickness=1,
-                               highlightbackground=p['focus_border'], padx=6, pady=4, wrap='word', font=('Segoe UI', -11))
-                t_s2.pack(fill='x', pady=(2, 2))
-                t_s2.insert('1.0', target_edit.get('text', ''))
-                t_s2.edit_modified(False)
-                self._txt_s2 = t_s2
+        same_t = subtitles(self.ui.m, c['k'])
+        cue_idx = next((i for i, x in enumerate(same_t) if x['id'] == c['id']), 0)
+        total = max(1, len(same_t))
 
-                def _on_s2(_e=None, cl=target_edit, w=t_s2):
-                    if w.edit_modified():
-                        w.edit_modified(False)
-                        self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
-                        self.ui.form()
-                t_s2.bind('<<Modified>>', _on_s2)
+        # Row: Câu 12/42   [ < ] [ > ]
+        r_nav = tk.Frame(f, bg=p['main_panel_bg'])
+        r_nav.pack(fill='x', pady=(0, 6))
+        tk.Label(r_nav, text=f'Câu {cue_idx + 1}/{total}', bg=p['main_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -12)).pack(side='left')
 
-        # ---------- 02. PHẠM VI ÁP DỤNG ----------
+        def _jump(delta):
+            ni = max(0, min(len(same_t) - 1, cue_idx + delta))
+            nc = same_t[ni]
+            self.ui.choose(nc, False, False)
+            self.ui.at = nc['a'] + min(120, max(0, (nc['b'] - nc['a']) // 2))
+            self.ui._draw_overlays(dragging_clip=nc)
+            self.render()
+
+        tk.Button(r_nav, text='>', command=lambda: _jump(1), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=3, pady=2, cursor='hand2', font=('Segoe UI Semibold', -11)).pack(side='right', padx=(3, 0))
+        tk.Button(r_nav, text='<', command=lambda: _jump(-1), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=3, pady=2, cursor='hand2', font=('Segoe UI Semibold', -11)).pack(side='right')
+
+        # Row: [ Nhân vật ▼ ]  [ ▶ Phát lại ]
+        r_spk = tk.Frame(f, bg=p['main_panel_bg'])
+        r_spk.pack(fill='x', pady=(0, 6))
+        roles = sorted({x.get('role', 'NV1') for x in same_t} | {'NV1', 'NV2', 'NV3', 'Nam', 'Nữ', 'Người kể'})
+        v_role = tk.StringVar(value=c.get('role', 'NV1'))
+        cb_r = ttk.Combobox(r_spk, textvariable=v_role, values=roles, width=14)
+        cb_r.pack(side='left', fill='x', expand=True)
+        cb_r.bind('<<ComboboxSelected>>', lambda _e: self.ui.edit(c, 'role', v_role.get()))
+        cb_r.bind('<Return>', lambda _e: self.ui.edit(c, 'role', v_role.get()))
+
+        def _replay_cue():
+            self.ui.at = c['a']
+            if not self.ui.playing:
+                self.ui.play()
+        tk.Button(r_spk, text='▶ Phát lại', command=_replay_cue, bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, padx=10, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right', padx=(6, 0))
+
+        # Row: Time [ 00:00:12.500 ] → [ 00:00:15.200 ] + Duration
+        r_tm = tk.Frame(f, bg=p['main_panel_bg'])
+        r_tm.pack(fill='x', pady=(0, 2))
+        v_st = tk.StringVar(value=_fmt_ms_full(c['a']))
+        v_en = tk.StringVar(value=_fmt_ms_full(c['b']))
+        e_st = tk.Entry(r_tm, textvariable=v_st, width=12, bg=p['input_bg'], fg=p['text_primary'],
+                        insertbackground=p['text_primary'], bd=0, highlightthickness=1, highlightbackground=p['input_border'],
+                        font=('Consolas', -11), justify='center')
+        e_st.pack(side='left', fill='x', expand=True, ipady=4)
+        tk.Label(r_tm, text='→', bg=p['main_panel_bg'], fg=p['text_muted'], padx=4).pack(side='left')
+        e_en = tk.Entry(r_tm, textvariable=v_en, width=12, bg=p['input_bg'], fg=p['text_primary'],
+                        insertbackground=p['text_primary'], bd=0, highlightthickness=1, highlightbackground=p['input_border'],
+                        font=('Consolas', -11), justify='center')
+        e_en.pack(side='left', fill='x', expand=True, ipady=4)
+
+        def _commit_times(_e=None):
+            na = _parse_ms_full(v_st.get(), c['a'])
+            nb = max(na + 200, _parse_ms_full(v_en.get(), c['b']))
+            self.ui.edit(c, 'a', na)
+            self.ui.edit(c, 'b', nb)
+            self.render()
+        e_st.bind('<Return>', _commit_times); e_st.bind('<FocusOut>', _commit_times)
+        e_en.bind('<Return>', _commit_times); e_en.bind('<FocusOut>', _commit_times)
+
+        dur_s = max(0.0, (c['b'] - c['a']) / 1000.0)
+        tk.Label(f, text=f'Thời lượng: {dur_s:.2f} giây', bg=p['main_panel_bg'], fg=p['text_muted'],
+                 font=('Segoe UI', -10), anchor='w').pack(fill='x', pady=(2, 6))
+
+        # Multiline Unlocked Editors: S1 (Original) + S2 (Translated)
+        s1_clip, s2_clip = self._find_paired_s1_s2(c)
+        if s1_clip is not None:
+            tk.Label(f, text='Nội dung gốc (S1)', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                     font=('Segoe UI', -10), anchor='w').pack(fill='x')
+            t_s1 = tk.Text(f, height=2, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                           bd=0, highlightthickness=1, highlightbackground=p['input_border'],
+                           padx=7, pady=5, wrap='word', undo=True, font=('Segoe UI', -12))
+            t_s1.pack(fill='x', pady=(2, 6))
+            t_s1.insert('1.0', s1_clip.get('text', ''))
+            t_s1.edit_modified(False)
+            self._txt_s1 = t_s1
+
+            def _on_s1(_e=None, cl=s1_clip, w=t_s1):
+                if w.edit_modified():
+                    w.edit_modified(False)
+                    self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
+            t_s1.bind('<<Modified>>', _on_s1)
+
+        target_edit = s2_clip or c
+        lbl_tr = 'Bản dịch (S2)' if target_edit['k'] == 'S2' else f"Nội dung ({target_edit['k']})"
+        tk.Label(f, text=lbl_tr, bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -10), anchor='w').pack(fill='x')
+        t_s2 = tk.Text(f, height=3, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                       bd=0, highlightthickness=1, highlightbackground=p['focus_border'],
+                       padx=7, pady=5, wrap='word', undo=True, font=('Segoe UI', -12))
+        t_s2.pack(fill='x', pady=(2, 8))
+        t_s2.insert('1.0', target_edit.get('text', ''))
+        t_s2.edit_modified(False)
+        self._txt_s2 = t_s2
+
+        def _on_s2(_e=None, cl=target_edit, w=t_s2):
+            if w.edit_modified():
+                w.edit_modified(False)
+                self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
+        t_s2.bind('<<Modified>>', _on_s2)
+
+        # Action row 1: [+ Thêm] [Tách] [Gộp] [Xóa]
+        r_act1 = tk.Frame(f, bg=p['main_panel_bg'])
+        r_act1.pack(fill='x', pady=(0, 5))
+
+        def _split_cue():
+            mid = (c['a'] + c['b']) // 2
+            self.ui.at = mid
+            self.ui.split()
+            self.render()
+
+        def _merge_next():
+            if cue_idx + 1 >= len(same_t):
+                self.ui.status('Không có câu tiếp theo để gộp')
+                return
+            nxt = same_t[cue_idx + 1]
+            self.ui.mark(('merge', c['id']))
+            c['b'] = max(c['b'], nxt['b'])
+            c['text'] = (c.get('text', '').strip() + ' ' + nxt.get('text', '').strip()).strip()
+            self.ui.m['clips'] = [x for x in self.ui.m['clips'] if x['id'] != nxt['id']]
+            self.ui.draw()
+            self.ui._draw_overlays(dragging_clip=c)
+            self.render()
+
+        def _del_cue():
+            self.ui.choose(c, False, False)
+            self.ui.remove()
+            self.render()
+
+        for lbl, fn in [('+ Thêm', self._add_sub_with_defaults), ('Tách', _split_cue), ('Gộp', _merge_next), ('Xóa', _del_cue)]:
+            tk.Button(r_act1, text=lbl, command=fn, bg=p['card_bg'], fg=p['text_primary'],
+                      activebackground=p['hover_bg'], bd=0, pady=5, cursor='hand2',
+                      font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=2)
+
+        # Action row 2: [Dịch lại] [Tạo lại giọng]
+        r_act2 = tk.Frame(f, bg=p['main_panel_bg'])
+        r_act2.pack(fill='x')
+        tk.Button(r_act2, text='Dịch lại câu này',
+                  command=lambda: self.ui.tl_actions.open_translate_subtitle_dialog(c),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=6, cursor='hand2',
+                  font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(0, 3))
+
+        def _revoice_single():
+            import voice_studio as VS
+            dlg = VS.open_voice_studio(self.ui)
+            dlg.v_scope.set('Chỉ câu hiện tại')
+            dlg._refresh_preflight()
+
+        tk.Button(r_act2, text='Tạo lại giọng', command=_revoice_single,
+                  bg=p['accent'], fg=p['active_button_text'], bd=0, pady=6, cursor='hand2',
+                  font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(3, 0))
+
+    # =========================================================================
+    # TAB 2: VĂN BẢN (§06–§15, matching reference mockup!)
+    # =========================================================================
+    def _render_text_tab(self, f, c, p):
+        if not c:
+            self._render_empty_state(f, p)
+            self._render_text_controls(f, None, self.ui.default_sub_style, p)
+            return
+
+        # A. Scope Bar (§18)
         srow = tk.Frame(f, bg=p['main_panel_bg'])
-        srow.pack(fill='x', pady=(0, 2))
-        tk.Label(srow, text='Áp dụng cho:', bg=p['main_panel_bg'], fg=p['text_secondary'],
-                 font=('Segoe UI', -10)).pack(side='left')
+        srow.pack(fill='x', pady=(0, 3))
+        tk.Label(srow, text='Áp dụng', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
         rev_scope = {v: lbl for lbl, v in SCOPE_MAP}
         self._v_scope = tk.StringVar(
-            value=rev_scope.get(getattr(self.ui, 'style_scope', 'from_current'), 'Từ câu hiện tại đến cuối Track')
+            value=rev_scope.get(getattr(self.ui, 'style_scope', 'track'), 'Toàn bộ Track')
         )
-        sc_cb = ttk.Combobox(srow, textvariable=self._v_scope, values=[x[0] for x in SCOPE_MAP], state='readonly', width=22)
-        sc_cb.pack(side='right', fill='x', expand=True, padx=(4, 0))
+        sc_cb = ttk.Combobox(srow, textvariable=self._v_scope, values=[x[0] for x in SCOPE_MAP], state='readonly')
+        sc_cb.pack(side='left', fill='x', expand=True)
 
         def _on_scope(_e=None):
             sc = dict(SCOPE_MAP)[self._v_scope.get()]
@@ -370,318 +683,408 @@ class LiveSubtitleStylePanel(tk.Frame):
             self.render()
         sc_cb.bind('<<ComboboxSelected>>', _on_scope)
 
-        tgt_list, _sk = resolve_style_targets(self.ui, c) if c else ([], 0)
-        scope_msg = getattr(self.ui, 'last_style_sync_msg', '') or (
-            f'Đang áp dụng định dạng cho {len(tgt_list)} câu phụ đề' if c else 'Chưa có câu phụ đề nào'
-        )
+        tgt_list, _sk = resolve_style_targets(self.ui, c)
+        scope_msg = f'Áp dụng cho {len(tgt_list)} câu phụ đề'
         self.sync_status_lbl = tk.Label(
             f, text=scope_msg, bg=p['main_panel_bg'], fg=p.get('status_ok', p['accent']),
-            font=('Segoe UI', -10), anchor='w', wraplength=240, justify='left',
+            font=('Segoe UI', -10), anchor='w',
         )
         self.sync_status_lbl.pack(fill='x', pady=(0, 6))
 
-        if not c:
-            return
+        # B. Active Text Multiline Editor (live unlocked)
+        t_live = tk.Text(f, height=2, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                         bd=0, highlightthickness=1, highlightbackground=p['border_secondary'],
+                         padx=8, pady=6, wrap='word', undo=True, font=('Segoe UI Semibold', -12))
+        t_live.pack(fill='x', pady=(0, 8))
+        t_live.insert('1.0', c.get('text', ''))
+        t_live.edit_modified(False)
+        self._txt_s2 = t_live
 
-        st = c['style']
-        cur_font = st.get('font', 'Arial')
+        def _on_live(_e=None, cl=c, w=t_live):
+            if w.edit_modified():
+                w.edit_modified(False)
+                self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
+        t_live.bind('<<Modified>>', _on_live)
 
-        # ---------- 03. FONT CHỮ, KIỂU CHỮ, KÍCH THƯỚC & MÀU SẮC (§03–§04) ----------
-        b_fs = self._section_frame(f, 'font_style', '02. Font chữ, Kích thước & Màu sắc')
-        if b_fs is not None:
-            # Clean single FONT CHỮ selector + Add + Refresh (NO stars, NO favorites, NO bold pack!)
-            fbar = tk.Frame(b_fs, bg=p['secondary_panel_bg'])
-            fbar.pack(fill='x', pady=(0, 5))
-            sel_btn = tk.Button(
-                fbar, text=f"{cur_font}   {'▴' if self._font_picker_open else '▾'}",
-                command=self._toggle_font_picker, anchor='w',
-                bg=p['input_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
-                bd=0, highlightthickness=1, highlightbackground=p['input_border'],
-                padx=8, pady=5, cursor='hand2', font=('Segoe UI Semibold', -11),
+        self._render_text_controls(f, c, c['style'], p)
+
+    def _render_text_controls(self, f, c, st, p):
+        cur_font = st.get('font', font_manager.DEFAULT_FONT_FAMILY)
+        cur_weight = st.get('weight', font_manager.DEFAULT_FONT_WEIGHT)
+
+        # C. Font chữ (Exact 10 curated fonts floating dropdown, §07–§08)
+        r_f = tk.Frame(f, bg=p['main_panel_bg'])
+        r_f.pack(fill='x', pady=(0, 6))
+        tk.Label(r_f, text='Font chữ', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        self._font_btn = tk.Button(
+            r_f, text=f'{cur_font}', anchor='w',
+            command=lambda: self._toggle_font_popup(c, cur_font),
+            bg=p['input_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
+            bd=0, highlightthickness=1, highlightbackground=p['accent'],
+            padx=9, pady=5, cursor='hand2', font=('Segoe UI Semibold', -11),
+        )
+        self._font_btn.pack(side='left', fill='x', expand=True)
+        tk.Label(self._font_btn, text='▾', bg=p['input_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).place(relx=1.0, rely=0.5, anchor='e', x=-6)
+
+        # Legacy non-curated font notice (never overwrites old project!)
+        if not font_manager.is_curated_font(cur_font):
+            ok_v, msg_v, _fb = font_manager.check_vietnamese_support(cur_font, self.ui.r)
+            tk.Label(f, text=f'Font dự án cũ: {cur_font} ({msg_v})', bg=p['main_panel_bg'],
+                     fg=p['status_warn'] if not ok_v else p['text_muted'],
+                     font=('Segoe UI', -9), anchor='w').pack(fill='x', pady=(0, 4))
+
+        # D. Weight dropdown (real weights only!) + [ B ] [ I ] [ U ] [ S ] (§09)
+        r_wt = tk.Frame(f, bg=p['main_panel_bg'])
+        r_wt.pack(fill='x', pady=(0, 8))
+        real_weights = font_manager.get_font_weights(cur_font)
+        if cur_weight not in real_weights:
+            cur_weight = 'ExtraBold' if 'ExtraBold' in real_weights else ('Bold' if 'Bold' in real_weights else real_weights[0])
+        self._v_weight = tk.StringVar(value=cur_weight)
+        cb_w = ttk.Combobox(r_wt, textvariable=self._v_weight, values=real_weights, state='readonly', width=13)
+        cb_w.pack(side='left', fill='x', expand=True, padx=(0, 6))
+
+        def _on_weight(_e=None):
+            w = self._v_weight.get()
+            ch = {'weight': w, 'bold': w in ('SemiBold', 'Bold', 'ExtraBold', 'Black'), 'italic': w == 'Italic'}
+            self._apply_style(c, ch, mark_undo=True, redraw_panel=True)
+        cb_w.bind('<<ComboboxSelected>>', _on_weight)
+
+        for key, lbl, fnt in [
+            ('bold', 'B', ('Segoe UI', -11, 'bold')),
+            ('italic', 'I', ('Segoe UI', -11, 'italic')),
+            ('underline', 'U', ('Segoe UI', -11, 'underline')),
+            ('strikeout', 'S', ('Segoe UI', -11, 'overstrike')),
+        ]:
+            active = bool(st.get(key))
+            tk.Button(
+                r_wt, text=lbl,
+                command=lambda k0=key: self._apply_style(c, {k0: not st.get(k0)}, mark_undo=True, redraw_panel=True),
+                bg=p['accent'] if active else p['card_bg'],
+                fg=p['active_button_text'] if active else p['text_primary'],
+                bd=0, width=3, pady=4, cursor='hand2', font=fnt,
+            ).pack(side='left', padx=(0, 3))
+
+        # E. Cỡ chữ: [ slider ] [ − ] [ 64 px ] [ + ] (8–300px, §09)
+        r_sz = tk.Frame(f, bg=p['main_panel_bg'])
+        r_sz.pack(fill='x', pady=(0, 8))
+        tk.Label(r_sz, text='Cỡ chữ', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        self._v_size = tk.IntVar(value=int(st.get('size', 48)))
+
+        def _step_sz(delta):
+            nv = max(8, min(300, int(self._v_size.get()) + delta))
+            self._v_size.set(nv)
+            self._apply_style(c, {'size': nv}, mark_undo=True)
+
+        sc_sz = ttk.Scale(r_sz, from_=12, to=180, variable=self._v_size, orient='horizontal',
+                          command=lambda v: self._live_drag(c, 'size', int(round(float(v)))))
+        sc_sz.pack(side='left', fill='x', expand=True, padx=(0, 6))
+        sc_sz.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, 'size'))
+        sc_sz.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, 'size', int(self._v_size.get())))
+        tk.Button(r_sz, text='−', command=lambda: _step_sz(-2), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=2, pady=2, cursor='hand2').pack(side='left', padx=(0, 2))
+        e_sz = tk.Entry(r_sz, textvariable=self._v_size, width=4, justify='center', bg=p['input_bg'], fg=p['text_primary'],
+                        insertbackground=p['text_primary'], bd=0, highlightthickness=1, highlightbackground=p['input_border'],
+                        font=('Segoe UI Semibold', -11))
+        e_sz.pack(side='left', ipady=3)
+        e_sz.bind('<Return>', lambda _e: self._apply_style(c, {'size': max(8, min(300, int(self._v_size.get())))}, mark_undo=True))
+        tk.Button(r_sz, text='+', command=lambda: _step_sz(2), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=2, pady=2, cursor='hand2').pack(side='left', padx=(2, 0))
+
+        # F. Căn lề: [ Trái ] [ Giữa ] [ Phải ] (§10)
+        r_al = tk.Frame(f, bg=p['main_panel_bg'])
+        r_al.pack(fill='x', pady=(0, 6))
+        tk.Label(r_al, text='Căn lề', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        for anc_v, anc_l in [(4, '≡ Trái'), (5, '≡ Giữa'), (6, '≡ Phải')]:
+            is_al = (int(st.get('anchor', 5)) == anc_v)
+            tk.Button(
+                r_al, text=anc_l,
+                command=lambda a0=anc_v: self._apply_style(c, {'anchor': a0}, mark_undo=True, redraw_panel=True),
+                bg=p['accent'] if is_al else p['card_bg'],
+                fg=p['active_button_text'] if is_al else p['text_primary'],
+                bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='left', fill='x', expand=True, padx=1)
+
+        # G. Số dòng: [ Auto ] [ 1 ] [ 2 ] [ 3 ] [ 4 ] (§10)
+        r_rw = tk.Frame(f, bg=p['main_panel_bg'])
+        r_rw.pack(fill='x', pady=(0, 6))
+        tk.Label(r_rw, text='Số dòng', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        cur_mr = int(st.get('max_rows', 2))
+        for val, lbl in [(0, 'Auto'), (1, '1'), (2, '2'), (3, '3'), (4, '4')]:
+            is_a = (cur_mr == val)
+            tk.Button(
+                r_rw, text=lbl,
+                command=lambda v0=val: self._apply_style(c, {'max_rows': v0}, mark_undo=True, redraw_panel=True),
+                bg=p['accent'] if is_a else p['card_bg'],
+                fg=p['active_button_text'] if is_a else p['text_primary'],
+                bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='left', fill='x', expand=True, padx=1)
+
+        # H. Màu chữ: Quick swatches + Color Picker (§11)
+        r_col = tk.Frame(f, bg=p['main_panel_bg'])
+        r_col.pack(fill='x', pady=(2, 6))
+        tk.Label(r_col, text='Màu chữ', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        cur_col = st.get('color', '#FFFFFF').upper()
+        for hx in QUICK_COLORS[:6]:
+            sel_c = (hx.upper() == cur_col)
+            sw = tk.Button(
+                r_col, text='', width=2, bg=hx, activebackground=hx, bd=0,
+                highlightthickness=2 if sel_c else 1,
+                highlightbackground=p['accent'] if sel_c else p['border_primary'],
+                cursor='hand2',
+                command=lambda h0=hx: self._pick_swatch(c, 'color', h0),
             )
-            sel_btn.pack(side='left', fill='x', expand=True)
+            sw.pack(side='left', padx=2, ipady=2)
+        tk.Button(r_col, text='🎨', command=lambda: self._open_color_dialog(c, 'color'),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=5, pady=2, cursor='hand2',
+                  font=('Segoe UI', -10)).pack(side='right')
+
+        self._divider(f, pady=6)
+
+        # I. Viền chữ (§12): Toggle + Color swatch + Slider + px
+        r_ol = tk.Frame(f, bg=p['main_panel_bg'])
+        r_ol.pack(fill='x', pady=(0, 5))
+        tk.Label(r_ol, text='Viền chữ', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        v_olen = tk.BooleanVar(value=bool(st.get('outline_enabled', True)))
+        _PillToggle(r_ol, v_olen, lambda: self._apply_style(c, {'outline_enabled': v_olen.get()}, mark_undo=True, redraw_panel=True), self.tm).pack(side='left', padx=(0, 6))
+        ol_hex = st.get('edge', '#000000')
+        tk.Button(r_ol, text='', width=2, bg=ol_hex, activebackground=ol_hex, bd=0,
+                  highlightthickness=1, highlightbackground=p['border_primary'], cursor='hand2',
+                  command=lambda: self._open_color_dialog(c, 'edge')).pack(side='left', padx=(0, 6), ipady=2)
+        v_ol = tk.IntVar(value=int(st.get('outline', 5)))
+        sc_ol = ttk.Scale(r_ol, from_=0, to=20, variable=v_ol, orient='horizontal',
+                          command=lambda v: self._live_drag(c, 'outline', int(round(float(v)))))
+        sc_ol.pack(side='left', fill='x', expand=True, padx=(0, 5))
+        sc_ol.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, 'outline'))
+        sc_ol.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, 'outline', int(v_ol.get())))
+        tk.Spinbox(r_ol, from_=0, to=20, textvariable=v_ol, width=3, bg=p['input_bg'], fg=p['text_primary'], bd=0,
+                   command=lambda: self._apply_style(c, {'outline': int(v_ol.get())}, mark_undo=True)).pack(side='left')
+
+        # J. Đổ bóng (§13): Toggle + Opacity slider + %
+        r_sh = tk.Frame(f, bg=p['main_panel_bg'])
+        r_sh.pack(fill='x', pady=(0, 5))
+        tk.Label(r_sh, text='Đổ bóng', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        v_shen = tk.BooleanVar(value=bool(st.get('shadow_enabled', True)))
+        _PillToggle(r_sh, v_shen, lambda: self._apply_style(c, {'shadow_enabled': v_shen.get()}, mark_undo=True, redraw_panel=True), self.tm).pack(side='left', padx=(0, 6))
+        if v_shen.get():
+            v_sha = tk.IntVar(value=int(st.get('shadow_alpha', 60)))
+            sc_sh = ttk.Scale(r_sh, from_=0, to=100, variable=v_sha, orient='horizontal',
+                              command=lambda v: self._live_drag(c, 'shadow_alpha', int(round(float(v)))))
+            sc_sh.pack(side='left', fill='x', expand=True, padx=(0, 5))
+            sc_sh.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, 'shadow_alpha'))
+            sc_sh.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, 'shadow_alpha', int(v_sha.get())))
+            tk.Label(r_sh, text=f'{v_sha.get()}%', width=4, bg=p['input_bg'], fg=p['text_primary'],
+                     font=('Segoe UI', -10), pady=2).pack(side='left')
+
+        # K. Nền chữ (§14): Toggle + expandable details
+        r_bg = tk.Frame(f, bg=p['main_panel_bg'])
+        r_bg.pack(fill='x', pady=(0, 5))
+        tk.Label(r_bg, text='Nền chữ', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        v_bgen = tk.BooleanVar(value=bool(st.get('bg_enabled', False)))
+        _PillToggle(r_bg, v_bgen, lambda: self._apply_style(c, {'bg_enabled': v_bgen.get()}, mark_undo=True, redraw_panel=True), self.tm).pack(side='left', padx=(0, 6))
+        if v_bgen.get():
+            bg_hex = st.get('bg_color', '#000000')
+            tk.Button(r_bg, text='', width=2, bg=bg_hex, activebackground=bg_hex, bd=0,
+                      highlightthickness=1, highlightbackground=p['border_primary'], cursor='hand2',
+                      command=lambda: self._open_color_dialog(c, 'bg_color')).pack(side='left', padx=(0, 6), ipady=2)
+            v_bga = tk.IntVar(value=int(st.get('bg_alpha', 60)))
+            sc_bga = ttk.Scale(r_bg, from_=0, to=100, variable=v_bga, orient='horizontal',
+                               command=lambda v: self._live_drag(c, 'bg_alpha', int(round(float(v)))))
+            sc_bga.pack(side='left', fill='x', expand=True, padx=(0, 4))
+            sc_bga.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, 'bg_alpha'))
+            sc_bga.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, 'bg_alpha', int(v_bga.get())))
+
+        self._divider(f, pady=6)
+
+        # L. Khoảng cách: Chữ [ 0 ]  Dòng [ 1.15 ] (§10)
+        r_sp = tk.Frame(f, bg=p['main_panel_bg'])
+        r_sp.pack(fill='x', pady=(0, 6))
+        tk.Label(r_sp, text='Khoảng cách', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        tk.Label(r_sp, text='Chữ', bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 3))
+        v_csp = tk.IntVar(value=int(st.get('spacing', 0)))
+        tk.Spinbox(r_sp, from_=0, to=20, textvariable=v_csp, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0,
+                   command=lambda: self._apply_style(c, {'spacing': int(v_csp.get())}, mark_undo=True)).pack(side='left', padx=(0, 8))
+        tk.Label(r_sp, text='Dòng', bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 3))
+        v_lsp = tk.DoubleVar(value=float(st.get('line_spacing', 1.15)))
+        tk.Spinbox(r_sp, from_=0.85, to=2.40, increment=0.05, textvariable=v_lsp, width=5, bg=p['input_bg'], fg=p['text_primary'], bd=0,
+                   command=lambda: self._apply_style(c, {'line_spacing': round(float(v_lsp.get()), 2)}, mark_undo=True)).pack(side='left')
+
+        # M. Vị trí X/Y, Chiều rộng %, Điểm neo (§15)
+        r_xy = tk.Frame(f, bg=p['main_panel_bg'])
+        r_xy.pack(fill='x', pady=(0, 6))
+        tk.Label(r_xy, text='Vị trí', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        tk.Label(r_xy, text='X', bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 3))
+        v_x = tk.IntVar(value=int(st.get('x', 50)))
+        tk.Spinbox(r_xy, from_=0, to=100, textvariable=v_x, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0,
+                   command=lambda: self._apply_style(c, {'x': int(v_x.get())}, mark_undo=True)).pack(side='left', padx=(0, 8))
+        tk.Label(r_xy, text='Y', bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 3))
+        v_y = tk.IntVar(value=int(st.get('y', 82)))
+        tk.Spinbox(r_xy, from_=0, to=100, textvariable=v_y, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0,
+                   command=lambda: self._apply_style(c, {'y': int(v_y.get())}, mark_undo=True)).pack(side='left')
+
+        r_bw = tk.Frame(f, bg=p['main_panel_bg'])
+        r_bw.pack(fill='x', pady=(0, 6))
+        tk.Label(r_bw, text='Chiều rộng', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        v_bw = tk.IntVar(value=int(st.get('box_w', 90)))
+        sc_bw = ttk.Scale(r_bw, from_=20, to=100, variable=v_bw, orient='horizontal',
+                          command=lambda v: self._live_drag(c, 'box_w', int(round(float(v)))))
+        sc_bw.pack(side='left', fill='x', expand=True, padx=(0, 5))
+        sc_bw.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, 'box_w'))
+        sc_bw.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, 'box_w', int(v_bw.get())))
+        tk.Label(r_bw, text=f'{v_bw.get()}%', width=4, bg=p['input_bg'], fg=p['text_primary'],
+                 font=('Segoe UI', -10), pady=2).pack(side='left')
+
+        # Điểm neo: [ Trên ] [ Giữa ] [ Dưới ]
+        r_va = tk.Frame(f, bg=p['main_panel_bg'])
+        r_va.pack(fill='x', pady=(0, 6))
+        tk.Label(r_va, text='Điểm neo', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left')
+        cur_va = st.get('v_anchor', 'bottom')
+        for va_k, va_l in [('top', 'Trên'), ('middle', 'Giữa'), ('bottom', 'Dưới')]:
+            is_va = (cur_va == va_k)
             tk.Button(
-                fbar, text='+', command=self._import_font_file,
-                bg=p['card_bg'], fg=p['accent'], activebackground=p['hover_bg'],
-                bd=0, padx=7, pady=5, cursor='hand2', font=('Segoe UI Semibold', -11),
-            ).pack(side='left', padx=(4, 0))
-            tk.Button(
-                fbar, text='↻', command=self._refresh_font_list,
-                bg=p['card_bg'], fg=p['text_secondary'], activebackground=p['hover_bg'],
-                bd=0, padx=7, pady=5, cursor='hand2', font=('Segoe UI', -11),
-            ).pack(side='left', padx=(3, 0))
+                r_va, text=va_l,
+                command=lambda k0=va_k: self._apply_style(c, {'v_anchor': k0}, mark_undo=True, redraw_panel=True),
+                bg=p['accent'] if is_va else p['card_bg'],
+                fg=p['active_button_text'] if is_va else p['text_primary'],
+                bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='left', fill='x', expand=True, padx=1)
 
-            if self._font_picker_open:
-                self._build_clean_font_dropdown(b_fs, c, cur_font)
+        # Quick center / reset row
+        r_q = tk.Frame(f, bg=p['main_panel_bg'])
+        r_q.pack(fill='x', pady=(2, 2))
+        tk.Button(r_q, text='Căn giữa (50%, 82%)',
+                  command=lambda: self._apply_style(c, {'x': 50, 'y': 82, 'angle': 0}, mark_undo=True, redraw_panel=True),
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=4, cursor='hand2',
+                  font=('Segoe UI', -10)).pack(side='left', fill='x', expand=True, padx=(0, 3))
+        tk.Button(r_q, text='Đặt lại', command=self._reset_format,
+                  bg=p['card_bg'], fg=p['text_secondary'], bd=0, pady=4, padx=10, cursor='hand2',
+                  font=('Segoe UI', -10)).pack(side='right')
 
-            # Style toggles: B / I / U / S
-            r_sty = tk.Frame(b_fs, bg=p['secondary_panel_bg'])
-            r_sty.pack(fill='x', pady=(2, 4))
-            tk.Label(r_sty, text='Kiểu chữ:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 6))
-            for key, lbl, fnt in [
-                ('bold', 'B', ('Segoe UI', -10, 'bold')),
-                ('italic', 'I', ('Segoe UI', -10, 'italic')),
-                ('underline', 'U', ('Segoe UI', -10, 'underline')),
-                ('strikeout', 'S', ('Segoe UI', -10, 'overstrike')),
-            ]:
-                active = bool(st.get(key))
-                tk.Button(
-                    r_sty, text=lbl,
-                    command=lambda k0=key: (self.ui.edit(c, k0, not st.get(k0), style=True), self.render(), self.ui.inspector()),
-                    bg=p['accent'] if active else p['card_bg'],
-                    fg=p['active_button_text'] if active else p['text_primary'],
-                    bd=0, width=3, pady=3, cursor='hand2', font=fnt,
-                ).pack(side='left', padx=(0, 3))
-
-            # Size row
-            sz_row = tk.Frame(b_fs, bg=p['secondary_panel_bg'])
-            sz_row.pack(fill='x', pady=3)
-            tk.Label(sz_row, text='Cỡ chữ:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-            self._v_size = tk.IntVar(value=int(st.get('size', 40)))
-
-            def set_sz(val):
-                v = max(8, min(240, int(val)))
-                self._v_size.set(v)
-                self.ui.edit(c, 'size', v, style=True)
-
-            tk.Button(sz_row, text='−', command=lambda: set_sz(self._v_size.get() - 2), bg=p['card_bg'], fg=p['text_primary'], bd=0, width=2, cursor='hand2').pack(side='left', padx=2)
-            tk.Spinbox(sz_row, from_=8, to=240, textvariable=self._v_size, width=4,
-                       command=lambda: set_sz(self._v_size.get()), bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left')
-            tk.Button(sz_row, text='+', command=lambda: set_sz(self._v_size.get() + 2), bg=p['card_bg'], fg=p['text_primary'], bd=0, width=2, cursor='hand2').pack(side='left', padx=2)
-            ttk.Scale(sz_row, from_=12, to=140, variable=self._v_size, orient='horizontal',
-                      command=lambda v: self.ui.edit(c, 'size', int(round(float(v))), style=True)).pack(side='left', fill='x', expand=True, padx=(4, 0))
-
-            # Colors: Text | Outline | Background + BG Toggle
-            col_row = tk.Frame(b_fs, bg=p['secondary_panel_bg'])
-            col_row.pack(fill='x', pady=4)
-            for key, lbl in [('color', 'Màu chữ'), ('edge', 'Viền'), ('bg_color', 'Nền')]:
-                hx = st.get(key, '#FFFFFF')
-                def pick(k0=key):
-                    col = colorchooser.askcolor(st.get(k0, '#FFFFFF'), parent=self.ui.r)[1]
-                    if col:
-                        self.ui.edit(c, k0, col, style=True)
-                        self.render(); self.ui.inspector()
-                tk.Button(
-                    col_row, text=lbl, command=pick, bg=hx,
-                    fg='#111111' if len(hx) == 7 and int(hx[1:3], 16) > 170 else '#FFFFFF',
-                    bd=0, padx=6, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
-                ).pack(side='left', fill='x', expand=True, padx=2)
-
-            v_bgen = tk.BooleanVar(value=bool(st.get('bg_enabled', False)))
-            tk.Checkbutton(
-                b_fs, text='Bật khung nền văn bản', variable=v_bgen,
-                command=lambda: (self.ui.edit(c, 'bg_enabled', v_bgen.get(), style=True), self.ui.refresh(False)),
-                bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['input_bg'],
-                activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10),
-            ).pack(anchor='w', pady=(2, 2))
-
-            for lbl, key, hi in [('Độ dày viền', 'outline', 16), ('Đổ bóng', 'shadow', 16), ('Độ mờ %', 'alpha', 100)]:
-                sr = tk.Frame(b_fs, bg=p['secondary_panel_bg'])
-                sr.pack(fill='x', pady=2)
-                tk.Label(sr, text=lbl, width=10, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-                sv = tk.IntVar(value=int(st.get(key, 100 if key == 'alpha' else 2)))
-                ttk.Scale(sr, from_=0, to=hi, variable=sv, orient='horizontal',
-                          command=lambda v, k0=key: self.ui.edit(c, k0, int(round(float(v))), style=True)).pack(side='left', fill='x', expand=True)
-
-        # ---------- 04. BỐ CỤC, CĂN CHỈNH, SỐ HÀNG & KHOẢNG CÁCH ----------
-        b_lay = self._section_frame(f, 'layout', '03. Căn chỉnh, Số hàng & Khoảng cách')
-        if b_lay is not None:
-            al_row = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            al_row.pack(fill='x', pady=(0, 4))
-            for anc_v, anc_l in [(4, 'Trái'), (5, 'Giữa'), (6, 'Phải')]:
-                is_al = (int(st.get('anchor', 5)) == anc_v)
-                tk.Button(
-                    al_row, text=anc_l,
-                    command=lambda a0=anc_v: (self.ui.edit(c, 'anchor', a0, style=True), self.render(), self.ui.refresh(False)),
-                    bg=p['accent'] if is_al else p['card_bg'],
-                    fg=p['active_button_text'] if is_al else p['text_primary'],
-                    bd=0, padx=6, pady=3, cursor='hand2', font=('Segoe UI', -10),
-                ).pack(side='left', fill='x', expand=True, padx=1)
-
-            r_rows = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            r_rows.pack(fill='x', pady=(0, 4))
-            tk.Label(r_rows, text='Số hàng:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left', padx=(0, 4))
-            cur_mr = int(st.get('max_rows', 0))
-            for val, lbl in [(0, 'Auto'), (1, '1'), (2, '2'), (3, '3'), (4, '4'), (5, '5')]:
-                is_a = (cur_mr == val)
-                tk.Button(
-                    r_rows, text=lbl,
-                    command=lambda v0=val: (self.ui.edit(c, 'max_rows', v0, style=True), self.render(), self.ui.refresh(False)),
+    # =========================================================================
+    # TAB 3: HIỆU ỨNG (§17 — ONLY real backend-supported effects!)
+    # =========================================================================
+    def _render_effects_tab(self, f, c, p):
+        if not c:
+            self._render_empty_state(f, p)
+            return
+        st = c['style']
+        cur_fx = st.get('effect', L.EFFECTS[0])
+        for grp_name, fx_list in L.EFFECT_GROUPS.items():
+            tk.Label(f, text=grp_name.upper(), bg=p['main_panel_bg'], fg=p['text_muted'],
+                     font=('Segoe UI Semibold', -10), anchor='w').pack(fill='x', pady=(4, 4))
+            grid = tk.Frame(f, bg=p['main_panel_bg'])
+            grid.pack(fill='x', pady=(0, 6))
+            for idx, fx in enumerate(fx_list):
+                is_a = (fx == cur_fx)
+                btn = tk.Button(
+                    grid, text=fx,
+                    command=lambda fx0=fx: self._apply_style(c, {'effect': fx0}, mark_undo=True, redraw_panel=True),
                     bg=p['accent'] if is_a else p['card_bg'],
                     fg=p['active_button_text'] if is_a else p['text_primary'],
-                    bd=0, padx=6, pady=2, cursor='hand2', font=('Segoe UI Semibold', -10),
-                ).pack(side='left', padx=1)
+                    activebackground=p['accent_hover'] if is_a else p['hover_bg'],
+                    bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -10),
+                )
+                btn.grid(row=idx // 2, column=idx % 2, sticky='ew', padx=2, pady=2)
+            grid.columnconfigure(0, weight=1)
+            grid.columnconfigure(1, weight=1)
 
-            r_wm = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            r_wm.pack(fill='x', pady=(0, 4))
-            cur_wm = st.get('wrap_mode', 'balanced')
-            for wm_k, wm_lbl in [('balanced', 'Cân bằng dòng'), ('max_rows', 'Tối đa dòng')]:
-                is_w = (cur_wm == wm_k)
-                tk.Button(
-                    r_wm, text=wm_lbl,
-                    command=lambda k0=wm_k: (self.ui.edit(c, 'wrap_mode', k0, style=True), self.render(), self.ui.refresh(False)),
-                    bg=p['accent'] if is_w else p['card_bg'],
-                    fg=p['active_button_text'] if is_w else p['text_primary'],
-                    bd=0, padx=6, pady=2, cursor='hand2', font=('Segoe UI', -10),
-                ).pack(side='left', fill='x', expand=True, padx=(0, 3))
+    # =========================================================================
+    # FLOATING 10-FONT VISUAL DROPDOWN WITH HOVER LIVE PREVIEW (§07–§08)
+    # =========================================================================
+    def _close_font_popup(self, restore=True):
+        if restore and self._hover_restore is not None:
+            cl, old_f = self._hover_restore
+            self._hover_restore = None
+            if cl is not None:
+                cl['style']['font'] = old_f
+                self.ui._draw_overlays(dragging_clip=cl)
+        if self._font_popup is not None:
+            try:
+                self._font_popup.destroy()
+            except Exception:
+                pass
+            self._font_popup = None
 
-            cw, ch = self.ui._current_canvas_dims()
-            _wr, _nr, warn_msg = L.wrap_text_for_box(
-                c.get('text', ''), max_rows=cur_mr, wrap_mode=cur_wm,
-                box_w=st.get('box_w', 84), font_size=st.get('size', 40), shape=(cw, ch),
-            )
-            if warn_msg:
-                tk.Label(b_lay, text='⚠ ' + warn_msg, bg=p['secondary_panel_bg'], fg=p.get('status_warn', '#F59E0B'),
-                         font=('Segoe UI', -9), wraplength=220, justify='left', anchor='w').pack(fill='x', pady=(0, 4))
-
-            sp_row = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            sp_row.pack(fill='x', pady=2)
-            tk.Label(sp_row, text='Giãn chữ:', width=10, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-            v_sp = tk.IntVar(value=int(st.get('spacing', 0)))
-            ttk.Scale(sp_row, from_=0, to=20, variable=v_sp, orient='horizontal',
-                      command=lambda v: self.ui.edit(c, 'spacing', int(round(float(v))), style=True)).pack(side='left', fill='x', expand=True)
-
-            ls_row = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            ls_row.pack(fill='x', pady=2)
-            tk.Label(ls_row, text='Giãn dòng:', width=10, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-            v_ls = tk.DoubleVar(value=float(st.get('line_spacing', 1.2)))
-            ttk.Scale(ls_row, from_=0.9, to=2.2, variable=v_ls, orient='horizontal',
-                      command=lambda v: self.ui.edit(c, 'line_spacing', round(float(v), 2), style=True)).pack(side='left', fill='x', expand=True)
-
-            va_row = tk.Frame(b_lay, bg=p['secondary_panel_bg'])
-            va_row.pack(fill='x', pady=(4, 2))
-            cur_va = st.get('v_anchor', 'bottom')
-            for va_k, va_l in [('top', 'Neo trên'), ('middle', 'Neo giữa'), ('bottom', 'Neo dưới')]:
-                is_va = (cur_va == va_k)
-                tk.Button(
-                    va_row, text=va_l,
-                    command=lambda k0=va_k: (self.ui.edit(c, 'v_anchor', k0, style=True), self.render(), self.ui.refresh(False)),
-                    bg=p['accent'] if is_va else p['card_bg'],
-                    fg=p['active_button_text'] if is_va else p['text_primary'],
-                    bd=0, padx=4, pady=2, cursor='hand2', font=('Segoe UI', -9),
-                ).pack(side='left', fill='x', expand=True, padx=1)
-
-        # ---------- 05. VỊ TRÍ X/Y, CHIỀU RỘNG & GÓC XOAY ----------
-        b_pos = self._section_frame(f, 'position', '04. Vị trí X/Y, Chiều rộng & Xoay')
-        if b_pos is not None:
-            for lbl, key, lo, hi in [
-                ('Vị trí X %', 'x', 0, 100),
-                ('Vị trí Y %', 'y', 0, 100),
-                ('Chiều rộng %', 'box_w', 20, 100),
-                ('Góc xoay °', 'angle', -180, 180),
-            ]:
-                pr = tk.Frame(b_pos, bg=p['secondary_panel_bg'])
-                pr.pack(fill='x', pady=2)
-                tk.Label(pr, text=lbl, width=11, anchor='w', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-                pv = tk.IntVar(value=int(st.get(key, 84 if key == 'box_w' else 0)))
-                ttk.Scale(pr, from_=lo, to=hi, variable=pv, orient='horizontal',
-                          command=lambda v, k0=key: self.ui.edit(c, k0, int(round(float(v))), style=True)).pack(side='left', fill='x', expand=True)
-
-            qp = tk.Frame(b_pos, bg=p['secondary_panel_bg'])
-            qp.pack(fill='x', pady=(4, 2))
-            for lbl, xy in [('Trên', (50, 16)), ('Giữa', (50, 50)), ('An toàn (82%)', (50, 82))]:
-                tk.Button(
-                    qp, text=lbl,
-                    command=lambda pos=xy: (sync_style_changes(self.ui, c, {'x': pos[0], 'y': pos[1]}, mark_undo=True), self.render(), self.ui.refresh(False)),
-                    bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=5, pady=2, cursor='hand2', font=('Segoe UI', -9),
-                ).pack(side='left', fill='x', expand=True, padx=1)
-
-        # ---------- 06. HIỆU ỨNG CHỮ & TIỆN ÍCH ----------
-        b_fx = self._section_frame(f, 'effects', '05. Hiệu ứng chữ & SRT')
-        if b_fx is not None:
-            v_fx = tk.StringVar(value=st.get('effect', L.EFFECTS[0]))
-            cb_fx = ttk.Combobox(b_fx, textvariable=v_fx, values=L.EFFECTS, state='readonly', width=20)
-            cb_fx.pack(fill='x', pady=(0, 6))
-            cb_fx.bind('<<ComboboxSelected>>', lambda _e: (self.ui.edit(c, 'effect', v_fx.get(), style=True), self.ui.refresh(False)))
-            for title, fn in [('Nhập SRT', self.ui.import_sub), ('Xuất SRT / ASS', self.ui.save_sub)]:
-                tk.Button(b_fx, text=title, command=fn, bg=p['card_bg'], fg=p['text_primary'],
-                          bd=0, pady=4, cursor='hand2', font=('Segoe UI', -10)).pack(fill='x', pady=2)
-
-        try:
-            self._cv.yview_moveto(y_prev)
-        except Exception:
-            pass
-
-    # ---------- CLEAN A–Z FONT DROPDOWN (REAL TYPEFACE, ZERO STARS/FAVORITES/BOLD PACK) ----------
-    def _toggle_font_picker(self):
-        self._font_picker_open = not self._font_picker_open
-        self.render()
-
-    def _refresh_font_list(self):
-        self.ui.fonts = font_manager.refresh_fonts(self.ui.r)
-        self.ui.status(f'Đã làm mới {len(self.ui.fonts)} font hệ thống (A–Z)')
-        self.render()
-
-    def _import_font_file(self):
-        fp = fd.askopenfilename(parent=self.ui.r, title='Thêm Font (.TTF / .OTF)', filetypes=[('Font files', '*.ttf *.otf')])
-        if not fp:
+    def _toggle_font_popup(self, c, cur_font):
+        if self._font_popup is not None:
+            self._close_font_popup(restore=True)
             return
-        try:
-            stem, _dst = font_manager.import_custom_font_file(fp)
-            self.ui.fonts = font_manager.list_real_fonts(self.ui.r)
-            self.ui.status(f'Đã thêm font: {stem}')
-            self.render()
-        except Exception as exc:
-            mb.showerror('Lỗi nhập font', str(exc), parent=self.ui.r)
-
-    def _build_clean_font_dropdown(self, parent, c, cur_font):
         p = self.tm.colors
-        box = tk.Frame(parent, bg=p['main_panel_bg'], padx=6, pady=6, highlightthickness=1, highlightbackground=p['border_primary'])
-        box.pack(fill='x', pady=(0, 6))
+        pop = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
+        pop.overrideredirect(True)
+        pop.attributes('-topmost', True)
+        self._font_popup = pop
+        self._hover_restore = (c, cur_font) if c is not None else None
 
-        # Search bar with debounce
-        v_q = tk.StringVar(value=self._font_query)
-        ent_q = tk.Entry(box, textvariable=v_q, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
-                         bd=0, highlightthickness=1, highlightbackground=p['input_border'], font=('Segoe UI', -10))
-        ent_q.pack(fill='x', ipady=4, pady=(0, 5))
+        bx = self._font_btn.winfo_rootx()
+        by = self._font_btn.winfo_rooty() + self._font_btn.winfo_height() + 2
+        bw = max(230, self._font_btn.winfo_width())
+        bh = 10 * 38 + 12
+        sh = self.ui.r.winfo_screenheight()
+        if by + bh > sh - 24:
+            by = max(24, self._font_btn.winfo_rooty() - bh - 4)
+        pop.geometry(f'{bw}x{bh}+{bx}+{by}')
 
-        def _on_q(*_):
-            self._font_query = v_q.get()
-            if self._search_timer:
-                self.after_cancel(self._search_timer)
-            self._search_timer = self.after(120, self.render)
-        v_q.trace_add('write', _on_q)
+        frame = tk.Frame(pop, bg=p['modal_bg'], padx=4, pady=4,
+                         highlightthickness=1, highlightbackground=p['border_primary'])
+        frame.pack(fill='both', expand=True)
 
-        # Pure A–Z font list (cached in memory, lazy-paginated for 0 lag!)
-        all_fonts = font_manager.list_real_fonts(self.ui.r)
-        q = self._font_query.strip().lower()
-        filtered = [fn for fn in all_fonts if q in fn.lower()] if q else all_fonts
-        shown = filtered[:self._font_page_limit]
-
-        cur_low = cur_font.strip().lower()
-        for fn in shown:
+        cur_low = (cur_font or '').strip().lower()
+        pop._photos = []
+        for fn in font_manager.CURATED_10_FONTS:
             is_sel = (fn.lower() == cur_low)
-            row_bg = p['active_bg'] if is_sel else p['card_bg']
+            row_bg = p['accent_bg'] if is_sel else p['modal_bg']
             ph = font_manager.render_font_name_photo(
-                fn, w=215, h=28, bg_hex=row_bg, fg_hex=p['text_primary'],
+                fn, w=bw - 12, h=36, bg_hex=row_bg, fg_hex=p['text_primary'],
                 selected=is_sel, accent_hex=p['accent'],
             )
-            self._photo_refs.append(ph)
+            pop._photos.append(ph)
 
-            def _apply_one(f_name=fn):
-                sync_style_changes(self.ui, c, {'font': f_name}, mark_undo=True)
-                self._font_picker_open = False
-                self.render()
+            def _on_enter(_e, f_name=fn, b_ref=None):
+                if c is not None:
+                    c['style']['font'] = f_name
+                    self.ui._draw_overlays(dragging_clip=c)
+
+            def _on_pick(f_name=fn):
+                self._hover_restore = None
+                self._close_font_popup(restore=False)
+                # Keep valid weight for new family
+                wts = font_manager.get_font_weights(f_name)
+                cur_w = (c['style'] if c else self.ui.default_sub_style).get('weight', 'ExtraBold')
+                new_w = cur_w if cur_w in wts else ('ExtraBold' if 'ExtraBold' in wts else ('Bold' if 'Bold' in wts else wts[0]))
+                self._apply_style(c, {'font': f_name, 'weight': new_w}, mark_undo=True, redraw_panel=True)
                 self.ui.inspector()
-                self.ui.refresh(False)
 
-            tk.Button(
-                box, image=ph, command=_apply_one, bg=row_bg, activebackground=p['hover_bg'],
+            btn = tk.Button(
+                frame, image=ph, command=_on_pick, bg=row_bg, activebackground=p['hover_bg'],
                 bd=0, relief='flat', cursor='hand2', anchor='w',
-            ).pack(fill='x', pady=1)
+            )
+            btn.pack(fill='x', pady=1)
+            btn.bind('<Enter>', _on_enter)
 
-        if len(filtered) > self._font_page_limit:
-            tk.Button(
-                box, text=f'Hiển thị thêm ({len(filtered) - self._font_page_limit} font)…',
-                command=lambda: (setattr(self, '_font_page_limit', self._font_page_limit + 40), self.render()),
-                bg=p['card_bg'], fg=p['accent'], bd=0, pady=4, cursor='hand2', font=('Segoe UI', -10),
-            ).pack(fill='x', pady=(4, 0))
+        pop.bind('<Escape>', lambda _e: self._close_font_popup(restore=True))
+        pop.bind('<FocusOut>', lambda _e: self.after(80, lambda: self._close_font_popup(restore=True) if self._font_popup and not self._font_popup.focus_displayof() else None))
+        pop.focus_set()
 
-    def _pick_preset(self, name, st):
-        c = self._active_sub()
-        if not c:
-            self.ui.status('Hãy chọn hoặc thêm một câu phụ đề trước')
-            return
-        if apply_preset_to_scope(self.ui, c, st):
-            self.render()
-            self.ui.status(f'Đã áp dụng mẫu "{name}" ({st["font"]})')
+    def _pick_swatch(self, c, key, hx):
+        if hx not in self._recent_colors:
+            self._recent_colors = ([hx] + self._recent_colors)[:8]
+        self._apply_style(c, {key: hx}, mark_undo=True, redraw_panel=True)
+
+    def _open_color_dialog(self, c, key):
+        cur = (c['style'] if c else self.ui.default_sub_style).get(key, '#FFFFFF')
+        col = colorchooser.askcolor(cur, parent=self.ui.r)[1]
+        if col:
+            self._pick_swatch(c, key, col)

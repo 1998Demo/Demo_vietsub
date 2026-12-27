@@ -306,7 +306,7 @@ class Studio:
     self.center._bg_role='main_panel_bg'
     self.tm.register(self.lib,bg='main_panel_bg',highlightbackground='panel_border')
     self.tm.register(self.center,bg='main_panel_bg',highlightbackground='panel_border')
-    self.work.add(self.lib,width=self.tm.layout.get('left_w',274),minsize=230,stretch='never')
+    self.work.add(self.lib,width=self.tm.layout.get('left_w',310),minsize=265,stretch='never')
     self.work.add(self.center,minsize=420,stretch='always')
     self.work.bind('<ButtonRelease-1>',lambda e:self._capture_layout(),add='+')
     self.r.bind('<Configure>',self.sizing,add='+')
@@ -1379,7 +1379,10 @@ class Studio:
         c=self.make(k,Path(path).name,file=str(path))
         if k=='V2':c.update(w=30,y=10)
         else:c['b']=min(self.m['dur'],c['a']+C.probe(path)['dur']);self.peaks(path)
-    else:c=self.make(k,{'T1':'Tiêu đề','S1':'Chữ gốc','S2':'Bản dịch'}.get(k,TRACKS[k]))
+    else:
+        c=self.make(k,{'T1':'Tiêu đề','S1':'Chữ gốc','S2':'Bản dịch'}.get(k,TRACKS[k]))
+        if k in TEXT and hasattr(self,'default_sub_style'):
+            c['style'].update(deepcopy(self.default_sub_style))
     self.choose(c)
  def lut(self):
     p=fd.askopenfilename(filetypes=[('LUT','*.cube')])

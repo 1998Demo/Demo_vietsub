@@ -24,11 +24,43 @@ NON_UNICODE_FONTS = {
     'roman', 'script', 'modern', 'courier', 'small fonts',
 }
 
-VI_SAFE_FALLBACKS = ('Arial', 'Segoe UI', 'Tahoma', 'Calibri', 'Times New Roman', 'Verdana', 'Consolas')
+# Exact 10 curated Vietnamese-ready font families (Google Fonts OFL, zero OS font scan lag)
+CURATED_10_FONTS = (
+    'Be Vietnam Pro',
+    'Montserrat',
+    'Roboto',
+    'Inter',
+    'Nunito',
+    'Oswald',
+    'Roboto Condensed',
+    'Barlow Condensed',
+    'Exo 2',
+    'Open Sans',
+)
+DEFAULT_FONT_FAMILY = 'Be Vietnam Pro'
+DEFAULT_FONT_WEIGHT = 'ExtraBold'
+
+FONT_FILE_PREFIXES = {
+    'Be Vietnam Pro': 'BeVietnamPro',
+    'Montserrat': 'Montserrat',
+    'Roboto': 'Roboto',
+    'Inter': 'Inter',
+    'Nunito': 'Nunito',
+    'Oswald': 'Oswald',
+    'Roboto Condensed': 'RobotoCondensed',
+    'Barlow Condensed': 'BarlowCondensed',
+    'Exo 2': 'Exo2',
+    'Open Sans': 'OpenSans',
+}
+
+WEIGHT_ORDER = ('Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold', 'Black', 'Italic')
+
+VI_SAFE_FALLBACKS = ('Be Vietnam Pro', 'Roboto', 'Inter', 'Arial', 'Segoe UI')
 
 _REGISTERED_BUNDLED = False
 _CACHED_FONT_LIST = None
 _FONT_FILE_INDEX = None
+_FONT_WEIGHTS_CACHE = {}
 _FONT_META_CACHE = {}
 _PREVIEW_LRU = collections.OrderedDict()
 _PREVIEW_LRU_MAX = 256
@@ -56,40 +88,51 @@ def register_bundled_fonts():
 register_bundled_fonts()
 
 
+def is_curated_font(font_name):
+    nm = (font_name or '').strip().lower()
+    return any(f.lower() == nm for f in CURATED_10_FONTS)
+
+
+def list_curated_fonts():
+    """Return the exact 10 curated Vietnamese-ready font families (instant, zero OS scan)."""
+    register_bundled_fonts()
+    return list(CURATED_10_FONTS)
+
+
+def get_font_weights(family):
+    """Return ONLY the real static weights physically present in assets/fonts for this family."""
+    fam = (family or DEFAULT_FONT_FAMILY).strip()
+    if fam in _FONT_WEIGHTS_CACHE:
+        return list(_FONT_WEIGHTS_CACHE[fam])
+    prefix = FONT_FILE_PREFIXES.get(fam)
+    weights = []
+    if prefix and ASSETS_FONTS_DIR.is_dir():
+        for w in WEIGHT_ORDER:
+            if (ASSETS_FONTS_DIR / f'{prefix}-{w}.ttf').is_file():
+                weights.append(w)
+    if not weights:
+        weights = ['Regular', 'Bold']
+    _FONT_WEIGHTS_CACHE[fam] = tuple(weights)
+    return list(weights)
+
+
 def list_real_fonts(root=None, force_refresh=False):
-    """Return cached A–Z sorted list of real usable OS + user-added TTF/OTF font family names."""
+    """Return the 10 curated DM Tun VN font families (never scans thousands of Windows OS fonts)."""
     global _CACHED_FONT_LIST
     if _CACHED_FONT_LIST is not None and not force_refresh:
         return list(_CACHED_FONT_LIST)
     register_bundled_fonts()
-    fams = []
-    try:
-        raw = tkfont.families(root) if root is not None else tkfont.families()
-        for f in raw:
-            s = (f or '').strip()
-            if not s or s.startswith('@'):
-                continue
-            if s.lower() in NON_UNICODE_FONTS:
-                continue
-            fams.append(s)
-    except Exception:
-        fams.extend(VI_SAFE_FALLBACKS)
-    # Include custom user-imported font files
-    for folder in (APP_FONTS_DIR, USER_FONTS_DIR):
-        if folder.is_dir():
-            for p in folder.iterdir():
-                if p.suffix.lower() in ('.ttf', '.otf') and p.is_file():
-                    fams.append(p.stem)
-    _CACHED_FONT_LIST = sorted(set(fams), key=lambda x: x.lower())
+    _CACHED_FONT_LIST = list(CURATED_10_FONTS)
     return list(_CACHED_FONT_LIST)
 
 
 def refresh_fonts(root=None):
-    """Clear cached font list & file index and rescan OS + custom fonts."""
+    """Clear cached font list, weight map & file index and re-register bundled fonts."""
     global _CACHED_FONT_LIST, _FONT_FILE_INDEX, _REGISTERED_BUNDLED
     _CACHED_FONT_LIST = None
     _FONT_FILE_INDEX = None
     _REGISTERED_BUNDLED = False
+    _FONT_WEIGHTS_CACHE.clear()
     _PREVIEW_LRU.clear()
     register_bundled_fonts()
     return list_real_fonts(root, force_refresh=True)
@@ -137,12 +180,38 @@ def _build_font_file_index():
     return idx
 
 
-def find_font_file(font_name):
-    """Return physical Path to a font file if resolvable, else None."""
+def find_font_file(font_name, weight=None, bold=False, italic=False):
+    """Return physical Path to the exact static TTF/OTF for (font_name, weight/bold/italic), preserving legacy OS fonts."""
     if not font_name:
         return None
+    nm = font_name.strip()
+    # 1. Exact curated family + weight match in assets/fonts
+    canon = next((f for f in CURATED_10_FONTS if f.lower() == nm.lower()), None)
+    if canon:
+        prefix = FONT_FILE_PREFIXES[canon]
+        candidates = []
+        if weight:
+            w = weight.strip()
+            if italic and w in ('Bold', 'ExtraBold', 'Black', 'SemiBold'):
+                candidates.append(f'{prefix}-BoldItalic.ttf')
+            elif italic and w in ('Regular', 'Medium'):
+                candidates.append(f'{prefix}-Italic.ttf')
+            candidates.append(f'{prefix}-{w}.ttf')
+        if italic and bold:
+            candidates.extend([f'{prefix}-BoldItalic.ttf', f'{prefix}-Italic.ttf', f'{prefix}-Bold.ttf'])
+        elif italic:
+            candidates.extend([f'{prefix}-Italic.ttf', f'{prefix}-Regular.ttf'])
+        elif bold:
+            candidates.extend([f'{prefix}-ExtraBold.ttf', f'{prefix}-Bold.ttf', f'{prefix}-Black.ttf', f'{prefix}-SemiBold.ttf'])
+        candidates.extend([f'{prefix}-SemiBold.ttf', f'{prefix}-Bold.ttf', f'{prefix}-Regular.ttf'])
+        for fn in candidates:
+            fp = ASSETS_FONTS_DIR / fn
+            if fp.is_file():
+                return fp
+
+    # 2. Fallback to indexed bundled/legacy/Windows font files (for older projects)
     idx = _build_font_file_index()
-    key = font_name.strip().lower()
+    key = nm.lower()
     if key in idx:
         return idx[key]
     compact = key.replace(' ', '')
@@ -272,9 +341,9 @@ def import_custom_font_file(src_path):
     return p.stem, str(dest_app)
 
 
-def render_font_name_photo(font_name, w=220, h=30, bg_hex='#26282e', fg_hex='#FFFFFF',
-                           selected=False, accent_hex='#00E5FF'):
-    """Render the font's name in its ACTUAL typeface (clean single-row, bounded LRU cache)."""
+def render_font_name_photo(font_name, w=230, h=38, bg_hex='#26282e', fg_hex='#FFFFFF',
+                           selected=False, accent_hex='#E11D48'):
+    """Render the font's name in its ACTUAL typeface (38px crisp row, 17px typeface preview, cached in LRU)."""
     from PIL import Image, ImageDraw, ImageFont, ImageTk
     key = (font_name, w, h, bg_hex, fg_hex, selected, accent_hex)
     cached = _PREVIEW_LRU.get(key)
@@ -289,36 +358,36 @@ def render_font_name_photo(font_name, w=220, h=30, bg_hex='#26282e', fg_hex='#FF
         return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
 
     bg = _rgb(bg_hex)
-    fg = _rgb(accent_hex if selected else fg_hex, (255, 255, 255))
+    fg = _rgb(fg_hex, (255, 255, 255))
+    acc = _rgb(accent_hex, (225, 29, 72))
     img = Image.new('RGBA', (w, h), (*bg, 255))
     draw = ImageDraw.Draw(img, 'RGBA')
 
-    fp = find_font_file(font_name)
+    fp = find_font_file(font_name, weight='Bold' if selected else 'Regular', bold=selected)
     ft = None
     if fp is not None:
-        for sz in (15, 13, 12):
+        for sz in (18, 16, 14):
             try:
                 cand = ImageFont.truetype(str(fp), sz)
             except Exception:
                 cand = None
                 break
             bb = draw.textbbox((0, 0), font_name, font=cand)
-            if (bb[2] - bb[0]) <= w - 24 or sz == 12:
+            if (bb[2] - bb[0]) <= w - 34 or sz == 14:
                 ft = cand
                 break
     if ft is None:
         try:
-            ft = ImageFont.truetype(r'C:\Windows\Fonts\segoeui.ttf', 13)
+            ft = ImageFont.truetype(r'C:\Windows\Fonts\segoeui.ttf', 15)
         except Exception:
             ft = ImageFont.load_default()
 
     bb = draw.textbbox((0, 0), font_name[:30], font=ft)
     th = bb[3] - bb[1]
     ty = max(2, (h - th) // 2 - bb[1])
-    draw.text((8, ty), font_name[:30], font=ft, fill=(*fg, 255))
+    draw.text((12, ty), font_name[:30], font=ft, fill=(*fg, 255))
     if selected:
-        # Subtle right-side checkmark
-        draw.line([(w - 18, h // 2), (w - 14, h // 2 + 4), (w - 8, h // 2 - 4)], fill=(*fg, 255), width=2)
+        draw.line([(w - 22, h // 2), (w - 17, h // 2 + 5), (w - 10, h // 2 - 5)], fill=(*acc, 255), width=2)
 
     photo = ImageTk.PhotoImage(img)
     _PREVIEW_LRU[key] = photo

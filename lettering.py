@@ -16,12 +16,16 @@ EFFECT_GROUPS={
 LABELS={'title':'T1 · Text','source':'S1 · Chữ gốc','subtitle':'S2 · Bản dịch'}
 
 def default(key):
-    return dict(anchor=5,alpha=100,spacing=0,enabled=False,font='Arial',size=54 if key=='title' else 40,
-                color='#FFFFFF',edge='#101018',outline=2,shadow=1,bold=True,
-                italic=False,underline=False,strikeout=False,effect=EFFECTS[0],x=50,
-                y={'title':18,'source':72,'subtitle':82}[key],
-                bg_enabled=False,bg_color='#000000',bg_alpha=55,angle=0,scale_x=100,scale_y=100,
-                box_w=84,max_rows=0,wrap_mode='balanced',line_spacing=1.2,
+    return dict(anchor=5,alpha=100,spacing=0,enabled=False,
+                font='Be Vietnam Pro',weight='ExtraBold',size=64 if key=='title' else 48,
+                color='#FFFFFF',edge='#000000',
+                outline=5,outline_enabled=True,outline_alpha=100,outline_join='round',
+                shadow=2,shadow_enabled=True,shadow_color='#000000',shadow_alpha=60,shadow_blur=4,shadow_dist=3,shadow_angle=90,
+                bold=True,italic=False,underline=False,strikeout=False,effect=EFFECTS[0],
+                x=50,y={'title':18,'source':72,'subtitle':82}[key],
+                bg_enabled=False,bg_color='#000000',bg_alpha=60,bg_radius=6,bg_pad_x=12,bg_pad_y=6,bg_mode='block',
+                angle=0,scale_x=100,scale_y=100,
+                box_w=90,max_rows=2 if key=='subtitle' else 0,wrap_mode='balanced',line_spacing=1.15,
                 v_anchor='bottom' if key=='subtitle' else 'middle',
                 keep_ratio=True,scale_stroke=True,scale_shadow=True)
 
@@ -169,12 +173,14 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         if not s['enabled']:continue
         font=s['font'].strip()
         if not font or re.search(r'[,\r\n]',font):raise ValueError('Tên phông không hợp lệ')
-        size=number(s['size'],8,240)
-        flags=','.join('-1' if s.get(k) else '0' for k in ('bold','italic','underline','strikeout'))
+        size=number(s['size'],8,300)
+        is_bold=bool(s.get('bold')) or str(s.get('weight','')).lower() in ('semibold','bold','extrabold','black')
+        is_italic=bool(s.get('italic')) or str(s.get('weight','')).lower()=='italic'
+        flags=','.join('-1' if v else '0' for v in (is_bold,is_italic,bool(s.get('underline')),bool(s.get('strikeout'))))
         fx=s.get('effect',EFFECTS[0])
         if fx not in EFFECTS:fx=EFFECTS[0]
-        border=number(s['outline'],0,20)
-        shadow=number(s['shadow'],0,20)
+        border=number(s['outline'],0,20) if s.get('outline_enabled',True) else 0
+        shadow=number(s['shadow'],0,20) if s.get('shadow_enabled',True) else 0
         h_align=number(s['anchor'],4,6)
         v_anc=s.get('v_anchor','middle')
         if v_anc=='bottom':align={4:1,5:2,6:3}[h_align]
