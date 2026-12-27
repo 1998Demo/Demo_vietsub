@@ -18,6 +18,7 @@ import gemini_provider as GP
 import gemini_turbo_translator as GTT
 import chatgpt_oauth_provider as CGPT
 import chatgpt_account_dialog
+import translation_styles as TS
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
 
@@ -107,8 +108,8 @@ OUTPUT_MODES = (
     'Chỉ cập nhật những câu chưa dịch',
 )
 
-SRC_LANGS = ('Tự động phát hiện (Auto)', 'Tiếng Trung giản thể', 'Tiếng Trung phồn thể', 'Tiếng Anh', 'Tiếng Việt', 'Tiếng Hàn', 'Tiếng Nhật')
-DST_LANGS = ('Tiếng Việt', 'Tiếng Anh', 'Tiếng Trung', 'Tiếng Hàn', 'Tiếng Nhật')
+SRC_LANGS = TS.ALL_SRC_LANGS
+DST_LANGS = TS.ALL_DST_LANGS
 
 
 def load_trans_prefs():
@@ -178,6 +179,11 @@ def select_scope_cues(ui, src_track, scope, target_clip=None, char_filter='', ra
     if scope == 'Các dòng được chọn':
         sel = [c for c in all_cues if c['id'] in ui.ids]
         return sel if sel else ([target_clip] if target_clip else [])
+    if scope == 'Từ câu hiện tại đến cuối Track':
+        if target_clip and target_clip['k'] == src_track:
+            idx = next((i for i, x in enumerate(all_cues) if x['id'] == target_clip['id']), 0)
+            return all_cues[idx:]
+        return all_cues
     if scope == 'Chỉ dòng chưa dịch':
         s2_pairs = {x.get('pair') for x in subtitles(ui.m, 'S2') if x.get('text', '').strip()}
         return [c for c in all_cues if not c.get('pair') or c.get('pair') not in s2_pairs]
@@ -250,9 +256,9 @@ class TranslationJobRunner:
             if self.cancel_ev.is_set():
                 return self._cancelled()
 
-            # STEP 02: Context & Character Analysis
+            # STEP 02: Context & Character Analysis (Real 56+ Style Rules + Master Prompt §10)
             ctx_win = {'Ít': 1, 'Cân bằng': 3, 'Chuyên sâu': 6}.get(cfg['context_level'], 3)
-            style_rule = STYLE_PRESETS.get(cfg['style'], '')
+            style_rule = TS.get_style_prompt(cfg['style'])
             cps_rule = f" Tối ưu độ dài lời thoại <= {cfg['max_cps']} ký tự/giây nhưng giữ nguyên ý nghĩa." if cfg['opt_cps'] else ''
             char_rule = ' Nhất quán tên riêng, vai nhân vật và cách xưng hô.' if cfg['detect_chars'] else ''
             full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg['extra_prompt']}".strip()
@@ -502,6 +508,11 @@ class TranslationJobRunner:
             raise ValueError('Video trong phiên đã đổi — hủy ghi bản dịch cũ.')
 
         src_trk = cfg['src_track']
+        # Guard against switching video while API request was in flight (TEST 14)
+        snap_file = cfg.get('_video_file_snap')
+        if snap_file and m.get('file') and m.get('file') != snap_file:
+            raise RuntimeError('Video đã thay đổi trong lúc dịch — đã hủy ghi để bảo vệ dự án hiện tại.')
+
         out_mode = cfg['output_mode']
         is_replace_src = out_mode in ('Thay thế Track nguồn bằng bản dịch', 'Ghi đè trực tiếp Track nguồn')
         is_only_untranslated = (out_mode == 'Chỉ cập nhật những câu chưa dịch')
@@ -520,6 +531,8 @@ class TranslationJobRunner:
         skipped_manual = 0
 
         for row in final_rows:
+            if GTT.is_corrupt_json_text(row.get('translatedText', '')):
+                continue
             sc = row['src_clip']
             if is_replace_src:
                 # Replace source track in-place preserving timestamp, font, position, style & speaker!
@@ -1162,11 +1175,12 @@ class ManualTranslatorDialog(tk.Toplevel):
 
 
 def open_manual_translator(ui, target_clip=None):
+    import translator_dialog_v2 as TD2
     existing = getattr(ui, 'translator_win', None)
     if existing and existing.winfo_exists():
         existing.deiconify()
         existing.lift()
         return existing
-    win = ManualTranslatorDialog(ui, target_clip=target_clip)
+    win = TD2.ManualTranslatorDialog(ui, target_clip=target_clip)
     ui.translator_win = win
     return win
