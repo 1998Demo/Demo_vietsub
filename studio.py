@@ -20,6 +20,7 @@ import hardware_manager
 import subtitle_style_panel
 import blur_engine
 import blur_panel
+import realtime_audio_mixer
 import workspace_reset
 import ui_perf_monitor
 from bisect import bisect_right
@@ -232,6 +233,12 @@ class Studio:
     foot=box(r,'bottom',bg='footer_bg');self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu','status_ok')
     label(foot,'TunVN   '+header.get_app_version(),'text_muted',9,side='right')
     self.foot=foot
+    # Slim 36px Realtime Audio Mixer Bar directly below Timeline & above status bar (§02)
+    tk.Frame(r,bg=self.tm.get('divider'),height=1).pack(side='bottom',fill='x')
+    self.audio_mixer_engine=realtime_audio_mixer.RealtimeAudioMixerEngine()
+    self.audio_mixer_bar=realtime_audio_mixer.RealtimeAudioMixerBar(r,self,self.audio_mixer_engine)
+    self.audio_mixer_bar.pack(side='bottom',fill='x')
+    tk.Frame(r,bg=self.tm.get('divider'),height=1).pack(side='bottom',fill='x')
     # Persistent Stacked Workspace Container (Editor + lazy TTS) — zero pack_forget flicker!
     self.workspace_stack=tk.Frame(r,bg=self.tm.get('app_bg'),bd=0,highlightthickness=0)
     self.workspace_stack._bg_role='app_bg'
@@ -2721,6 +2728,9 @@ class Studio:
         self._ov_drag_timer=self.r.after(12,_flush_ov)
  def stop(self):
     self.epoch+=1;self.playing=False
+    if hasattr(self,'audio_mixer_engine'):
+        try:self.audio_mixer_engine.stop()
+        except Exception:pass
     if hasattr(self,'icon_mgr'):
         ph=self.icon_mgr.get('play',size=30,circular=True)
         self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
@@ -2848,10 +2858,19 @@ class Studio:
                                 self.perf_stats.buffer_len=fq.qsize()
                                 if begin is None:
                                     begin=time.monotonic()
-                                    if direct_audio:
-                                        audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
-                                    elif sound:
-                                        audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
+                                    rt_ok=False
+                                    if hasattr(self,'audio_mixer_engine') and (direct_audio or sound):
+                                        try:
+                                            self.audio_mixer_engine.load_session_stems(m,dub_wav_path=(str(sound) if (sound and not direct_audio) else ''))
+                                            self.audio_mixer_engine.start(start)
+                                            rt_ok=True
+                                        except Exception:
+                                            rt_ok=False
+                                    if not rt_ok:
+                                        if direct_audio:
+                                            audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
+                                        elif sound:
+                                            audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
                                 target_t=begin+idx/play_fps
                                 delay=target_t-time.monotonic()
                                 if delay>0.002:time.sleep(delay)

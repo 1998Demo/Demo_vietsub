@@ -44,3 +44,6 @@
 
 ## v4.0.0 (2026-12-27 22:44:10)
 - feat(branding): complete TV TunVN visual identity v4.0.0 (vector SVGs, transparent PNGs, 10-layer TunVN.ico, Dark/Light auto-sync, Splash & all dialogs)
+
+## v4.1.0 (2026-12-27 22:56:43)
+- feat(audio-mixer): Realtime 48kHz 3-channel Audio Mixer bar (BGM/Orig/Dub, gain smoothing, soft limiter, auto ducking & FFmpeg Render sync v4.1.0)

@@ -214,6 +214,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'translation_styles',
         '--hidden-import', 'blur_engine',
         '--hidden-import', 'blur_panel',
+        '--hidden-import', 'realtime_audio_mixer',
         '--hidden-import', 'local_tts_hub',
         '--hidden-import', 'voice_studio',
         '--hidden-import', 'subtitle_style_panel',

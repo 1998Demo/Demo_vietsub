@@ -216,8 +216,15 @@ def mix(m,d,start=0):
             emb_clips.append(c)
     active=aud_clips+emb_clips
     if not active:return None
+    mx=m.get('audio_mixer') or {}
+    g_bgm=0.0 if mx.get('bgm_mute') else max(0.0,min(2.0,float(mx.get('bgm',100))/100.0))
+    g_orig=0.0 if mx.get('orig_mute') else max(0.0,min(2.0,float(mx.get('orig',100))/100.0))
+    g_dub=0.0 if mx.get('dub_mute') else max(0.0,min(2.0,float(mx.get('dub',100))/100.0))
     args=base(); graph=[]; labels=[]
     for i,c in enumerate(active):
+        ch_mult=g_dub if c['k']=='A1' else (g_bgm if c['k']=='A3' else g_orig)
+        eff_vol=(c.get('vol',100)/100.0)*ch_mult
+        if eff_vol<=0.0005:continue
         speed=max(0.5,min(2.0,float(c.get('speed',1.0))))
         aud_off=int(c.get('audio_offset',0)) if c['k']=='V1' else 0
         offset=max(0.0,(int(c.get('offset',0))+aud_off+max(0,start-c['a'])*speed)/1000.0)
@@ -236,7 +243,7 @@ def mix(m,d,start=0):
             if fo:fx+=f',afade=t=out:st={max(0,total-fo)}:d={fo}'
             fx+=',asetpts=PTS-STARTPTS'
         spd_flt=f',atempo={speed:.4f}' if abs(speed-1.0)>=0.01 else ''
-        graph.append(f"[{len(labels)}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={c.get('vol',100)/100:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
+        graph.append(f"[{len(labels)}:a:0]aresample=48000,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
         labels.append(f'[a{len(labels)}]')
     if not labels:return None
     graph.append(''.join(labels)+f"amix=inputs={len(labels)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(m['dur']-start)/1000:.3f}[out]")
