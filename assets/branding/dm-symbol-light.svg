@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 120" width="220" height="120">
+  <defs>
+    <linearGradient id="dmSilver" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3E4756"/>
+      <stop offset="55%" stop-color="#252B36"/>
+      <stop offset="100%" stop-color="#161A22"/>
+    </linearGradient>
+    <linearGradient id="dmRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF4935"/>
+      <stop offset="40%" stop-color="#FF173B"/>
+      <stop offset="78%" stop-color="#D80032"/>
+      <stop offset="100%" stop-color="#A0002B"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#dmSilver)" fill-rule="evenodd" d="M 28 14 L 84 14 C 109 14 123 30 119 58 C 115 86 96 106 69 106 L 12 106 Z M 43 34 L 36 86 L 86 60 Z"/>
+  <polygon fill="#161A22" opacity="0.40" points="84,14 102,19 95,35 76,32"/>
+  <polygon fill="url(#dmRed)" points="118,14 142,14 156,64 184,14 208,14 191,106 168,106 179,48 153,94 139,94 129,48 118,106 96,106"/>
+  <polygon fill="#A0002B" opacity="0.48" points="142,14 156,64 153,94 139,94 129,48"/>
+</svg>

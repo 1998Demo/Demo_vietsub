@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 470 120" width="470" height="120">
+  <defs>
+    <linearGradient id="dmSilverH" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3E4756"/>
+      <stop offset="55%" stop-color="#252B36"/>
+      <stop offset="100%" stop-color="#161A22"/>
+    </linearGradient>
+    <linearGradient id="dmRedH" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF4935"/>
+      <stop offset="40%" stop-color="#FF173B"/>
+      <stop offset="78%" stop-color="#D80032"/>
+      <stop offset="100%" stop-color="#A0002B"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#dmSilverH)" fill-rule="evenodd" d="M 24 14 L 80 14 C 105 14 119 30 115 58 C 111 86 92 106 65 106 L 8 106 Z M 39 34 L 32 86 L 82 60 Z"/>
+  <polygon fill="#161A22" opacity="0.40" points="80,14 98,19 91,35 72,32"/>
+  <polygon fill="url(#dmRedH)" points="114,14 138,14 152,64 180,14 204,14 187,106 164,106 175,48 149,94 135,94 125,48 114,106 92,106"/>
+  <polygon fill="#A0002B" opacity="0.48" points="138,14 152,64 149,94 135,94 125,48"/>
+  <text x="224" y="80" fill="#1E2430" font-family="Segoe UI Light, Segoe UI, Arial, sans-serif" font-size="60" font-weight="300" font-style="italic" letter-spacing="2">Tun VN</text>
+</svg>

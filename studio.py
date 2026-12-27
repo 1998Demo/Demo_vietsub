@@ -1,3 +1,4 @@
+import branding_manager
 import themes
 import icons
 import icon_system
@@ -124,13 +125,16 @@ class Studio:
     self.r=r
     self.tm=themes.ThemeManager(r)
     r._theme_manager=self.tm
+    self.brand=branding_manager.BrandingManager(r,self.tm)
+    r._branding_manager=self.brand
+    self.brand.apply_window_icon(r)
     self.icon_mgr=icon_system.IconManager(r,self.tm)
     r._icon_manager=self.icon_mgr
     self.theme_name=self.theme=self.tm.name
     self.custom=self.tm.custom
     self.palette=self.tm.colors
     globals().update(self.palette)
-    r.title('DM Tool   /   Editor 2.3')
+    r.title(f'{branding_manager.APP_NAME} — Untitled Project')
     r.configure(bd=0,highlightthickness=0)
     self.tm.register(r,bg='window_top_edge')
     r.geometry(f'{min(1800,r.winfo_screenwidth()-20)}x{min(930,r.winfo_screenheight()-70)}')
@@ -162,7 +166,7 @@ class Studio:
     self.last_style_sync_msg=''
     self._insp_sync_lbl=None
     self.style_clipboard=None
-    r.report_callback_exception=lambda t,e,b:mb.showerror('DM Tool',str(e))
+    r.report_callback_exception=lambda t,e,b:mb.showerror(branding_manager.APP_NAME,str(e))
     self.grid_on=False;self.region=None;self.assets={};self.pick=None;self.jobs=[];self.processing=False
     self.actions=['Tách phụ đề','Dịch','Kiểm duyệt','Lồng tiếng','Sửa lỗi']
     self.fields={k:value('') for k in ('S1','S2')}
@@ -1274,6 +1278,7 @@ class Studio:
     self._last_frame=None;self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
     p=m['file'];name=Path(p).name
     self.project_name=Path(p).stem
+    self.r.title(f'{branding_manager.APP_NAME} — {self.project_name}')
     cw,ch=C.canvas_dims(m)
     asp=m.get('canvas_aspect') or ('9:16' if ch>cw else '16:9')
     m.setdefault('canvas_aspect',asp);m.setdefault('canvas_w',cw);m.setdefault('canvas_h',ch)

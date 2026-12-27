@@ -15,14 +15,15 @@ import tkinter as tk
 from tkinter import filedialog as fd, messagebox as mb, ttk
 from PIL import Image, ImageDraw, ImageTk
 
+import branding_manager
 import icons as base_icons
 import studio_core as C
 import themes
 
-APP_NAME = 'DM Tool'
-APP_VERSION = 'v2.3.0'
-APP_HOTLINE = '0899 360 678'
-APP_DEVELOPER = 'DM Tool Studio'
+APP_NAME = branding_manager.APP_NAME
+APP_VERSION = branding_manager.APP_VERSION
+APP_HOTLINE = branding_manager.SUPPORT_HOTLINE
+APP_DEVELOPER = branding_manager.APP_NAME
 ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 
 
@@ -646,24 +647,15 @@ class HeaderBar(tk.Frame):
         self.tm.register(self.left_zone, bg='header_bg')
         self.left_zone.pack(side='left', fill='y', padx=(12, 0))
 
-        # 1. Brand group: Logo 24x24 + DM Tool + Version Badge
+        # 1. Brand group: Official Horizontal DM Tun VN Logo (transparent on header_bg) + Version Badge (§03, §04)
         brand = tk.Frame(self.left_zone, bg=p['header_bg'], cursor='hand2')
         self.tm.register(brand, bg='header_bg')
         brand.pack(side='left', fill='y', padx=(0, 12))
 
-        logo_lbl = tk.Label(brand, image=self.ic.logo(24), bg=p['header_bg'], bd=0)
-        self.tm.register(logo_lbl, bg='header_bg')
-        logo_lbl.pack(side='left', pady=10)
-
-        dm_lbl = tk.Label(brand, text='DM', bg=p['header_bg'], fg=p['text_primary'],
-                          font=('Segoe UI Semibold', -14))
-        self.tm.register(dm_lbl, bg='header_bg', fg='text_primary')
-        dm_lbl.pack(side='left', padx=(6, 0))
-
-        tool_lbl = tk.Label(brand, text='Tool', bg=p['header_bg'], fg=p['accent'],
-                            font=('Segoe UI Semibold', -14))
-        self.tm.register(tool_lbl, bg='header_bg', fg='accent')
-        tool_lbl.pack(side='left', padx=(2, 6))
+        self.logo_lbl = tk.Label(brand, bg=p['header_bg'], bd=0, highlightthickness=0)
+        self.tm.register(self.logo_lbl, bg='header_bg')
+        self.logo_lbl.pack(side='left', pady=9, padx=(0, 8))
+        self.refresh_brand_logo()
 
         ver_box = tk.Frame(brand, bg=p['border_secondary'], padx=1, pady=1)
         self.tm.register(ver_box, bg='border_secondary')
@@ -673,7 +665,7 @@ class HeaderBar(tk.Frame):
         self.tm.register(ver_lbl, bg='badge_bg', fg='text_secondary')
         ver_lbl.pack()
 
-        for el in (brand, logo_lbl, dm_lbl, tool_lbl, ver_box, ver_lbl):
+        for el in (brand, self.logo_lbl, ver_box, ver_lbl):
             el.bind('<Button-1>', lambda e: self.open_about())
             base_icons.hint(el, f'{APP_NAME} {get_app_version()} · Thông tin phần mềm')
 
@@ -930,9 +922,23 @@ class HeaderBar(tk.Frame):
                 image=self.ic.get(ic_name, fg, 15),
             )
 
+    def refresh_brand_logo(self):
+        """Swap horizontal DM Tun VN logo immediately on Theme/Mode change with zero flicker (§05, §12)."""
+        if not hasattr(self, 'logo_lbl') or not self.logo_lbl.winfo_exists():
+            return
+        bm = getattr(self.ui, 'brand', None)
+        ph = bm.horizontal_logo(height=28, max_width=165) if bm else None
+        if ph is not None:
+            self.logo_lbl._brand_ref = ph
+            self.logo_lbl.configure(image=ph, text='')
+        else:
+            self.logo_lbl.configure(image='', text=APP_NAME, fg=self.tm.get('text_primary'),
+                                    font=('Segoe UI Semibold', -14))
+
     def refresh_theme(self, _colors=None):
         self._refresh_icons()
         self._apply_mode_styles()
+        self.refresh_brand_logo()
         self.dot.itemconfig('dot', fill=self.tm.get('accent'))
         self.themebutton.configure(text=self.ui.theme_label())
         self.update_connection_badge()
@@ -1150,6 +1156,9 @@ class HeaderBar(tk.Frame):
         self.ui.toggle_ai_panel()
 
     def open_about(self):
+        return branding_manager.open_about_dialog(self.ui)
+
+    def _legacy_open_about(self):
         p = self.tm.colors
         win = tk.Toplevel(self.root, bg=p['modal_bg'])
         win.title(f'Thông tin — {APP_NAME}')
