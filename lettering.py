@@ -2,15 +2,116 @@
 from pathlib import Path
 import subprocess, tempfile, json, re, os
 
-EFFECTS=['Tĩnh','Mờ dần','Phóng to','Trượt lên','Trượt ngang','Phát sáng']
+EFFECTS=[
+    'Tĩnh','Mờ dần','Phóng to','Trượt lên','Trượt ngang','Phát sáng',
+    'Pop In','Trượt xuống','Bounce In','Typewriter',
+    'Karaoke','Highlight','Pulse','Wave','Shake','Gradient',
+    'Fade Out','Zoom Out','Slide Out','Blur Out',
+]
+EFFECT_GROUPS={
+    'Xuất hiện':['Tĩnh','Mờ dần','Pop In','Phóng to','Trượt lên','Trượt xuống','Trượt ngang','Bounce In','Typewriter'],
+    'Hiển thị':['Phát sáng','Karaoke','Highlight','Pulse','Gradient','Shake','Wave'],
+    'Biến mất':['Fade Out','Zoom Out','Slide Out','Blur Out'],
+}
 LABELS={'title':'T1 · Text','source':'S1 · Chữ gốc','subtitle':'S2 · Bản dịch'}
 
 def default(key):
     return dict(anchor=5,alpha=100,spacing=0,enabled=False,font='Arial',size=54 if key=='title' else 40,
                 color='#FFFFFF',edge='#101018',outline=2,shadow=1,bold=True,
-                italic=False,underline=False,effect=EFFECTS[0],x=50,
-                y={'title':18,'source':72,'subtitle':86}[key],
-                bg_enabled=False,bg_color='#000000',bg_alpha=55,angle=0,scale_x=100,scale_y=100)
+                italic=False,underline=False,strikeout=False,effect=EFFECTS[0],x=50,
+                y={'title':18,'source':72,'subtitle':82}[key],
+                bg_enabled=False,bg_color='#000000',bg_alpha=55,angle=0,scale_x=100,scale_y=100,
+                box_w=84,max_rows=0,wrap_mode='balanced',line_spacing=1.2,
+                v_anchor='bottom' if key=='subtitle' else 'middle',
+                keep_ratio=True,scale_stroke=True,scale_shadow=True)
+
+
+def wrap_text_for_box(text, max_rows=0, wrap_mode='balanced', box_w=84, font_size=40, shape=(1080, 1920)):
+    """Wrap subtitle text cleanly by word boundaries without dropping words or splitting Vietnamese diacritics.
+    Returns (wrapped_text, actual_rows, warning_msg)."""
+    raw = str(text or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not raw:
+        return '', 0, ''
+    w, h = shape if shape and min(shape) > 0 else (1080, 1920)
+    scale = 720.0 / min(w, h)
+    W = round(w * scale)
+    avail_px = max(80.0, W * max(15, min(100, float(box_w or 84))) / 100.0)
+    char_px = max(8.0, float(font_size or 40) * 0.50)
+    chars_per_line = max(6, int(avail_px / char_px))
+
+    mr = int(max_rows or 0)
+    # Preserve manual newlines when max_rows == 0 (Auto)
+    if mr <= 0:
+        out_lines = []
+        for para in raw.split('\n'):
+            words = para.split()
+            if not words:
+                continue
+            cur = words[0]
+            for wd in words[1:]:
+                if len(cur) + 1 + len(wd) <= chars_per_line:
+                    cur += ' ' + wd
+                else:
+                    out_lines.append(cur)
+                    cur = wd
+            out_lines.append(cur)
+        res = '\n'.join(out_lines) if out_lines else raw
+        return res, max(1, len(out_lines)), ''
+
+    words = raw.split()
+    if not words:
+        return '', 0, ''
+
+    if mr == 1:
+        line = ' '.join(words)
+        warn = ''
+        if len(line) > int(chars_per_line * 1.15):
+            warn = f'Văn bản dài ({len(line)} ký tự) vượt chiều rộng khung — nên tăng chiều rộng, giảm cỡ chữ hoặc tăng lên 2 dòng.'
+        return line, 1, warn
+
+    if wrap_mode == 'balanced':
+        # Partition words into up to `mr` visually balanced lines without breaking any word
+        n_rows = min(mr, len(words))
+        total_len = sum(len(x) for x in words) + max(0, len(words) - 1)
+        target = total_len / n_rows
+        lines = []
+        idx = 0
+        for r in range(n_rows):
+            if r == n_rows - 1:
+                lines.append(' '.join(words[idx:]))
+                break
+            cur = [words[idx]]
+            idx += 1
+            cur_len = len(cur[0])
+            while idx < len(words) - (n_rows - 1 - r):
+                nxt_len = cur_len + 1 + len(words[idx])
+                if abs(nxt_len - target) <= abs(cur_len - target):
+                    cur.append(words[idx])
+                    cur_len = nxt_len
+                    idx += 1
+                else:
+                    break
+            lines.append(' '.join(cur))
+        longest = max((len(ln) for ln in lines), default=0)
+        warn = ''
+        if longest > int(chars_per_line * 1.18):
+            warn = f'Khung hơi hẹp cho {n_rows} dòng — nên tăng chiều rộng khung, giảm cỡ chữ hoặc tăng số dòng.'
+        return '\n'.join(lines), len(lines), warn
+
+    # Mode 'max_rows': greedy width wrap, never drops words; warns if lines > mr
+    lines = []
+    cur = words[0]
+    for wd in words[1:]:
+        if len(cur) + 1 + len(wd) <= chars_per_line:
+            cur += ' ' + wd
+        else:
+            lines.append(cur)
+            cur = wd
+    lines.append(cur)
+    warn = ''
+    if len(lines) > mr:
+        warn = f'Nội dung cần {len(lines)} dòng (vượt giới hạn {mr} dòng) — không cắt chữ; hãy tăng chiều rộng, giảm cỡ chữ hoặc tăng số dòng.'
+    return '\n'.join(lines), len(lines), warn
 
 def resolve(project,key):
     return {**default(key),**project.get('styles',{}).get(key,{})}
@@ -69,12 +170,17 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         font=s['font'].strip()
         if not font or re.search(r'[,\r\n]',font):raise ValueError('Tên phông không hợp lệ')
         size=number(s['size'],8,240)
-        flags=','.join('-1' if s[k] else '0' for k in ('bold','italic','underline'))
-        fx=s['effect']
-        if fx not in EFFECTS:raise ValueError('Hiệu ứng không hợp lệ')
+        flags=','.join('-1' if s.get(k) else '0' for k in ('bold','italic','underline','strikeout'))
+        fx=s.get('effect',EFFECTS[0])
+        if fx not in EFFECTS:fx=EFFECTS[0]
         border=number(s['outline'],0,20)
         shadow=number(s['shadow'],0,20)
-        align=number(s['anchor'],4,6);spacing=number(s['spacing'],0,20)
+        h_align=number(s['anchor'],4,6)
+        v_anc=s.get('v_anchor','middle')
+        if v_anc=='bottom':align={4:1,5:2,6:3}[h_align]
+        elif v_anc=='top':align={4:7,5:8,6:9}[h_align]
+        else:align=h_align
+        spacing=number(s['spacing'],0,20)
         alpha=round(255*(100-number(s['alpha'],0,100))/100)
         bstyle=3 if s.get('bg_enabled') else 1
         bg_hex=s.get('bg_color','#000000') if re.fullmatch('#[0-9A-Fa-f]{6}',str(s.get('bg_color',''))) else '#000000'
@@ -82,27 +188,52 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         back_col=f'&H{bg_a:02X}'+bg_hex[5:7]+bg_hex[3:5]+bg_hex[1:3]
         sx=number(s.get('scale_x',100),25,300);sy=number(s.get('scale_y',100),25,300)
         ang=number(s.get('angle',0),-180,180)
-        head+=f"Style: {key},{font},{size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},{back_col},{flags},0,{sx},{sy},{spacing},{ang},{bstyle},{border},{shadow},{align},12,12,0,1\n"
+        box_w=max(15,min(100,int(s.get('box_w',84))))
+        margin_h=max(12,round(W*(100-box_w)/200))
+        head+=f"Style: {key},{font},{size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},{back_col},{flags},{sx},{sy},{spacing},{ang},{bstyle},{border},{shadow},{align},{margin_h},{margin_h},0,1\n"
         x=round(W*number(s['x'],0,100)/100)
         y=round(H*number(s['y'],0,100)/100)
         if key=='title':
             items=[project.get('title',{})]
         else:items=project.get('rows',[])
         for r in items:
-            text=r.get(key,'').strip()
-            if not text:continue
+            raw_text=r.get(key,'').strip()
+            if not raw_text:continue
+            text,_nrows,_warn=wrap_text_for_box(
+                raw_text,max_rows=s.get('max_rows',0),wrap_mode=s.get('wrap_mode','balanced'),
+                box_w=box_w,font_size=size,shape=shape,
+            )
             a,b=r['start'],r['end']
             if not 0<=a<b:raise ValueError('Kiểm tra thời gian hiển thị chữ')
-            t=min(360,max(1,(b-a)//3))
+            dur_ms=max(10,b-a)
+            t=min(360,max(1,dur_ms//3))
             pos=rf'\pos({x},{y})'
             if fx=='Mờ dần':pos+=rf'\fad({t},{t})'
             elif fx=='Phóng to':pos+=rf'\fscx55\fscy55\t(0,{t},\fscx100\fscy100)'
+            elif fx=='Pop In':pos+=rf'\fscx40\fscy40\t(0,{max(60,t//2)},\fscx112\fscy112)\t({max(60,t//2)},{t},\fscx100\fscy100)'
+            elif fx=='Bounce In':pos+=rf'\fscx60\fscy60\t(0,{t//2},\fscx115\fscy92)\t({t//2},{t},\fscx100\fscy100)'
             elif fx=='Trượt lên':pos=rf'\move({x},{y+80},{x},{y},0,{t})'
+            elif fx=='Trượt xuống':pos=rf'\move({x},{y-80},{x},{y},0,{t})'
             elif fx=='Trượt ngang':pos=rf'\move({x-160},{y},{x},{y},0,{t})'
             elif fx=='Phát sáng':pos+=r'\blur5\bord6'
+            elif fx=='Pulse':pos+=rf'\t(0,{dur_ms//2},\fscx106\fscy106)\t({dur_ms//2},{dur_ms},\fscx100\fscy100)'
+            elif fx=='Shake':pos+=rf'\t(0,120,\frz2)\t(120,240,\frz-2)\t(240,360,\frz0)'
+            elif fx=='Wave':pos+=rf'\t(0,{dur_ms//2},\frz1.5)\t({dur_ms//2},{dur_ms},\frz-1.5)'
+            elif fx=='Gradient':pos+=r'\blur2\3c&HFF6600&'
+            elif fx=='Fade Out':pos+=rf'\fad(0,{t})'
+            elif fx=='Zoom Out':pos+=rf'\t({max(0,dur_ms-t)},{dur_ms},\fscx55\fscy55\alpha&HFF&)'
+            elif fx=='Slide Out':pos=rf'\move({x},{y},{x},{y+70},{max(0,dur_ms-t)},{dur_ms})'
+            elif fx=='Blur Out':pos+=rf'\t({max(0,dur_ms-t)},{dur_ms},\blur12\alpha&HFF&)'
             if alpha:pos+=rf'\alpha&H{alpha:02X}&'
             cs=a//10
-            events.append(f"Dialogue: {int(key=='title')},{stamp(cs)},{stamp(max(cs+1,b//10))},{key},,0,0,0,,{{{pos}}}{content(text)}")
+            body_txt=content(text)
+            if fx in ('Karaoke','Highlight','Typewriter'):
+                words=body_txt.split(' ')
+                if len(words)>1:
+                    k_cs=max(5,int((dur_ms/10)/len(words)))
+                    tag='\\kf' if fx=='Karaoke' else '\\k'
+                    body_txt=' '.join(f'{{{tag}{k_cs}}}{w_i}' for w_i in words)
+            events.append(f"Dialogue: {int(key=='title')},{stamp(cs)},{stamp(max(cs+1,b//10))},{key},,0,0,0,,{{{pos}}}{body_txt}")
     return head+'\n'.join(events)+'\n'
 FONTDIR=Path(__file__).resolve().parent/'fonts'
 ASSETS_FONTDIR=Path(__file__).resolve().parent/'assets'/'fonts'

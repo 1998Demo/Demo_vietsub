@@ -1,8 +1,10 @@
 """DM Tool • Real OS & Custom Font Manager (.TTF / .OTF, Vietnamese Unicode check, Recent/Favorites & Style Presets)."""
+import collections
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import tkinter as tk
 from tkinter import filedialog as fd, font as tkfont, messagebox as mb, ttk
 
@@ -10,6 +12,31 @@ APP_FONTS_DIR = Path(__file__).resolve().parent / 'fonts'
 ASSETS_FONTS_DIR = Path(__file__).resolve().parent / 'assets' / 'fonts'
 USER_FONTS_DIR = Path.home() / '.dm_editor' / 'fonts'
 FONT_PREFS_PATH = Path.home() / '.dm_editor' / 'font_prefs.json'
+FONT_META_CACHE_PATH = Path.home() / '.dm_editor' / 'font_meta_cache.json'
+
+# Full Vietnamese diacritic test string (§12)
+VI_GLYPH_TEST_CHARS = (
+    'ĂÂĐÊÔƠƯăâđêôơư'
+    'ẮẰẲẴẶẤẦẨẪẬẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰÝỲỶỸỴ'
+)
+
+FONT_CATEGORIES = (
+    ('favorites', '⭐ Yêu thích'),
+    ('all', 'Tất cả'),
+    ('vietnamese', 'Việt hóa'),
+    ('recent', 'Gần đây'),
+    ('bold', 'Chữ mập'),
+    ('thin', 'Chữ mảnh'),
+    ('round', 'Chữ tròn'),
+    ('cinema', 'Điện ảnh'),
+    ('handwriting', 'Viết tay'),
+    ('custom', 'Đã thêm'),
+)
+
+_FONT_FILE_INDEX = None
+_FONT_META_CACHE = {}
+_PREVIEW_LRU = collections.OrderedDict()
+_PREVIEW_LRU_MAX = 256
 
 # Official DM Tool Vietnamese Bold Font Pack (6 static Google Fonts TTFs with full Vietnamese Unicode)
 DM_BOLD_FONT_PACK = (
@@ -274,6 +301,333 @@ def toggle_favorite_font(font_name):
     prefs['favorites'] = favs
     save_font_prefs(prefs)
     return is_fav
+
+
+def is_favorite_font(font_name):
+    return font_name in set(load_font_prefs().get('favorites', []))
+
+
+def pin_favorite_top(font_name):
+    prefs = load_font_prefs()
+    favs = [f for f in prefs.get('favorites', []) if f != font_name]
+    favs.insert(0, font_name)
+    prefs['favorites'] = favs
+    save_font_prefs(prefs)
+    return favs
+
+
+def _build_font_file_index():
+    """Index physical .ttf/.otf/.ttc font files once per session for fast glyph checks & real-font preview."""
+    global _FONT_FILE_INDEX
+    if _FONT_FILE_INDEX is not None:
+        return _FONT_FILE_INDEX
+    idx = {}
+    # Priority 1: Bundled DM Bold Pack
+    for it in DM_BOLD_FONT_PACK:
+        p = ASSETS_FONTS_DIR / it['file']
+        if p.is_file():
+            idx[it['family'].lower()] = p
+            idx[it['full_name'].lower()] = p
+            idx[it['label'].lower()] = p
+    # Priority 2: App & user custom fonts
+    for folder in (ASSETS_FONTS_DIR, APP_FONTS_DIR, USER_FONTS_DIR):
+        if folder.is_dir():
+            for p in folder.iterdir():
+                if p.suffix.lower() in ('.ttf', '.otf', '.ttc') and p.is_file():
+                    stem = p.stem.lower()
+                    idx.setdefault(stem, p)
+                    clean = stem.replace('-', ' ').replace('_', ' ')
+                    idx.setdefault(clean, p)
+                    base = clean.split(' ')[0]
+                    if len(base) > 3:
+                        idx.setdefault(base, p)
+    # Priority 3: Windows system fonts (common known filenames + stem scan)
+    win_fonts = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
+    known_win = {
+        'arial': 'arial.ttf', 'arial black': 'ariblk.ttf', 'segoe ui': 'segoeui.ttf',
+        'segoe ui semibold': 'seguisb.ttf', 'tahoma': 'tahoma.ttf', 'times new roman': 'times.ttf',
+        'calibri': 'calibri.ttf', 'verdana': 'verdana.ttf', 'consolas': 'consola.ttf',
+        'impact': 'impact.ttf', 'georgia': 'georgia.ttf', 'trebuchet ms': 'trebuc.ttf',
+        'comic sans ms': 'comic.ttf', 'cambria': 'cambria.ttc', 'courier new': 'cour.ttf',
+    }
+    for k, fn in known_win.items():
+        fp = win_fonts / fn
+        if fp.is_file():
+            idx.setdefault(k, fp)
+    if win_fonts.is_dir():
+        try:
+            for p in win_fonts.iterdir():
+                if p.suffix.lower() in ('.ttf', '.otf') and p.is_file():
+                    s = p.stem.lower().replace('-', ' ').replace('_', ' ')
+                    idx.setdefault(s, p)
+        except Exception:
+            pass
+    _FONT_FILE_INDEX = idx
+    return idx
+
+
+def find_font_file(font_name):
+    """Return physical Path to a font file if resolvable, else None."""
+    if not font_name:
+        return None
+    p = get_bold_font_path(font_name)
+    if p is not None:
+        return p
+    idx = _build_font_file_index()
+    key = font_name.strip().lower()
+    if key in idx:
+        return idx[key]
+    compact = key.replace(' ', '')
+    for k, fp in idx.items():
+        if k.replace(' ', '') == compact:
+            return fp
+    return None
+
+
+def _parse_ttf_cmap_codepoints(ttf_path):
+    """Pure-Python fast TrueType/OpenType cmap (format 4 & 12) codepoint extractor — zero external dependencies."""
+    try:
+        data = Path(ttf_path).read_bytes()
+        if len(data) < 12:
+            return None
+        sfnt = data[:4]
+        if sfnt == b'ttcf':
+            # TrueType Collection: jump to first font offset
+            off0 = struct.unpack('>I', data[12:16])[0]
+            base = off0
+        else:
+            base = 0
+        num_tables = struct.unpack('>H', data[base + 4:base + 6])[0]
+        cmap_off = None
+        for i in range(num_tables):
+            rec = base + 12 + i * 16
+            if rec + 16 > len(data):
+                break
+            tag = data[rec:rec + 4]
+            if tag == b'cmap':
+                cmap_off = struct.unpack('>I', data[rec + 8:rec + 12])[0]
+                break
+        if cmap_off is None or cmap_off + 4 > len(data):
+            return None
+        num_sub = struct.unpack('>H', data[cmap_off + 2:cmap_off + 4])[0]
+        cps = set()
+        for i in range(num_sub):
+            sub_rec = cmap_off + 4 + i * 8
+            if sub_rec + 8 > len(data):
+                break
+            plat, enc, rel_off = struct.unpack('>HHI', data[sub_rec:sub_rec + 8])
+            if plat not in (0, 3):
+                continue
+            off = cmap_off + rel_off
+            if off + 4 > len(data):
+                continue
+            fmt = struct.unpack('>H', data[off:off + 2])[0]
+            if fmt == 4:
+                seg_cnt = struct.unpack('>H', data[off + 6:off + 8])[0] // 2
+                end_pos = off + 14
+                start_pos = end_pos + seg_cnt * 2 + 2
+                for s in range(seg_cnt):
+                    ec = struct.unpack('>H', data[end_pos + s * 2:end_pos + s * 2 + 2])[0]
+                    sc = struct.unpack('>H', data[start_pos + s * 2:start_pos + s * 2 + 2])[0]
+                    if sc == 0xFFFF and ec == 0xFFFF:
+                        break
+                    if ec >= 0x00C0 and sc <= 0x1EF9:
+                        for cp in range(max(sc, 0x00C0), min(ec, 0x1EF9) + 1):
+                            cps.add(cp)
+            elif fmt == 12:
+                n_grp = struct.unpack('>I', data[off + 12:off + 16])[0]
+                g_pos = off + 16
+                for g in range(n_grp):
+                    rec_g = g_pos + g * 12
+                    if rec_g + 12 > len(data):
+                        break
+                    sc, ec, _ = struct.unpack('>III', data[rec_g:rec_g + 12])
+                    if ec >= 0x00C0 and sc <= 0x1EF9:
+                        for cp in range(max(sc, 0x00C0), min(ec, 0x1EF9) + 1):
+                            cps.add(cp)
+        return cps if cps else None
+    except Exception:
+        return None
+
+
+def verify_vietnamese_glyphs(font_name):
+    """Check REAL Vietnamese glyph coverage directly from the font's cmap table (cached)."""
+    nm = (font_name or '').strip()
+    if not nm:
+        return False, 'Tên font trống'
+    low = nm.lower()
+    if low in NON_UNICODE_FONTS:
+        return False, 'Font ký hiệu, không hỗ trợ tiếng Việt'
+    if low in _FONT_META_CACHE:
+        return _FONT_META_CACHE[low]
+
+    fp = find_font_file(nm)
+    if fp is not None:
+        cps = _parse_ttf_cmap_codepoints(fp)
+        if cps is not None:
+            missing = [ch for ch in VI_GLYPH_TEST_CHARS if ord(ch) not in cps]
+            ok = (len(missing) == 0)
+            res = (ok, 'Đầy đủ dấu tiếng Việt' if ok else f'Thiếu {len(missing)} ký tự dấu tiếng Việt')
+            _FONT_META_CACHE[low] = res
+            return res
+    # If font file is not directly mapped (some OS fonts), check known Vietnamese-safe families
+    if low in {x.lower() for x in VI_SAFE_FALLBACKS} or any(it['family'].lower() == low for it in DM_BOLD_FONT_PACK):
+        res = (True, 'Hỗ trợ Unicode tiếng Việt')
+    else:
+        res = (True, 'Font hệ thống')
+    _FONT_META_CACHE[low] = res
+    return res
+
+
+def classify_font_tags(font_name):
+    """Return category tags for filtering (bold, thin, round, cinema, handwriting, custom, vietnamese)."""
+    low = (font_name or '').strip().lower()
+    tags = set()
+    bold_pack_fams = {it['family'].lower() for it in DM_BOLD_FONT_PACK}
+    if low in bold_pack_fams or any(k in low for k in ('black', 'bold', 'heavy', 'impact', 'extrabold', 'anton', 'be vietnam', 'montserrat', 'lexend', 'roboto', 'oswald')):
+        tags.add('bold')
+    if any(k in low for k in ('light', 'thin', 'hairline', 'narrow', 'condensed', 'calibri', 'segoe ui light')):
+        tags.add('thin')
+    if any(k in low for k in ('baloo', 'round', 'comic', 'nunito', 'quicksand', 'comfortaa', 'fredoka')):
+        tags.add('round')
+    if any(k in low for k in ('oswald', 'cinzel', 'playfair', 'times', 'georgia', 'cambria', 'garamond', 'bebas')):
+        tags.add('cinema')
+    if any(k in low for k in ('script', 'hand', 'brush', 'pacifico', 'dancing', 'caveat', 'cursive', 'segoe print')):
+        tags.add('handwriting')
+    for folder in (ASSETS_FONTS_DIR, APP_FONTS_DIR, USER_FONTS_DIR):
+        if folder.is_dir():
+            if any(p.stem.lower() == low for p in folder.iterdir() if p.suffix.lower() in ('.ttf', '.otf')):
+                tags.add('custom')
+    if low in bold_pack_fams or low in {x.lower() for x in VI_SAFE_FALLBACKS} or any(k in low for k in ('viet', 'utm', 'uvn', 'vni', 'svn', 'iciel', 'be vietnam', 'montserrat', 'lexend', 'roboto', 'oswald', 'baloo')):
+        tags.add('vietnamese')
+    return tags
+
+
+def get_ordered_font_entries(root=None, query='', category='all', only_favorites=False):
+    """Return deduplicated font entries ordered: Favorites -> Recent -> Vietnamese -> Others.
+    Missing favorited fonts are preserved with missing=True (§11)."""
+    avail_list = list_real_fonts(root)
+    avail_map = {f.lower(): f for f in avail_list}
+    prefs = load_font_prefs()
+    favs = list(prefs.get('favorites', []))
+    recents = list(prefs.get('recent', []))
+    q = (query or '').strip().lower()
+
+    entries = []
+    seen = set()
+
+    def _add(name, group, is_fav=False, is_recent=False, missing=False):
+        k = name.lower()
+        if k in seen:
+            return
+        if q and q not in k:
+            return
+        tags = classify_font_tags(name)
+        if only_favorites and not is_fav:
+            return
+        if category == 'favorites' and not is_fav:
+            return
+        elif category == 'recent' and not is_recent:
+            return
+        elif category == 'vietnamese' and 'vietnamese' not in tags:
+            return
+        elif category in ('bold', 'thin', 'round', 'cinema', 'handwriting', 'custom') and category not in tags:
+            return
+        seen.add(k)
+        vi_ok, vi_msg = (False, 'Thiếu font trên máy') if missing else verify_vietnamese_glyphs(name)
+        entries.append({
+            'id': f'{name}::Regular',
+            'family': name,
+            'group': group,
+            'favorite': is_fav,
+            'recent': is_recent,
+            'missing': missing,
+            'vi_ok': vi_ok,
+            'vi_msg': vi_msg,
+            'tags': tags,
+        })
+
+    fav_set = {f.lower() for f in favs}
+    rec_set = {f.lower() for f in recents}
+
+    # 01. Favorites first (preserving user order, flagging missing fonts!)
+    for f in favs:
+        real = avail_map.get(f.lower())
+        _add(real or f, 'favorites', is_fav=True, is_recent=(f.lower() in rec_set), missing=(real is None))
+
+    # 02. Recent
+    for f in recents:
+        real = avail_map.get(f.lower())
+        if real:
+            _add(real, 'recent', is_fav=(f.lower() in fav_set), is_recent=True)
+
+    # 03. Vietnamese-capable / bundled fonts
+    for f in avail_list:
+        if 'vietnamese' in classify_font_tags(f):
+            _add(f, 'vietnamese', is_fav=(f.lower() in fav_set), is_recent=(f.lower() in rec_set))
+
+    # 04. Remaining fonts
+    for f in avail_list:
+        _add(f, 'other', is_fav=(f.lower() in fav_set), is_recent=(f.lower() in rec_set))
+
+    return entries
+
+
+def render_font_preview_photo(font_name, sample_text, w=190, h=38,
+                              bg_hex='#26282e', fg_hex='#FFFFFF', sub_hex='#9AA2B0',
+                              selected=False, accent_hex='#00E5FF', missing=False):
+    """Render a cached real-typeface preview bitmap for a font row or card (bounded LRU cache)."""
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    key = (font_name, sample_text, w, h, bg_hex, fg_hex, selected, accent_hex, missing)
+    cached = _PREVIEW_LRU.get(key)
+    if cached is not None:
+        _PREVIEW_LRU.move_to_end(key)
+        return cached
+
+    def _rgb(hx, fb=(38, 40, 46)):
+        s = (hx or '').strip().lstrip('#')
+        if len(s) != 6:
+            return fb
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+
+    bg = _rgb(bg_hex)
+    fg = _rgb(fg_hex, (255, 255, 255))
+    sub = _rgb(accent_hex if selected else sub_hex, (154, 162, 176))
+    img = Image.new('RGBA', (w, h), (*bg, 255))
+    draw = ImageDraw.Draw(img, 'RGBA')
+
+    fp = None if missing else find_font_file(font_name)
+    ft = None
+    if fp is not None:
+        for sz in (18, 16, 14, 12):
+            try:
+                cand = ImageFont.truetype(str(fp), sz)
+            except Exception:
+                cand = None
+                break
+            bb = draw.textbbox((0, 0), sample_text, font=cand)
+            if (bb[2] - bb[0]) <= w - 8 or sz == 12:
+                ft = cand
+                break
+    if ft is None:
+        try:
+            ft = ImageFont.truetype(r'C:\Windows\Fonts\segoeui.ttf', 15)
+        except Exception:
+            ft = ImageFont.load_default()
+
+    draw.text((4, 2), sample_text[:28], font=ft, fill=(*fg, 255))
+    try:
+        sub_ft = ImageFont.truetype(r'C:\Windows\Fonts\seguisb.ttf', 10)
+    except Exception:
+        sub_ft = ImageFont.load_default()
+    lbl = f'{font_name}  ⚠ Thiếu font' if missing else font_name
+    draw.text((4, h - 14), lbl[:34], font=sub_ft, fill=(*sub, 255))
+
+    photo = ImageTk.PhotoImage(img)
+    _PREVIEW_LRU[key] = photo
+    while len(_PREVIEW_LRU) > _PREVIEW_LRU_MAX:
+        _PREVIEW_LRU.popitem(last=False)
+    return photo
 
 
 def open_font_picker(ui, current_font, on_select):

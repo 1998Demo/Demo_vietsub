@@ -365,6 +365,14 @@ class Studio:
     btn(trans,'Toàn màn hình',self.fullscreen,False,'right').configure(font=('Segoe UI',-10))
     def _on_escape(e):
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
+        if getattr(self,'boxdrag',None):
+            c_drag,_x0,_y0,s0=self.boxdrag[:4]
+            if c_drag and c_drag.get('k') in TEXT:c_drag['style'].update(s0)
+            elif c_drag:c_drag.update(s0)
+            self.boxdrag=None
+            self._draw_overlays()
+            self.status('Đã hủy thao tác kéo')
+            return 'break'
         if r.attributes('-fullscreen'):
             r.attributes('-fullscreen',False);return 'break'
         if self.ids or self.sel:
@@ -373,9 +381,13 @@ class Studio:
     self.view=tk.Canvas(self.center,bg=self.tm.get('preview_bg'),highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
     self.tm.register(self.view,bg='preview_bg')
     self.view.bind('<Configure>',self._on_view_configure);self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move)
+    self.view.bind('<Motion>',self._on_view_hover)
     self.view.bind('<MouseWheel>',self._on_view_wheel)
     self.view.bind('<Button-2>',self._on_pan_start);self.view.bind('<B2-Motion>',self._on_pan_move);self.view.bind('<ButtonRelease-2>',self._on_pan_end)
     self.view.bind('<Double-Button-1>',lambda e:self.reset_view_zoom() if self.view_mode!='fit' else None)
+    for _ak,_dx,_dy in [('<Left>',-1,0),('<Right>',1,0),('<Up>',0,-1),('<Down>',0,1),
+                        ('<Shift-Left>',-10,0),('<Shift-Right>',10,0),('<Shift-Up>',0,-10),('<Shift-Down>',0,10)]:
+        self.view.bind(_ak,lambda e,dx=_dx,dy=_dy:self._nudge_selected_text(dx,dy))
     self.compact=True
     self.view.bind('<ButtonRelease-1>',self.drop_box)
     bar=box(lower,bg='timeline_toolbar')
@@ -1009,22 +1021,23 @@ class Studio:
     self.boxdrag=None;self._pan_drag=None
     if was_boxdrag is not None:
         self.view.delete('drag_preview')
-        c_drag,_x0,_y0,s0,corner=was_boxdrag
+        c_drag,_x0,_y0,s0,handle=was_boxdrag[:5]
         if c_drag and c_drag.get('k') in TEXT:
+            st=c_drag['style']
             changed={}
-            if corner:
-                if c_drag['style'].get('size')!=s0.get('size'):
-                    changed['size']=c_drag['style']['size']
-            else:
-                if c_drag['style'].get('x')!=s0.get('x'):changed['x']=c_drag['style']['x']
-                if c_drag['style'].get('y')!=s0.get('y'):changed['y']=c_drag['style']['y']
+            for k_ch in ('x','y','size','outline','shadow','box_w','max_rows','v_anchor','angle'):
+                if st.get(k_ch)!=s0.get(k_ch):
+                    changed[k_ch]=st.get(k_ch)
             if changed:
                 # canvas_move already called self.mark((c['id'],'drag')) once -> single Undo step for whole batch!
                 subtitle_style_panel.sync_style_changes(self,c_drag,changed,mark_undo=False)
         self.inspector()
         if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
             self.sub_style_panel.render()
-        self.refresh(False)
+        if not self.playing:
+            self.refresh(False)
+        else:
+            self._draw_overlays()
         return
     if not self.region:return
     x,y=self.region;self.region=None;self.view.delete('region')
@@ -1458,9 +1471,9 @@ class Studio:
         for k_p,fr in list(self._right_static_pages.items()):
             if fr.winfo_exists():
                 if k_p==key:
-                    if not fr.winfo_ismapped():fr.pack(fill='both',expand=True)
+                    fr.pack(fill='both',expand=True)
                 else:
-                    if fr.winfo_ismapped():fr.pack_forget()
+                    fr.pack_forget()
 
     def caption_in(parent,s):label(box(parent,bg='main_panel_bg'),s,'text_primary',12,True)
 
@@ -2276,11 +2289,78 @@ class Studio:
         self._scrubbing=False
         self.form();self.refresh(False)
     self.perf_stats.last_seek_response_ms=(time.perf_counter()-t0)*1000.0
+ def _text_box_metrics(self,c):
+    """Compute display bounding box (x0,y0,x1,y1), wrapped_text, n_rows, line_h in Player coordinates."""
+    w,h,x,y=self.W,self.H,self.OX,self.OY
+    s=c['style']
+    cw,ch=self._current_canvas_dims()
+    box_w_pct=max(15,min(100,int(s.get('box_w',84))))
+    wrapped,n_rows,_warn=L.wrap_text_for_box(
+        c.get('text',''),max_rows=s.get('max_rows',0),wrap_mode=s.get('wrap_mode','balanced'),
+        box_w=box_w_pct,font_size=s.get('size',40),shape=(cw,ch),
+    )
+    n_rows=max(1,n_rows)
+    line_h=max(16.0,s.get('size',40)*min(w,h)/720.0*float(s.get('line_spacing',1.2))*1.18)
+    H_box=max(20.0,line_h*n_rows+6.0)
+    W_box=max(64.0,min(w,w*box_w_pct/100.0))
+    cx=x+s.get('x',50)*w/100.0
+    cy=y+s.get('y',82)*h/100.0
+    cx+=({4:1,6:-1}.get(s.get('anchor',5),0))*W_box/2.0
+    va=s.get('v_anchor','bottom' if c['k']=='S2' else 'middle')
+    if va=='bottom':
+        y0,y1=cy-H_box,cy
+    elif va=='top':
+        y0,y1=cy,cy+H_box
+    else:
+        y0,y1=cy-H_box/2.0,cy+H_box/2.0
+    return (cx-W_box/2.0,y0,cx+W_box/2.0,y1),wrapped,n_rows,line_h
+
+ def _hit_transform_handle(self,ex,ey,rect,is_text):
+    """Hit-test 8 transform handles + rotation knob with generous 16px touch target (§03)."""
+    x0,y0,x1,y1=rect
+    mx,my=(x0+x1)/2.0,(y0+y1)/2.0
+    tol=9.0
+    if is_text:
+        if abs(ex-mx)<=tol and abs(ey-(y0-18))<=tol:return 'rot'
+    pts=[('tl',x0,y0),('tr',x1,y0),('bl',x0,y1),('br',x1,y1)]
+    if is_text:
+        pts.extend([('mt',mx,y0),('mb',mx,y1),('ml',x0,my),('mr',x1,my)])
+    for name,hx,hy in pts:
+        if abs(ex-hx)<=tol and abs(ey-hy)<=tol:
+            return name
+    return ''
+
+ def _on_view_hover(self,e):
+    if getattr(self,'boxdrag',None):return
+    cur_map={'tl':'size_nw_se','br':'size_nw_se','tr':'size_ne_sw','bl':'size_ne_sw',
+             'mt':'sb_v_double_arrow','mb':'sb_v_double_arrow',
+             'ml':'sb_h_double_arrow','mr':'sb_h_double_arrow','rot':'exchange'}
+    for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
+        if self.sel==c['id']:
+            hnd=self._hit_transform_handle(e.x,e.y,(x,y,r,b),c['k'] in TEXT)
+            if hnd:
+                self.view.config(cursor=cur_map.get(hnd,'fleur'));return
+        if x<=e.x<=r and y<=e.y<=b:
+            self.view.config(cursor='fleur');return
+    self.view.config(cursor='')
+
+ def _nudge_selected_text(self,dx_px,dy_px):
+    c=self.current()
+    if not c or c.get('k') not in TEXT or c['k'] in self.m.get('locked',[]) or c.get('locked'):
+        return
+    if self.W<=0 or self.H<=0:return
+    st=c['style']
+    nx=max(0.0,min(100.0,round(float(st.get('x',50))+dx_px*100.0/self.W,2)))
+    ny=max(0.0,min(100.0,round(float(st.get('y',82))+dy_px*100.0/self.H,2)))
+    subtitle_style_panel.sync_style_changes(self,c,{'x':nx,'y':ny},mark_undo=True,change_key=(c['id'],'nudge'))
+    self._draw_overlays()
+    if not self.playing:self.schedule_refresh(60)
+    return 'break'
+
  def canvas_down(self,e):
     self.view.focus_set();self.boxdrag=None;self._pan_drag=None
     if self.region is not None:
         self.region=(e.x,e.y);return
-    # Check delete 'X' badge on active subtitle bounding box first
     del_hit=getattr(self,'_ov_del_rect',None)
     if del_hit:
         dx0,dy0,dx1,dy1,dc=del_hit
@@ -2288,63 +2368,91 @@ class Studio:
             self.tl_actions.delete_subtitle_clip(dc,delete_linked_audio=False,interactive=False)
             return
     for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
-        if x-8<=e.x<=r+8 and y-8<=e.y<=b+8:
+        is_txt=c['k'] in TEXT
+        hnd=self._hit_transform_handle(e.x,e.y,(x,y,r,b),is_txt) if self.sel==c['id'] else ''
+        if hnd or (x-10<=e.x<=r+10 and y-10<=e.y<=b+10):
             self.choose(c,False,False)
-            if c['k'] in TEXT:
-                # Single-click on subtitle on Player -> auto-open Left Live Subtitle & Font Panel (§01-02)
+            if is_txt:
                 if self.page!='Phụ đề':self.panel('Phụ đề')
                 elif getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
                     self.sub_style_panel.render()
-            if c['k'] not in self.m['locked']:
-                s=c['style'] if c['k'] in TEXT else c
-                # Detect ANY of the 4 corners for proportional font/box resize!
-                near_l=abs(e.x-x)<10;near_r=abs(e.x-r)<10;near_t=abs(e.y-y)<10;near_b=abs(e.y-b)<10
-                corner='tl' if (near_l and near_t) else 'tr' if (near_r and near_t) else 'bl' if (near_l and near_b) else 'br' if (near_r and near_b) else ''
-                self.boxdrag=(c,e.x,e.y,s.copy(),corner)
+            if c['k'] not in self.m['locked'] and not c.get('locked'):
+                s=c['style'] if is_txt else c
+                hnd=hnd or self._hit_transform_handle(e.x,e.y,(x,y,r,b),is_txt)
+                if is_txt:
+                    rect,_wr,n_rows,line_h=self._text_box_metrics(c)
+                else:
+                    rect,n_rows,line_h=(x,y,r,b),1,24.0
+                self.boxdrag=(c,e.x,e.y,deepcopy(s),hnd,rect,line_h,n_rows)
             return
     if self.view_mode in ('100%','custom'):
         self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
- def _draw_overlays(self,dragging_clip=None):
-    """Lightweight (<0.5ms) Canvas-only redraw of Bounding Boxes, handles & live drag ghost."""
+
+ def _draw_overlays(self,dragging_clip=None,drag_hud='',snap_x=False,snap_y=False):
+    """Lightweight (<0.5ms) Canvas-only redraw of 8-handle Bounding Box, snap guides & live drag ghost."""
     v=self.view;v.delete('ov');v.delete('drag_preview')
     w,h,x,y=self.W,self.H,self.OX,self.OY
     if w<=0 or h<=0:return
     t=self.at
     self.bounds=[];self._ov_del_rect=None
-    if not self.playing:
-        for c in self.m['clips']:
-            k=c['k']
-            if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
+    p=self.tm.colors
+    accent=p.get('accent','#00E5FF')
+    for c in self.m['clips']:
+        k=c['k']
+        if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
+        if k in TEXT:
+            rect,wrapped,n_rows,_lh=self._text_box_metrics(c)
+        elif k in ('C1','V2') and not self.playing:
+            a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
+            wrapped,n_rows='',1
+        else:continue
+        self.bounds.append((*rect,c))
+        if self.sel==c['id'] and (not self.playing or dragging_clip is c):
+            x0,y0,x1,y1=rect;mx,my=(x0+x1)/2.0,(y0+y1)/2.0
+            # Center & safe-zone snap guide lines when snapping
+            if snap_x:
+                v.create_line(x+w/2,y,x+w/2,y+h,fill=accent,dash=(4,3),width=1,tags='ov')
+            if snap_y:
+                sy_line=y+h*(0.82 if abs(c['style'].get('y',82)-82)<=1.5 else 0.50)
+                v.create_line(x,sy_line,x+w,sy_line,fill=accent,dash=(4,3),width=1,tags='ov')
+            # Thin crisp 1.5px Bounding Box
+            v.create_rectangle(x0,y0,x1,y1,outline=accent,width=1.5,tags='ov')
+            # 4 Corner handles (8x8px)
+            for hx,hy in ((x0,y0),(x1,y0),(x0,y1),(x1,y1)):
+                v.create_rectangle(hx-4,hy-4,hx+4,hy+4,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
             if k in TEXT:
-                s=c['style'];cx=x+s['x']*w/100;cy=y+s['y']*h/100
-                H=max(16,s['size']*min(w,h)/720*1.35);W=min(w,max(64,len(c['text'])*H*.49))
-                cx+=({4:1,6:-1}.get(s.get('anchor'),0))*W/2
-                rect=(cx-W/2,cy-H/2,cx+W/2,cy+H/2)
-            elif k in ('C1','V2'):
-                a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
-            else:continue
-            self.bounds.append((*rect,c))
-            if self.sel==c['id']:
-                p=self.tm.colors
-                cyan='#00E5FF' if k in TEXT else p['accent']
-                v.create_rectangle(*rect,outline=cyan,width=2,tags='ov')
-                for a in rect[::2]:
-                    for b in rect[1::2]:v.create_rectangle(a-4,b-4,a+4,b+4,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
-                if k in TEXT:
-                    badge=f"{k} · {c['style'].get('font','Arial')} {c['style'].get('size',40)}px"
-                    bx0,by0=rect[0],max(2,rect[1]-20)
-                    v.create_rectangle(bx0,by0,bx0+max(95,len(badge)*6.4),by0+18,fill='#0D1B24',outline=cyan,width=1,tags='ov')
-                    v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=cyan,font=('Segoe UI Semibold',-10),tags='ov')
-                    dx0,dy0=rect[2]-18,by0
-                    v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
-                    v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
-                    self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
-                    # While dragging/resizing, draw instant live Canvas text ghost at 120 FPS (zero FFmpeg stall!)
-                    if dragging_clip is c:
-                        fpx=max(10,int(round(s['size']*min(w,h)/720)))
-                        wt='bold' if s.get('bold') else 'normal'
-                        sl='italic' if s.get('italic') else 'roman'
-                        v.create_text((rect[0]+rect[2])/2,(rect[1]+rect[3])/2,text=c['text'],fill=s.get('color','#FFFFFF'),font=(s.get('font','Arial'),-fpx,f'{wt} {sl}'.strip()),tags='drag_preview')
+                # Left & Right width handles (vertical bars 6x14px)
+                for hx in (x0,x1):
+                    v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                # Top & Bottom row-count handles (horizontal pills 16x6px)
+                for hy in (y0,y1):
+                    v.create_rectangle(mx-8,hy-3,mx+8,hy+3,fill=accent,outline='#FFFFFF',width=1,tags='ov')
+                # Rotation knob above top-center
+                v.create_line(mx,y0-3,mx,y0-15,fill=accent,width=1,tags='ov')
+                v.create_oval(mx-4,y0-22,mx+4,y0-14,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                # Info badge + Delete 'X'
+                s=c['style']
+                badge=f"{k} · {s.get('font','Arial')} {s.get('size',40)}px · {n_rows} dòng"
+                bx0,by0=x0,max(2,y0-40)
+                bx1=bx0+max(120,len(badge)*6.1)
+                v.create_rectangle(bx0,by0,bx1,by0+18,fill='#0D1B24',outline=accent,width=1,tags='ov')
+                v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=accent,font=('Segoe UI Semibold',-10),tags='ov')
+                dx0,dy0=max(x1-18,bx1+4),by0
+                v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
+                v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
+                self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
+                if dragging_clip is c:
+                    fpx=max(10,int(round(s['size']*min(w,h)/720)))
+                    wt='bold' if s.get('bold') else 'normal'
+                    sl='italic' if s.get('italic') else 'roman'
+                    v.create_text(mx,my,text=wrapped,fill=s.get('color','#FFFFFF'),justify='center',
+                                  font=(s.get('font','Arial'),-fpx,f'{wt} {sl}'.strip()),tags='drag_preview')
+                    if drag_hud:
+                        hw=max(74,len(drag_hud)*6.4+12)
+                        hx0=max(4,min(v.winfo_width()-hw-4,mx-hw/2))
+                        hy0=min(v.winfo_height()-24,y1+8)
+                        v.create_rectangle(hx0,hy0,hx0+hw,hy0+20,fill='#0D1B24',outline=accent,width=1,tags='drag_preview')
+                        v.create_text(hx0+hw/2,hy0+10,text=drag_hud,fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='drag_preview')
     if self.grid_on:
         gl=self.tm.get('grid_line')
         for f in (1/3,2/3):
@@ -2357,18 +2465,90 @@ class Studio:
     if self._pan_drag:
         return self._on_pan_move(e)
     if not getattr(self,'boxdrag',None):return
-    c,x,y,s,corner=self.boxdrag;self.mark((c['id'],'drag'))
-    t=c['style'] if c['k'] in TEXT else c
-    if corner:
-        dx=(x-e.x) if 'l' in corner else (e.x-x)
-        dy=(y-e.y) if 't' in corner else (e.y-y)
-        delta=round((dx+dy)*0.35)
-        key='size' if c['k'] in TEXT else 'w'
-        t[key]=max(10,min(240 if key=='size' else 100,int(s[key])+delta))
+    bd=self.boxdrag
+    if len(bd)>=8:
+        c,x0,y0,s0,handle,rect0,line_h,orig_rows=bd[:8]
     else:
-        for k,delta,z in [('x',e.x-x,max(1,self.W)),('y',e.y-y,max(1,self.H))]:t[k]=max(0,min(99,round(s[k]+100*delta/z)))
-    # Ultra-fast Canvas-only update during drag (0.3ms); Inspector + FFmpeg refresh run ONCE on mouse release!
-    self._draw_overlays(dragging_clip=c)
+        c,x0,y0,s0,handle=bd[:5]
+        rect0,_,orig_rows,line_h=self._text_box_metrics(c) if c['k'] in TEXT else ((0,0,100,30),'',1,24.0)
+    self.mark((c['id'],'drag'))
+    t=c['style'] if c['k'] in TEXT else c
+    ev_state=int(getattr(e,'state',0) or 0)
+    shift_down=bool(ev_state&0x0001)
+    alt_down=bool(ev_state&0x20000 or ev_state&0x0008)
+    snap_x=False;snap_y=False;hud=''
+    if c['k'] in TEXT:
+        if handle in ('tl','tr','bl','br'):
+            dx=(x0-e.x) if 'l' in handle else (e.x-x0)
+            dy=(y0-e.y) if 't' in handle else (e.y-y0)
+            delta=round((dx+dy)*0.32)
+            base_sz=max(10,int(s0.get('size',40)))
+            new_sz=max(10,min(240,base_sz+delta))
+            t['size']=new_sz
+            ratio=new_sz/float(base_sz)
+            if s0.get('scale_stroke',True):
+                t['outline']=max(0,min(20,round(s0.get('outline',2)*ratio)))
+            if s0.get('scale_shadow',True):
+                t['shadow']=max(0,min(20,round(s0.get('shadow',1)*ratio)))
+            _r,_w,nr,_lh=self._text_box_metrics(c)
+            hud=f"Font: {new_sz}px · Scale: {round(ratio*100)}% · {nr} dòng"
+        elif handle in ('ml','mr'):
+            # Adjust width keeping opposite edge fixed (or symmetric if Alt held)
+            dx_px=(x0-e.x) if handle=='ml' else (e.x-x0)
+            mult=2.0 if alt_down else 1.0
+            dw_pct=dx_px*100.0*mult/max(1.0,self.W)
+            new_bw=max(20,min(100,round(float(s0.get('box_w',84))+dw_pct)))
+            t['box_w']=new_bw
+            if not alt_down:
+                actual_dw=new_bw-float(s0.get('box_w',84))
+                shift_x=(-actual_dw/2.0) if handle=='ml' else (actual_dw/2.0)
+                t['x']=max(5,min(95,round(float(s0.get('x',50))+shift_x)))
+            _r,_w,nr,_lh=self._text_box_metrics(c)
+            hud=f"Rộng: {new_bw}% · {nr} dòng · {t.get('size',40)}px"
+        elif handle in ('mt','mb'):
+            # PRIORITY FEATURE (§06): Top/Bottom handles adjust row count with line-height hysteresis!
+            dy_px=(y0-e.y) if handle=='mt' else (e.y-y0)
+            step_px=max(16.0,float(line_h)*0.85)
+            # Hysteresis deadband prevents flicker between adjacent row counts
+            row_delta=int(dy_px/step_px) if abs(dy_px)>=step_px*0.42 else 0
+            new_rows=max(1,min(5,int(orig_rows)+row_delta))
+            t['max_rows']=new_rows
+            t['v_anchor']='bottom' if handle=='mt' else 'top'
+            hud=f"{new_rows} dòng"
+        elif handle=='rot':
+            mx=(rect0[0]+rect0[2])/2.0;my=(rect0[1]+rect0[3])/2.0
+            ang=round(math.degrees(math.atan2(e.y-my,e.x-mx))+90)
+            while ang>180:ang-=360
+            while ang<-180:ang+=360
+            if not alt_down and abs(ang)<=5:ang=0
+            t['angle']=ang
+            hud=f"Xoay: {ang}°"
+        else:
+            # 4-Direction Free Drag with Shift axis-lock & Center/Safe Snap
+            dx_px=e.x-x0;dy_px=e.y-y0
+            if shift_down:
+                if abs(dx_px)>=abs(dy_px):dy_px=0
+                else:dx_px=0
+            nx=max(0,min(100,round(float(s0.get('x',50))+100.0*dx_px/max(1.0,self.W))))
+            ny=max(0,min(100,round(float(s0.get('y',82))+100.0*dy_px/max(1.0,self.H))))
+            if not alt_down:
+                snap_tol_x=max(1.0,700.0/max(1.0,self.W))
+                snap_tol_y=max(1.0,700.0/max(1.0,self.H))
+                if abs(nx-50)<=snap_tol_x:nx=50;snap_x=True
+                if abs(ny-50)<=snap_tol_y:ny=50;snap_y=True
+                elif abs(ny-82)<=snap_tol_y:ny=82;snap_y=True
+            t['x']=nx;t['y']=ny
+            hud=f"X: {nx}%  Y: {ny}%"
+    else:
+        if handle:
+            dx=(x0-e.x) if 'l' in handle else (e.x-x0)
+            dy=(y0-e.y) if 't' in handle else (e.y-y0)
+            t['w']=max(10,min(100,int(s0['w'])+round((dx+dy)*0.35)))
+        else:
+            for k_p,delta,z in [('x',e.x-x0,max(1,self.W)),('y',e.y-y0,max(1,self.H))]:
+                t[k_p]=max(0,min(99,round(s0[k_p]+100*delta/z)))
+    # Ultra-fast Canvas-only update during drag (<0.5ms); Inspector + FFmpeg refresh run ONCE on mouse release!
+    self._draw_overlays(dragging_clip=c,drag_hud=hud,snap_x=snap_x,snap_y=snap_y)
  def stop(self):
     self.epoch+=1;self.playing=False
     if hasattr(self,'icon_mgr'):
