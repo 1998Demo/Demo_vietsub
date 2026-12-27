@@ -178,10 +178,16 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
                     shutil.copyfile(c['lut'],Path(d,f'l{i}.cube'))
                     g+=f',lut3d=l{i}.cube:{en}'
             if k=='C1':
-                if c.get('blur') and min(W-x,H-y,r,t)>6:
-                    sigma=L.number(c.get('sigma',12),1,50)
-                    g+=f',split[bg{i}][src{i}];[src{i}]crop={min(W-x,r)}:{min(H-y,t)}:{x}:{y},gblur=sigma={sigma}[mask{i}];[bg{i}][mask{i}]overlay={x}:{y}:{en}'
-                else:g+=f",drawbox=x={x}:y={y}:w={r}:h={t}:color=black@{c['opacity']/100}:t=fill:{en}"
+                if c.get('enabled',True) and min(W-x,H-y,r,t)>6:
+                    import blur_engine as BE
+                    n_box=[n]
+                    ex_args,frag=BE.build_ffmpeg_blur_filter(c,i,W,H,d,en,n_box)
+                    if frag:
+                        n=n_box[0]
+                        args+=ex_args
+                        g+=frag
+                elif not c.get('blur') and c.get('enabled',True):
+                    g+=f",drawbox=x={x}:y={y}:w={r}:h={t}:color=black@{c.get('opacity',100)/100}:t=fill:{en}"
             if k=='V2':
                 n+=1
                 args+=['-i',c['file']]

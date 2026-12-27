@@ -18,6 +18,8 @@ import chatgpt_account_dialog
 import performance_engine
 import hardware_manager
 import subtitle_style_panel
+import blur_engine
+import blur_panel
 import ui_perf_monitor
 from bisect import bisect_right
 import tkinter as tk
@@ -195,6 +197,9 @@ class Studio:
     self.view_pan=[0.0,0.0]
     self.OX=0.0;self.OY=0.0;self.W=0;self.H=0
     self._last_frame=None
+    self._blur_before_only=False
+    self._blur_split_compare=False
+    self.blur_panel=None
     self._pan_drag=None
     self._aspect_btns={}
     self.recent_sessions=[]
@@ -315,6 +320,11 @@ class Studio:
     self.details=label(tools,'','text_muted',8)
     for title,fn in [('Ảnh bìa',self.photo),('OCR',lambda:self.dialog('Tách phụ đề',True)),('Vẽ blur',self.draw_blur),('Lưới căn',self.grid_toggle)]:
         btn(tools,title,fn,False,'right').configure(font=('Segoe UI',-11))
+    self._btn_view_orig=tk.Button(tools,text='👁 Xem gốc',bg=self.tm.get('input_bg'),fg=self.tm.get('text_primary'),activebackground=self.tm.get('accent'),activeforeground=self.tm.get('active_button_text'),bd=0,padx=8,pady=3,cursor='hand2',font=('Segoe UI Semibold',-10))
+    self._btn_view_orig.pack(side='right',padx=(0,4))
+    self.tm.register(self._btn_view_orig,bg='input_bg',fg='text_primary',activebackground='accent',activeforeground='active_button_text')
+    self._btn_view_orig.bind('<ButtonPress-1>',lambda _e:self.set_blur_before_only(True))
+    self._btn_view_orig.bind('<ButtonRelease-1>',lambda _e:self.set_blur_before_only(False))
     self.perf_btn=btn(tools,'⚡ Hiệu suất',lambda:playback_engine.open_performance_dialog(self),False,'right')
     self.perf_btn.configure(font=('Segoe UI',-10))
     self.perf_btn.bind('<Button-3>',lambda _e:performance_engine.open_performance_monitor(self))
@@ -485,6 +495,9 @@ class Studio:
     if self.m.get('file'):
         C.set_canvas_aspect(self.m,aspect)
         self._last_frame=None
+    self._blur_before_only=False
+    self._blur_split_compare=False
+    self.blur_panel=None
     self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
     self._sync_view_mode_ui()
     self._refresh_aspect_buttons()
@@ -1073,7 +1086,7 @@ class Studio:
     if name=='Tách âm':return self.audio_out()
     if name=='OCR':return self.dialog('Tách phụ đề',True)
     if name=='Sticker':return self.add('V2')
-    if name=='Blur' or name=='Xóa sub':return self.draw_blur()
+    if name=='Xóa sub':return self.panel('Blur')
     if name=='Text':return self.add('T1')
     t0=time.perf_counter()
     prev_page=getattr(self,'page',None)
@@ -1092,6 +1105,9 @@ class Studio:
         elif name=='Phụ đề':
             page_w=subtitle_style_panel.LiveSubtitleStylePanel(p,self)
             self.sub_style_panel=page_w
+        elif name=='Blur':
+            page_w=blur_panel.SmartBlurPanel(p,self)
+            self.blur_panel=page_w
         else:
             page_w=tk.Frame(p,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
             page_w._bg_role='main_panel_bg'
@@ -1360,6 +1376,11 @@ class Studio:
             self._schedule_ass_sync(420)
         return
 
+    # Instant ROI Blur Update for C1 (ZERO Player stop, ZERO FFmpeg restart!)
+    if c['k']=='C1' and k not in ('a','b'):
+        self._render_blur_live(dragging=False)
+        return
+
     # Group D (Timing a/b) or non-text clips
     if k in ('a','b'):self.form()
     self.schedule_draw();self.schedule_refresh(80)
@@ -1435,7 +1456,10 @@ class Studio:
     self.setproject(C.new(p))
  def setproject(self,m):
     self.region=None;self.bounds=[];self.stop();self.m=m;self.undo=[];self.redo=[];self.at=0;self.sel=None;self.ids.clear()
-    self._last_frame=None;self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
+    self._last_frame=None
+    self._blur_before_only=False
+    self._blur_split_compare=False
+    self.blur_panel=None;self.view_mode='fit';self.view_zoom=1.0;self.view_pan=[0.0,0.0]
     p=m['file'];name=Path(p).name
     self.project_name=Path(p).stem
     self.r.title(f'{branding_manager.APP_NAME} — {self.project_name}')
@@ -2460,9 +2484,13 @@ class Studio:
                 if self.page!='Phụ đề':self.panel('Phụ đề')
                 elif getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
                     self.sub_style_panel.render()
+            elif c['k']=='C1':
+                if self.page!='Blur':self.panel('Blur')
+                elif getattr(self,'blur_panel',None) and self.blur_panel.winfo_exists():
+                    self.blur_panel.render()
             if c['k'] not in self.m['locked'] and not c.get('locked'):
                 s=c['style'] if is_txt else c
-                hnd=hnd or self._hit_transform_handle(e.x,e.y,(x,y,r,b),is_txt)
+                hnd=hnd or self._hit_transform_handle(e.x,e.y,(x,y,r,b),is_txt or c['k']=='C1')
                 if is_txt:
                     rect,_wr,n_rows,line_h=self._text_box_metrics(c)
                 else:
@@ -2486,8 +2514,10 @@ class Studio:
         if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
         if k in TEXT:
             rect,wrapped,n_rows,_lh=self._text_box_metrics(c)
-        elif k in ('C1','V2') and not self.playing:
-            a=x+c['x']*w/100;b=y+c['y']*h/100;rect=(a,b,a+c['w']*w/100,b+c['h']*h/100)
+        elif k in ('C1','V2'):
+            eff_c=blur_engine.eval_blur_clip_at(c,t) if k=='C1' else c
+            a=x+float(eff_c.get('x',7))*w/100.0;b=y+float(eff_c.get('y',78))*h/100.0
+            rect=(a,b,a+float(eff_c.get('w',86))*w/100.0,b+float(eff_c.get('h',12))*h/100.0)
             wrapped,n_rows='',1
         else:continue
         self.bounds.append((*rect,c))
@@ -2504,6 +2534,17 @@ class Studio:
             # 4 Corner handles (8x8px)
             for hx,hy in ((x0,y0),(x1,y0),(x0,y1),(x1,y1)):
                 v.create_rectangle(hx-4,hy-4,hx+4,hy+4,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+            if k=='C1':
+                # Full 8-handle Bounding Box + Rotation Knob + Feather Preview Ring for DM Smart Blur (§10, §11)
+                for hx in (x0,x1):
+                    v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                for hy in (y0,y1):
+                    v.create_rectangle(mx-7,hy-3,mx+7,hy+3,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                v.create_line(mx,y0-3,mx,y0-15,fill=accent,width=1,tags='ov')
+                v.create_oval(mx-4,y0-22,mx+4,y0-14,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                f_px=max(0,min(24,int(round(float(c.get('feather',12))*min(w,h)/1080.0))))
+                if f_px>=2:
+                    v.create_rectangle(x0+f_px,y0+f_px,x1-f_px,y1-f_px,outline=accent,dash=(3,3),width=1,tags='ov')
             if k in TEXT:
                 # Left & Right width handles (vertical bars 6x14px)
                 for hx in (x0,x1):
@@ -2624,13 +2665,50 @@ class Studio:
             t['x']=nx;t['y']=ny
             hud=f"X: {nx}%  Y: {ny}%"
     else:
-        if handle:
-            dx=(x0-e.x) if 'l' in handle else (e.x-x0)
-            dy=(y0-e.y) if 't' in handle else (e.y-y0)
-            t['w']=max(10,min(100,int(s0['w'])+round((dx+dy)*0.35)))
+        # Full 8-handle direct manipulation for C1 Blur & V2 Overlay with float precision (§10, §12)
+        dx_pct=100.0*(e.x-x0)/max(1.0,self.W)
+        dy_pct=100.0*(e.y-y0)/max(1.0,self.H)
+        if handle in ('tl','tr','bl','br'):
+            nx=float(s0['x']);ny=float(s0['y']);nw=float(s0['w']);nh=float(s0.get('h',12))
+            if 'l' in handle:
+                nw=max(3.0,min(100.0,nw-dx_pct));nx=max(0.0,min(97.0,float(s0['x'])+(float(s0['w'])-nw)))
+            else:
+                nw=max(3.0,min(100.0-nx,nw+dx_pct))
+            if 't' in handle:
+                nh=max(3.0,min(100.0,nh-dy_pct));ny=max(0.0,min(97.0,float(s0['y'])+(float(s0.get('h',12))-nh)))
+            else:
+                nh=max(3.0,min(100.0-ny,nh+dy_pct))
+            t['x']=round(nx,2);t['y']=round(ny,2);t['w']=round(nw,2)
+            if 'h' in t:t['h']=round(nh,2)
+            hud=f"W: {t['w']:.1f}% · H: {t.get('h',0):.1f}%"
+        elif handle in ('ml','mr'):
+            nx=float(s0['x']);nw=float(s0['w'])
+            if handle=='ml':
+                nw=max(3.0,min(100.0,nw-dx_pct));nx=max(0.0,min(97.0,float(s0['x'])+(float(s0['w'])-nw)))
+            else:
+                nw=max(3.0,min(100.0-nx,nw+dx_pct))
+            t['x']=round(nx,2);t['w']=round(nw,2)
+            hud=f"W: {t['w']:.1f}%"
+        elif handle in ('mt','mb') and 'h' in t:
+            ny=float(s0['y']);nh=float(s0['h'])
+            if handle=='mt':
+                nh=max(3.0,min(100.0,nh-dy_pct));ny=max(0.0,min(97.0,float(s0['y'])+(float(s0['h'])-nh)))
+            else:
+                nh=max(3.0,min(100.0-ny,nh+dy_pct))
+            t['y']=round(ny,2);t['h']=round(nh,2)
+            hud=f"H: {t['h']:.1f}%"
+        elif handle=='rot':
+            mx=(rect0[0]+rect0[2])/2.0;my=(rect0[1]+rect0[3])/2.0
+            ang=round(math.degrees(math.atan2(e.y-my,e.x-mx))+90,1)
+            t['angle']=ang;hud=f"Xoay: {ang}°"
         else:
-            for k_p,delta,z in [('x',e.x-x0,max(1,self.W)),('y',e.y-y0,max(1,self.H))]:
-                t[k_p]=max(0,min(99,round(s0[k_p]+100*delta/z)))
+            t['x']=round(max(0.0,min(100.0-float(t.get('w',10)),float(s0['x'])+dx_pct)),2)
+            t['y']=round(max(0.0,min(100.0-float(t.get('h',10)),float(s0['y'])+dy_pct)),2)
+            hud=f"X: {t['x']:.1f}% · Y: {t['y']:.1f}%"
+        if c['k']=='C1':
+            self._render_blur_live(dragging=True)
+            self._draw_overlays(dragging_clip=c,drag_hud=hud)
+            return
     # Ultra-fast Canvas-only update during drag (<0.5ms); Inspector + FFmpeg refresh run ONCE on mouse release!
     self._draw_overlays(dragging_clip=c,drag_hud=hud,snap_x=snap_x,snap_y=snap_y)
  def stop(self):
@@ -2798,6 +2876,45 @@ class Studio:
         self.stop();self.form()
         if s:self.status(s)
         else:self.at=0;self.form();self.head();self.refresh()
+ def set_blur_before_only(self,flag):
+    self._blur_before_only=bool(flag)
+    self._render_blur_live(dragging=False)
+
+ def set_blur_split_compare(self,flag):
+    self._blur_split_compare=bool(flag)
+    self._render_blur_live(dragging=False)
+
+ def _apply_live_blur_bytes(self,data,dec_w,dec_h,t,dragging=False):
+    c1s=[c for c in self.m['clips'] if c.get('k')=='C1' and 'C1' not in self.m.get('hidden',[])]
+    if not c1s or self._blur_before_only or not data:
+        return data
+    try:
+        import numpy as np
+        arr=np.frombuffer(data,dtype=np.uint8).reshape((dec_h,dec_w,3))
+        pq=c1s[0].get('preview_quality','Auto')
+        out=blur_engine.apply_blur_clips_to_rgb(
+            arr,c1s,t,dragging=dragging,preview_quality=pq,
+            before_only=self._blur_before_only,split_compare=self._blur_split_compare,
+        )
+        return out.tobytes()
+    except Exception:
+        return data
+
+ def _render_blur_live(self,dragging=False):
+    """Instant (<4ms) ROI-only Blur Preview using cached clean frame (ZERO Player stop, ZERO FFmpeg restart!)."""
+    lf=getattr(self,'_last_frame',None)
+    if lf is not None:
+        data,dec_w,dec_h,t=lf
+        comp_bytes=self._apply_live_blur_bytes(data,dec_w,dec_h,self.at,dragging=dragging)
+        if self.W>0 and self.H>0:
+            self.pic=render_photo(comp_bytes,dec_w,dec_h,self.W,self.H,high_quality=not dragging)
+            if self._view_img_id:
+                try:
+                    self.view.itemconfigure(self._view_img_id,image=self.pic)
+                except tk.TclError:
+                    pass
+    self._draw_overlays()
+
  def paint(self,data,dec_w,dec_h,t,dec_ms=0.0,drift_ms=0.0):
     t_r=time.perf_counter()
     self._last_frame=(data,dec_w,dec_h,t)
@@ -2809,7 +2926,8 @@ class Studio:
     x=geom['offset_x'];y=geom['offset_y']
     self.at=t;self.W=w;self.H=h;self.OX=x;self.OY=y
     self.last_decode_size=(dec_w,dec_h)
-    self.pic=render_photo(data,dec_w,dec_h,w,h,high_quality=not self.playing)
+    disp_data=self._apply_live_blur_bytes(data,dec_w,dec_h,t,dragging=self.playing)
+    self.pic=render_photo(disp_data,dec_w,dec_h,w,h,high_quality=not self.playing)
     if self._view_img_id:
         try:
             v.coords(self._view_img_id,x,y)
