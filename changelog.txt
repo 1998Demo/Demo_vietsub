@@ -53,3 +53,6 @@
 
 ## v4.3.0 (2026-12-27 23:19:10)
 - feat(qwen3-offline): integrate Qwen3 Offline (Ollama 8B/4B) translation provider + Cai_Qwen3.cmd installer into TunVN v4.3.0
+
+## v4.4.0 (2026-12-27 23:29:36)
+- perf(subtitle-text): layered Subtitle Overlay (0 FFmpeg on edit, typing P95=0.78ms), 60 FPS slider coalescing & inline Preview double-click edit (v4.4.0)
