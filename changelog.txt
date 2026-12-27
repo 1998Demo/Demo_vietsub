@@ -20,3 +20,6 @@
 
 ## v3.2.0 (2026-12-27 18:03:39)
 - feat: nâng cấp DM Translation Studio 5 khu vực (Preview + Đối chiếu + Sửa trực tiếp + Theme Graphite Mint)
+
+## v3.2.1 (2026-12-27 20:22:11)
+- feat: nâng cấp giao diện 2 cột STT Studio (Waveform + Phụ đề gốc trực tiếp + sửa đường dẫn models/ cho TunVN.exe)

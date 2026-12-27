@@ -42,6 +42,15 @@ def load_version_meta():
     return {'app_name': 'DM Tun VN', 'exe_name': 'TunVN.exe', 'version': '3.0.0', 'commit': '', 'branch': 'main'}
 
 
+def get_models_root():
+    """Find models/ directory reliably in both dev mode and frozen TunVN/TunVN.exe."""
+    root = get_app_root()
+    for cand in (root / 'models', root.parent / 'models', get_bundle_dir() / 'models', Path(__file__).resolve().parent / 'models'):
+        if cand.is_dir():
+            return cand
+    return root / 'models'
+
+
 def get_version_string():
     v = str(load_version_meta().get('version', '3.0.0')).lstrip('vV')
     return f'v{v}'

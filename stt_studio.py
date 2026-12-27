@@ -18,7 +18,8 @@ from tkinter import filedialog as fd, messagebox as mb, ttk
 import studio_core as C
 from studio_core import L, E, TRACKS, clip
 
-MODELS_ROOT = Path(__file__).resolve().parent / 'models'
+import version_info
+MODELS_ROOT = version_info.get_models_root()
 STT_CACHE_DIR = Path.home() / '.dm_editor' / 'stt_cache'
 STT_PREFS_PATH = Path.home() / '.dm_editor' / 'stt_prefs.json'
 
@@ -1068,13 +1069,14 @@ class ManualSTTDialog(tk.Toplevel):
 
 
 def open_manual_stt(ui, target_clip=None):
-    """Open or restore singleton Manual STT window without resetting an active background job."""
+    """Open or restore singleton 2-Column Manual STT Studio without resetting an active background job."""
+    import stt_dialog_v2 as SD2
     existing = getattr(ui, 'stt_win', None)
     if existing and existing.winfo_exists():
         existing.deiconify()
         existing.lift()
         existing.focus_force()
         return existing
-    win = ManualSTTDialog(ui, target_clip=target_clip)
+    win = SD2.ManualSTTDialog(ui, target_clip=target_clip)
     ui.stt_win = win
     return win

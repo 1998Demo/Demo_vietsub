@@ -27,7 +27,8 @@ import studio_core as C
 from studio_core import subtitles
 
 ROOT_DIR = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
-MODELS_DIR = ROOT_DIR / 'models'
+import version_info
+MODELS_DIR = version_info.get_models_root()
 
 PIPER_FRIENDLY_META = {
     'ngoc-huyen': ('Ngọc Huyền (Nữ chuẩn)', 'female', 'Miền Bắc'),
