@@ -1792,6 +1792,14 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
             self.stage_lbl.config(text=f"✓ Hoàn tất lồng tiếng {rep['written']}/{rep['total']} câu ({rep['cached']} từ cache) trong {rep['elapsed']}s!")
         self._render_buttons('done')
         self._refresh_preflight()
+        if hasattr(self.ui, 'ai_recovery') and self.ui.ai_recovery is not None:
+            try:
+                self.ui.ai_recovery.audit_after_task(
+                    'tts', total_items=int(rep.get('total', 0)),
+                    model=str(rep.get('model', '')), elapsed_s=float(rep.get('elapsed', 0.0)), track_id='A1',
+                )
+            except Exception:
+                pass
 
     def _on_error(self, msg: str):
         if not self.winfo_exists():

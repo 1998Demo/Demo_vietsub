@@ -1014,7 +1014,17 @@ class ManualSTTDialog(tk.Toplevel):
         self.done_card.pack(fill='x', pady=(6, 4), before=self.log_box)
         self._log(f"✓ Hoàn tất 6/6 bước trong {report['elapsed']:.1f}s — Track {trk} (+{added}/{tot} câu).")
         is_clean_ok = (int(report.get('errors', 0)) == 0 and added > 0)
-        self._set_state('done' if report.get('errors', 0) == 0 else 'partial')
+        if hasattr(self.ui, 'ai_recovery') and self.ui.ai_recovery is not None:
+            try:
+                sm = self.ui.ai_recovery.audit_after_task(
+                    'stt', total_items=tot, model=str(report.get('model', '')),
+                    elapsed_s=float(report.get('elapsed', 0.0)), track_id=trk,
+                )
+                if sm.failed_count > 0:
+                    is_clean_ok = False
+            except Exception:
+                pass
+        self._set_state('done' if is_clean_ok else 'partial')
         if self.v_auto_close.get() and is_clean_ok:
             self.after(250, self._on_close_btn)
 

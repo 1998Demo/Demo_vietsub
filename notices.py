@@ -233,7 +233,7 @@ class Bell:
             if not item:return
             desc.config(text=item[1] if setup else item['body'])
             act=item[2] if setup else item['action']
-            action.config(text={'api':'Mở API','setup':'Thiết lập','folder':'Thư mục cài đặt','translate':'Mở Dịch','review':'Rà soát','queue':'Hàng đợi'}.get(act,'Đánh dấu đọc'))
+            action.config(text={'api':'Mở API','setup':'Thiết lập','folder':'Thư mục cài đặt','translate':'Mở Dịch','review':'Rà soát','queue':'Hàng đợi','ai_recovery':'Xem lỗi AI'}.get(act,'Đánh dấu đọc'))
         def execute():
             item=current()
             if not item:return
@@ -246,7 +246,7 @@ class Bell:
                 return
             elif act:
                 self.close()
-                {'api':lambda:self.ui.inspector('API'),'translate':lambda:self.ui.dialog('Dịch'),'review':self.ui.errors,'queue':self.ui.queue_view}[act]()
+                {'api':lambda:self.ui.inspector('API'),'translate':lambda:self.ui.dialog('Dịch'),'review':self.ui.errors,'queue':self.ui.queue_view,'ai_recovery':lambda:self.ui.open_ai_recovery()}[act]()
             self.paint()
         action=button(foot,'Chi tiết',execute,True)
         if not items:action.config(state='disabled')

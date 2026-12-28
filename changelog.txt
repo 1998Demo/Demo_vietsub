@@ -131,3 +131,15 @@
 
 ## v5.9.0 (2026-12-28 20:50:23)
 - feat(compact-timeline-pro): 32px single-row Timeline toolbar with 24px/28px Smart Play + EQ, sticky 120px color-badged Track Header, fixed cm/DPI track heights (38/38/38/113/57px) & horizontal-only Zoom 25%-25600% (P95=3.88ms on 1000 cues, v5.9.0)
+
+## v5.10.0 (2026-12-28 21:36:59)
+- Full System Audit (-58% RAM), Remove Timeline Play Cluster, AI Error Recovery & Quality Control, Fixed 5-Hour Timeline & Independent Horizontal Zoom
+
+## v5.10.0 (2026-12-28 21:40:54)
+- Full System Audit (-58% RAM), Remove Timeline Play Cluster, AI Error Recovery & Quality Control, Fixed 5-Hour Timeline & Independent Horizontal Zoom
+
+## v5.9.0 (2026-12-28 21:42:54)
+- Full System Audit (-58% RAM), Remove Timeline Play Cluster, AI Error Recovery & Quality Control, Fixed 5-Hour Timeline & Independent Horizontal Zoom
+
+## v5.10.0 (2026-12-28 21:45:09)
+- Full System Audit (-58% RAM), Remove Timeline Play Cluster, AI Error Recovery & Quality Control, Fixed 5-Hour Timeline & Independent Horizontal Zoom

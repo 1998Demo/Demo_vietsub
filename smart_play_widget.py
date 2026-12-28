@@ -158,6 +158,16 @@ class CircularSmartPlayButton(tk.Canvas):
         if animating:
             self._tick_id = self.after(16, self._tick)  # 60 FPS target
 
+    def destroy(self):
+        tid = getattr(self, '_tick_id', None)
+        if tid:
+            try:
+                self.after_cancel(tid)
+            except Exception:
+                pass
+            self._tick_id = None
+        super().destroy()
+
     def _real_progress_frac(self) -> float:
         dur = float(self.ui.m.get('dur') or 0)
         if dur <= 0:
@@ -323,7 +333,18 @@ class FiveBarEqualizer(tk.Canvas):
 
         if changed or playing:
             self._draw()
-        self.after(self.FREQ_MS, self._poll)
+        interval = self.FREQ_MS if (playing or changed) else 180
+        self._poll_id = self.after(interval, self._poll)
+
+    def destroy(self):
+        pid = getattr(self, '_poll_id', None)
+        if pid:
+            try:
+                self.after_cancel(pid)
+            except Exception:
+                pass
+            self._poll_id = None
+        super().destroy()
 
     def _draw(self):
         p = self.tm.colors

@@ -35,7 +35,16 @@ class SmartSubRemoverPanel(tk.Frame):
         super().__init__(parent, bg=p['main_panel_bg'])
         self.tm.register(self, bg='main_panel_bg')
 
-        self.pipe = SmartSubRemoverPipeline()
+        gpu_hint = None
+        hw_mgr = getattr(ui, 'hw_mgr', None)
+        if hw_mgr is not None and getattr(hw_mgr, 'has_nvidia', False) and getattr(hw_mgr, 'gpu_name', ''):
+            gpu_hint = {
+                'name': hw_mgr.gpu_name,
+                'driver': getattr(hw_mgr, 'gpu_driver', ''),
+                'vram_total_mb': int(getattr(hw_mgr, 'vram_total_mb', 0) or 0),
+                'vram_free_mb': int(getattr(hw_mgr, 'vram_free_mb', 0) or 0),
+            }
+        self.pipe = SmartSubRemoverPipeline(probe_torch=False, gpu_hint=gpu_hint)
         self.model_mgr = self.pipe.model_mgr
         self.dev_mgr = self.pipe.dev_mgr
         self.running = False

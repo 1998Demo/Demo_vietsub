@@ -54,9 +54,9 @@ class SubRemoveConfig:
 class SmartSubRemoverPipeline:
     """End-to-end Offline AI Subtitle Removal Pipeline with Pause/Resume/Cancel & Residual Audit."""
 
-    def __init__(self, app_root=None):
+    def __init__(self, app_root=None, probe_torch=False, gpu_hint=None):
         self.model_mgr = SubRemoverModelManager(app_root)
-        self.dev_mgr = DeviceManager(self.model_mgr.root)
+        self.dev_mgr = DeviceManager(self.model_mgr.root, probe_torch=probe_torch, gpu_hint=gpu_hint)
         self.mask_gen = AdaptiveMaskGenerator()
         self.pause_ev = threading.Event()
         self.cancel_ev = threading.Event()
@@ -342,7 +342,7 @@ def run_worker_cli():
 
     cfg_dict = json.loads(Path(args.config_json).read_text(encoding='utf-8'))
     cfg = SubRemoveConfig(**{k: v for k, v in cfg_dict.items() if k in SubRemoveConfig.__dataclass_fields__})
-    pipe = SmartSubRemoverPipeline(app_root=args.app_root or None)
+    pipe = SmartSubRemoverPipeline(app_root=args.app_root or None, probe_torch=True)
 
     if args.mode == 'frame':
         img = cv2.imread(args.input)

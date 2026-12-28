@@ -76,16 +76,20 @@ def find_subremover_python(app_root=None):
 class DeviceManager:
     """Real hardware inspector and adaptive VRAM/RAM budget planner for Smart Sub Remover."""
 
-    def __init__(self, app_root=None):
+    def __init__(self, app_root=None, probe_torch=False, gpu_hint=None):
         self.app_root = Path(app_root) if app_root else Path(__file__).resolve().parents[2]
         self.cpu_name = platform.processor() or 'Unknown CPU'
         self.cpu_cores = os.cpu_count() or 4
         self.ram_total_gb, self.ram_free_gb = get_ram_gb()
-        self.gpu = query_nvidia_gpu()
+        if isinstance(gpu_hint, dict) and gpu_hint.get('name'):
+            self.gpu = dict(gpu_hint)
+        else:
+            self.gpu = query_nvidia_gpu()
         self.subremover_py = find_subremover_python(self.app_root)
         self.torch_cuda = False
         self.cuda_name = ''
-        self._probe_torch()
+        if probe_torch or 'torch' in sys.modules:
+            self._probe_torch()
 
     def _probe_torch(self):
         try:

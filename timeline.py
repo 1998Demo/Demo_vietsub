@@ -131,6 +131,11 @@ _WAVE_CACHE = OrderedDict()
 _WAVE_CACHE_MAX = 96
 
 
+def clear_waveform_cache():
+    """Release cached PIL/PhotoImage waveforms cleanly on workspace reset or shutdown."""
+    _WAVE_CACHE.clear()
+
+
 def vol_to_db(vol):
     """Convert percentage volume (0..200) to dB float (-inf..+6.02)."""
     v = max(0.0, float(vol))
@@ -324,3 +329,263 @@ def chip(t, a, b, y, h, color, edge):
     u = y + 3
     v = y + h - 3
     t.create_rectangle(a, u, b, v, fill=color, outline=edge, width=1)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FIXED TIMELINE 5 HOURS – INDEPENDENT HORIZONTAL ZOOM & VIRTUAL VIEWPORT (§01–§12)
+# ══════════════════════════════════════════════════════════════════════════════
+TIMELINE_DURATION_MS = 18_000_000          # 5 hours = 300 min = 18,000 s = 18,000,000 ms
+ZOOM_ANCHOR = 'VIEWPORT_LEFT'              # Strictly lock left edge on Zoom In/Out
+AUTO_SCROLL_ON_ZOOM = False
+AUTO_CENTER_PLAYHEAD_ON_ZOOM = False
+RESET_VERTICAL_SCROLL_ON_ZOOM = False
+RESIZE_TIMELINE_ON_ZOOM = False
+RESIZE_PREVIEW_ON_ZOOM = False
+MAX_ZOOM_FACTOR = 256.0                    # 25,600%
+
+RULER_STEPS_MS = (
+    33, 100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000,
+    60000, 120000, 300000, 600000, 900000, 1800000, 3600000,
+)
+
+
+class TimelineViewportController:
+    """Independent Virtual Viewport + Horizontal Zoom + Horizontal Scroll state (§01–§07).
+
+    Invariants:
+      - `timeline_duration_ms = max(TIMELINE_DURATION_MS, project_duration_ms)`
+      - NEVER mutates `project_duration_ms` or `export_duration_ms`.
+      - Zoom In/Out NEVER changes `viewport_start_ms`, `thumb_position_ratio`, or vertical scroll.
+      - Single shared coordinate mapping `ms_to_x` / `x_to_ms` across draw, hit-test, drag, seek, snap.
+    """
+
+    def __init__(self, header_width: float = 120.0, pad_right: float = 10.0):
+        self.header_width = float(header_width)
+        self.pad_right = float(pad_right)
+        self.viewport_width = 800.0
+        self.project_duration_ms = 60_000.0
+        self.timeline_duration_ms = float(TIMELINE_DURATION_MS)
+        self.viewport_start_ms = 0.0
+        self.zoom_factor = 1.0
+        self._zooming_guard_until = 0.0
+
+    @property
+    def available_width(self) -> float:
+        return max(120.0, float(self.viewport_width) - self.header_width - self.pad_right)
+
+    @property
+    def base_pixels_per_ms(self) -> float:
+        return self.available_width / max(float(self.project_duration_ms), 1.0)
+
+    @property
+    def min_zoom_factor(self) -> float:
+        """Dynamic minimum zoom so the entire 5-hour (or longer) timeline fits cleanly in viewport."""
+        return max(1e-5, min(0.25, float(self.project_duration_ms) / max(float(self.timeline_duration_ms), 1.0)))
+
+    @property
+    def pixels_per_ms(self) -> float:
+        return max(1e-9, self.base_pixels_per_ms * self.zoom_factor)
+
+    @property
+    def visible_duration_ms(self) -> float:
+        return self.available_width / self.pixels_per_ms
+
+    @property
+    def viewport_end_ms(self) -> float:
+        return self.viewport_start_ms + self.visible_duration_ms
+
+    def set_viewport_width(self, width_px: float):
+        self.viewport_width = max(200.0, float(width_px or 200.0))
+
+    def set_project_duration(self, proj_dur_ms: float):
+        dur = max(1000.0, float(proj_dur_ms or 60_000.0))
+        self.project_duration_ms = dur
+        self.timeline_duration_ms = max(float(TIMELINE_DURATION_MS), dur)
+        # Keep zoom within valid dynamic bounds without moving viewport_start_ms
+        self.zoom_factor = max(self.min_zoom_factor, min(MAX_ZOOM_FACTOR, self.zoom_factor))
+
+    def ms_to_x(self, t_ms: float) -> float:
+        return self.header_width + (float(t_ms) - self.viewport_start_ms) * self.pixels_per_ms
+
+    def x_to_ms(self, x_px: float) -> float:
+        return self.viewport_start_ms + (float(x_px) - self.header_width) / self.pixels_per_ms
+
+    # ── HORIZONTAL ZOOM CONTROLLER (STRICTLY LOCKS viewport_start_ms!) ────────
+    def set_zoom(self, new_zoom: float):
+        """Change horizontal zoom ONLY. Strictly preserves `viewport_start_ms` (§03)."""
+        import time as _t
+        lo = self.min_zoom_factor
+        self.zoom_factor = max(lo, min(MAX_ZOOM_FACTOR, float(new_zoom)))
+        self._zooming_guard_until = _t.monotonic() + 0.6
+        return self.zoom_factor
+
+    def zoom_by(self, multiplier: float):
+        return self.set_zoom(self.zoom_factor * float(multiplier))
+
+    def set_zoom_slider_frac(self, frac_0_100: float):
+        """Logarithmic slider 0..100 mapping min_zoom_factor (5h) -> 256.0 (25,600%)."""
+        f = max(0.0, min(1.0, float(frac_0_100) / 100.0))
+        lo = self.min_zoom_factor
+        return self.set_zoom(lo * ((MAX_ZOOM_FACTOR / lo) ** f))
+
+    def get_zoom_slider_frac(self) -> float:
+        lo = self.min_zoom_factor
+        if self.zoom_factor <= lo:
+            return 0.0
+        return max(0.0, min(100.0, 100.0 * math.log(self.zoom_factor / lo) / math.log(MAX_ZOOM_FACTOR / lo)))
+
+    def is_zoom_guard_active(self) -> bool:
+        import time as _t
+        return _t.monotonic() < self._zooming_guard_until
+
+    # ── EXPLICIT NAVIGATION / SCROLL CONTROLLER (§06, §07, §10) ──────────────
+    def fit_video(self):
+        """Vừa khung: show full actual video (100%), start at 00:00:00."""
+        self.zoom_factor = 1.0
+        self.viewport_start_ms = 0.0
+
+    def fit_5_hours(self):
+        """5 giờ: show full 00:00:00 -> 05:00:00 (or full project if > 5h)."""
+        self.zoom_factor = self.min_zoom_factor
+        self.viewport_start_ms = 0.0
+
+    def scroll_to_ms(self, start_ms: float):
+        """Explicitly set viewport_start_ms within [0, timeline_duration_ms]."""
+        self.viewport_start_ms = max(0.0, min(self.timeline_duration_ms, float(start_ms)))
+        return self.viewport_start_ms
+
+    def scroll_by_pixels(self, dx_px: float):
+        return self.scroll_to_ms(self.viewport_start_ms + float(dx_px) / self.pixels_per_ms)
+
+    def scroll_to_ratio(self, ratio: float):
+        r = max(0.0, min(1.0, float(ratio)))
+        return self.scroll_to_ms(r * self.timeline_duration_ms)
+
+    def thumb_ratio(self) -> float:
+        """Scroll thumb position strictly mapped to `viewport_start_ms / timeline_duration_ms` (§06)."""
+        return max(0.0, min(1.0, self.viewport_start_ms / max(1.0, self.timeline_duration_ms)))
+
+    def jump_to_playhead(self, playhead_ms: float):
+        """Explicit 'Đến đầu phát' action: center viewport on Playhead."""
+        target = max(0.0, float(playhead_ms) - self.visible_duration_ms * 0.35)
+        return self.scroll_to_ms(target)
+
+    # ── SMART ADAPTIVE RULER (§09) ───────────────────────────────────────────
+    def ruler_step_ms(self, fps: float = 30.0) -> int:
+        ppm = self.pixels_per_ms
+        frame_ms = max(16, int(round(1000.0 / max(10.0, float(fps or 30.0)))))
+        candidates = (frame_ms, frame_ms * 5, frame_ms * 10) + RULER_STEPS_MS
+        for step in sorted(set(candidates)):
+            if step * ppm >= 74.0:
+                return int(step)
+        return 3_600_000
+
+    @staticmethod
+    def format_ruler_tc(ms: float, step_ms: int, fps: float = 30.0) -> str:
+        t = max(0, int(round(ms)))
+        s, rem = divmod(t, 1000)
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if step_ms < 1000:
+            return f'{h:02d}:{m:02d}:{s:02d}.{rem:03d}'
+        return f'{h:02d}:{m:02d}:{s:02d}'
+
+
+try:
+    import tkinter as _tk
+except Exception:
+    _tk = None
+
+if _tk is not None:
+    class TimelineScrollBar(_tk.Canvas):
+        """Independent 8px Rounded Horizontal Timeline Scrollbar (§06).
+        - Fixed thumb size (min 36px, default 44px) — NEVER shrinks or moves on Zoom In/Out!
+        - Position = `viewport_start_ms / timeline_duration_ms`.
+        - ThemeManager-synced Graphite Mint colors (#171C22 / #4D5865 / #687789 / #50E3BE)."""
+
+        THUMB_W = 44
+        BAR_H = 8
+
+        def __init__(self, parent, tm, on_scroll_ratio):
+            self.tm = tm
+            self.on_scroll_ratio = on_scroll_ratio
+            self._ratio = 0.0
+            self._hover = False
+            self._dragging = False
+            self._drag_off = 0.0
+            bg = tm.colors.get('timeline_bg', '#171C22')
+            super().__init__(parent, height=self.BAR_H + 4, bg=bg, bd=0, highlightthickness=0, cursor='hand2')
+            tm.register(self, bg='timeline_bg')
+            self.bind('<Configure>', lambda _e: self.redraw())
+            self.bind('<Enter>', lambda _e: self._set_hover(True))
+            self.bind('<Leave>', lambda _e: self._set_hover(False))
+            self.bind('<Button-1>', self._on_down)
+            self.bind('<B1-Motion>', self._on_drag)
+            self.bind('<ButtonRelease-1>', self._on_up)
+
+        def set_ratio(self, ratio: float):
+            r = max(0.0, min(1.0, float(ratio)))
+            if abs(r - self._ratio) > 1e-6:
+                self._ratio = r
+                self.redraw()
+
+        def _set_hover(self, v: bool):
+            self._hover = v
+            self.redraw()
+
+        def _track_span(self):
+            w = max(80, self.winfo_width())
+            tw = max(36, min(self.THUMB_W, w // 4))
+            return w, tw, max(1.0, float(w - tw - 4))
+
+        def _on_down(self, ev):
+            w, tw, span = self._track_span()
+            tx = 2.0 + self._ratio * span
+            if tx <= ev.x <= tx + tw:
+                self._dragging = True
+                self._drag_off = ev.x - tx
+            else:
+                self._dragging = True
+                self._drag_off = tw * 0.5
+                self._apply_x(ev.x - self._drag_off)
+            self.redraw()
+
+        def _on_drag(self, ev):
+            if not self._dragging:
+                return
+            self._apply_x(ev.x - self._drag_off)
+
+        def _on_up(self, _ev):
+            self._dragging = False
+            self.redraw()
+
+        def _apply_x(self, x_left: float):
+            _w, _tw, span = self._track_span()
+            r = max(0.0, min(1.0, (float(x_left) - 2.0) / span))
+            self._ratio = r
+            self.redraw()
+            if self.on_scroll_ratio:
+                self.on_scroll_ratio(r)
+
+        def redraw(self):
+            if not self.winfo_exists():
+                return
+            c = self.tm.colors
+            trough = '#171C22' if self.tm.name == 'Graphite Mint' else c.get('timeline_bg', '#171C22')
+            if self._dragging:
+                thumb_col = c.get('accent', '#50E3BE')
+            elif self._hover:
+                thumb_col = '#687789'
+            else:
+                thumb_col = '#4D5865'
+            self.configure(bg=trough)
+            self.delete('all')
+            w, tw, span = self._track_span()
+            tx0 = 2.0 + self._ratio * span
+            tx1 = tx0 + tw
+            y0, y1 = 2, self.BAR_H + 2
+            r = (y1 - y0) / 2.0
+            # Rounded pill thumb
+            self.create_oval(tx0, y0, tx0 + 2 * r, y1, fill=thumb_col, outline='')
+            self.create_oval(tx1 - 2 * r, y0, tx1, y1, fill=thumb_col, outline='')
+            self.create_rectangle(tx0 + r, y0, tx1 - r, y1, fill=thumb_col, outline='')

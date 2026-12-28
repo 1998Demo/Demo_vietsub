@@ -223,6 +223,8 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'playback_controller',
         '--hidden-import', 'smart_play_widget',
         '--hidden-import', 'notices',
+        '--hidden-import', 'ai_recovery_engine',
+        '--hidden-import', 'ai_recovery_dialog',
         '--hidden-import', 'sub_remover_panel',
         '--hidden-import', 'modules.subtitle_remover',
         '--hidden-import', 'modules.subtitle_remover.device_manager',

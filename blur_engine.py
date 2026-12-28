@@ -404,14 +404,14 @@ def _apply_roi_effect(padded_roi, pad_x, pad_y, rw, rh, eff, scale_f):
         ph, pw = padded_roi.shape[:2]
         in_mask = np.zeros((ph, pw), dtype=np.uint8)
         in_mask[pad_y:pad_y + rh, pad_x:pad_x + rw] = 255
-        if rw * rh > 160000:
-            ds = 0.5
+        if rw * rh > 64000:
+            ds = 0.45 if rw * rh > 120000 else 0.55
             sm_img = cv2.resize(padded_roi, (max(4, int(pw * ds)), max(4, int(ph * ds))), interpolation=cv2.INTER_AREA)
             sm_msk = cv2.resize(in_mask, (sm_img.shape[1], sm_img.shape[0]), interpolation=cv2.INTER_NEAREST)
-            res_sm = cv2.inpaint(sm_img, sm_msk, 5, cv2.INPAINT_TELEA)
+            res_sm = cv2.inpaint(sm_img, sm_msk, 3, cv2.INPAINT_TELEA)
             res_full = cv2.resize(res_sm, (pw, ph), interpolation=cv2.INTER_LINEAR)
         else:
-            res_full = cv2.inpaint(padded_roi, in_mask, 5, cv2.INPAINT_TELEA)
+            res_full = cv2.inpaint(padded_roi, in_mask, 4, cv2.INPAINT_TELEA)
         return res_full[pad_y:pad_y + rh, pad_x:pad_x + rw]
 
     # Mode == 'blur' (Smart Subtitle Cover methods §02)
@@ -469,14 +469,14 @@ def _apply_roi_effect(padded_roi, pad_x, pad_y, rw, rh, eff, scale_f):
                     return res_rgb[pad_y:pad_y + rh, pad_x:pad_x + rw]
             except Exception:
                 pass
-        if rw * rh > 160000:
-            ds = 0.5
+        if rw * rh > 64000:
+            ds = 0.45 if rw * rh > 120000 else 0.55
             sm_img = cv2.resize(padded_roi, (max(4, int(pw * ds)), max(4, int(ph * ds))), interpolation=cv2.INTER_AREA)
             sm_msk = cv2.resize(in_mask, (sm_img.shape[1], sm_img.shape[0]), interpolation=cv2.INTER_NEAREST)
-            res_sm = cv2.inpaint(sm_img, sm_msk, 5, cv2.INPAINT_TELEA)
+            res_sm = cv2.inpaint(sm_img, sm_msk, 3, cv2.INPAINT_TELEA)
             res_full = cv2.resize(res_sm, (pw, ph), interpolation=cv2.INTER_LINEAR)
         else:
-            res_full = cv2.inpaint(padded_roi, in_mask, 5, cv2.INPAINT_TELEA)
+            res_full = cv2.inpaint(padded_roi, in_mask, 4, cv2.INPAINT_TELEA)
         return res_full[pad_y:pad_y + rh, pad_x:pad_x + rw]
 
     if method == 'box':

@@ -259,7 +259,7 @@ def open_performance_monitor(ui):
 
     p = ui.tm.colors
     win = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    win.title('Cài đặt → Hiệu suất & Phần cứng (NVIDIA Smart) — DM Tool')
+    win.title('Cài đặt → Hiệu suất & Phần cứng (NVIDIA Smart) — TunVN')
     win.transient(ui.r)
     win.geometry('540x480')
     win.resizable(False, False)
@@ -327,7 +327,7 @@ def open_performance_monitor(ui):
         timer_id[0] = win.after(1000, tick)
 
     def do_export():
-        fp = fd.asksaveasfilename(parent=win, defaultextension='.json', initialfile='dm_performance_report.json',
+        fp = fd.asksaveasfilename(parent=win, defaultextension='.json', initialfile='tunvn_performance_report.json',
                                   filetypes=[('JSON Report', '*.json')])
         if not fp:
             return

@@ -520,7 +520,7 @@ def open_performance_dialog(ui):
     p = ui.tm.colors
     cfg = dict(ui.perf_cfg)
     w = tk.Toplevel(ui.r, bg=p['modal_bg'])
-    w.title('Cài đặt Hiệu suất & Giải mã Video — DM Tool')
+    w.title('Cài đặt Hiệu suất & Giải mã Video — TunVN')
     w.resizable(False, False)
     w.transient(ui.r)
     ui.perf_win = w
@@ -614,7 +614,12 @@ def open_performance_dialog(ui):
             return ui.status('Mở video trước khi tạo Proxy')
         ui.proxy_mgr.build_proxy(ui.m['file'], v_pres.get())
 
-    for txt, fn in (('Xóa Cache', do_clear_cache), ('Xóa Proxy', do_clear_proxy), ('Tạo Proxy ngay', do_build_proxy)):
+    for txt, fn in (
+        ('Xóa Cache', do_clear_cache),
+        ('Xóa Proxy', do_clear_proxy),
+        ('Tạo Proxy ngay', do_build_proxy),
+        ('Giám sát & Chẩn đoán', lambda: (__import__('performance_engine').open_performance_monitor(ui))),
+    ):
         tk.Button(c_row, text=txt, command=fn, bg=p['card_bg'], fg=p['text_primary'],
                   bd=0, relief='flat', padx=8, pady=4, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=(0, 5))
 

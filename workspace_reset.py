@@ -203,9 +203,15 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
     try:
         # STEP 01 & 02: Identify & immediately invalidate old Session ID (blocks all late async writes!)
         old_sid = getattr(ui, 'session_id', None)
+        old_video_file = (getattr(ui, 'm', {}) or {}).get('file', '')
         old_cache = session_cache_dir(old_sid) if old_sid else None
         ui.session_id = new_session_id()
         ui.epoch = getattr(ui, 'epoch', 0) + 1
+        if hasattr(ui, 'ai_recovery') and ui.ai_recovery is not None:
+            try:
+                ui.ai_recovery.reset_for_workspace(old_video_file)
+            except Exception:
+                pass
         try:
             import session_recovery
             session_recovery.clear_recovery_snapshot()
@@ -279,11 +285,38 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
         ui._blur_before_only = False
         ui._blur_split_compare = False
 
-        # Clear session thumbnail & waveform RAM caches
+        # Clear session thumbnail, waveform, blur, playback & audio mixer RAM caches
         for d_attr in ('thumb', 'thumb_raw', 'thumb_scaled', 'wave', '_tl_text_ids'):
             obj = getattr(ui, d_attr, None)
             if isinstance(obj, dict):
                 obj.clear()
+        if hasattr(ui, 'playback_ctrl') and ui.playback_ctrl is not None and hasattr(ui.playback_ctrl, 'reset_empty'):
+            try:
+                ui.playback_ctrl.reset_empty()
+            except Exception:
+                pass
+        if hasattr(ui, 'audio_mixer_engine') and ui.audio_mixer_engine is not None:
+            try:
+                ui.audio_mixer_engine.clear_session()
+            except Exception:
+                pass
+        try:
+            import timeline as _tl_mod
+            if hasattr(_tl_mod, 'clear_waveform_cache'):
+                _tl_mod.clear_waveform_cache()
+        except Exception:
+            pass
+        try:
+            import sys as _sys
+            if 'blur_engine' in _sys.modules:
+                _sys.modules['blur_engine'].clear_blur_caches()
+        except Exception:
+            pass
+        try:
+            import gc as _gc
+            _gc.collect()
+        except Exception:
+            pass
 
         # STEP 07: Wipe Undo/Redo, Character Memory, internal editor clipboard (NEVER Windows clipboard!), autosave/recovery files
         ui.undo = []
@@ -322,9 +355,12 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
             ui.details.configure(text='')
         if hasattr(ui, 'time') and ui.time.winfo_exists():
             ui.time.configure(text='00:00 / 00:00')
+        if hasattr(ui, 'tl_vp') and ui.tl_vp is not None:
+            ui.tl_vp.fit_video()
+        if hasattr(ui, 'tl_hscroll') and ui.tl_hscroll is not None and ui.tl_hscroll.winfo_exists():
+            ui.tl_hscroll.set_ratio(0.0)
         if hasattr(ui, 'tl') and ui.tl.winfo_exists():
             try:
-                ui.tl.xview_moveto(0)
                 ui.tl.yview_moveto(0)
             except Exception:
                 pass

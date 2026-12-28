@@ -1341,6 +1341,14 @@ class ManualTranslatorDialog(tk.Toplevel):
         self._refresh_table()
         self._render_preview_frame()
         self._set_state('done')
+        if hasattr(self.ui, 'ai_recovery') and self.ui.ai_recovery is not None:
+            try:
+                self.ui.ai_recovery.audit_after_task(
+                    'translate', total_items=int(rep.get('requested', 0) or len(subtitles(self.ui.m, self.v_src.get()))),
+                    model=str(self.v_model.get()), elapsed_s=float(rep.get('elapsed', 0.0)), track_id='S2',
+                )
+            except Exception:
+                pass
         if rep.get('partial_error'):
             self._show_quota_modal(
                 'Tạm dừng dịch thuật',
