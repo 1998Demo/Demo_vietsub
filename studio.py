@@ -1595,6 +1595,7 @@ class Studio:
  def mark_delta(self,entries,group=None):
     """O(changed) Delta Undo record (ZERO deepcopy(self.m)!) for instant typing, dragging & 500-cue batch edits."""
     if not entries:return
+    if not hasattr(self,'undo'):return self.mark(group)
     now=time.monotonic()
     if (group and group==self.change and now-self.last<=0.7
             and self.undo and isinstance(self.undo[-1],dict) and self.undo[-1].get('__delta__')):
@@ -2888,8 +2889,9 @@ class Studio:
         self.playback_ctrl.seek(ms,scrubbing=scrub)
         return
     self.at=max(0,min(self.m['dur']-1,round(ms)))
-    self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
-    self.refresh(False,fast_seek=scrub)
+    self.head()
+    if hasattr(self,'time'):self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
+    self.refresh(False if scrub else None,fast_seek=scrub)
  def _text_box_metrics(self,c):
     """Compute exact tight display bounding box (x0,y0,x1,y1), wrapped_text, n_rows, line_h
     including stroke width & Vietnamese diacritics at true 1:1 source-canvas scale."""
@@ -3067,6 +3069,7 @@ class Studio:
 
  def _draw_overlays(self,dragging_clip=None,drag_hud='',snap_x=False,snap_y=False,force_live_text=False):
     """Crisp Layered Subtitle Renderer + Cyan Dashed Bounding Box, 4 Corner + Edge Handles, Badge & Red X Deselect (<2ms)."""
+    if not hasattr(self,'W') or not hasattr(self,'OX'):return
     v=self.view;v.delete('ov');v.delete('drag_preview');v.delete('sub_layer')
     w,h,x,y=self.W,self.H,self.OX,self.OY
     if w<=0 or h<=0:return
@@ -3449,7 +3452,7 @@ class Studio:
         if self.playing:self.stop();self.form()
         else:self.refresh(True)
 
- def refresh(self,play=False,fast_seek=False):
+ def refresh(self,play=None,fast_seek=False):
     if getattr(self,'_edit_refresh_timer',None):
         self.r.after_cancel(self._edit_refresh_timer);self._edit_refresh_timer=None
     if not self.m['file']:
@@ -3470,14 +3473,16 @@ class Studio:
         self.view.create_text(vw/2,vh/2+14,text='Chưa có video',justify='center',fill=p['text_secondary'],font=('Segoe UI Semibold',-13))
         self.view.create_text(vw/2,vh/2+38,text=f'Kéo thả video hoặc nhấn Nhập Media để bắt đầu ({cw} × {ch})',justify='center',fill=p['text_muted'],font=('Segoe UI',-10))
         return
-    if play and hasattr(self,'playback_ctrl'):
+    if play is True and hasattr(self,'playback_ctrl'):
         self.playback_ctrl.play()
         return
+    immediate=(play is True)
+    want_play=bool(self.playing) if (play is None and not hasattr(self,'playback_ctrl')) else bool(play)
     self._halt_backend_pipeline()
-    self.playing=False
-    if hasattr(self,'playback_ctrl'):
+    self.playing=want_play
+    if hasattr(self,'playback_ctrl') and not want_play:
         self.playback_ctrl._set_state(playback_controller.PlaybackState.PAUSED)
-    delay_ms=8 if fast_seek else 20
+    delay_ms=1 if immediate else (8 if fast_seek else 20)
     self.timer=self.r.after(delay_ms,lambda fs=fast_seek:self.decode(fast_seek=fs))
 
  def decode(self,fast_seek=False,ctrl_sid=None):
@@ -3491,44 +3496,112 @@ class Studio:
     rate=float(getattr(self,'_play_rate',1.0) or 1.0) if play else 1.0
     vw=max(16,self.view.winfo_width());vh=max(16,self.view.winfo_height())
     cw,ch=C.canvas_dims(m)
-    geom=playback_engine.compute_display_rect(vw,vh,cw,ch,self.view_mode,self.view_zoom,self.view_pan[0],self.view_pan[1])
-    q_mode=self.perf_cfg.get('preview_quality','Auto')
+    geom=playback_engine.compute_display_rect(
+        vw,vh,cw,ch,
+        getattr(self,'view_mode','fit'),
+        getattr(self,'view_zoom',1.0),
+        getattr(self,'view_pan',(0.0,0.0))[0],
+        getattr(self,'view_pan',(0.0,0.0))[1],
+    )
+    perf_cfg=getattr(self,'perf_cfg',{}) or {}
+    q_mode=perf_cfg.get('preview_quality','Auto')
     size=playback_engine.compute_decode_size(
         geom['display_w'],geom['display_h'],cw,ch,
-        q_mode,self.perf_cfg.get('mode','Tự động'),play,
-        quality_priority=bool(self.perf_cfg.get('quality_priority',True)),
+        q_mode,perf_cfg.get('mode','Tự động'),play,
+        quality_priority=bool(perf_cfg.get('quality_priority',True)),
     )
     # Bounded 8-frame LRU RAM Cache hit for instant (<1ms) pause/scrub without spawning FFmpeg (§17)
+    frame_lru=getattr(self,'_frame_lru',None)
     lru_key=(m.get('file',''),int(round(start/40.0)),int(size[0]),int(size[1]))
-    if not play and lru_key in self._frame_lru:
-        c_raw,c_w,c_h=self._frame_lru[lru_key]
-        self._frame_lru.move_to_end(lru_key)
+    if not play and frame_lru is not None and lru_key in frame_lru:
+        c_raw,c_w,c_h=frame_lru[lru_key]
+        frame_lru.move_to_end(lru_key)
         self.paint(c_raw,c_w,c_h,start,0.2,0.0)
         return
-    play_fps=max(10.0,min(60.0,float(m.get('fps') or 30.0)))
-    # NEVER use low-res Proxy when Full quality or paused (prioritize crisp frame accuracy!)
-    proxy_src=None if (q_mode=='Full' or not play) else self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
-    hw_args,dec_label=self.hw_accel.select_hwaccel_args(self.perf_cfg,m.get('w',0),m.get('h',0),m.get('vcodec',''))
-    self.perf_stats.reset()
-    self.perf_stats.src_fps=play_fps
-    self.perf_stats.decoder_label=dec_label
-    self.perf_stats.active_quality=self.perf_cfg.get('preview_quality','Auto')
-    use_buf=bool(play and self.perf_cfg.get('smart_buffer',True))
+    play_fps=max(10.0,min(60.0,float(m.get('fps') or 24.0)))
+    proxy_mgr=getattr(self,'proxy_mgr',None)
+    proxy_src=None if (q_mode=='Full' or not play or proxy_mgr is None) else proxy_mgr.get_proxy(m['file'],perf_cfg.get('proxy_res','720p'))
+    hw_accel=getattr(self,'hw_accel',None)
+    hw_args,dec_label=hw_accel.select_hwaccel_args(perf_cfg,m.get('w',0),m.get('h',0),m.get('vcodec','')) if hw_accel else ([],'CPU')
+    perf_stats=getattr(self,'perf_stats',None)
+    if perf_stats is not None:
+        perf_stats.reset()
+        perf_stats.src_fps=play_fps
+        perf_stats.decoder_label=dec_label
+        perf_stats.active_quality=q_mode
+    use_buf=bool(play and perf_cfg.get('smart_buffer',True))
     buf_cap=max(8,min(36,int(play_fps*0.6))) if use_buf else 2
-    self.perf_stats.buffer_cap=buf_cap
+    if perf_stats is not None:
+        perf_stats.buffer_cap=buf_cap
+    processes=self.procs
+    def current():return ep==self.epoch
     def spawn(args,**kw):
-        p=proc(args,**kw);self.procs.append(p)
-        if ep!=self.epoch:p.terminate()
-        return p
+        if not current():raise InterruptedError()
+        child=proc(args,**kw)
+        processes.append(child)
+        if not current():child.terminate()
+        return child
+    def warn(msg):
+        self.q.put(lambda:self.status('Âm thanh xem trước: '+msg) if current() else None)
+    start_clock=[]
+    gate=threading.Event()
+    ended=threading.Event()
+    ready=threading.Event()
+    def stream_windowed_audio():
+        try:
+            with tempfile.TemporaryDirectory() as ad:
+                blocks=C.audio_blocks(m,ad,start,spawn,lambda:current() and not ended.is_set())
+                first=next(blocks,None)
+                if not first or not current() or ended.is_set():return
+                with spawn(['ffplay','-v','error','-nodisp','-autoexit','-f','s16le','-ar','44100',
+                            '-ch_layout','stereo','-probesize','32','-analyzeduration','1','-i','pipe:0'],
+                           stdin=subprocess.PIPE,stderr=subprocess.DEVNULL) as sound_proc:
+                    ready.set()
+                    while not gate.wait(.05):
+                        if not current() or ended.is_set():return
+                    if not current() or ended.is_set():return
+                    from itertools import chain
+                    # A slow initial mix must not play previously elapsed dialogue.
+                    skip=int(max(0.0,time.monotonic()-start_clock[0])*44100)*4 if start_clock else 0
+                    for block in chain((first,),blocks):
+                        if not current() or ended.is_set():break
+                        if skip>=len(block):
+                            skip-=len(block)
+                            continue
+                        sound_proc.stdin.write(block[skip:])
+                        skip=0
+                        processes[:]=[child for child in processes if child.poll() is None]
+        except Exception as exc:
+            if current() and not ended.is_set():warn(str(exc))
+        finally:
+            ready.set()
+
+    def _emit_frame(raw_data,fw,fh,ft_ms,f_dm,f_drift):
+        pf_lock=getattr(self,'_pending_frame_lock',None)
+        if pf_lock is not None:
+            with pf_lock:
+                self._pending_frame=(ep,raw_data,fw,fh,ft_ms,f_dm,f_drift)
+        else:
+            self.q.put(lambda d_=raw_data,w_=fw,h_=fh,t_=ft_ms:self.paint(d_,w_,h_,t_) if current() else None)
+
     def work():
         try:
-            with tempfile.TemporaryDirectory() as d:
-                direct_audio=play and shutil.which('ffplay') and playback_engine.can_fast_direct_audio(m)
-                sound=None
-                if play and shutil.which('ffplay') and not direct_audio:
-                    sound=C.mix(m,d,start)
-                if ep!=self.epoch:return
+            has_audio=bool(play and (
+                any(c['k'].startswith('A') and c.get('vol',100) and c['b']>start and c['k'] not in m.get('hidden',[]) for c in m['clips'])
+                or (m.get('audio') and 'V1' not in m.get('hidden',[]) and 'V1_AUDIO' not in m.get('hidden',[]))
+            ))
+            direct_audio=bool(has_audio and playback_engine.can_fast_direct_audio(m))
+            use_rt_mixer=bool(direct_audio and hasattr(self,'audio_mixer_engine'))
+            if has_audio and not use_rt_mixer:
+                if shutil.which('ffplay'):
+                    task(stream_windowed_audio)
+                else:
+                    warn('Thiếu FFplay');ready.set()
+            else:
+                ready.set()
 
+            with tempfile.TemporaryDirectory() as d:
+                if not current():return
                 def run_decode_pass(cur_hw_args):
                     args,g,w,h=C.video(
                         m,d,start,size,play_fps if play else None,
@@ -3543,14 +3616,14 @@ class Studio:
                                 t_d=time.perf_counter()
                                 data=p.stdout.read(frame_bytes)
                                 dec_ms=(time.perf_counter()-t_d)*1000.0
-                                if ep!=self.epoch and p.poll() is None:p.terminate()
+                                if not current() and p.poll() is None:p.terminate()
                                 p.wait()
                                 if len(data)==frame_bytes:
-                                    self._frame_lru[lru_key]=(data,w,h)
-                                    while len(self._frame_lru)>self._frame_lru_max:
-                                        self._frame_lru.popitem(last=False)
-                                    with self._pending_frame_lock:
-                                        self._pending_frame=(ep,data,w,h,start,dec_ms,0.0)
+                                    if frame_lru is not None:
+                                        frame_lru[lru_key]=(data,w,h)
+                                        while len(frame_lru)>getattr(self,'_frame_lru_max',8):
+                                            frame_lru.popitem(last=False)
+                                    _emit_frame(data,w,h,start,dec_ms,0.0)
                                     return 1,''
                                 err.seek(0)
                                 return 0,err.read().decode(errors='replace')[-250:]
@@ -3559,12 +3632,12 @@ class Studio:
                             fq=queue.Queue(maxsize=buf_cap)
                             def producer():
                                 idx=0
-                                while ep==self.epoch:
+                                while current():
                                     t_d=time.perf_counter()
                                     raw=p.stdout.read(frame_bytes)
                                     dm=(time.perf_counter()-t_d)*1000.0
                                     if len(raw)!=frame_bytes:break
-                                    while ep==self.epoch:
+                                    while current():
                                         try:
                                             fq.put((idx,raw,dm),timeout=0.05)
                                             break
@@ -3577,31 +3650,30 @@ class Studio:
                             prod_t=threading.Thread(target=producer,daemon=True)
                             prod_t.start()
                             audio=None;n=0;begin=None
-                            while ep==self.epoch:
+                            while current():
                                 try:item=fq.get(timeout=0.1)
                                 except queue.Empty:
                                     if not prod_t.is_alive():break
                                     continue
                                 if item is None:break
                                 idx,data,dm=item
-                                self.perf_stats.buffer_len=fq.qsize()
+                                if perf_stats is not None:
+                                    perf_stats.buffer_len=fq.qsize()
                                 if begin is None:
+                                    ready.wait(.2)
+                                    if not current():break
                                     begin=time.monotonic()
-                                    rt_ok=False
-                                    if hasattr(self,'audio_mixer_engine') and (direct_audio or sound):
+                                    start_clock.append(begin)
+                                    gate.set()
+                                    if use_rt_mixer:
                                         try:
-                                            self.audio_mixer_engine.load_session_stems(m,dub_wav_path=(str(sound) if (sound and not direct_audio) else ''))
+                                            self.audio_mixer_engine.load_session_stems(m,dub_wav_path='')
                                             self.audio_mixer_engine.start(start)
-                                            rt_ok=True
                                         except Exception:
-                                            rt_ok=False
+                                            if shutil.which('ffplay'):
+                                                audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
                                     if hasattr(self,'playback_ctrl'):
                                         self.playback_ctrl.clock.start(start,rate=rate)
-                                    if not rt_ok:
-                                        if direct_audio:
-                                            audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
-                                        elif sound:
-                                            audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
                                 frame_pts_ms=start+(idx*1000.0/play_fps)
                                 clock_ms=self.playback_ctrl.clock.now_ms() if hasattr(self,'playback_ctrl') else (start+(time.monotonic()-begin)*1000.0*rate)
                                 wait_s=(frame_pts_ms-clock_ms)/(1000.0*max(0.25,rate))
@@ -3611,13 +3683,13 @@ class Studio:
                                 drift_ms=clock_ms-frame_pts_ms
                                 # Drop expired preview frames cleanly (>1.5 frame late) to keep audio locked (§11)
                                 if drift_ms>(1500.0/play_fps) and n>0 and not fq.empty():
-                                    self.perf_stats.record_drop(1)
+                                    if perf_stats is not None:
+                                        perf_stats.record_drop(1)
                                     continue
-                                t_ms=int(round(frame_pts_ms))
-                                with self._pending_frame_lock:
-                                    self._pending_frame=(ep,data,w,h,t_ms,dm,drift_ms)
+                                t_ms=min(m['dur']-1,int(round(frame_pts_ms)))
+                                _emit_frame(data,w,h,t_ms,dm,drift_ms)
                                 n+=1
-                            if ep!=self.epoch and p.poll() is None:p.terminate()
+                            if not current() and p.poll() is None:p.terminate()
                             p.wait()
                             if audio:
                                 if audio.poll() is None:audio.terminate()
@@ -3629,14 +3701,27 @@ class Studio:
 
                 n_frames,err_txt=run_decode_pass(hw_args)
                 # Automatic GPU -> CPU safe fallback if hardware decoder failed
-                if n_frames==0 and hw_args and ep==self.epoch:
-                    self.hw_accel.mark_failed(hw_args[-1],err_txt)
-                    self.perf_stats.decoder_label='CPU (Fallback)'
+                if n_frames==0 and hw_args and current():
+                    if hw_accel is not None:
+                        hw_accel.mark_failed(hw_args[-1],err_txt)
+                    if perf_stats is not None:
+                        perf_stats.decoder_label='CPU (Fallback)'
                     n_frames,err_txt=run_decode_pass([])
-                if ep==self.epoch and n_frames==0:
+                if current() and n_frames==0:
                     raise ValueError(err_txt or 'Không có frame tại mốc này')
-                if play and ep==self.epoch:self.q.put(lambda s=sid:self.end(ep,'',ctrl_sid=s))
-        except Exception as exc:self.q.put(lambda s=str(exc),cs=sid:self.end(ep,s,ctrl_sid=cs))
+                if play and current():
+                    if hasattr(self,'playback_ctrl'):
+                        self.q.put(lambda s=sid:self.end(ep,'',ctrl_sid=s))
+                    else:
+                        self.q.put(lambda:self.end(ep))
+        except Exception as exc:
+            if hasattr(self,'playback_ctrl'):
+                self.q.put(lambda s=str(exc),cs=sid:self.end(ep,s,ctrl_sid=cs))
+            else:
+                self.q.put(lambda s=str(exc):self.end(ep,s))
+        finally:
+            ended.set()
+            gate.set()
     task(work)
  def notify(self,kind,title,body,action=None):
     if hasattr(self,'bell'):

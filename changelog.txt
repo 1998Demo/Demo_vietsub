@@ -167,3 +167,6 @@
 
 ## v5.17.0 (2026-12-28 23:20:18)
 - fix(resources): enable background downloads, automatic reconnect, resumable model installation and AI task recovery
+
+## v5.18.0 (2026-12-28 23:42:38)
+- feat(player): integrate TunVN_PlayerFix windowed PCM audio streaming and instant seek/resume

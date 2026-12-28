@@ -220,19 +220,19 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
             g+=','+L.font_filter(d)
     g+=',setpts=PTS-STARTPTS[v]'
     return args,g,W,H
-def mix(m,d,start=0):
+def mix_command(m,d,start=0,end=None):
+    end=m['dur'] if end is None else min(end,m['dur'])
     hidden=set(m.get('hidden',[]))
-    # Independent audio clips (A1, A2, A3)
-    aud_clips=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in hidden and not c.get('muted') and c['b']>start and c.get('vol',100)]
-    # Embedded original audio on V1 clips (skip if muted, detached, freeze, or already covered by an active A2 clip)
+    # Independent audio clips (A1, A2, A3) overlapping [start, end)
+    aud_clips=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in hidden and not c.get('muted') and c['b']>start and c['a']<end and c.get('vol',100)]
+    # Embedded original audio on V1 clips overlapping [start, end)
     emb_clips=[]
     if m.get('audio') and 'V1' not in hidden and 'V1_AUDIO' not in hidden:
         a2_ranges=[(c['a'],c['b']) for c in aud_clips if c['k']=='A2']
         for c in m['clips']:
             if c['k']!='V1' or c.get('freeze') or c.get('muted') or c.get('audio_detached') or not c.get('vol',100):
                 continue
-            if c['b']<=start:continue
-            # Prevent double-playback on legacy projects that already carry an active A2 on this exact span
+            if c['b']<=start or c['a']>=end:continue
             if any(a0<=c['a']+5 and b0>=c['b']-5 for a0,b0 in a2_ranges):
                 continue
             emb_clips.append(c)
@@ -243,14 +243,14 @@ def mix(m,d,start=0):
     g_orig=0.0 if mx.get('orig_mute') else max(0.0,min(2.0,float(mx.get('orig',100))/100.0))
     g_dub=0.0 if mx.get('dub_mute') else max(0.0,min(2.0,float(mx.get('dub',100))/100.0))
     args=base(); graph=[]; labels=[]
-    for i,c in enumerate(active):
+    for c in active:
         ch_mult=g_dub if c['k']=='A1' else (g_bgm if c['k']=='A3' else g_orig)
         eff_vol=(c.get('vol',100)/100.0)*ch_mult
         if eff_vol<=0.0005:continue
         speed=max(0.5,min(2.0,float(c.get('speed',1.0))))
         aud_off=int(c.get('audio_offset',0)) if c['k']=='V1' else 0
         offset=max(0.0,(int(c.get('offset',0))+aud_off+max(0,start-c['a'])*speed)/1000.0)
-        length=(min(c['b'],m['dur'])-max(start,c['a']))/1000.0
+        length=(min(c['b'],end)-max(start,c['a']))/1000.0
         if length<=0:continue
         src_path=c.get('file') or m['file']
         args+=['-ss',f'{offset:.3f}','-i',src_path]
@@ -265,13 +265,40 @@ def mix(m,d,start=0):
             if fo:fx+=f',afade=t=out:st={max(0,total-fo)}:d={fo}'
             fx+=',asetpts=PTS-STARTPTS'
         spd_flt=f',atempo={speed:.4f}' if abs(speed-1.0)>=0.01 else ''
-        graph.append(f"[{len(labels)}:a:0]aresample=48000,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
+        graph.append(f"[{len(labels)}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
         labels.append(f'[a{len(labels)}]')
     if not labels:return None
-    graph.append(''.join(labels)+f"amix=inputs={len(labels)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(m['dur']-start)/1000:.3f}[out]")
-    p=Path(d,'mix.wav')
+    graph.append(''.join(labels)+f"amix=inputs={len(labels)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(end-start)/1000:.3f}[out]")
     Path(d,'mix.txt').write_text(';'.join(graph),encoding='utf8')
-    L.run(args+['-/filter_complex','mix.txt','-map','[out]','-ac','2',str(p)],d)
+    return args+['-/filter_complex','mix.txt','-map','[out]','-ac','2']
+
+def audio_blocks(m,d,start,spawn,current):
+    """Stream exact-length stereo 44.1kHz s16le PCM blocks (1s startup block, then 5s chunks; 0 FFmpeg calls for silent gaps)."""
+    first=True
+    while current() and start<m['dur']:
+        end=min(m['dur'],start+1000 if first else start+5000)
+        size=(end*44100//1000-start*44100//1000)*4
+        args=mix_command(m,d,start,end)
+        pcm=b''
+        if args:
+            with spawn(args+['-ar','44100','-f','s16le','pipe:1'],cwd=d,
+                       stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
+                try:pcm,err=child.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    child.kill();child.communicate()
+                    raise ValueError('Quá thời gian trộn âm thanh xem trước')
+                if not current():return
+                if child.returncode or not pcm:
+                    raise ValueError(err.decode(errors='replace')[-240:] or 'Thiếu âm thanh xem trước')
+        yield pcm[:size].ljust(size,b'\0')
+        first=False
+        start=end
+
+def mix(m,d,start=0):
+    args=mix_command(m,d,start)
+    if not args:return None
+    p=Path(d,'mix.wav')
+    L.run(args+[str(p)],d)
     return p
 def export(m,dest,res=0,fps=None,crf=19):
     if Path(dest).exists():raise ValueError('Chọn tên đầu ra mới')
