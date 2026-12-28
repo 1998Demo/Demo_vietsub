@@ -53,6 +53,7 @@ import realtime_audio_mixer
 workspace_reset = _LazyModule('workspace_reset')
 ai_recovery_engine = _LazyModule('ai_recovery_engine')
 ai_recovery_dialog = _LazyModule('ai_recovery_dialog')
+digital_startup = _LazyModule('digital_startup')
 import ui_perf_monitor
 import crash_logger
 import session_recovery
@@ -160,7 +161,12 @@ def pop(root,name):
 def task(fn):threading.Thread(target=fn,daemon=True).start()
 def proc(args,**kw):return subprocess.Popen(args,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),**kw)
 class Studio:
- def __init__(self,r):
+ def __init__(self,r,on_step=None):
+    def _emit_step(s_num, frac=0.0):
+        if on_step is not None:
+            try:on_step(s_num, frac)
+            except Exception:pass
+    _emit_step(2, 0.15)
     self.r=r
     self.tm=themes.ThemeManager(r)
     r._theme_manager=self.tm
@@ -169,6 +175,7 @@ class Studio:
     self.brand.apply_window_icon(r)
     self.icon_mgr=icon_system.IconManager(r,self.tm)
     r._icon_manager=self.icon_mgr
+    _emit_step(2, 0.90)
     self.ui_perf_prefs=ui_perf_monitor.load_ui_perf_prefs()
     self.ui_diag=ui_perf_monitor.UIPerfDiagnostics(self.ui_perf_prefs)
     if self.ui_perf_prefs.get('disable_all_fx',False):
@@ -219,7 +226,9 @@ class Studio:
     self.defaults.setdefault('OpenAI','gpt-4o-mini')
     if not self.defaults.get('provider'):
         self.defaults['provider']='Gemini' if _gkey or not self.keys.get('OpenAI') else 'OpenAI'
+    _emit_step(3, 0.20)
     self.fonts=font_manager.list_real_fonts(r)
+    _emit_step(3, 0.95)
     self.style_scope=subtitle_style_panel.load_style_scope()  # 'current' | 'from_current' | 'track' | 'selected'
     self.last_style_sync_msg=''
     self._insp_sync_lbl=None
@@ -279,6 +288,7 @@ class Studio:
     task(self.hw_accel.probe)
     self._preview_saved=None
     self._media_hidden=False;self._ai_hidden=False;self._tl_hidden=False
+    _emit_step(4, 0.25)
     self.header=header.HeaderBar(r,self,enable_frameless=True)
     self.header.pack(side='top',fill='x')
     self.bell=notices.Bell(self,self.header.right_zone)
@@ -477,6 +487,7 @@ class Studio:
         self.view.bind(_ak,lambda e,dx=_dx,dy=_dy:self._nudge_selected_text(dx,dy))
     self.compact=True
     self.view.bind('<ButtonRelease-1>',self.drop_box)
+    _emit_step(5, 0.25)
     # TunVN Compact Timeline Pro — Single-row 32px Toolbar (Left: Edit | Right: Snap, Link, Fit, Zoom)
     bar=tk.Frame(lower,bg=self.tm.get('timeline_toolbar'),height=32)
     bar._bg_role='timeline_toolbar';self.tm.register(bar,bg='timeline_toolbar')
@@ -597,7 +608,9 @@ class Studio:
         ('End',lambda:self.playback_ctrl.seek(max(0,self.m['dur']-100))),
     ]:
         r.bind('<'+key+'>',lambda e,fn=fn,kn=key:_global_key(e,fn,kn))
+    _emit_step(6, 0.35)
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
+    _emit_step(6, 0.95)
 
  def _current_canvas_dims(self):
     if self.m.get('file'):
@@ -1007,6 +1020,8 @@ class Studio:
     return ai_recovery_dialog.open_recovery_dialog(self,initial_module=module)
  def open_ai_recovery_settings(self):
     return ai_recovery_dialog.open_recovery_settings_dialog(self)
+ def open_startup_settings(self):
+    return digital_startup.open_startup_settings_dialog(self)
  def status(self,s):self.state.config(text=str(s)[:126])
  def close(self):
     if getattr(self,'_closing',False):return
@@ -1413,7 +1428,7 @@ class Studio:
             page_w._bg_role='main_panel_bg'
             self.tm.register(page_w,bg='main_panel_bg')
             label(box(page_w,bg='main_panel_bg'),name,'text_primary',11,True)
-            entries={'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Kiểm tra & Khôi phục AI',self.open_ai_recovery),('Cài đặt kiểm tra lỗi AI',self.open_ai_recovery_settings),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
+            entries={'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Kiểm tra & Khôi phục AI',self.open_ai_recovery),('Cài đặt kiểm tra lỗi AI',self.open_ai_recovery_settings),('Cài đặt trình khởi động',self.open_startup_settings),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
             for title,fn in entries.get(name,[]):btn(page_w,title,fn,False,'top',anchor='w')
         page_w.place(relx=0,rely=0,relwidth=1,relheight=1)
         self._panel_pages[name]=page_w

@@ -143,3 +143,6 @@
 
 ## v5.10.0 (2026-12-28 21:45:09)
 - Full System Audit (-58% RAM), Remove Timeline Play Cluster, AI Error Recovery & Quality Control, Fixed 5-Hour Timeline & Independent Horizontal Zoom
+
+## v5.11.0 (2026-12-28 21:58:31)
+- feat(startup): redesign TunVN splash with minimal branding and digital LED loading
