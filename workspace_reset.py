@@ -285,11 +285,13 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
         ui._blur_before_only = False
         ui._blur_split_compare = False
 
-        # Clear session thumbnail, waveform, blur, playback & audio mixer RAM caches
-        for d_attr in ('thumb', 'thumb_raw', 'thumb_scaled', 'wave', '_tl_text_ids'):
+        # Clear session thumbnail, waveform, frame LRU, blur, playback & audio mixer RAM caches
+        for d_attr in ('thumb', 'thumb_raw', 'thumb_scaled', 'wave', '_tl_text_ids', '_frame_lru'):
             obj = getattr(ui, d_attr, None)
             if isinstance(obj, dict):
                 obj.clear()
+        if hasattr(ui, '_pending_frame'):
+            ui._pending_frame = None
         if hasattr(ui, 'playback_ctrl') and ui.playback_ctrl is not None and hasattr(ui.playback_ctrl, 'reset_empty'):
             try:
                 ui.playback_ctrl.reset_empty()

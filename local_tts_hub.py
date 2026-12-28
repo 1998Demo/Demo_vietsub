@@ -341,11 +341,17 @@ class PersistentVieNeuEngine:
     def _get_voice_obj(self, voice_id):
         tts = self._ensure_loaded()
         vid = str(voice_id or '').strip()
-        # Resolve TunVN Brand Preset name -> base voice if passed
+        # Resolve TunVN Brand Preset or Cinema Preset name -> real base voice
         for pr in TUNVN_VOICE_PRESETS:
             if vid in (pr['id'], pr['name']):
                 vid = pr['base_voice']
                 break
+        try:
+            import channels as _ch
+            if vid in _ch.CINEMA:
+                vid = _ch.CINEMA[vid][0]
+        except Exception:
+            pass
         with self._lock:
             if vid in self._voice_cache:
                 return self._voice_cache[vid], vid
@@ -354,39 +360,53 @@ class PersistentVieNeuEngine:
                 self._voice_cache[vid] = vobj
                 return vobj, vid
             except Exception:
-                voices = tts.list_preset_voices() or []
-                if not voices:
-                    raise RuntimeError('VieNeu-TTS V3 Turbo không trả về giọng mẫu nào.')
-                fb_id = voices[0][1] if isinstance(voices[0], (tuple, list)) else str(voices[0])
-                vobj = tts.get_preset_voice(fb_id)
-                self._voice_cache[fb_id] = vobj
-                return vobj, fb_id
+                # Never silently substitute an unrelated voice (§04)
+                raise ValueError(
+                    f'Giọng đọc "{vid}" chưa khả dụng trong VieNeu-TTS V3 Turbo. '
+                    'Vui lòng tải giọng hoặc lựa chọn giọng thay thế.'
+                )
 
     def synthesize_to_wav(self, text, dest_wav, voice_id='Xuân Vĩnh', device='auto'):
-        """Synthesize clean 48,000 Hz PCM WAV using the persistent VieNeu-TTS V3 Turbo session."""
+        """Synthesize clean 48,000 Hz PCM WAV using persistent VieNeu-TTS V3 Turbo with full audio validation (§05, §09)."""
         spoken = (text or '').strip()
         if not spoken:
             raise ValueError('Nội dung lồng tiếng trống.')
         tts = self._ensure_loaded(device=device)
         vobj, used_vid = self._get_voice_obj(voice_id)
         with self._lock:
-            wav_arr = tts.infer(text=spoken, voice=vobj)
+            raw_out = tts.infer(text=spoken, voice=vobj)
+        sr = int(getattr(tts, 'sample_rate', 48000) or 48000)
+        if isinstance(raw_out, (tuple, list)) and len(raw_out) >= 2:
+            raw_out, sr_cand = raw_out[0], raw_out[1]
+            if isinstance(sr_cand, (int, float)) and 8000 <= int(sr_cand) <= 96000:
+                sr = int(sr_cand)
+        if hasattr(raw_out, 'detach'):
+            raw_out = raw_out.detach().cpu().numpy()
         import numpy as np
-        arr = np.asarray(wav_arr, dtype=np.float32).flatten()
+        arr = np.asarray(raw_out, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=-1 if arr.shape[-1] <= 8 else 0)
+        arr = arr.flatten()
         if arr.size < 400:
-            raise RuntimeError(f'VieNeu-TTS V3 Turbo trả về audio quá ngắn cho giọng {used_vid}.')
-        peak = float(np.max(np.abs(arr))) if arr.size else 1.0
+            raise RuntimeError(f'VieNeu-TTS V3 Turbo trả về audio quá ngắn ({arr.size} mẫu) cho giọng {used_vid}.')
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError(f'Audio sinh ra chứa giá trị NaN/Infinity cho giọng {used_vid}.')
+        rms = float(np.sqrt(np.mean(arr * arr)))
+        if rms < 0.002:
+            raise RuntimeError(f'Audio sinh ra bị im lặng (RMS={rms:.5f}) cho giọng {used_vid}.')
+        peak = float(np.max(np.abs(arr)))
         if peak > 0.98:
             arr = arr * (0.95 / peak)
         pcm16 = np.clip(arr * 32767.0, -32768, 32767).astype(np.int16)
-        sr = int(getattr(tts, 'sample_rate', 48000) or 48000)
         dest = Path(dest_wav)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(dest), 'wb') as wf:
+        tmp = dest.with_suffix('.tmp.wav')
+        with wave.open(str(tmp), 'wb') as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(sr)
             wf.writeframes(pcm16.tobytes())
+        tmp.replace(dest)
         return str(dest), sr
 
 

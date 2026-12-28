@@ -60,6 +60,7 @@ import ui_perf_monitor
 import crash_logger
 import session_recovery
 from bisect import bisect_right
+from collections import OrderedDict
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
 from pathlib import Path
@@ -284,6 +285,10 @@ class Studio:
     self.tl_actions=timeline_context.TimelineActionEngine(self)
     self.tl_menu=timeline_context.TimelineContextMenu(self,self.tl_actions)
     self._view_img_id=None
+    self._pending_frame=None
+    self._pending_frame_lock=threading.Lock()
+    self._frame_lru=OrderedDict()
+    self._frame_lru_max=8
     self._head_line_id=None;self._head_poly_id=None
     self._scrubbing=False;self._scrub_timer=None
     self._last_ui_sync=0.0;self._last_gpu_poll=0.0
@@ -1060,6 +1065,9 @@ class Studio:
     self.procs=[]
     try:timeline.clear_waveform_cache()
     except Exception:pass
+    if hasattr(self,'_frame_lru'):self._frame_lru.clear()
+    with getattr(self,'_pending_frame_lock',threading.Lock()):
+        self._pending_frame=None
     try:
         if 'blur_engine' in sys.modules:
             sys.modules['blur_engine'].clear_blur_caches()
@@ -1543,7 +1551,19 @@ class Studio:
         if not self.r.winfo_exists():return
     except Exception:
         return
-    for _ in range(20):
+    # Latest-frame coalesced paint slot: NEVER stack 20 paint() calls in one tick (§14, §17)
+    pf=None
+    with self._pending_frame_lock:
+        if self._pending_frame is not None:
+            pf=self._pending_frame
+            self._pending_frame=None
+    if pf is not None:
+        ep_f,data_f,w_f,h_f,t_f,dm_f,dr_f=pf
+        if ep_f==self.epoch:
+            try:self.paint(data_f,w_f,h_f,t_f,dm_f,dr_f)
+            except Exception as e:
+                crash_logger.log_exception('PUMP_PAINT',type(e),e,e.__traceback__)
+    for _ in range(16):
         try:self.q.get_nowait()()
         except queue.Empty:break
         except Exception as e:
@@ -3463,7 +3483,10 @@ class Studio:
  def decode(self,fast_seek=False,ctrl_sid=None):
     self.timer=None
     if 'V1' in self.m['hidden']:self._view_img_id=None;self.view.delete('all');self.stop();return
-    ep=self.epoch;play=self.playing;m=deepcopy(self.m);start=self.at
+    ep=self.epoch;play=self.playing;start=self.at
+    # Lightweight video/audio snapshot (skips deepcopy of 1,000+ subtitle clips on Main UI Thread! §13, §16)
+    m={k:v for k,v in self.m.items() if k!='clips'}
+    m['clips']=[dict(c) for c in self.m.get('clips',[]) if c.get('k') not in TEXT]
     sid=ctrl_sid if ctrl_sid is not None else (self.playback_ctrl.session_id if hasattr(self,'playback_ctrl') else 0)
     rate=float(getattr(self,'_play_rate',1.0) or 1.0) if play else 1.0
     vw=max(16,self.view.winfo_width());vh=max(16,self.view.winfo_height())
@@ -3475,6 +3498,13 @@ class Studio:
         q_mode,self.perf_cfg.get('mode','Tự động'),play,
         quality_priority=bool(self.perf_cfg.get('quality_priority',True)),
     )
+    # Bounded 8-frame LRU RAM Cache hit for instant (<1ms) pause/scrub without spawning FFmpeg (§17)
+    lru_key=(m.get('file',''),int(round(start/40.0)),int(size[0]),int(size[1]))
+    if not play and lru_key in self._frame_lru:
+        c_raw,c_w,c_h=self._frame_lru[lru_key]
+        self._frame_lru.move_to_end(lru_key)
+        self.paint(c_raw,c_w,c_h,start,0.2,0.0)
+        return
     play_fps=max(10.0,min(60.0,float(m.get('fps') or 30.0)))
     # NEVER use low-res Proxy when Full quality or paused (prioritize crisp frame accuracy!)
     proxy_src=None if (q_mode=='Full' or not play) else self.proxy_mgr.get_proxy(m['file'],self.perf_cfg.get('proxy_res','720p'))
@@ -3516,7 +3546,11 @@ class Studio:
                                 if ep!=self.epoch and p.poll() is None:p.terminate()
                                 p.wait()
                                 if len(data)==frame_bytes:
-                                    self.q.put(lambda data=data,w=w,h=h,dm=dec_ms:self.paint(data,w,h,start,dm,0.0) if ep==self.epoch else None)
+                                    self._frame_lru[lru_key]=(data,w,h)
+                                    while len(self._frame_lru)>self._frame_lru_max:
+                                        self._frame_lru.popitem(last=False)
+                                    with self._pending_frame_lock:
+                                        self._pending_frame=(ep,data,w,h,start,dec_ms,0.0)
                                     return 1,''
                                 err.seek(0)
                                 return 0,err.read().decode(errors='replace')[-250:]
@@ -3580,7 +3614,8 @@ class Studio:
                                     self.perf_stats.record_drop(1)
                                     continue
                                 t_ms=int(round(frame_pts_ms))
-                                self.q.put(lambda data=data,w=w,h=h,t=t_ms,dm=dm,dr=drift_ms:self.paint(data,w,h,t,dm,dr) if ep==self.epoch else None)
+                                with self._pending_frame_lock:
+                                    self._pending_frame=(ep,data,w,h,t_ms,dm,drift_ms)
                                 n+=1
                             if ep!=self.epoch and p.poll() is None:p.terminate()
                             p.wait()
@@ -3711,31 +3746,37 @@ class Studio:
     x=geom['offset_x'];y=geom['offset_y']
     self.at=t;self.W=w;self.H=h;self.OX=x;self.OY=y
     self.last_decode_size=(dec_w,dec_h)
-    # Cache clean display-space RGB array for instant (<2ms) live Blur dragging/sliders!
+    # Fast path: skip NumPy conversion completely when no Color Grade & no Blur clips are active (§16, §17)
     try:
-        import numpy as _np
         if _PILImage is not None and w>0 and h>0:
             clean_img=_PILImage.frombytes('RGB',(dec_w,dec_h),data)
             if dec_w!=w or dec_h!=h:
                 clean_img=clean_img.resize((max(2,int(w)),max(2,int(h))),_PILImage.BICUBIC if self.playing else _PILImage.LANCZOS)
-            self._cached_disp_rgb=_np.asarray(clean_img)
-            out_rgb=self._cached_disp_rgb
             cg=getattr(self,'_color_override',None) or self.m.get('color_grade')
-            if cg and not color_engine.is_neutral_grade(cg):
-                out_rgb=color_engine.apply_color_grade_to_rgb(
-                    out_rgb,cg,t_ms=t,dragging=self.playing,
-                    before_only=getattr(self,'_color_before_only',False),
-                    split_compare=getattr(self,'_color_split_compare',False),
-                )
+            has_color=bool(cg and not color_engine.is_neutral_grade(cg))
             c1s=[c for c in self.m['clips'] if c.get('k')=='C1' and 'C1' not in self.m.get('hidden',[])]
-            if c1s and not self._blur_before_only:
-                pq=c1s[0].get('preview_quality','Auto')
-                out_rgb=blur_engine.apply_blur_clips_to_rgb(
-                    out_rgb,c1s,t,ref_min_dim=float(min(w,h)),
-                    dragging=self.playing,preview_quality=pq,
-                    before_only=self._blur_before_only,split_compare=self._blur_split_compare,
-                )
-            self.pic=_PILImageTk.PhotoImage(_PILImage.fromarray(out_rgb)) if out_rgb is not self._cached_disp_rgb else _PILImageTk.PhotoImage(clean_img)
+            has_blur=bool(c1s and not self._blur_before_only)
+            if has_color or has_blur:
+                import numpy as _np
+                self._cached_disp_rgb=_np.asarray(clean_img)
+                out_rgb=self._cached_disp_rgb
+                if has_color:
+                    out_rgb=color_engine.apply_color_grade_to_rgb(
+                        out_rgb,cg,t_ms=t,dragging=self.playing,
+                        before_only=getattr(self,'_color_before_only',False),
+                        split_compare=getattr(self,'_color_split_compare',False),
+                    )
+                if has_blur:
+                    pq=c1s[0].get('preview_quality','Auto')
+                    out_rgb=blur_engine.apply_blur_clips_to_rgb(
+                        out_rgb,c1s,t,ref_min_dim=float(min(w,h)),
+                        dragging=self.playing,preview_quality=pq,
+                        before_only=self._blur_before_only,split_compare=self._blur_split_compare,
+                    )
+                self.pic=_PILImageTk.PhotoImage(_PILImage.fromarray(out_rgb)) if out_rgb is not self._cached_disp_rgb else _PILImageTk.PhotoImage(clean_img)
+            else:
+                self._cached_disp_rgb=None
+                self.pic=_PILImageTk.PhotoImage(clean_img)
         else:
             disp_data=self._apply_live_blur_bytes(data,dec_w,dec_h,t,dragging=self.playing)
             self.pic=render_photo(disp_data,dec_w,dec_h,w,h,high_quality=not self.playing)
@@ -3749,6 +3790,10 @@ class Studio:
             v.delete('ov')
         except tk.TclError:
             self._view_img_id=None
+    self._pending_frame=None
+    self._pending_frame_lock=threading.Lock()
+    self._frame_lru=OrderedDict()
+    self._frame_lru_max=8
     if not self._view_img_id:
         v.delete('all')
         self._view_img_id=v.create_image(x,y,anchor='nw',image=self.pic)

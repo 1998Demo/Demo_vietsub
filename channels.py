@@ -14,16 +14,16 @@ import wave
 ROOT = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
 MODELS = ROOT / 'models'
 
-# Character labels are local presets, not speaker identities (TunVN • Giọng phim tiếng Việt).
+# Verified 1-to-1 Cinema Voice Presets mapped strictly to REAL VieNeu-TTS V3 Turbo 48kHz voices (§04, §07)
 CINEMA = {
-    # speaker, pitch (semitones), pace, warmth (dB)
-    'Tào Tháo · Trầm uy quyền': ('Anh Khôi', -1.2, 0.94, 2.0),
+    # speaker (verified in V3TurboVieNeuTTS), pitch (semitones), pace, warmth (dB)
+    'Tào Tháo · Trầm uy quyền': ('Minh Đức', -1.2, 0.94, 2.0),
     'Quân sư · Điềm tĩnh': ('Thanh Bình', -0.5, 0.96, 1.2),
-    'Tướng quân · Dứt khoát': ('Mạnh Dũng', -0.7, 1.02, 1.5),
+    'Tướng quân · Dứt khoát': ('Phạm Tuyên', -0.7, 1.02, 1.5),
     'Nam kể chuyện · Ấm sâu': ('Thái Sơn', -0.6, 0.95, 2.2),
     'Nam trẻ · Dịu dàng': ('Xuân Vĩnh', 0, 0.98, 1.3),
     'Nữ kể chuyện · Ấm áp': ('Ngọc Linh', -0.3, 0.96, 1.6),
-    'Nữ cổ trang · Trầm tĩnh': ('Kim Thanh', -0.5, 0.94, 1.4),
+    'Nữ cổ trang · Trầm tĩnh': ('Thục Đoan', -0.5, 0.94, 1.4),
     'Nữ trẻ · Hoạt ngôn': ('Trúc Ly', 0, 1.06, 0.8),
 }
 
@@ -34,7 +34,7 @@ VOICES = {
     ],
     'piper': ['vi_VN-vais1000-medium', 'vi_VN-vivos-x_low'],
     'kokoro': ['diem_trinh', 'hung_thinh', 'mai_linh'],
-    'vieneu': ['Hải Đăng', 'Mai Anh', 'Phạm Tuyên', 'Xuân Vĩnh', 'Ngọc Linh'],
+    'vieneu': ['Minh Đức', 'Phạm Tuyên', 'Thái Sơn', 'Xuân Vĩnh', 'Thanh Bình', 'Ngọc Linh', 'Mai Anh', 'Trúc Ly', 'Thục Đoan'],
     'v3turbo': list(CINEMA),
 }
 
