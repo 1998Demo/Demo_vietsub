@@ -101,6 +101,7 @@ def main():
                             'subtitle_renderer', 'blur_panel', 'color_panel', 'gemini_settings_dialog',
                             'chatgpt_account_dialog', 'translator_dialog_v2', 'ollama_manager',
                             'workspace_reset', 'ai_recovery_engine', 'ai_recovery_dialog', 'digital_startup',
+                            'system_resource_manager', 'system_center_dialog',
                         ):
                             __import__(_mn)
                     except Exception as m_exc:

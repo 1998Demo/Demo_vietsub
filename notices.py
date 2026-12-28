@@ -149,6 +149,10 @@ class Bell:
         if self.panel is not None:self.panel.destroy()
         self.panel=None
     def toggle(self,event=None):
+        if hasattr(self.ui,'open_system_center'):
+            tab='notices' if self.inbox.unread()>0 else 'resources'
+            self.ui.open_system_center(tab)
+            return 'break'
         if self.panel is not None:
             self.close();return 'break'
         p=self.panel=tk.Toplevel(self.ui.r)

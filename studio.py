@@ -54,6 +54,8 @@ workspace_reset = _LazyModule('workspace_reset')
 ai_recovery_engine = _LazyModule('ai_recovery_engine')
 ai_recovery_dialog = _LazyModule('ai_recovery_dialog')
 digital_startup = _LazyModule('digital_startup')
+system_resource_manager = _LazyModule('system_resource_manager')
+system_center_dialog = _LazyModule('system_center_dialog')
 import ui_perf_monitor
 import crash_logger
 import session_recovery
@@ -275,6 +277,7 @@ class Studio:
     self.perf_stats=playback_engine.PerfStats()
     self.ai_scheduler=performance_engine.SmartAIScheduler()
     self.ai_recovery=ai_recovery_engine.AIJobManager(self)
+    self.sys_res_mgr=system_resource_manager.SystemDownloadManager(self)
     self.resource_mgr=performance_engine.SmartResourceManager(self)
     self.auto_hyst=performance_engine.AutoQualityHysteresis()
     self._draw_timer=None;self._edit_refresh_timer=None;self._cue_index_rev=-1
@@ -1022,6 +1025,8 @@ class Studio:
     return ai_recovery_dialog.open_recovery_settings_dialog(self)
  def open_startup_settings(self):
     return digital_startup.open_startup_settings_dialog(self)
+ def open_system_center(self,tab='resources'):
+    return system_center_dialog.open_system_center(self,initial_tab=tab)
  def status(self,s):self.state.config(text=str(s)[:126])
  def close(self):
     if getattr(self,'_closing',False):return
@@ -1040,6 +1045,9 @@ class Studio:
         except Exception:pass
     if hasattr(self,'audio_mixer_engine'):
         try:self.audio_mixer_engine.close()
+        except Exception:pass
+    if hasattr(self,'sys_res_mgr'):
+        try:self.sys_res_mgr.shutdown()
         except Exception:pass
     for p in list(getattr(self,'procs',[])):
         try:
@@ -1428,7 +1436,7 @@ class Studio:
             page_w._bg_role='main_panel_bg'
             self.tm.register(page_w,bg='main_panel_bg')
             label(box(page_w,bg='main_panel_bg'),name,'text_primary',11,True)
-            entries={'Công cụ':[('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Kiểm tra & Khôi phục AI',self.open_ai_recovery),('Cài đặt kiểm tra lỗi AI',self.open_ai_recovery_settings),('Cài đặt trình khởi động',self.open_startup_settings),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
+            entries={'Công cụ':[('Trung tâm hệ thống & Tài nguyên AI',self.open_system_center),('Ghép video',self.join),('Chụp khung hình',self.photo),('Tách âm',self.audio_out),('Kiểm tra & Khôi phục AI',self.open_ai_recovery),('Cài đặt kiểm tra lỗi AI',self.open_ai_recovery_settings),('Cài đặt trình khởi động',self.open_startup_settings),('Đưa vào hàng đợi',self.enqueue),('Xuất nhiều video',self.queue_view)]}
             for title,fn in entries.get(name,[]):btn(page_w,title,fn,False,'top',anchor='w')
         page_w.place(relx=0,rely=0,relwidth=1,relheight=1)
         self._panel_pages[name]=page_w
