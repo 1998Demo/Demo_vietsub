@@ -48,6 +48,12 @@ def resolve_font_path(family, weight='Black', bold=True, italic=False):
         wt_candidates.append('Italic')
 
     search_dirs = (FM.ASSETS_FONTS_DIR, FM.APP_FONTS_DIR, FM.USER_FONTS_DIR)
+    exact_file = getattr(FM, 'EXACT_FONT_FILES', {}).get(fam)
+    if exact_file:
+        for folder in search_dirs:
+            cand = folder / exact_file
+            if cand.is_file():
+                return str(cand)
     if prefix:
         for folder in search_dirs:
             if not folder.is_dir():

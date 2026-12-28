@@ -65,3 +65,9 @@
 
 ## v4.6.0 (2026-12-28 06:57:21)
 - feat(player-text): 1:1 source-canvas subtitle renderer, cyan dashed bbox, 4 corner & edge handles, multi-line inline edit & calibrated Export parity (v4.6.0)
+
+## v4.7.0 (2026-12-28 07:05:48)
+- feat(fonts): install 16 new Vietnamese TTF fonts (TH Super Dessert, TH Cungcap 8, TH Yorkmade, TH Nhatban 2, TH Hoaico 2, TH The Mantra Key, TH Bungee, TH Queen Rocker & full Nunito pack) (v4.7.0)
+
+## v4.7.0 (2026-12-28 07:07:07)
+- feat(fonts): install 16 new Vietnamese TTF fonts (TH Super Dessert, TH Cungcap 8, TH Yorkmade, TH Nhatban 2, TH Hoaico 2, TH The Mantra Key, TH Bungee, TH Queen Rocker & full Nunito pack) (v4.7.0)

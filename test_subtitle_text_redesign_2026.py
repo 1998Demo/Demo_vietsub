@@ -36,20 +36,23 @@ class SubtitleTextRedesignTest(unittest.TestCase):
 
     def test_01_to_05_curated_10_fonts_and_vietnamese_glyphs(self):
         fonts = FM.list_curated_fonts()
-        self.assertEqual(len(fonts), 10)
+        self.assertEqual(len(fonts), 18)
         expected = [
             'Be Vietnam Pro', 'Montserrat', 'Roboto', 'Inter', 'Nunito',
             'Oswald', 'Roboto Condensed', 'Barlow Condensed', 'Exo 2', 'Open Sans',
+            'TH Super Dessert', 'TH Cungcap 8', 'TH Yorkmade', 'TH Nhatban 2',
+            'TH Hoaico 2', 'TH The Mantra Key', 'TH Bungee', 'TH Queen Rocker',
         ]
         self.assertEqual(fonts, expected)
         self.assertEqual(FM.list_real_fonts(self.root), expected)
         # Verify NO favorites / NO bold font pack in module
         self.assertFalse(hasattr(FM, 'load_favorites'))
         self.assertFalse(hasattr(SSP, 'DM_BOLD_FONTS'))
-        # Verify real TTF files & full Vietnamese cmap coverage for all 10 families
+        # Verify real TTF files & full Vietnamese cmap coverage for all 18 families
         for fam in fonts:
             wts = FM.get_font_weights(fam)
-            self.assertGreaterEqual(len(wts), 4, f'{fam} should have >=4 real weights')
+            min_w = 1 if fam in FM.EXACT_FONT_FILES else 4
+            self.assertGreaterEqual(len(wts), min_w, f'{fam} should have >={min_w} real weights')
             fp = FM.find_font_file(fam, weight=wts[-1])
             self.assertIsNotNone(fp, f'Missing TTF for {fam}')
             ok, msg = FM.verify_vietnamese_glyphs(fam)

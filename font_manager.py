@@ -24,7 +24,7 @@ NON_UNICODE_FONTS = {
     'roman', 'script', 'modern', 'courier', 'small fonts',
 }
 
-# Exact 10 curated Vietnamese-ready font families (Google Fonts OFL, zero OS font scan lag)
+# Curated Vietnamese-ready font families (Google Fonts OFL + TunVN TH Vietnamese Display Pack)
 CURATED_10_FONTS = (
     'Be Vietnam Pro',
     'Montserrat',
@@ -36,9 +36,29 @@ CURATED_10_FONTS = (
     'Barlow Condensed',
     'Exo 2',
     'Open Sans',
+    'TH Super Dessert',
+    'TH Cungcap 8',
+    'TH Yorkmade',
+    'TH Nhatban 2',
+    'TH Hoaico 2',
+    'TH The Mantra Key',
+    'TH Bungee',
+    'TH Queen Rocker',
 )
 DEFAULT_FONT_FAMILY = 'Be Vietnam Pro'
 DEFAULT_FONT_WEIGHT = 'Black'
+
+# Exact single-file TTF mappings (where filename differs from prefix-weight convention)
+EXACT_FONT_FILES = {
+    'TH Super Dessert': 'TH Super Dessert.ttf',
+    'TH Cungcap 8': 'TH Cungcap 8.ttf',
+    'TH Yorkmade': 'TH Yorkmade.ttf',
+    'TH Nhatban 2': 'TH Nhatban 2.ttf',
+    'TH Hoaico 2': 'TH Hoaico 2.ttf',
+    'TH The Mantra Key': 'TH The Mantra Key.ttf',
+    'TH Bungee': 'Bungee-Regular.ttf',
+    'TH Queen Rocker': 'TH-QueenRocker-Italic.ttf',
+}
 
 FONT_FILE_PREFIXES = {
     'Be Vietnam Pro': 'BeVietnamPro',
@@ -104,6 +124,11 @@ def get_font_weights(family):
     fam = (family or DEFAULT_FONT_FAMILY).strip()
     if fam in _FONT_WEIGHTS_CACHE:
         return list(_FONT_WEIGHTS_CACHE[fam])
+    if fam in EXACT_FONT_FILES:
+        exact_name = EXACT_FONT_FILES[fam]
+        w_lbl = 'Italic' if 'italic' in exact_name.lower() else 'Regular'
+        _FONT_WEIGHTS_CACHE[fam] = (w_lbl,)
+        return [w_lbl]
     prefix = FONT_FILE_PREFIXES.get(fam)
     weights = []
     if prefix and ASSETS_FONTS_DIR.is_dir():
@@ -188,7 +213,13 @@ def find_font_file(font_name, weight=None, bold=False, italic=False):
     # 1. Exact curated family + weight match in assets/fonts
     canon = next((f for f in CURATED_10_FONTS if f.lower() == nm.lower()), None)
     if canon:
-        prefix = FONT_FILE_PREFIXES[canon]
+        if canon in EXACT_FONT_FILES:
+            fp = ASSETS_FONTS_DIR / EXACT_FONT_FILES[canon]
+            if fp.is_file():
+                return fp
+        prefix = FONT_FILE_PREFIXES.get(canon)
+        if not prefix:
+            return None
         candidates = []
         if weight:
             w = weight.strip()
