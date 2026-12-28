@@ -30,6 +30,7 @@ import media_library
 import playback_engine
 import playback_controller
 import smart_play_widget
+import notices
 export_dialog = _LazyModule('export_dialog')
 import timeline
 import timeline_context
@@ -264,6 +265,8 @@ class Studio:
     self._media_hidden=False;self._ai_hidden=False;self._tl_hidden=False
     self.header=header.HeaderBar(r,self,enable_frameless=True)
     self.header.pack(side='top',fill='x')
+    self.bell=notices.Bell(self,self.header.right_zone)
+    self.tm.subscribe(lambda _tm=None:self.bell.paint() if hasattr(self,'bell') and self.bell.icon.winfo_exists() else None)
     foot=box(r,'bottom',bg='footer_bg');self.state=label(foot,'Sẵn sàng  •  Nhập video để bắt đầu','status_ok')
     label(foot,'TunVN   '+header.get_app_version(),'text_muted',9,side='right')
     self.foot=foot
@@ -3404,6 +3407,10 @@ class Studio:
                 if play and ep==self.epoch:self.q.put(lambda s=sid:self.end(ep,'',ctrl_sid=s))
         except Exception as exc:self.q.put(lambda s=str(exc),cs=sid:self.end(ep,s,ctrl_sid=cs))
     task(work)
+ def notify(self,kind,title,body,action=None):
+    if hasattr(self,'bell'):
+        try:self.bell.post(kind,title,body,action)
+        except Exception:pass
  def end(self,ep,s='',ctrl_sid=None):
     if ep==self.epoch:
         if hasattr(self,'playback_ctrl') and ctrl_sid is not None:
@@ -3412,7 +3419,7 @@ class Studio:
         else:
             self.stop()
         self.form()
-        if s:self.status(s)
+        if s:self.status(s);self.notify('Lỗi','Phát video',notices.explain(s))
         else:self.head()
  def set_blur_before_only(self,flag):
     self._blur_before_only=bool(flag)

@@ -125,3 +125,6 @@
 
 ## v5.7.0 (2026-12-28 20:38:37)
 - feat(text-effects): streamline to exact 10 Premium Text Effects (2x5 TunVN grid, quick speed marks 0.25x-5x, Copy/Paste/Reset/Clear FX & legacy project compat v5.7.0)
+
+## v5.8.0 (2026-12-28 20:44:53)
+- feat(notifications): install TunVN Notifications Bell, Inbox, Diagnostics & Ctrl+Shift+N drawer synced with ThemeManager (v5.8.0)
