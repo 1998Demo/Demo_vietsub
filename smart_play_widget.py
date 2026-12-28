@@ -46,10 +46,13 @@ class CircularSmartPlayButton(tk.Canvas):
     MORPH_MS = 140.0
     GLOW_PERIOD_S = 1.8
 
-    def __init__(self, parent, ui, on_click):
+    def __init__(self, parent, ui, on_click, btn_diameter=38.0, ring_diameter=46.0, canvas_size=54):
         self.ui = ui
         self.tm = ui.tm
         self._on_click = on_click
+        self.BTN_DIAMETER = float(btn_diameter)
+        self.RING_DIAMETER = float(ring_diameter)
+        self.CANVAS_SIZE = int(canvas_size)
         bg = self.tm.get('toolbar_bg')
         super().__init__(parent, width=self.CANVAS_SIZE, height=self.CANVAS_SIZE,
                          bg=bg, highlightthickness=0, bd=0, cursor='hand2')
@@ -226,7 +229,8 @@ class CircularSmartPlayButton(tk.Canvas):
             icon_col = '#0B1412'
         self.itemconfigure(self._id_core, fill=fill_col)
 
-        # 4) 140 ms smooth Play <-> Pause morph OR Replay arc on ENDED
+        # 4) 140 ms smooth Play <-> Pause morph OR Replay arc on ENDED (scaled proportionally to BTN_DIAMETER)
+        ico_s = self.BTN_DIAMETER / 38.0
         if self._state == PC.PlaybackState.ENDED and self._morph_v < 0.05:
             self.itemconfigure(self._id_icon_l, state='hidden')
             self.itemconfigure(self._id_icon_r, state='hidden')
@@ -236,7 +240,7 @@ class CircularSmartPlayButton(tk.Canvas):
             self.itemconfigure(self._id_replay_arc, state='hidden')
             self.itemconfigure(self._id_replay_tri, state='hidden')
             m = self._morph_v
-            sc = (1.0 + 0.03 * self._hover_v) * (1.0 - 0.04 * self._press_v)
+            sc = (1.0 + 0.03 * self._hover_v) * (1.0 - 0.04 * self._press_v) * ico_s
             l_play = [(-5.0, -6.5), (1.0, -3.2), (1.0, 3.2), (-5.0, 6.5)]
             l_pause = [(-5.5, -6.5), (-1.8, -6.5), (-1.8, 6.5), (-5.5, 6.5)]
             r_play = [(1.0, -3.2), (7.5, 0.0), (7.5, 0.0), (1.0, 3.2)]
