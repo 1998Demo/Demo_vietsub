@@ -613,7 +613,10 @@ class _ChannelSlider(tk.Canvas):
         self._on_commit(self._def)
 
     def _on_wheel(self, e):
-        step = 5 if (int(getattr(e, 'state', 0) or 0) & 0x0001) else 1
+        st = int(getattr(e, 'state', 0) or 0)
+        if not (st & 0x0004):  # Require Ctrl + MouseWheel so normal scroll never changes volume (§7)
+            return None
+        step = 5 if (st & 0x0001) else 2
         dv = step if e.delta > 0 else -step
         nv = max(0, min(200, self._val + dv))
         if nv != self._val:
@@ -621,6 +624,7 @@ class _ChannelSlider(tk.Canvas):
             self._draw()
             self._on_change(nv)
             self._on_commit(nv)
+        return 'break'
 
     def _draw(self):
         self.delete('all')

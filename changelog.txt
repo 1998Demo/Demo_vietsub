@@ -173,3 +173,6 @@
 
 ## v5.19.0 (2026-12-28 23:55:41)
 - feat(text-fx): live animated effect cards unified with preview/export renderer and word-level timing
+
+## v5.20.0 (2026-12-29 00:03:55)
+- feat(ui): universal pointer-aware smooth mouse-wheel/touchpad scrolling, slim 7px scrollbars and slider Ctrl-wheel protection

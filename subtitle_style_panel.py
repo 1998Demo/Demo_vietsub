@@ -480,6 +480,10 @@ class LiveSubtitleStylePanel(tk.Frame):
             self._render_text_tab(f, c, p)
 
         try:
+            self._cv.update_idletasks()
+            bbox = self._cv.bbox('all')
+            if bbox:
+                self._cv.configure(scrollregion=bbox)
             self._cv.yview_moveto(y_prev)
         except Exception:
             pass
@@ -1368,11 +1372,12 @@ class LiveSubtitleStylePanel(tk.Frame):
                 sc.bind('<ButtonRelease-1>', lambda _e, k0=pk, vr=var: self._commit_drag(c, k0, round(float(vr.get()), 2)))
 
                 def _on_wheel(ev, k0=pk, pm0=pm, vr=var, vl=val_lbl):
+                    # Require Ctrl + MouseWheel to adjust parameter; normal wheel scrolls panel (§7)
+                    if not (int(getattr(ev, 'state', 0) or 0) & 0x0004):
+                        return None
                     direction = 1 if ev.delta > 0 else -1
-                    if ev.state & 0x0001:  # Shift: fine step (§14)
+                    if ev.state & 0x0001:  # Ctrl+Shift: fine step
                         step_u = 0.01 if k0 == 'fx_speed' else max(0.01, pm0['step'] * 0.25)
-                    elif ev.state & 0x0004:  # Ctrl: coarse step (§14)
-                        step_u = pm0['step'] * 5.0
                     else:
                         step_u = pm0['step']
                     nv = max(pm0['min'], min(pm0['max'], round(float(vr.get()) + direction * step_u, 2)))

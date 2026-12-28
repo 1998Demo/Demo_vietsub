@@ -484,6 +484,7 @@ class Studio:
             self.clear_selection();return 'break'
     r.bind('<Escape>',_on_escape)
     self.view=tk.Canvas(self.center,bg=self.tm.get('preview_bg'),highlightthickness=0,width=50,height=30);self.view.pack(fill='both',expand=True)
+    self.view._tunvn_scroll_owner='player'
     self.tm.register(self.view,bg='preview_bg')
     self.view.bind('<Configure>',self._on_view_configure);self.view.bind('<Button-1>',self.canvas_down);self.view.bind('<B1-Motion>',self.canvas_move);self.view.bind('<Double-Button-1>',self._open_inline_preview_text_edit)
     self.view.bind('<Motion>',self._on_view_hover)
@@ -537,8 +538,10 @@ class Studio:
     self.tm.register(tl_body,bg='timeline_bg')
     tl_body.pack(fill='both',expand=True)
     self.tl=tk.Canvas(tl_body,bg=self.tm.get('timeline_bg'),bd=0,highlightthickness=0,width=100,height=120)
+    self.tl._tunvn_scroll_owner='timeline'
     self.tm.register(self.tl,bg='timeline_bg')
     self.tl_hdr=tk.Canvas(tl_body,bg=self.tm.get('timeline_bg'),bd=0,highlightthickness=0,width=120)
+    self.tl_hdr._tunvn_scroll_owner='timeline'
     self.tm.register(self.tl_hdr,bg='timeline_bg')
     self.tl_hscroll=timeline.TimelineScrollBar(tl_body,self.tm,self._on_tl_hscroll)
     self.tl_hscroll.pack(side='bottom',fill='x')
@@ -984,9 +987,9 @@ class Studio:
     sty=ttk.Style(r)
     sty.configure('Horizontal.TScale',troughcolor=p['input_bg'],background=p['accent'],bordercolor=p['main_panel_bg'],lightcolor=p['accent'],darkcolor=p['accent'],sliderlength=13)
     sty.map('Horizontal.TScale',background=[('active',p['accent_hover'])])
-    for key in ('Vertical.TScrollbar','Horizontal.TScrollbar'):
-        sty.configure(key,background=p['scrollbar_thumb'],troughcolor=p['scrollbar_bg'],bordercolor=p['timeline_bg'],lightcolor=p['timeline_bg'],darkcolor=p['timeline_bg'],arrowcolor=p['text_muted'],arrowsize=10)
-        sty.map(key,background=[('disabled',p['input_bg']),('active',p['accent'])],troughcolor=[('disabled',p['timeline_bg'])])
+    import scroll_manager as _sm
+    _sm.install_global_scroll_router(r)
+    _sm.apply_slim_scrollbar_style(sty, p)
     sty.configure('.',background=p['main_panel_bg'],foreground=p['text_primary'],fieldbackground=p['input_bg'],bordercolor=p['border_primary'],arrowcolor=p['text_primary'])
     sty.map('TCombobox',fieldbackground=[('readonly',p['input_bg'])],foreground=[('readonly',p['text_primary'])])
     sty.configure('Horizontal.TProgressbar',background=p['accent'],troughcolor=p['input_bg'])
