@@ -196,9 +196,9 @@ class Win32WindowController:
             self.root.overrideredirect(True)
             self.root.update_idletasks()
             hwnd = self._hwnd()
-            if not hwnd:
+            u32 = ui_perf_monitor._get_u32()
+            if not hwnd or u32 is None:
                 return False
-            u32 = ctypes.windll.user32
             ex = u32.GetWindowLongW(hwnd, self.GWL_EXSTYLE)
             ex = (ex & ~self.WS_EX_TOOLWINDOW) | self.WS_EX_APPWINDOW
             u32.SetWindowLongW(hwnd, self.GWL_EXSTYLE, ex)
@@ -220,11 +220,7 @@ class Win32WindowController:
             return False
 
     def _hwnd(self):
-        try:
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-            return hwnd or self.root.winfo_id()
-        except Exception:
-            return 0
+        return ui_perf_monitor.get_win32_hwnd(self.root)
 
     def _monitor_workarea(self):
         class RECT(ctypes.Structure):
@@ -236,22 +232,27 @@ class Win32WindowController:
                         ('rcWork', RECT), ('dwFlags', ctypes.c_ulong)]
 
         try:
-            u32 = ctypes.windll.user32
-            hmon = u32.MonitorFromWindow(self._hwnd(), 2)
-            mi = MONITORINFO()
-            mi.cbSize = ctypes.sizeof(MONITORINFO)
-            if hmon and u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-                r = mi.rcWork
-                return r.left, r.top, r.right - r.left, r.bottom - r.top
+            u32 = ui_perf_monitor._get_u32()
+            hwnd = self._hwnd()
+            if u32 is not None and hwnd:
+                hmon = u32.MonitorFromWindow(hwnd, 2)
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if hmon and u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    r = mi.rcWork
+                    return r.left, r.top, max(320, r.right - r.left), max(240, r.bottom - r.top)
         except Exception:
             pass
-        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight() - 40
+        return 0, 0, max(320, self.root.winfo_screenwidth()), max(240, self.root.winfo_screenheight() - 40)
 
     def minimize(self):
         if sys.platform == 'win32' and self.frameless:
             try:
-                ctypes.windll.user32.ShowWindow(self._hwnd(), self.SW_MINIMIZE)
-                return
+                u32 = ui_perf_monitor._get_u32()
+                hwnd = self._hwnd()
+                if u32 is not None and hwnd:
+                    u32.ShowWindow(hwnd, self.SW_MINIMIZE)
+                    return
             except Exception:
                 pass
         try:
@@ -280,16 +281,21 @@ class Win32WindowController:
         return self.maximized
 
     def start_drag(self, event):
+        # Guard: never hijack clicks on interactive buttons or entries
+        if event and getattr(event, 'widget', None) is not None:
+            if event.widget.winfo_class() in ('Button', 'TButton', 'Entry', 'TEntry', 'TCombobox'):
+                return
         if self.maximized:
-            # Restore window smoothly centered under pointer before dragging
+            # Restore window smoothly centered under pointer (supports negative multi-monitor X!)
             rx = event.x_root
+            ry = event.y_root
             self.toggle_maximize()
             self.root.update_idletasks()
-            nw = self.root.winfo_width()
-            nx = max(0, rx - nw // 2)
-            self.root.geometry(f'+{nx}+0')
-        # Prefer OS-native Win32 system move (WM_NCLBUTTONDOWN / HTCAPTION):
-        # zero Tk geometry() flicker, full Windows Snap Layout, multi-monitor & DPI support.
+            nw = max(320, self.root.winfo_width())
+            nx = int(rx - nw // 2)
+            ny = max(-10, int(ry - 16))
+            self.root.geometry(f'+{nx}+{ny}')
+        # Prefer asynchronous OS-native Win32 move (ReleaseCapture + PostMessageW WM_NCLBUTTONDOWN/HTCAPTION)
         if sys.platform == 'win32' and ui_perf_monitor.native_system_move(self.root):
             self._drag_origin = None
             return

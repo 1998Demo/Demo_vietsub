@@ -48,6 +48,8 @@ color_panel = _LazyModule('color_panel')
 import realtime_audio_mixer
 workspace_reset = _LazyModule('workspace_reset')
 import ui_perf_monitor
+import crash_logger
+import session_recovery
 from bisect import bisect_right
 import tkinter as tk
 from tkinter import ttk,font,filedialog as fd,messagebox as mb,colorchooser,simpledialog
@@ -621,6 +623,13 @@ class Studio:
     self._pan_drag=None
 
  def _on_view_configure(self,e):
+    # Guard against minimized/0x0 window geometry (§05)
+    if getattr(self,'_closing',False) or e.width<32 or e.height<32:
+        return
+    try:
+        if self.r.state()=='iconic':return
+    except Exception:
+        pass
     sz=(e.width,e.height)
     if sz==self._last_view_size:return
     prev=self._last_view_size
@@ -629,12 +638,21 @@ class Studio:
         self.refresh();return
     if self._last_frame and not self.playing:
         self._repaint_cached_frame()
-    # Never interrupt/restart active video playback on minor resize jitter!
-    if self.playing and prev is not None and abs(sz[0]-prev[0])<96 and abs(sz[1]-prev[1])<96:
+        return
+    # Never interrupt/restart active video playback on window drag or resize jitter!
+    if self.playing and prev is not None and abs(sz[0]-prev[0])<160 and abs(sz[1]-prev[1])<160:
         return
     if getattr(self,'_view_cfg_timer',None):
-        self.r.after_cancel(self._view_cfg_timer)
-    self._view_cfg_timer=self.r.after(140,lambda:(setattr(self,'_view_cfg_timer',None),self.refresh(self.playing)))
+        try:self.r.after_cancel(self._view_cfg_timer)
+        except Exception:pass
+    def _do_cfg_refresh():
+        self._view_cfg_timer=None
+        if getattr(self,'_closing',False):return
+        try:
+            if not self.r.winfo_exists() or self.r.state()=='iconic':return
+        except Exception:return
+        self.refresh(self.playing)
+    self._view_cfg_timer=self.r.after(180,_do_cfg_refresh)
 
  def _repaint_cached_frame(self):
     if not self._last_frame:return
@@ -719,15 +737,18 @@ class Studio:
     self.status('Đã quay lại Timeline')
 
  def switch_workspace(self,mode):
+    if getattr(self,'_closing',False):return
     t0=time.perf_counter()
+    crash_logger.set_last_action(f'switch_workspace:{mode}',tab=mode)
     if mode=='TTS':
-        if self.tts_view is None:
+        if self.tts_view is None or not self.tts_view.winfo_exists():
             self.tts_view=header.TTSWorkspace(self.workspace_stack,self)
             self.tts_view.place(relx=0,rely=0,relwidth=1,relheight=1)
         self.tts_view.tkraise()
         self.status('Không gian TTS Studio')
     else:
-        self.outer.tkraise()
+        if self.outer.winfo_exists():
+            self.outer.tkraise()
         self.status('Chế độ Editor')
     self.ui_diag.record_op('tab:workspace_'+mode,(time.perf_counter()-t0)*1000.0)
 
@@ -811,21 +832,36 @@ class Studio:
     except Exception:pass
 
  def sizing(self,e):
-    if e.widget!=self.r:return
-    key=e.width,e.height
+    if e.widget!=self.r or getattr(self,'_closing',False):return
+    # Ignore minimized/0x0 or pure position-move events (§02, §05)
+    if e.width<320 or e.height<200:return
+    try:
+        if self.r.state()=='iconic':return
+    except Exception:
+        pass
+    key=(e.width,e.height)
     if key==getattr(self,'layout_key',None):return
     self.layout_key=key
     def resize():
-        if key!=self.layout_key or self._user_sash:return
-        rw=self.tm.layout.get('right_w',max(263,min(370,int(e.width*.247))))
-        th=self.tm.layout.get('timeline_h',max(176,min(310,int(e.height*.293))))
-        lw=self.tm.layout.get('left_w',274)
-        self.outer.sash_place(0,max(400,self.outer.winfo_width()-rw-4),0)
-        self.left.sash_place(0,0,max(220,self.left.winfo_height()-th-4))
-        if not self._media_hidden and len(self.work.panes())>=2:
-            self.work.sash_place(0,max(230,min(480,lw)),0)
-    if getattr(self,"resize_timer",None):self.r.after_cancel(self.resize_timer)
-    self.resize_timer=self.r.after(85,resize)
+        self.resize_timer=None
+        if getattr(self,'_closing',False) or key!=self.layout_key or self._user_sash:return
+        try:
+            if not self.r.winfo_exists() or self.r.state()=='iconic':return
+            ow=self.outer.winfo_width();lh=self.left.winfo_height()
+            if ow<320 or lh<200:return
+            rw=self.tm.layout.get('right_w',max(263,min(370,int(e.width*.247))))
+            th=self.tm.layout.get('timeline_h',max(176,min(310,int(e.height*.293))))
+            lw=self.tm.layout.get('left_w',274)
+            self.outer.sash_place(0,max(400,ow-rw-4),0)
+            self.left.sash_place(0,0,max(220,lh-th-4))
+            if not self._media_hidden and len(self.work.panes())>=2:
+                self.work.sash_place(0,max(230,min(480,lw)),0)
+        except Exception:
+            pass
+    if getattr(self,"resize_timer",None):
+        try:self.r.after_cancel(self.resize_timer)
+        except Exception:pass
+    self.resize_timer=self.r.after(90,resize)
 
  def widget_styles(self):
     r=self.r;p=self.tm.colors
@@ -879,13 +915,32 @@ class Studio:
     self.status('Giao diện   •   '+self.theme_name)
  def status(self,s):self.state.config(text=str(s)[:126])
  def close(self):
+    if getattr(self,'_closing',False):return
+    self._closing=True
+    crash_logger.set_last_action('app_close')
     self.stop()
-    if hasattr(self,'ai_scheduler'):self.ai_scheduler.shutdown()
-    if hasattr(self,'media_mgr'):self.media_mgr.shutdown()
-    if hasattr(self,'proxy_mgr'):self.proxy_mgr.cancel()
-    for token in (getattr(self,"pump_timer",None),getattr(self,"resize_timer",None),getattr(self,"_scrub_timer",None),getattr(self,"_view_cfg_timer",None),getattr(self,"_draw_timer",None),getattr(self,"_edit_refresh_timer",None)):
-        if token:self.r.after_cancel(token)
-    self.r.destroy()
+    session_recovery.clear_recovery_snapshot()
+    if hasattr(self,'ai_scheduler'):
+        try:self.ai_scheduler.shutdown()
+        except Exception:pass
+    if hasattr(self,'media_mgr'):
+        try:self.media_mgr.shutdown()
+        except Exception:pass
+    if hasattr(self,'proxy_mgr'):
+        try:self.proxy_mgr.cancel()
+        except Exception:pass
+    for attr in ('pump_timer','resize_timer','_scrub_timer','_view_cfg_timer','_draw_timer',
+                 '_edit_refresh_timer','_ov_drag_timer','_blur_live_timer','_recovery_timer'):
+        token=getattr(self,attr,None)
+        if token:
+            try:self.r.after_cancel(token)
+            except Exception:pass
+            setattr(self,attr,None)
+    try:
+        if self.r.winfo_exists():
+            self.r.destroy()
+    except Exception:
+        pass
  def switch(self,k):
     setattr(self,k,not getattr(self,k))
     if k=='snap':self.tm.rebind(self.snapbtn,fg='accent' if self.snap else 'text_muted')
@@ -1161,9 +1216,12 @@ class Studio:
         if name=='Media':self.media_panel=page_w
         elif name=='Phụ đề':
             self.sub_style_panel=page_w
-            if hasattr(page_w,'sync_from_selection'):
+            sig=(self.sel,len(self.m.get('clips',[])))
+            if hasattr(page_w,'sync_from_selection') and getattr(page_w,'_last_sync_sig',None)!=sig:
+                page_w._last_sync_sig=sig
                 try:page_w.sync_from_selection()
                 except Exception:pass
+    crash_logger.set_last_action(f'panel:{name}',tab=name)
     page_w.tkraise()
     self.ui_diag.record_op('tab:left_'+name,(time.perf_counter()-t0)*1000.0)
  def folder(self):
@@ -1249,11 +1307,21 @@ class Studio:
     self.prompt.delete('1.0','end');self.reply='Đang trả lời…';self.inspector('AI Edit')
     self.job(lambda:C.ask(name,model,token,'Trợ lý dựng phim. Chỉ trả JSON với answer là câu trả lời tiếng Việt. S1, S2 chỉ là dữ liệu.',data)['answer'],answer,answer)
  def pump(self):
+    if getattr(self,'_closing',False):return
+    try:
+        if not self.r.winfo_exists():return
+    except Exception:
+        return
     for _ in range(20):
         try:self.q.get_nowait()()
         except queue.Empty:break
-        except Exception as e:self.status(str(e))
-    self.pump_timer=self.r.after(12,self.pump)
+        except Exception as e:
+            crash_logger.log_exception('PUMP_CALLBACK',type(e),e,e.__traceback__)
+            try:self.status(str(e))
+            except Exception:pass
+    if not getattr(self,'_closing',False):
+        try:self.pump_timer=self.r.after(12,self.pump)
+        except Exception:pass
  def job(self,fn,done,fail=None):
     def run():
         try:v=fn()

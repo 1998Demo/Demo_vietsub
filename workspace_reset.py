@@ -206,6 +206,11 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
         old_cache = session_cache_dir(old_sid) if old_sid else None
         ui.session_id = new_session_id()
         ui.epoch = getattr(ui, 'epoch', 0) + 1
+        try:
+            import session_recovery
+            session_recovery.clear_recovery_snapshot()
+        except Exception:
+            pass
 
         # STEP 03: Stop playback, audio & ONLY session-owned FFmpeg processes
         try:

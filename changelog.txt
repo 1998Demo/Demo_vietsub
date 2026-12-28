@@ -77,3 +77,6 @@
 
 ## v4.7.2 (2026-12-28 07:23:43)
 - fix(exe-bundle): bundle all lazy-loaded modules (export_dialog, stt_studio, gemini_settings_dialog, chatgpt_account_dialog, translator_studio) & verify in EXE smoke-check (v4.7.2)
+
+## v4.8.0 (2026-12-28 07:55:38)
+- fix(stability): 64-bit Win32 HWND/HMONITOR safety, async PostMessageW drag, 0x0 minimize guard, fast tab dirty-check, C:\Users\Admin\AppData\Local/TunVN/logs faulthandler crash logging & session recovery (v4.8.0)

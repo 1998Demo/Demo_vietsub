@@ -7,43 +7,12 @@ import tkinter as tk
 from tkinter import messagebox as mb
 import version_info
 version_info.setup_frozen_environment()
+import crash_logger
 import branding_manager
 
 
-def _log_crash(tag, exc_text):
-    try:
-        log_p = Path.home() / '.dm_editor' / 'crash.log'
-        log_p.parent.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
-        with open(log_p, 'a', encoding='utf-8') as f:
-            f.write(f'\n=== [{stamp}] {tag} ===\n{exc_text}\n')
-    except Exception:
-        pass
-
-
 def _install_crash_guards(root):
-    def _sys_hook(exc_type, exc_value, exc_tb):
-        txt = ''.join(traceback.format_exception(exc_type, exc_value, exc_tb))
-        _log_crash('UNHANDLED_EXCEPTION', txt)
-
-    def _thread_hook(args):
-        txt = ''.join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
-        _log_crash(f'THREAD_EXCEPTION ({getattr(args.thread, "name", "worker")})', txt)
-
-    def _tk_callback_hook(exc_type, exc_value, exc_tb):
-        txt = ''.join(traceback.format_exception(exc_type, exc_value, exc_tb))
-        _log_crash('TK_CALLBACK_EXCEPTION', txt)
-        try:
-            ed = getattr(root, 'editor', None)
-            if ed is not None and hasattr(ed, 'status'):
-                ed.status(f'Đã bắt lỗi giao diện an toàn: {exc_value}')
-        except Exception:
-            pass
-
-    sys.excepthook = _sys_hook
-    if hasattr(threading, 'excepthook'):
-        threading.excepthook = _thread_hook
-    root.report_callback_exception = _tk_callback_hook
+    crash_logger.init_crash_logging(root)
 
 
 def main():
@@ -71,14 +40,8 @@ def main():
             root.attributes('-alpha', 1.0)
         except Exception:
             pass
-        log_p = Path.home() / '.dm_editor' / 'startup_error.log'
-        tb_txt = traceback.format_exc()
-        _log_crash('STARTUP_ERROR', tb_txt)
-        try:
-            log_p.parent.mkdir(parents=True, exist_ok=True)
-            log_p.write_text(tb_txt, encoding='utf-8')
-        except Exception:
-            pass
+        log_p = crash_logger.get_logs_dir() / 'crash.log'
+        crash_logger.log_exception('STARTUP_ERROR', type(exc), exc, exc.__traceback__)
         mb.showerror(branding_manager.APP_NAME, f'Lỗi khởi động ứng dụng:\n{exc}\n\nChi tiết: {log_p}')
         root.destroy()
         return

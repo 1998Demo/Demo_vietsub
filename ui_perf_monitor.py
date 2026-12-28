@@ -63,15 +63,60 @@ def save_ui_perf_prefs(cfg):
         pass
 
 
+_U32 = None
+
+
+def _get_u32():
+    """Return a private 64-bit-safe user32 WinDLL with explicit argtypes/restype (prevents 0xC0000005 HWND truncation)."""
+    global _U32
+    if _U32 is not None:
+        return _U32
+    if sys.platform != 'win32':
+        return None
+    u = ctypes.WinDLL('user32', use_last_error=True)
+    u.GetParent.argtypes = [wintypes.HWND]
+    u.GetParent.restype = wintypes.HWND
+    u.IsWindow.argtypes = [wintypes.HWND]
+    u.IsWindow.restype = wintypes.BOOL
+    u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.SendMessageW.restype = ctypes.c_ssize_t
+    u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.PostMessageW.restype = wintypes.BOOL
+    u.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    u.RedrawWindow.restype = wintypes.BOOL
+    u.ReleaseCapture.argtypes = []
+    u.ReleaseCapture.restype = wintypes.BOOL
+    u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.GetWindowLongW.restype = ctypes.c_long
+    u.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    u.SetWindowLongW.restype = ctypes.c_long
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u.SetWindowPos.restype = wintypes.BOOL
+    u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.ShowWindow.restype = wintypes.BOOL
+    u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u.MonitorFromWindow.restype = wintypes.HMONITOR
+    u.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+    u.GetMonitorInfoW.restype = wintypes.BOOL
+    _U32 = u
+    return u
+
+
 def get_win32_hwnd(root):
     if sys.platform != 'win32' or root is None:
         return 0
     try:
+        if not root.winfo_exists():
+            return 0
         wid = root.winfo_id()
         if not wid:
             return 0
-        parent = ctypes.windll.user32.GetParent(ctypes.c_void_p(wid))
-        return int(parent or wid)
+        u = _get_u32()
+        if u is None:
+            return 0
+        parent = u.GetParent(wid)
+        hwnd = int(parent or wid)
+        return hwnd if (hwnd and u.IsWindow(hwnd)) else 0
     except Exception:
         return 0
 
@@ -84,41 +129,37 @@ def win32_redraw_batch(root, enabled=True):
         yield
         return
     hwnd = get_win32_hwnd(root)
-    if not hwnd:
+    u32 = _get_u32()
+    if not hwnd or u32 is None:
         yield
         return
-    u32 = ctypes.windll.user32
-    hwnd_p = ctypes.c_void_p(hwnd)
     locked = False
     try:
-        u32.SendMessageW(hwnd_p, WM_SETREDRAW, 0, 0)
+        u32.SendMessageW(hwnd, WM_SETREDRAW, 0, 0)
         locked = True
         yield
     finally:
         if locked:
             try:
-                u32.SendMessageW(hwnd_p, WM_SETREDRAW, 1, 0)
-                u32.RedrawWindow(
-                    hwnd_p, None, None,
-                    RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
-                )
+                if u32.IsWindow(hwnd):
+                    u32.SendMessageW(hwnd, WM_SETREDRAW, 1, 0)
+                    u32.RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN)
             except Exception:
                 pass
 
 
 def native_system_move(root):
-    """Trigger native Windows DWM window drag (ReleaseCapture + WM_NCLBUTTONDOWN/HTCAPTION).
-    Returns True if handled natively by OS, False to fall back to Tk drag."""
+    """Trigger asynchronous OS-native Windows DWM window drag (ReleaseCapture + PostMessageW WM_NCLBUTTONDOWN/HTCAPTION).
+    Uses PostMessageW instead of blocking SendMessageW to avoid re-entrant Tcl/Tk stack corruption."""
     if sys.platform != 'win32' or root is None:
         return False
     hwnd = get_win32_hwnd(root)
-    if not hwnd:
+    u32 = _get_u32()
+    if not hwnd or u32 is None:
         return False
     try:
-        u32 = ctypes.windll.user32
         u32.ReleaseCapture()
-        u32.SendMessageW(ctypes.c_void_p(hwnd), WM_NCLBUTTONDOWN, HTCAPTION, 0)
-        return True
+        return bool(u32.PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0))
     except Exception:
         return False
 

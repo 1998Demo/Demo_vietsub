@@ -230,6 +230,8 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'local_tts_hub',
         '--hidden-import', 'voice_studio',
         '--hidden-import', 'subtitle_style_panel',
+        '--hidden-import', 'crash_logger',
+        '--hidden-import', 'session_recovery',
         '--hidden-import', 'version_info',
     ] + exclude_args + [str(SRC_DIR / 'app.py')]
     _run(cmd, cwd=SRC_DIR, timeout=600)
