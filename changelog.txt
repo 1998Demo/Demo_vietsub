@@ -116,3 +116,6 @@
 
 ## v5.5.0 (2026-12-28 20:05:30)
 - feat(smart-play): Circular Smart Play 38px/46px (#50E3BE, 120ms hover, 80ms press, 140ms morph, 1.8s glow, 60 FPS), 5-bar 30Hz real PCM Equalizer & 2px Playhead (v5.5.0)
+
+## v5.6.0 (2026-12-28 20:16:12)
+- feat(timeline-playback): Graphite Mint palette & track colors, Zero-Allocation Smart Play & EQ reuse (0.07ms/frame), Dynamic Auto-Appearing Tracks, DPI cm heights (38/38/38/113/57px), Zoom 25%-25600% & Space key-repeat guard (v5.6.0)

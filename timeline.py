@@ -10,7 +10,53 @@ except Exception:
     ImageDraw = None
     ImageTk = None
 
-# Compact Professional default track heights (px) — Target total Timeline height ~130px (§01, §02)
+# Physical track heights in centimeters (§07: S1/S2/C1 = 1.0cm, V1 = 3.0cm, A1 = 1.5cm -> 7.5cm total)
+TRACK_HEIGHT_CM = {
+    'S1': 1.0,
+    'S2': 1.0,
+    'C1': 1.0,
+    'V1': 3.0,
+    'A1': 1.5,
+    'A2': 1.5,
+    'A3': 1.5,
+    'T1': 1.0,
+    'V2': 1.0,
+    'F1': 1.0,
+}
+
+# Standard Track Accent Colors (§02)
+TRACK_ACCENTS = {
+    'S1': '#AD83FF',
+    'S2': '#39D9C4',
+    'C1': '#F1AC45',
+    'V1': '#409BFF',
+    'A1': '#50E3A4',
+    'A2': '#53B7EF',
+    'A3': '#E683C0',
+    'T1': '#FFB45A',
+    'V2': '#66C9FA',
+    'F1': '#C084FC',
+}
+
+TRACK_FILLS = {
+    'S1': '#2D2246',
+    'S2': '#153A36',
+    'C1': '#3A2B14',
+    'V1': '#182534',
+    'A1': '#12362B',
+    'A2': '#142C3D',
+    'A3': '#361E31',
+    'T1': '#3A2B18',
+}
+
+
+def cm_track_heights(px_per_cm=96.0 / 2.54):
+    """Convert physical cm track heights using real system DPI (96 DPI -> S1/S2/C1=38, V1=113, A1=57)."""
+    ppc = max(20.0, float(px_per_cm or (96.0 / 2.54)))
+    return {k: max(16, int(round(cm * ppc))) for k, cm in TRACK_HEIGHT_CM.items()}
+
+
+# Compact Professional default track heights (px)
 DEFAULT_TRACK_HEIGHTS = {
     'V1': 36,
     'S1': 22,
@@ -26,7 +72,8 @@ DEFAULT_TRACK_HEIGHTS = {
 TIMELINE_HEIGHT_MODES = {
     'Siêu gọn': {'S1': 16, 'S2': 16, 'T1': 16, 'V1': 24, 'A1': 16, 'A2': 16, 'A3': 16, 'V2': 16, 'C1': 16, 'F1': 16},
     'Thu gọn':  {'S1': 22, 'S2': 22, 'T1': 22, 'V1': 36, 'A1': 22, 'A2': 22, 'A3': 22, 'V2': 22, 'C1': 20, 'F1': 20},
-    'Chi tiết': {'S1': 36, 'S2': 36, 'T1': 36, 'V1': 64, 'A1': 42, 'A2': 42, 'A3': 42, 'V2': 34, 'C1': 32, 'F1': 32},
+    'Chuẩn cm': cm_track_heights(96.0 / 2.54),
+    'Chi tiết': {'S1': 38, 'S2': 38, 'T1': 38, 'V1': 113, 'A1': 57, 'A2': 57, 'A3': 57, 'V2': 38, 'C1': 38, 'F1': 38},
 }
 V1_HEIGHT_PRESETS = {
     'Compact': 36,
@@ -162,16 +209,18 @@ def track_height(k, custom_heights=None, collapsed=False):
 
 
 def layout(m, compact=True, selected=None):
-    used = {c['k'] for c in m['clips']}
-    if not compact:
-        return [k for k in TRACKS if k in used or k in ('S1', 'S2', 'V1', 'A1', 'A2')]
-    text = 'S2' if 'S2' in used or 'S1' not in used else 'S1'
-    audio = next((k for k in ('A1', 'A2', 'A3') if k in used), 'A1')
-    if selected in ('T1', 'S1', 'S2'):
-        text = selected
-    if selected in ('A1', 'A2', 'A3'):
-        audio = selected
-    return [text, 'V1', audio]
+    """Dynamic Auto-Appearing Tracks (§08):
+    - On newly imported video (only V1 clips): shows ONLY ['V1'] (no empty S1/S2/C1/A1 rows!).
+    - S1, S2, C1, A1, T1, etc. appear automatically as soon as they contain real clips
+      and hide automatically when emptied."""
+    used = {c['k'] for c in m.get('clips', [])}
+    order = ('T1', 'S1', 'S2', 'C1', 'F1', 'V2', 'V1', 'A1', 'A2', 'A3')
+    if not used:
+        return ['V1']
+    lanes = [k for k in order if k in used or k == 'V1']
+    if selected and selected in order and selected not in lanes and selected in used:
+        lanes.append(selected)
+    return lanes
 
 
 def render_transparent_waveform(values, px_w, px_h, x_offset_px, factor,

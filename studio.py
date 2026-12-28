@@ -194,7 +194,11 @@ class Studio:
     self.session_id=workspace_reset.new_session_id()
     self.at=0;self.sel=None;self.ids=set();self.undo=[];self.redo=[];self.media=[];self.q=queue.Queue()
     self.epoch=0;self.playing=False;self.procs=[];self.snap=True;self.zoom=1;self.busy=False;self.thumb={};self.thumb_raw={};self.thumb_scaled={};self.wave={};self.link=True;self.ripple=False
-    self.track_heights=dict(timeline.DEFAULT_TRACK_HEIGHTS)
+    try:
+        self._px_per_cm=float(r.winfo_fpixels('1c'))
+    except Exception:
+        self._px_per_cm=96.0/2.54
+    self.track_heights=timeline.cm_track_heights(self._px_per_cm)
     self.tracks_collapsed=False
     self.v1_height_mode='Compact'
     self.wave_show=True;self.wave_opacity=0.62;self.wave_height_pct=0.28;self.wave_pos_mode='bottom';self.wave_pos_y=1.0;self.wave_color='';self.thumb_mode='Fill'
@@ -529,8 +533,22 @@ class Studio:
         if self.media_panel and str(e.widget).startswith(str(self.media_panel)) and kname in ('Delete','Control-z','Control-y'):return
         fn()
         return 'break'
+    self._space_held=False
+    def _on_space_press(e):
+        foc=r.focus_get()
+        if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'):return
+        if foc is not None and foc.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'):return
+        if self._space_held:return 'break'
+        self._space_held=True
+        self.toggle()
+        return 'break'
+    def _on_space_release(_e):
+        self._space_held=False
+    r.bind('<KeyPress-space>',_on_space_press)
+    r.bind('<KeyRelease-space>',_on_space_release)
     for key,fn in [
-        ('space',self.toggle),('k',self.toggle),('K',self.toggle),
+        ('k',lambda:self.playback_ctrl.pause() if self.playback_ctrl.is_playing else self.toggle()),
+        ('K',lambda:self.playback_ctrl.pause() if self.playback_ctrl.is_playing else self.toggle()),
         ('j',lambda:self.playback_ctrl.shuttle_back()),('J',lambda:self.playback_ctrl.shuttle_back()),
         ('l',lambda:self.playback_ctrl.shuttle_forward()),('L',lambda:self.playback_ctrl.shuttle_forward()),
         ('m',lambda:self.playback_ctrl.toggle_mute_preview()),('M',lambda:self.playback_ctrl.toggle_mute_preview()),
@@ -543,8 +561,8 @@ class Studio:
         ('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer),
         ('Left',lambda:self.playback_ctrl.step_frames(-1)),
         ('Right',lambda:self.playback_ctrl.step_frames(1)),
-        ('Shift-Left',lambda:self.playback_ctrl.seek(self.at-5000)),
-        ('Shift-Right',lambda:self.playback_ctrl.seek(self.at+5000)),
+        ('Shift-Left',lambda:self.playback_ctrl.seek(self.at-1000)),
+        ('Shift-Right',lambda:self.playback_ctrl.seek(self.at+1000)),
         ('Home',lambda:self.playback_ctrl.seek(0)),
         ('End',lambda:self.playback_ctrl.seek(max(0,self.m['dur']-100))),
     ]:
@@ -1010,7 +1028,11 @@ class Studio:
  def reset_track_heights(self):
     self.tracks_collapsed=False
     self.v1_height_mode='Compact'
-    self.track_heights=dict(timeline.DEFAULT_TRACK_HEIGHTS)
+    try:
+        self._px_per_cm=float(r.winfo_fpixels('1c'))
+    except Exception:
+        self._px_per_cm=96.0/2.54
+    self.track_heights=timeline.cm_track_heights(self._px_per_cm)
     self.collapsebtn.config(text='Thu gọn Tracks')
     self.tm.rebind(self.collapsebtn,fg='button_text')
     for m_k,b_w in getattr(self,'_v1_mode_btns',{}).items():
@@ -1158,7 +1180,7 @@ class Studio:
     c=self.current()
     if not c or not self.m.get('dur'):return self.scale(0)
     span=max(500,c['b']-c['a'])
-    target_z=max(0.05,min(20.0,(self.m['dur']/float(span))*0.65))
+    target_z=max(0.25,min(256.0,(self.m['dur']/float(span))*0.65))
     self.zoom=target_z
     self._sync_zoom_ui()
     self.draw()
@@ -1167,9 +1189,9 @@ class Studio:
     self.tl.xview_moveto(max(0.0,(120+mid*self.factor-w/2)/max(1.0,130+self.factor*self.m['dur'])))
  def _sync_zoom_ui(self):
     if hasattr(self,'zoomvar'):
-        z=max(0.05,min(20.0,float(self.zoom)))
-        # Map [0.05..20.0] logarithmically onto [0..100]
-        pos=max(0.0,min(100.0,100.0*math.log(z/0.05)/math.log(20.0/0.05)))
+        z=max(0.25,min(256.0,float(self.zoom)))
+        # Map [0.25 (25%) .. 256.0 (25600%)] logarithmically onto [0..100] (§14)
+        pos=max(0.0,min(100.0,100.0*math.log(z/0.25)/math.log(256.0/0.25)))
         self.zoomvar.set(round(pos,1))
     if hasattr(self,'zoom_pct_lbl'):
         self.zoom_pct_lbl.config(text=f'{int(round(self.zoom*100))}%')
@@ -2079,7 +2101,7 @@ class Studio:
     if v==0:
         self.zoom=1.0
     else:
-        self.zoom=max(0.05,min(20.0,float(self.zoom)*float(v)))
+        self.zoom=max(0.25,min(256.0,float(self.zoom)*float(v)))
     self._sync_zoom_ui()
     self.draw()
     if anchor_ms is not None and screen_x is not None and self.m.get('dur'):
@@ -2090,10 +2112,10 @@ class Studio:
         self.center_head()
  def zoom_slide(self,n):
     frac=max(0.0,min(100.0,float(n)))/100.0
-    self.zoom=0.05*((20.0/0.05)**frac)
+    self.zoom=0.25*((256.0/0.25)**frac)
     if hasattr(self,'zoom_pct_lbl'):
         self.zoom_pct_lbl.config(text=f'{int(round(self.zoom*100))}%')
-    self.draw();self.center_head()
+    self.schedule_draw();self.center_head()
  def center_head(self):
     w=self.tl.winfo_width()
     self.tl.xview_moveto(max(0,(120+self.at*self.factor-w/2)/(130+self.factor*self.m['dur'])))
@@ -2148,7 +2170,8 @@ class Studio:
         t.create_rectangle(0,y,total_w,y+h-1,fill=p['track_bg'] if k!='V1' else p['track_bg_alt'],outline='')
         t.create_line(0,y+h-1,total_w,y+h-1,fill=p['track_divider'])
         t.create_rectangle(2,y,118,y+h-2,fill=p['track_header_active'] if is_active else p['track_header'],outline='')
-        t.create_line(3,y+3,3,y+h-5,fill=p['accent'] if k not in self.m['hidden'] else p['border_primary'],width=2)
+        trk_acc=timeline.TRACK_ACCENTS.get(k,p['accent'])
+        t.create_line(3,y+3,3,y+h-5,fill=trk_acc if k not in self.m['hidden'] else p['border_primary'],width=3)
         title=TRACKS[k]
         if self.compact:
             title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Audio rời','A3':'Nhạc'}.get(k,title)
@@ -2164,8 +2187,14 @@ class Studio:
             self.hits.append((a,b,y,y+h,c))
             if b<vis_x0 or a>vis_x1:continue
             if k in TEXT:
-                alt=c.get('role','A') not in ('A','1','NV1')
-                color,edge=(p['clip_sub_b'],p['clip_sub_b_edge']) if alt else (p['clip_sub_a'],p['clip_sub_a_edge'])
+                if k=='S1':
+                    color,edge=timeline.TRACK_FILLS['S1'],timeline.TRACK_ACCENTS['S1']
+                elif k=='S2':
+                    color,edge=timeline.TRACK_FILLS['S2'],timeline.TRACK_ACCENTS['S2']
+                elif k=='T1':
+                    color,edge=timeline.TRACK_FILLS['T1'],timeline.TRACK_ACCENTS['T1']
+                else:
+                    color,edge=(p['clip_sub_a'],p['clip_sub_a_edge'])
                 timeline.chip(t,a,b-1,y,h,color,edge)
                 self._sub_rects.append((a,b-1,y,y+h,c))
                 lbl_txt=timeline.truncate_clip_text(c.get('text',''),(b-a)-8,char_px=6.2)
@@ -2234,8 +2263,18 @@ class Studio:
                 )
                 if b-a>65 and h>=28:t.create_text(a+4,y+8,text=f"{c.get('vol',100)}% {'🔇' if c.get('muted') else ''}",anchor='w',fill=p['clip_label_fg'],font=('Arial',-9))
             else:
-                t.create_rectangle(a,y+1,b-1,y+h-2,fill=p['clip_other'].get(k,p['card_bg']),outline=p['clip_border'])
-                if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
+                fill_o=timeline.TRACK_FILLS.get(k,p['clip_other'].get(k,p['card_bg']))
+                edge_o=timeline.TRACK_ACCENTS.get(k,p['clip_border'])
+                t.create_rectangle(a,y+1,b-1,y+h-2,fill=fill_o,outline=edge_o)
+                if k=='C1' and b-a>16:
+                    # Subtle diagonal stripe pattern for C1 Blur track (§09)
+                    sx_d=max(int(a)+4,int(vis_x0))
+                    ex_d=min(int(b)-4,int(vis_x1))
+                    for dx in range(sx_d,ex_d,14):
+                        t.create_line(dx,y+h-3,min(int(b)-2,dx+8),y+2,fill='#5A421C',width=1)
+                if b-a>30:
+                    lbl_o=(f"Làm mờ · {c.get('method','smart')}" if k=='C1' else c.get('text',''))
+                    t.create_text(a+5,y+h/2,text=timeline.truncate_clip_text(lbl_o,(b-a)-8),anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
             if c['id'] in self.ids or c.get('obsolete'):t.create_rectangle(a,y+2,b-1,y+h-3,outline=p['status_err'] if c.get('obsolete') else p['clip_selected'],width=1.5,tags='sel_ov')
         y+=h
     t.configure(scrollregion=(0,0,total_w,y))
