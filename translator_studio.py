@@ -310,17 +310,32 @@ class TranslationJobRunner:
                 batches_to_run = []
             elif prov == 'Qwen3 Offline (Ollama Local)':
                 import qwen_local as QL
-                tmp_m = {'clips': [
-                    C.clip('S1', c['a'], c['b'], c.get('text', ''), role=c.get('role', 'A'), pair=str(c['id']))
-                    for c in targets
-                ]}
-                def _q_prog(dn, tot, st):
-                    pct = 18 + int(56 * (dn / max(1, tot)))
-                    self._emit(3, pct, f'03. Qwen3 Offline ({cfg["model"]}): {st} ({dn}/{tot})', st, dn)
-                q_done = QL.translate(tmp_m, cfg['model'], full_ctx, self.cancel_ev, _q_prog)
+                sp_mode = cfg.get('speed_mode', 'Cân bằng')
+                if sp_mode not in QL.TURBO_MODES:
+                    sp_mode = 'Siêu nhanh' if 'nhanh' in sp_mode.lower() else ('Chất lượng cao' if 'cao' in sp_mode.lower() or 'sâu' in sp_mode.lower() else 'Cân bằng')
+                def _q_prog(dn, tot, st, meta=None):
+                    m0 = meta or {}
+                    pct = round(100.0 * dn / max(1, tot), 1)
+                    tps_s = f" • {m0.get('tps', 0):.1f} tok/s" if m0.get('tps', 0) > 0 else ''
+                    dev_s = f" • {m0.get('device', '')}" if m0.get('device') else ''
+                    vram_s = f" • VRAM {m0.get('vram_gb', 0):.1f}GB" if m0.get('vram_gb', 0) > 0 else ''
+                    lot_s = f" • Lô {m0.get('batch_idx', 0)}/{m0.get('total_batches', 0)}" if m0.get('total_batches', 0) > 0 else ''
+                    eta_s = f" • Còn ~{m0.get('eta', 0):.0f}s" if m0.get('eta', 0) > 0.5 else ''
+                    msg = f"Qwen3 ({cfg['model']}{dev_s}{vram_s}{tps_s}): {st} ({dn}/{tot}{lot_s} • Cache: {m0.get('cache_hits', 0)}{eta_s})"
+                    self._emit(3, int(pct), msg, m0.get('cpu_only_warn') or msg, dn)
+                q_res = QL.translate_turbo(
+                    targets, cfg['model'], speed_mode=sp_mode, hints=full_ctx,
+                    style=cfg.get('style', 'Tự nhiên'),
+                    src_lang=cfg.get('src_lang', 'Tự phát hiện'),
+                    dst_lang=cfg.get('dst_lang', 'Tiếng Việt'),
+                    use_cache=bool(cfg.get('use_cache', True)),
+                    cancel=self.cancel_ev, progress=_q_prog,
+                )
+                q_done = q_res['translated']
+                self.last_turbo_stats = q_res.get('profile', {})
                 for idx_q, c in enumerate(targets, 1):
                     if idx_q in q_done:
-                        q_txt, _q_spk = q_done[idx_q]
+                        q_txt = q_done[idx_q]
                         translated_map[c['id']] = {'translatedText': q_txt, 'dubbingText': q_txt, 'needsReview': False}
                     else:
                         failed_ids.append(c['id'])

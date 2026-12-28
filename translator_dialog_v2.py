@@ -331,7 +331,7 @@ class ManualTranslatorDialog(tk.Toplevel):
                                    highlightthickness=1, highlightbackground=p['border_secondary'])
         tk.Label(self.local_card, text='AI LOCAL • OFFLINE (Ollama)', bg=p['secondary_panel_bg'],
                  fg=p['accent'], font=('Segoe UI Bold', -10), anchor='w').pack(fill='x')
-        self.local_info_lbl = tk.Label(self.local_card, text='Lô: 15 câu · 1 inference tuần tự · Không cần API Key',
+        self.local_info_lbl = tk.Label(self.local_card, text='Turbo Local · Lô động 20–25 câu · 1 inference tuần tự · Không cần API Key',
                                        bg=p['secondary_panel_bg'], fg=p['text_secondary'],
                                        font=('Segoe UI', -9), justify='left', anchor='w')
         self.local_info_lbl.pack(fill='x', pady=(2, 5))
@@ -343,6 +343,13 @@ class ManualTranslatorDialog(tk.Toplevel):
                   bg=p['accent'], fg=p['active_button_text'], bd=0, padx=8, pady=2, cursor='hand2',
                   font=('Segoe UI Semibold', -9)).pack(side='left', padx=(0, 4))
         tk.Button(r_lb, text='Khởi động', command=self._start_ollama_bg,
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2',
+                  font=('Segoe UI', -9)).pack(side='left', padx=(0, 4))
+        def _clr_qcache():
+            import qwen_local as _QL
+            _QL.clear_qwen_cache()
+            self.local_info_lbl.configure(text='✓ Đã xóa cache dịch Qwen3 (RAM + Disk).')
+        tk.Button(r_lb, text='Xóa cache', command=_clr_qcache,
                   bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=7, pady=2, cursor='hand2',
                   font=('Segoe UI', -9)).pack(side='left')
 
