@@ -98,3 +98,12 @@
 
 ## v5.1.0 (2026-12-28 15:19:19)
 - feat(export-8k): Midnight Violet 2-col Export UI, 8K vertical/horizontal NVENC HEVC/AV1, Real-ESRGAN Model Manager, Before/After compare & 8K sharp subtitles (v5.1.0)
+
+## v5.2.0 (2026-12-28 15:32:52)
+- feat(playback-timeline): single-source PlaybackController, instant Play/Pause & Master Audio Clock, Compact Professional Timeline (~130px) & real PCM Stereo VU Meter / Audio Visualizer (v5.2.0)
+
+## v5.2.0 (2026-12-28 15:34:29)
+- feat(playback-timeline): single-source PlaybackController, instant Play/Pause & Master Audio Clock, Compact Professional Timeline (~130px) & real PCM Stereo VU Meter / Audio Visualizer (v5.2.0)
+
+## v5.2.0 (2026-12-28 15:35:22)
+- feat(playback-timeline): single-source PlaybackController, instant Play/Pause & Master Audio Clock, Compact Professional Timeline (~130px) & real PCM Stereo VU Meter / Audio Visualizer (v5.2.0)

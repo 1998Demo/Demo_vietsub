@@ -220,6 +220,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'subtitle_renderer',
         '--hidden-import', 'text_effects_engine',
         '--hidden-import', 'ai_upscale_manager',
+        '--hidden-import', 'playback_controller',
         '--hidden-import', 'character_memory',
         '--hidden-import', 'stt_dialog_v2',
         '--hidden-import', 'workspace_reset',

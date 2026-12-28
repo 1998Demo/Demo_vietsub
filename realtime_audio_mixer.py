@@ -224,11 +224,25 @@ class RealtimeAudioMixerEngine:
         self._cur_orig = 1.00
         self._cur_dub = 1.00
 
-        # Real-time telemetry (read by UI meter at 25 FPS)
+        # Real-time telemetry (read by UI meter at 35–60 FPS)
+        self.master_mute = False
         self.meter_rms = 0.0
         self.meter_peak = 0.0
         self.meter_clip = False
+        self.meter_near_clip = False
+        self.dbfs_l = -60.0
+        self.dbfs_r = -60.0
+        self.peak_hold_l = -60.0
+        self.peak_hold_r = -60.0
+        self._hold_t_l = 0.0
+        self._hold_t_r = 0.0
+        self.clip_l = False
+        self.clip_r = False
         self.underruns = 0
+        self._played_samples = 0
+        self._play_active = False
+        self._last_block_mono = 0.0
+        self._preload_lock = threading.Lock()
 
         # Playback thread & PCM stem buffers (stereo float32, shape (N, 2) @ 48 kHz)
         self._stop_ev = threading.Event()
@@ -312,19 +326,58 @@ class RealtimeAudioMixerEngine:
             self._duck_env = 1.0
 
         out = np.zeros((n, 2), dtype=np.float32)
-        if bgm_blk is not None:
-            out += bgm_blk * (rb * duck_mult)
-        if orig_blk is not None:
-            out += orig_blk * (ro * (duck_mult if not self.separated else 1.0))
-        if dub_blk is not None:
-            out += dub_blk * rd
+        if not self.master_mute:
+            if bgm_blk is not None:
+                out += bgm_blk * (rb * duck_mult)
+            if orig_blk is not None:
+                out += orig_blk * (ro * (duck_mult if not self.separated else 1.0))
+            if dub_blk is not None:
+                out += dub_blk * rd
 
-        # Real level meter telemetry (§15)
-        pk = float(np.max(np.abs(out))) if out.size else 0.0
-        rms = float(np.sqrt(np.mean(out * out))) if out.size else 0.0
+        # Real Stereo L/R PCM Telemetry (-60..0 dBFS, Attack 15ms, Release 220ms, Peak Hold 700ms §07)
+        now_t = time.monotonic()
+        blk_ms = (n * 1000.0) / max(1, self.sr)
+        if out.size:
+            ch_l = out[:, 0]
+            ch_r = out[:, 1]
+            pk_l = float(np.max(np.abs(ch_l)))
+            pk_r = float(np.max(np.abs(ch_r)))
+            rms_l = float(np.sqrt(np.mean(ch_l * ch_l)))
+            rms_r = float(np.sqrt(np.mean(ch_r * ch_r)))
+            pk = max(pk_l, pk_r)
+            rms = (rms_l + rms_r) * 0.5
+        else:
+            pk_l = pk_r = rms_l = rms_r = pk = rms = 0.0
+
+        def _to_db(v):
+            return -60.0 if v <= 1e-3 else max(-60.0, min(0.0, 20.0 * math.log10(v)))
+
+        raw_l = _to_db(max(rms_l, pk_l * 0.707))
+        raw_r = _to_db(max(rms_r, pk_r * 0.707))
+        a_atk = min(1.0, blk_ms / 15.0)
+        a_rel = min(1.0, blk_ms / 220.0)
+        self.dbfs_l += (raw_l - self.dbfs_l) * (a_atk if raw_l > self.dbfs_l else a_rel)
+        self.dbfs_r += (raw_r - self.dbfs_r) * (a_atk if raw_r > self.dbfs_r else a_rel)
+
+        pk_db_l = _to_db(pk_l)
+        pk_db_r = _to_db(pk_r)
+        if pk_db_l >= self.peak_hold_l or (now_t - self._hold_t_l) > 0.70:
+            self.peak_hold_l = pk_db_l
+            self._hold_t_l = now_t
+        else:
+            self.peak_hold_l = max(-60.0, self.peak_hold_l - blk_ms * 0.03)
+        if pk_db_r >= self.peak_hold_r or (now_t - self._hold_t_r) > 0.70:
+            self.peak_hold_r = pk_db_r
+            self._hold_t_r = now_t
+        else:
+            self.peak_hold_r = max(-60.0, self.peak_hold_r - blk_ms * 0.03)
+
         self.meter_peak = pk
         self.meter_rms = rms
-        self.meter_clip = pk > 0.96
+        self.clip_l = pk_db_l >= -1.0
+        self.clip_r = pk_db_r >= -1.0
+        self.meter_clip = self.clip_l or self.clip_r
+        self.meter_near_clip = (not self.meter_clip) and (max(pk_db_l, pk_db_r) >= -6.0)
 
         # Soft-clip Limiter (-1 dBTP ~ 0.891 ceiling, smooth tanh knee above 0.85 — §09)
         if pk > 0.85:
@@ -367,6 +420,39 @@ class RealtimeAudioMixerEngine:
             self._dub_pcm = dub_pcm
             self._loaded_sig = sig
 
+    def preload_async(self, m: dict):
+        """Decode original video PCM in background immediately on media import so Play has ~0ms audio latency."""
+        src = (m or {}).get('file') or ''
+        if not src or not m.get('audio'):
+            return
+        snap = {'file': src, 'audio_mixer': dict(m.get('audio_mixer') or {})}
+        def _bg():
+            with self._preload_lock:
+                self.load_session_stems(snap)
+        threading.Thread(target=_bg, daemon=True, name='tunvn_pcm_preload').start()
+
+    def get_playback_ms(self):
+        """Return real latency-compensated Audio Device playback timestamp in ms (or None if idle)."""
+        if not self._play_active:
+            return None
+        # Compensate ~1.5 blocks (~32ms) queued in WinMM ring buffer
+        buf_comp = int(BLOCK_SAMPLES * 1.5)
+        samples_heard = max(0, self._played_samples - buf_comp)
+        extrap_ms = max(0.0, min(35.0, (time.monotonic() - self._last_block_mono) * 1000.0))
+        return (samples_heard * 1000.0 / float(self.sr)) + extrap_ms
+
+    def _reset_meters(self):
+        self.meter_rms = 0.0
+        self.meter_peak = 0.0
+        self.meter_clip = False
+        self.meter_near_clip = False
+        self.dbfs_l = -60.0
+        self.dbfs_r = -60.0
+        self.peak_hold_l = -60.0
+        self.peak_hold_r = -60.0
+        self.clip_l = False
+        self.clip_r = False
+
     def clear_session(self):
         """Stop playback & wipe all session PCM buffers on Workspace Reset (§18, TEST 10)."""
         self.stop()
@@ -375,20 +461,21 @@ class RealtimeAudioMixerEngine:
             self._bgm_pcm = None
             self._dub_pcm = None
             self._loaded_sig = None
-        self.meter_rms = 0.0
-        self.meter_peak = 0.0
-        self.meter_clip = False
+        self._reset_meters()
 
     def start(self, start_ms=0):
         """Start low-latency 48 kHz realtime mixed audio playback at exact `start_ms`."""
         self.stop()
         self._stop_ev.clear()
         start_sample = max(0, int(round(start_ms * self.sr / 1000.0)))
+        self._played_samples = start_sample
+        self._last_block_mono = time.monotonic()
 
         def _loop():
             sink = _WinMMOutput(self.sr, CHANNELS)
             if not sink.open():
                 return
+            self._play_active = True
             try:
                 pos = start_sample
                 zeros = np.zeros((BLOCK_SAMPLES, 2), dtype=np.float32)
@@ -420,24 +507,24 @@ class RealtimeAudioMixerEngine:
                     if not sink.write_block(pcm16, self._stop_ev):
                         break
                     pos += BLOCK_SAMPLES
+                    self._played_samples = pos
+                    self._last_block_mono = time.monotonic()
             finally:
+                self._play_active = False
                 sink.close()
-                self.meter_rms = 0.0
-                self.meter_peak = 0.0
-                self.meter_clip = False
+                self._reset_meters()
 
         self._play_thread = threading.Thread(target=_loop, daemon=True, name='tunvn_rt_mixer')
         self._play_thread.start()
 
     def stop(self):
         self._stop_ev.set()
+        self._play_active = False
         t = self._play_thread
         if t is not None and t.is_alive():
             t.join(timeout=0.25)
         self._play_thread = None
-        self.meter_rms = 0.0
-        self.meter_peak = 0.0
-        self.meter_clip = False
+        self._reset_meters()
 
 
 # ── SLIM 36PX REALTIME AUDIO MIXER BAR UI (§02–§05, §11–§16) ─────────────────
@@ -836,14 +923,35 @@ class RealtimeAudioMixerBar(tk.Frame):
         if self._state.get('show_meter', True):
             cv = self.meter_cv
             cv.delete('all')
-            w = max(40, cv.winfo_width())
-            h = max(6, cv.winfo_height())
-            lvl = min(1.0, float(self.engine.meter_rms) * 2.2)
-            bw = int(round(lvl * w))
-            col = '#EF4444' if self.engine.meter_clip else ('#F59E0B' if lvl > 0.72 else '#22C55E')
-            if bw > 0:
-                cv.create_rectangle(0, 0, bw, h, fill=col, width=0)
-        self.after(40, self._poll_meter)  # 25 FPS lightweight real meter
+            w = max(56, cv.winfo_width())
+            h = max(10, cv.winfo_height())
+            row_h = max(3, (h - 2) // 2)
+
+            def _draw_ch(y0, dbfs, peak_db, is_clip):
+                frac = max(0.0, min(1.0, (float(dbfs) + 60.0) / 60.0))
+                bw = int(round(frac * w))
+                if bw > 0:
+                    # Multi-zone dBFS color meter (§07: <-18 green/teal, -18..-6 yellow, -6..-1 orange, >=-1 red)
+                    x_green = int(round((42.0 / 60.0) * w))   # -18 dBFS
+                    x_yellow = int(round((54.0 / 60.0) * w))  # -6 dBFS
+                    x_orange = int(round((59.0 / 60.0) * w))  # -1 dBFS
+                    seg1 = min(bw, x_green)
+                    if seg1 > 0:
+                        cv.create_rectangle(0, y0, seg1, y0 + row_h, fill='#22C55E', width=0)
+                    if bw > x_green:
+                        cv.create_rectangle(x_green, y0, min(bw, x_yellow), y0 + row_h, fill='#FACC15', width=0)
+                    if bw > x_yellow:
+                        cv.create_rectangle(x_yellow, y0, min(bw, x_orange), y0 + row_h, fill='#FB923C', width=0)
+                    if bw > x_orange or is_clip:
+                        cv.create_rectangle(max(0, x_orange), y0, bw, y0 + row_h, fill='#EF4444', width=0)
+                if peak_db > -58.5:
+                    px = min(w - 2, max(0, int(round(((float(peak_db) + 60.0) / 60.0) * w))))
+                    pcol = '#EF4444' if peak_db >= -1.0 else '#F8FAFC'
+                    cv.create_rectangle(px, y0, px + 2, y0 + row_h, fill=pcol, width=0)
+
+            _draw_ch(0, self.engine.dbfs_l, self.engine.peak_hold_l, self.engine.clip_l)
+            _draw_ch(row_h + 2, self.engine.dbfs_r, self.engine.peak_hold_r, self.engine.clip_r)
+        self.after(28, self._poll_meter)  # ~35 FPS real PCM Stereo L/R VU meter
 
     def _on_theme_changed(self, _tm=None):
         if not self.winfo_exists():

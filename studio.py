@@ -28,6 +28,7 @@ import icon_system
 import header
 import media_library
 import playback_engine
+import playback_controller
 export_dialog = _LazyModule('export_dialog')
 import timeline
 import timeline_context
@@ -263,6 +264,12 @@ class Studio:
     # Slim 36px Realtime Audio Mixer Bar directly below Timeline & above status bar (§02)
     tk.Frame(r,bg=self.tm.get('divider'),height=1).pack(side='bottom',fill='x')
     self.audio_mixer_engine=realtime_audio_mixer.RealtimeAudioMixerEngine()
+    self.playback_ctrl=playback_controller.PlaybackController(self)
+    self.playback_ctrl.clock.set_audio_clock(self.audio_mixer_engine.get_playback_ms)
+    self._auto_follow_playhead=True
+    self._tl_height_mode='Thu gọn'
+    self._active_sub_hl_id=None
+    self._play_hl_last_t=-1
     self.audio_mixer_bar=realtime_audio_mixer.RealtimeAudioMixerBar(r,self,self.audio_mixer_engine)
     self.audio_mixer_bar.pack(side='bottom',fill='x')
     tk.Frame(r,bg=self.tm.get('divider'),height=1).pack(side='bottom',fill='x')
@@ -310,7 +317,7 @@ class Studio:
     upper=tk.Frame(left,bg=self.tm.get('app_bg'));upper._bg_role='app_bg';self.tm.register(upper,bg='app_bg')
     lower=tk.Frame(left,bg=self.tm.get('timeline_bg'));lower._bg_role='timeline_bg';self.tm.register(lower,bg='timeline_bg')
     self.upper=upper;self.lower=lower
-    left.add(upper,minsize=335,stretch='always');left.add(lower,height=self.tm.layout.get('timeline_h',256),minsize=171,stretch='never')
+    left.add(upper,minsize=300,stretch='always');left.add(lower,height=min(220,self.tm.layout.get('timeline_h',138)),minsize=96,stretch='never')
     rail=box(upper,'left','y',bg='sidebar_bg')
     rail_items=[
         ('Media','media'),('Phụ đề','sub'),('LUT','lut'),
@@ -401,15 +408,24 @@ class Studio:
     icons.hint(self.view_zoom_btn,'Nhấn để đặt lại về Vừa khung · Cuộn chuột trên Player để Zoom 25%–300%')
     controls=tk.Frame(trans,bg=self.tm.get('toolbar_bg'));controls._bg_role='toolbar_bg';self.tm.register(controls,bg='toolbar_bg')
     controls.place(relx=.5,rely=.5,anchor='center')
-    btn(controls,'|‹',lambda:self.seek(0))
-    btn(controls,'‹',lambda:self.seek(self.at-1000/self.m['fps']))
-    self.playbtn=tk.Button(controls,command=self.toggle,bg=self.tm.get('toolbar_bg'),activebackground=self.tm.get('toolbar_bg'),bd=0,highlightthickness=0,cursor='hand2',padx=2,pady=0)
-    self.tm.register(self.playbtn,bg='toolbar_bg',activebackground='toolbar_bg')
-    self.icon_mgr.bind(self.playbtn,'play',size=30,circular=True,hover=True)
-    icons.hint(self.playbtn,'Phát hoặc dừng · Space')
-    self.playbtn.pack(side='left',padx=4)
-    btn(controls,'›',lambda:self.seek(self.at+1000/self.m['fps']))
-    btn(controls,'›|',lambda:self.seek(self.m['dur']-100))
+    btn(controls,'|‹',lambda:self.playback_ctrl.seek(0))
+    btn(controls,'‹',lambda:self.playback_ctrl.step_frames(-1))
+    # Modern 36px circular Play/Pause Canvas button — driven 100% by PlaybackController (NEVER overwritten by hover!)
+    self.playbtn=tk.Canvas(controls,width=36,height=36,bg=self.tm.get('toolbar_bg'),highlightthickness=0,bd=0,cursor='hand2')
+    self.tm.register(self.playbtn,bg='toolbar_bg')
+    self._playbtn_hover=False
+    self._playbtn_pressed=False
+    self.playbtn.bind('<Button-1>',lambda _e:(setattr(self,'_playbtn_pressed',True),self._render_play_button(),self.playback_ctrl.toggle_play_pause()))
+    self.playbtn.bind('<ButtonRelease-1>',lambda _e:(setattr(self,'_playbtn_pressed',False),self._render_play_button()))
+    self.playbtn.bind('<Enter>',lambda _e:(setattr(self,'_playbtn_hover',True),self._render_play_button()))
+    self.playbtn.bind('<Leave>',lambda _e:(setattr(self,'_playbtn_hover',False),setattr(self,'_playbtn_pressed',False),self._render_play_button()))
+    icons.hint(self.playbtn,'Phát hoặc tạm dừng · Space / K')
+    self.playbtn.pack(side='left',padx=5)
+    self.playback_ctrl.add_listener(self._on_playback_state_changed)
+    self.tm.subscribe(lambda _tm=None:self._render_play_button())
+    self._render_play_button()
+    btn(controls,'›',lambda:self.playback_ctrl.step_frames(1))
+    btn(controls,'›|',lambda:self.playback_ctrl.seek(max(0,self.m['dur']-100)))
     btn(trans,'Toàn màn hình',self.fullscreen,False,'right').configure(font=('Segoe UI',-10))
     def _on_escape(e):
         if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
@@ -438,39 +454,56 @@ class Studio:
         self.view.bind(_ak,lambda e,dx=_dx,dy=_dy:self._nudge_selected_text(dx,dy))
     self.compact=True
     self.view.bind('<ButtonRelease-1>',self.drop_box)
-    bar=box(lower,bg='timeline_toolbar')
+    # Compact 24px single-row Timeline Toolbar matching reference (§01, §02):
+    # Left: [Fit] [−] ━━●━━ [+] [100%] + compact tools | Right: [Siêu gọn|Thu gọn|Chi tiết] ↕ Chiều cao ━━●━━ [✓ Theo]
+    bar=tk.Frame(lower,bg=self.tm.get('timeline_toolbar'),height=24)
+    bar._bg_role='timeline_toolbar';self.tm.register(bar,bg='timeline_toolbar')
+    bar.pack(side='top',fill='x')
     def tool(s,fn,side='left'):
-        w=btn(bar,s,fn,False,side);w.configure(font=('Segoe UI',-11),pady=3,padx=6)
+        w=btn(bar,s,fn,False,side);w.configure(font=('Segoe UI',-10),pady=1,padx=5)
         return w
-    for title,fn in [('↶',lambda:self.history(False)),('↷',lambda:self.history(True)),('Tách',self.split),('Nhân đôi',self.duplicate),('Xóa',self.delete)]:
-        tool(title,fn)
-    self.more=tool('Chi tiết',self.expand_tracks)
-    self.linkbtn=tk.Button(bar,text='Liên kết',command=lambda:self.switch('link'),font=('Segoe UI',-11),bg=self.tm.get('timeline_toolbar'),fg=self.tm.get('button_text'),activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),bd=0,pady=3)
-    self.tm.register(self.linkbtn,bg='timeline_toolbar',fg='button_text',activebackground='hover_bg',activeforeground='text_primary')
-    tool('Tắt âm',self.mute)
-    tool('+ T',lambda:self.add('T1'))
-    tool('+ A',lambda:self.add('A1'))
-    self.snapbtn=tool('Hít mốc',lambda:self.switch('snap'));self.tm.rebind(self.snapbtn,fg='accent')
-    self.ripplebtn=tool('Ripple',lambda:self.switch('ripple'))
-    self.wavebtn=tool('Sóng âm',self.open_waveform_settings);self.tm.rebind(self.wavebtn,fg='accent')
-    self._v1_mode_btns={}
-    for _vm in ('Compact','Standard','Expanded'):
-        _mb=tool(_vm,lambda m=_vm:self.set_v1_height_mode(m))
-        _mb.configure(font=('Segoe UI',-10),padx=5)
-        self._v1_mode_btns[_vm]=_mb
-        if _vm==self.v1_height_mode:self.tm.rebind(_mb,fg='accent')
-    self.collapsebtn=tool('Thu gọn Tracks',self.toggle_collapse_tracks)
-    tool('Reset Tracks',self.reset_track_heights)
-    zoomrow=box(lower,bg='timeline_toolbar')
-    btn(zoomrow,'Vừa khung',lambda:self.scale(0)).config(pady=1,font=('Segoe UI',-10))
-    btn(zoomrow,'−',lambda:self.scale(1/1.3)).config(pady=0)
+    tool('Fit',lambda:self.scale(0))
+    tool('−',lambda:self.scale(1/1.25)).configure(padx=3)
     self.zoomvar=tk.DoubleVar(value=0)
-    self.zoom_scale=tk.Scale(zoomrow,from_=0,to=100,variable=self.zoomvar,command=self.zoom_slide,orient='horizontal',showvalue=False,highlightthickness=0,bd=0,bg=self.tm.get('accent'),activebackground=self.tm.get('accent_hover'),troughcolor=self.tm.get('input_bg'),width=8,sliderlength=11,length=91)
+    self.zoom_scale=tk.Scale(bar,from_=0,to=100,variable=self.zoomvar,command=self.zoom_slide,orient='horizontal',showvalue=False,highlightthickness=0,bd=0,bg=self.tm.get('accent'),activebackground=self.tm.get('accent_hover'),troughcolor=self.tm.get('input_bg'),width=6,sliderlength=11,length=82)
     self.tm.register(self.zoom_scale,bg='accent',activebackground='accent_hover',troughcolor='input_bg')
-    self.zoom_scale.pack(side='left',padx=3)
-    btn(zoomrow,'+',lambda:self.scale(1.3)).config(pady=0)
+    self.zoom_scale.pack(side='left',padx=2)
+    tool('+',lambda:self.scale(1.25)).configure(padx=3)
+    self.zoom_pct_lbl=label(bar,'100%','text_muted',9)
+    tk.Frame(bar,bg=self.tm.get('divider'),width=1,height=14).pack(side='left',padx=5,pady=4)
+    for title,fn in [('↶',lambda:self.history(False)),('↷',lambda:self.history(True)),('Tách',self.split),('Xóa',self.delete),('Tắt âm',self.mute),('+T',lambda:self.add('T1')),('+A',lambda:self.add('A1'))]:
+        tool(title,fn)
+    self.snapbtn=tool('Hít',lambda:self.switch('snap'));self.tm.rebind(self.snapbtn,fg='accent')
+    self.ripplebtn=tool('Ripple',lambda:self.switch('ripple'))
+    self.wavebtn=tool('Sóng',self.open_waveform_settings);self.tm.rebind(self.wavebtn,fg='accent')
+    self.more=tool('Mở rộng',self.expand_tracks)
+    self.linkbtn=tk.Button(bar,text='Liên kết',command=lambda:self.switch('link'),font=('Segoe UI',-10),bg=self.tm.get('timeline_toolbar'),fg=self.tm.get('button_text'),activebackground=self.tm.get('hover_bg'),activeforeground=self.tm.get('text_primary'),bd=0,pady=1)
+    self.tm.register(self.linkbtn,bg='timeline_toolbar',fg='button_text',activebackground='hover_bg',activeforeground='text_primary')
     self.selection=label(bar,'','text_muted',9)
-    self.tl=tk.Canvas(lower,bg=self.tm.get('timeline_bg'),bd=0,highlightthickness=0,width=100,height=120)
+
+    # Right side of Timeline toolbar: Height slider + Siêu gọn / Thu gọn / Chi tiết + Auto Follow (§02, §17)
+    self._follow_var=tk.BooleanVar(value=True)
+    _cb_fol=tk.Checkbutton(bar,text='Theo',variable=self._follow_var,command=lambda:setattr(self,'_auto_follow_playhead',bool(self._follow_var.get())),
+                           bg=self.tm.get('timeline_toolbar'),fg=self.tm.get('text_secondary'),selectcolor=self.tm.get('input_bg'),
+                           activebackground=self.tm.get('timeline_toolbar'),font=('Segoe UI',-9),bd=0,highlightthickness=0)
+    self.tm.register(_cb_fol,bg='timeline_toolbar',fg='text_secondary',selectcolor='input_bg',activebackground='timeline_toolbar')
+    _cb_fol.pack(side='right',padx=(2,6))
+    self._tl_h_var=tk.DoubleVar(value=35.0)
+    self._tl_h_scale=tk.Scale(bar,from_=0,to=100,variable=self._tl_h_var,command=self._on_tl_height_slide,orient='horizontal',showvalue=False,highlightthickness=0,bd=0,bg=self.tm.get('accent'),activebackground=self.tm.get('accent_hover'),troughcolor=self.tm.get('input_bg'),width=6,sliderlength=11,length=74)
+    self.tm.register(self._tl_h_scale,bg='accent',activebackground='accent_hover',troughcolor='input_bg')
+    self._tl_h_scale.pack(side='right',padx=2)
+    _hlbl=tk.Label(bar,text='↕ Chiều cao',bg=self.tm.get('timeline_toolbar'),fg=self.tm.get('text_secondary'),font=('Segoe UI',-9))
+    self.tm.register(_hlbl,bg='timeline_toolbar',fg='text_secondary')
+    _hlbl.pack(side='right',padx=(4,2))
+    self._tl_mode_btns={}
+    for _hm in ('Chi tiết','Thu gọn','Siêu gọn'):
+        _hb=tool(_hm,lambda m=_hm:self.set_timeline_height_mode(m),side='right')
+        _hb.configure(font=('Segoe UI',-9),padx=4)
+        self._tl_mode_btns[_hm]=_hb
+        if _hm==self._tl_height_mode:self.tm.rebind(_hb,fg='accent')
+    self._v1_mode_btns={}
+    self.collapsebtn=self._tl_mode_btns['Siêu gọn']
+    self.tl=tk.Canvas(lower,bg=self.tm.get('timeline_bg'),bd=0,highlightthickness=0,width=100,height=96)
     self.tm.register(self.tl,bg='timeline_bg')
     for ori,side in [('horizontal','bottom'),('vertical','right')]:
         sc=ttk.Scrollbar(lower,orient=ori,command=self.tl.xview if ori=='horizontal' else self.tl.yview)
@@ -483,7 +516,12 @@ class Studio:
         if sz==self._last_tl_size:return
         self._last_tl_size=sz
         self.schedule_draw()
-    for event,fn in [('<Configure>',_on_tl_configure),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),('<Control-MouseWheel>',self._tl_ctrl_wheel)]:
+    for event,fn in [
+        ('<Configure>',_on_tl_configure),('<Button-1>',self.down),('<B1-Motion>',self.move),
+        ('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),
+        ('<Control-MouseWheel>',self._tl_ctrl_wheel),('<Alt-MouseWheel>',self._tl_alt_wheel),
+        ('<Shift-MouseWheel>',self._tl_shift_wheel),('<Double-Button-1>',self._tl_double_click),
+    ]:
         self.tl.bind(event,fn)
     def _global_key(e,fn,kname):
         foc=r.focus_get()
@@ -493,18 +531,23 @@ class Studio:
         fn()
         return 'break'
     for key,fn in [
-        ('space',self.toggle),('Delete',self.delete),('Control-z',lambda:self.history(False)),
+        ('space',self.toggle),('k',self.toggle),('K',self.toggle),
+        ('j',lambda:self.playback_ctrl.shuttle_back()),('J',lambda:self.playback_ctrl.shuttle_back()),
+        ('l',lambda:self.playback_ctrl.shuttle_forward()),('L',lambda:self.playback_ctrl.shuttle_forward()),
+        ('m',lambda:self.playback_ctrl.toggle_mute_preview()),('M',lambda:self.playback_ctrl.toggle_mute_preview()),
+        ('f',lambda:self.scale(0)),('F',lambda:self.zoom_to_selected_clip()),
+        ('Delete',self.delete),('Control-z',lambda:self.history(False)),
         ('Control-y',lambda:self.history(True)),('Control-b',self.split),('Control-d',self.duplicate),
         ('Control-c',lambda:self.tl_actions.copy_selected()),('Control-v',lambda:self.tl_actions.paste_at_playhead()),
         ('Control-a',lambda:self.tl_actions.select_all_timeline()),
         ('Control-n',self.new_session),
         ('Control-s',self.save),('Control-o',self.load),('Control-e',self.export),('Control-i',self.importer),
-        ('Left',lambda:self.seek(self.at-1000/max(1,self.m['fps']))),
-        ('Right',lambda:self.seek(self.at+1000/max(1,self.m['fps']))),
-        ('Shift-Left',lambda:self.seek(self.at-5000)),
-        ('Shift-Right',lambda:self.seek(self.at+5000)),
-        ('Home',lambda:self.seek(0)),
-        ('End',lambda:self.seek(max(0,self.m['dur']-100))),
+        ('Left',lambda:self.playback_ctrl.step_frames(-1)),
+        ('Right',lambda:self.playback_ctrl.step_frames(1)),
+        ('Shift-Left',lambda:self.playback_ctrl.seek(self.at-5000)),
+        ('Shift-Right',lambda:self.playback_ctrl.seek(self.at+5000)),
+        ('Home',lambda:self.playback_ctrl.seek(0)),
+        ('End',lambda:self.playback_ctrl.seek(max(0,self.m['dur']-100))),
     ]:
         r.bind('<'+key+'>',lambda e,fn=fn,kn=key:_global_key(e,fn,kn))
     self.inspector('AI Edit');self.pump();r.protocol('WM_DELETE_WINDOW',self.close)
@@ -1064,9 +1107,73 @@ class Studio:
     tk.Button(foot,text='Khôi phục mặc định',command=lambda:(self.reset_waveform_defaults(),win.destroy()),bg=p['card_bg'],fg=p['text_primary'],bd=0,padx=10,pady=4,cursor='hand2').pack(side='left')
     tk.Button(foot,text='Đóng',command=win.destroy,bg=p['accent'],fg=p['active_button_text'],bd=0,padx=14,pady=4,cursor='hand2').pack(side='right')
  def _tl_ctrl_wheel(self,e):
+    # Zoom centered strictly under cursor timestamp (§02: 5%..2000%)
     factor=1.18 if e.delta>0 else 1/1.18
-    self.scale(factor)
+    cx=self.tl.canvasx(e.x)
+    anchor_ms=max(0.0,(cx-120.0)/max(1e-6,self.factor)) if self.factor>0 else float(self.at)
+    self.scale(factor,anchor_ms=anchor_ms,screen_x=e.x)
     return 'break'
+ def _tl_alt_wheel(self,e):
+    cur=float(self._tl_h_var.get()) if hasattr(self,'_tl_h_var') else 35.0
+    nxt=max(0.0,min(100.0,cur+(8.0 if e.delta>0 else -8.0)))
+    if hasattr(self,'_tl_h_var'):self._tl_h_var.set(nxt)
+    self._on_tl_height_slide(nxt)
+    return 'break'
+ def _tl_shift_wheel(self,e):
+    step=-3 if e.delta>0 else 3
+    self.tl.xview_scroll(step,'units')
+    self._auto_follow_playhead=False
+    if hasattr(self,'_follow_var'):self._follow_var.set(False)
+    return 'break'
+ def _tl_double_click(self,e):
+    cx,cy=self.tl.canvasx(e.x),self.tl.canvasy(e.y)
+    for a,b,y0,y1,c in reversed(getattr(self,'hits',[])):
+        if a<=cx<=b and y0<=cy<=y1 and c.get('k') in TEXT:
+            self.sel=c['id'];self.ids={c['id']}
+            self.playback_ctrl.seek(c['a']+10,scrubbing=False)
+            self.panel('Text')
+            self.status(f"Chỉnh sửa phụ đề: {c.get('text','')[:40]}")
+            return 'break'
+ def set_timeline_height_mode(self,mode):
+    if mode not in timeline.TIMELINE_HEIGHT_MODES:return
+    self._tl_height_mode=mode
+    self.tracks_collapsed=False
+    self.track_heights=dict(timeline.TIMELINE_HEIGHT_MODES[mode])
+    pct_map={'Siêu gọn':0.0,'Thu gọn':35.0,'Chi tiết':100.0}
+    if hasattr(self,'_tl_h_var'):self._tl_h_var.set(pct_map.get(mode,35.0))
+    for k,b in getattr(self,'_tl_mode_btns',{}).items():
+        self.tm.rebind(b,fg='accent' if k==mode else 'button_text')
+    self.draw()
+    self.status(f'Chiều cao Timeline: {mode}')
+ def _on_tl_height_slide(self,val):
+    try:pct=float(val)
+    except Exception:return
+    self.tracks_collapsed=False
+    self.track_heights=timeline.scale_track_heights(pct)
+    mode='Siêu gọn' if pct<18 else ('Thu gọn' if pct<65 else 'Chi tiết')
+    self._tl_height_mode=mode
+    for k,b in getattr(self,'_tl_mode_btns',{}).items():
+        self.tm.rebind(b,fg='accent' if k==mode else 'button_text')
+    self.schedule_draw()
+ def zoom_to_selected_clip(self):
+    c=self.current()
+    if not c or not self.m.get('dur'):return self.scale(0)
+    span=max(500,c['b']-c['a'])
+    target_z=max(0.05,min(20.0,(self.m['dur']/float(span))*0.65))
+    self.zoom=target_z
+    self._sync_zoom_ui()
+    self.draw()
+    w=max(200,self.tl.winfo_width())
+    mid=(c['a']+c['b'])*0.5
+    self.tl.xview_moveto(max(0.0,(120+mid*self.factor-w/2)/max(1.0,130+self.factor*self.m['dur'])))
+ def _sync_zoom_ui(self):
+    if hasattr(self,'zoomvar'):
+        z=max(0.05,min(20.0,float(self.zoom)))
+        # Map [0.05..20.0] logarithmically onto [0..100]
+        pos=max(0.0,min(100.0,100.0*math.log(z/0.05)/math.log(20.0/0.05)))
+        self.zoomvar.set(round(pos,1))
+    if hasattr(self,'zoom_pct_lbl'):
+        self.zoom_pct_lbl.config(text=f'{int(round(self.zoom*100))}%')
  def _hide_tl_tip(self):
     if getattr(self,'_gain_tip_ids',None):
         for tid in self._gain_tip_ids:
@@ -1100,6 +1207,15 @@ class Studio:
                 self.tl.config(cursor='sb_v_double_arrow')
                 self._show_tl_tip(x,wy0,f'Chiều cao sóng âm: {round(self.wave_height_pct*100)}% (kéo lên/xuống)')
                 return
+    for a,b,y0,y1,c in getattr(self,'_sub_rects',[]):
+        if a<=x<=b and y0<=y<=y1:
+            txt=' '.join(str(c.get('text','')).split())
+            if txt and len(txt)*6.2>(b-a-10):
+                self._show_tl_tip(x,y0,txt[:80]+('…' if len(txt)>80 else ''))
+            else:
+                self._hide_tl_tip()
+            self.tl.config(cursor='hand2')
+            return
     self._hide_tl_tip()
     self.tl.config(cursor='')
  def mute(self):
@@ -1580,6 +1696,8 @@ class Studio:
     self.header.update_project_info(self.project_name,cw,ch,m['fps'])
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
     if hasattr(self,'resource_mgr'):self.resource_mgr.trim_idle_caches(keep_file=p)
+    if hasattr(self,'playback_ctrl'):self.playback_ctrl.notify_media_loaded(bool(p))
+    if hasattr(self,'audio_mixer_engine') and m.get('audio'):self.audio_mixer_engine.preload_async(m)
     self.register(p)
     self.update();self.status('Đã nạp '+name)
     def thumbs():
@@ -1956,11 +2074,25 @@ class Studio:
     else:self.linkbtn.pack(side='left',before=self.selection)
     if not self.compact:self.vertical.pack(side='right',fill='y',before=self.tl)
     self.tl.yview_moveto(0);self.draw()
- def scale(self,v):
-    self.zoom=max(1,min(30,self.zoom*v));self.zoomvar.set(round(100*math.log(self.zoom,30)));self.draw()
-    self.center_head()
+ def scale(self,v,anchor_ms=None,screen_x=None):
+    if v==0:
+        self.zoom=1.0
+    else:
+        self.zoom=max(0.05,min(20.0,float(self.zoom)*float(v)))
+    self._sync_zoom_ui()
+    self.draw()
+    if anchor_ms is not None and screen_x is not None and self.m.get('dur'):
+        total_w=max(1.0,130.0+self.factor*self.m['dur'])
+        target_left=max(0.0,(120.0+anchor_ms*self.factor)-float(screen_x))
+        self.tl.xview_moveto(max(0.0,min(1.0,target_left/total_w)))
+    else:
+        self.center_head()
  def zoom_slide(self,n):
-    self.zoom=30**(float(n)/100);self.draw();self.center_head()
+    frac=max(0.0,min(100.0,float(n)))/100.0
+    self.zoom=0.05*((20.0/0.05)**frac)
+    if hasattr(self,'zoom_pct_lbl'):
+        self.zoom_pct_lbl.config(text=f'{int(round(self.zoom*100))}%')
+    self.draw();self.center_head()
  def center_head(self):
     w=self.tl.winfo_width()
     self.tl.xview_moveto(max(0,(120+self.at*self.factor-w/2)/(130+self.factor*self.m['dur'])))
@@ -1990,23 +2122,23 @@ class Studio:
     total_w=X(end)+10
     xv0,xv1=t.xview()
     vis_x0=max(118,xv0*total_w-160);vis_x1=min(total_w,xv1*total_w+160) if xv1>xv0 else total_w
-    self.lanes=[];self.hits=[];self._wave_zones=[]
+    self.lanes=[];self.hits=[];self._wave_zones=[];self._sub_rects=[];self._aud_rects=[]
     current=self.current() or {}
     lanes=timeline.layout(self.m,self.compact,current.get('k'))
-    t.create_rectangle(0,0,total_w,22,fill=p['timeline_ruler'],outline='')
-    t.create_line(0,22,total_w,22,fill=p['track_divider'])
-    t.create_text(10,11,text='TRACKS   /   '+str(len(lanes)),fill=p['ruler_text'],anchor='w',font=('Segoe UI',-10,'bold'))
+    t.create_rectangle(0,0,total_w,20,fill=p['timeline_ruler'],outline='')
+    t.create_line(0,20,total_w,20,fill=p['track_divider'])
+    t.create_text(10,10,text=f'Tracks ({len(lanes)}) ▾',fill=p['ruler_text'],anchor='w',font=('Segoe UI',-10,'bold'))
     step=next((v for v in [100,200,500,1000,2000,5000,10000,15000,30000,60000,300000,600000] if v*self.factor>=64),max(1,end//10))
     for a in range(0,end,step):
         xa=X(a)
         if xa>X(end)-30:break
         if xa<vis_x0-100 or xa>vis_x1+100:continue
         txt=clock(a)+(f'.{a%1000//100}' if step<1000 else '')
-        t.create_text(xa+3,9,text=txt,fill=p['ruler_text'],anchor='w',font=('Arial',-10))
+        t.create_text(xa+3,8,text=txt,fill=p['ruler_text'],anchor='w',font=('Arial',-9))
         for n in range(5):
             x=X(a+step*n/5)
-            if x<X(end):t.create_line(x,16 if not n else 19,x,22,fill=p['border_secondary'])
-    y=23
+            if x<X(end):t.create_line(x,14 if not n else 17,x,20,fill=p['border_secondary'])
+    y=21
     for k in lanes:
         items=subtitles(self.m,k)
         h=timeline.track_height(k,self.track_heights,self.tracks_collapsed)
@@ -2034,8 +2166,11 @@ class Studio:
                 alt=c.get('role','A') not in ('A','1','NV1')
                 color,edge=(p['clip_sub_b'],p['clip_sub_b_edge']) if alt else (p['clip_sub_a'],p['clip_sub_a_edge'])
                 timeline.chip(t,a,b-1,y,h,color,edge)
-                if b-a>45:
-                    tid=t.create_text(a+5,y+h/2,text=c['text'].replace('\n',' ')[:int((b-a-9)/10)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
+                self._sub_rects.append((a,b-1,y,y+h,c))
+                lbl_txt=timeline.truncate_clip_text(c.get('text',''),(b-a)-8,char_px=6.2)
+                if lbl_txt:
+                    f_sz=-9 if h<=18 else -10
+                    tid=t.create_text(a+5,y+h/2,text=lbl_txt,anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',f_sz))
                     self._tl_text_ids[c['id']]=tid
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_video'],outline=p['clip_video_edge'])
@@ -2073,6 +2208,7 @@ class Studio:
                         g_col=p['text_muted'] if is_muted else ('#00E5FF' if c['id'] in self.ids else p['accent'])
                         t.create_line(sx_g,gy,ex_g,gy,fill=g_col,width=1.5)
                     self._wave_zones.append((a,b,y,y+h,wy0,wy1,gy,c))
+                    self._aud_rects.append((a,b-1,wy0,wy1,c,'V1'))
                 if b-a>80:
                     tags=[]
                     if c.get('compound'):tags.append('⊞')
@@ -2088,13 +2224,14 @@ class Studio:
                     t.create_text(b-13,y+9,text='🔇' if is_muted else '🔊',fill=p['text_muted'] if is_muted else p['accent'],font=('Segoe UI Emoji',-9))
             elif k.startswith('A'):
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_audio'],outline=p['clip_audio_edge'])
+                self._aud_rects.append((a,b-1,y+1,y+h-3,c,k))
                 timeline.wave(
-                    t,self.wave.get(c['file']),a,b,y+h*.56,max(6,h*.36),
+                    t,self.wave.get(c['file']),a,b,y+h*.54,max(5,h*.38),
                     self.factor,c['offset'],c['speed'],color=p['waveform'],
                     opacity=max(0.75,self.wave_opacity),muted=bool(c.get('muted')),
                     vol=c.get('vol',100),vis_x0=vis_x0,vis_x1=vis_x1,refs=self._wave_refs,
                 )
-                if b-a>65:t.create_text(a+4,y+8,text=f"{c.get('vol',100)}% {'🔇' if c.get('muted') else ''}",anchor='w',fill=p['clip_label_fg'],font=('Arial',-9))
+                if b-a>65 and h>=28:t.create_text(a+4,y+8,text=f"{c.get('vol',100)}% {'🔇' if c.get('muted') else ''}",anchor='w',fill=p['clip_label_fg'],font=('Arial',-9))
             else:
                 t.create_rectangle(a,y+1,b-1,y+h-2,fill=p['clip_other'].get(k,p['card_bg']),outline=p['clip_border'])
                 if b-a>30:t.create_text(a+4,y+h/2,text=c['text'][:int((b-a-6)/9)],anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',-10))
@@ -2493,17 +2630,12 @@ class Studio:
  def split(self):
     return self.tl_actions.split_at_playhead()
  def seek(self,ms,scrub=False):
-    t0=time.perf_counter()
+    if hasattr(self,'playback_ctrl'):
+        self.playback_ctrl.seek(ms,scrubbing=scrub)
+        return
     self.at=max(0,min(self.m['dur']-1,round(ms)))
     self.head();self.time.config(text=clock(self.at)+' / '+clock(self.m['dur']))
-    if scrub:
-        self._scrubbing=True
-        if self._scrub_timer:self.r.after_cancel(self._scrub_timer)
-        self._scrub_timer=self.r.after(35,lambda:(setattr(self,'_scrub_timer',None),self.refresh(False,fast_seek=True)))
-    else:
-        self._scrubbing=False
-        self.form();self.refresh(False)
-    self.perf_stats.last_seek_response_ms=(time.perf_counter()-t0)*1000.0
+    self.refresh(False,fast_seek=scrub)
  def _text_box_metrics(self,c):
     """Compute exact tight display bounding box (x0,y0,x1,y1), wrapped_text, n_rows, line_h
     including stroke width & Vietnamese diacritics at true 1:1 source-canvas scale."""
@@ -2913,28 +3045,170 @@ class Studio:
             if args:
                 self._draw_overlays(dragging_clip=args[0],drag_hud=args[1],snap_x=args[2],snap_y=args[3])
         self._ov_drag_timer=self.r.after(12,_flush_ov)
- def stop(self):
-    self.epoch+=1;self.playing=False
+ def _render_play_button(self):
+    """Draw crisp 36px circular Play/Pause/Replay/Loading icon strictly from PlaybackController state.
+    100% immune to hover icon overwrite bugs (§09, §16)."""
+    cv=getattr(self,'playbtn',None)
+    if cv is None or not cv.winfo_exists():return
+    p=self.tm.colors
+    st=self.playback_ctrl.state if hasattr(self,'playback_ctrl') else playback_controller.PlaybackState.EMPTY
+    cv.delete('all')
+    disabled=(st==playback_controller.PlaybackState.EMPTY)
+    bg_col=p['input_bg'] if disabled else (p['accent_hover'] if self._playbtn_hover else p['accent'])
+    fg_col=p['text_muted'] if disabled else p.get('active_button_text','#FFFFFF')
+    pad=3 if self._playbtn_pressed else 2
+    cv.create_oval(pad,pad,36-pad,36-pad,fill=bg_col,outline='')
+    if st in (playback_controller.PlaybackState.PLAYING,playback_controller.PlaybackState.BUFFERING):
+        # Balanced Pause bars
+        cv.create_rectangle(13,11,16.5,25,fill=fg_col,outline='')
+        cv.create_rectangle(19.5,11,23,25,fill=fg_col,outline='')
+    elif st==playback_controller.PlaybackState.ENDED:
+        # Replay arc + arrow
+        cv.create_arc(11,11,25,25,start=40,extent=280,style='arc',outline=fg_col,width=2.2)
+        cv.create_polygon(22,10,26,14,20,15,fill=fg_col,outline='')
+    else:
+        # Centered Play triangle (visually nudged +1px right for optical balance)
+        cv.create_polygon(14.5,11,14.5,25,25.5,18,fill=fg_col,outline='')
+
+ def _on_playback_state_changed(self,new_state,err_msg=''):
+    self._render_play_button()
+    if new_state==playback_controller.PlaybackState.ERROR and err_msg:
+        self.status(f'Lỗi phát: {err_msg[:90]}')
+    elif new_state in (playback_controller.PlaybackState.PAUSED,playback_controller.PlaybackState.STOPPED,playback_controller.PlaybackState.ENDED):
+        self._update_active_timeline_highlights(self.at,is_playing=False)
+
+ def _update_live_timecode(self,ms):
+    try:
+        self.time.config(text=clock(int(ms))+' / '+clock(int(self.m.get('dur') or 0)))
+    except Exception:
+        pass
+
+ def _update_active_timeline_highlights(self,t_ms,is_playing=False):
+    """Lightweight (<0.3ms) dirty-tag Timeline overlay during playback:
+    - Active Subtitle highlight on T1/S2/S1 (without altering manual selection)
+    - Waveform Playback Highlight (played portion brighter + active audio clip glow)
+    - Mini Stereo VU Meter at A1 track header from real PCM dBFS
+    - Smooth Auto-Follow Playhead (ZERO full Timeline redraw!)."""
+    tl=getattr(self,'tl',None)
+    if tl is None or not tl.winfo_exists():return
+    p=self.tm.colors
+    tl.delete('play_hl')
+    hx=120.0+self.factor*float(t_ms)
+    # 1. Active Subtitle Highlight (§03)
+    for a,b,y0,y1,c in getattr(self,'_sub_rects',[]):
+        if c['a']<=t_ms<=c['b']:
+            tl.create_rectangle(a,y0+1,b,y1-2,outline=p['accent'],width=1.6,tags='play_hl')
+            break
+    # 2. Waveform Playback Highlight & Active Audio Clip Glow (§05, §06)
+    rms=float(getattr(self.audio_mixer_engine,'meter_rms',0.0)) if hasattr(self,'audio_mixer_engine') else 0.0
+    for a,b,y0,y1,c,k in getattr(self,'_aud_rects',[]):
+        if b<=a:continue
+        if c['a']<=t_ms<=c['b']:
+            px=max(a,min(b,hx))
+            # Subtle bright wash on played portion left of Playhead + active glow border
+            if px>a+2:
+                tl.create_rectangle(a+1,y0,px,y1,fill='',outline='#88FFD0' if k.startswith('A') else '#66C9FA',width=1,tags='play_hl')
+            if is_playing:
+                glow_w=2.0 if rms>0.04 else 1.2
+                tl.create_rectangle(a,y0,b,y1,outline='#88FFD0' if k.startswith('A') else '#66C9FA',width=glow_w,tags='play_hl')
+    # 3. Real PCM Mini VU Meter on A1 track header (§07)
+    if hasattr(self,'audio_mixer_engine'):
+        db_l=float(getattr(self.audio_mixer_engine,'dbfs_l',-60.0))
+        db_r=float(getattr(self.audio_mixer_engine,'dbfs_r',-60.0))
+        for y0,y1,k in getattr(self,'lanes',[]):
+            if k.startswith('A'):
+                frac_l=max(0.0,min(1.0,(db_l+60.0)/60.0))
+                frac_r=max(0.0,min(1.0,(db_r+60.0)/60.0))
+                mw=44
+                col_l='#EF4444' if db_l>=-1 else ('#FB923C' if db_l>=-6 else ('#FACC15' if db_l>=-18 else '#52E3B0'))
+                col_r='#EF4444' if db_r>=-1 else ('#FB923C' if db_r>=-6 else ('#FACC15' if db_r>=-18 else '#52E3B0'))
+                tl.create_rectangle(68,y1-6,68+mw,y1-4,fill=p['input_bg'],outline='',tags='play_hl')
+                tl.create_rectangle(68,y1-3,68+mw,y1-1,fill=p['input_bg'],outline='',tags='play_hl')
+                if frac_l>0.01:
+                    tl.create_rectangle(68,y1-6,68+int(mw*frac_l),y1-4,fill=col_l,outline='',tags='play_hl')
+                if frac_r>0.01:
+                    tl.create_rectangle(68,y1-3,68+int(mw*frac_r),y1-1,fill=col_r,outline='',tags='play_hl')
+    tl.tag_raise('head')
+    # 4. Auto-Follow Playhead when nearing right edge of viewport (§17)
+    if is_playing and getattr(self,'_auto_follow_playhead',True) and self.m.get('dur'):
+        total_w=max(1.0,130.0+self.factor*self.m['dur'])
+        xv0,xv1=tl.xview()
+        vis_r=xv1*total_w
+        vis_l=xv0*total_w
+        if hx>vis_r-36 or hx<vis_l+120:
+            vw=max(200,tl.winfo_width())
+            tl.xview_moveto(max(0.0,min(1.0,(hx-vw*0.25)/total_w)))
+
+ def _halt_backend_pipeline(self):
+    self.epoch+=1
     if hasattr(self,'audio_mixer_engine'):
         try:self.audio_mixer_engine.stop()
         except Exception:pass
-    if hasattr(self,'icon_mgr'):
-        ph=self.icon_mgr.get('play',size=30,circular=True)
-        self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
-    for p in self.procs:
-        if p.poll() is None:p.terminate()
+    for p in list(self.procs):
+        try:
+            if p.poll() is None:p.terminate()
+        except Exception:pass
     self.procs=[]
-    if getattr(self,'timer',None):self.r.after_cancel(self.timer);self.timer=None
+    if getattr(self,'timer',None):
+        try:self.r.after_cancel(self.timer)
+        except Exception:pass
+        self.timer=None
+    if getattr(self,'_scrub_timer',None):
+        try:self.r.after_cancel(self._scrub_timer)
+        except Exception:pass
+        self._scrub_timer=None
+
+ def _start_playback_pipeline(self,sid,start_ms,rate=1.0):
+    self._halt_backend_pipeline()
+    self.playing=True
+    self._play_rate=rate
+    self.timer=self.r.after(4,lambda s=sid:self.decode(fast_seek=False,ctrl_sid=s))
+
+ def _schedule_scrub_frame(self,gen,target_ms):
+    if getattr(self,'_scrub_timer',None):
+        try:self.r.after_cancel(self._scrub_timer)
+        except Exception:pass
+    def _go():
+        self._scrub_timer=None
+        if hasattr(self,'playback_ctrl') and gen!=self.playback_ctrl.seek_gen:return
+        self._halt_backend_pipeline()
+        self.playing=False
+        self.decode(fast_seek=True)
+    self._scrub_timer=self.r.after(28,_go)
+
+ def _schedule_single_frame(self,gen,target_ms):
+    if getattr(self,'_scrub_timer',None):
+        try:self.r.after_cancel(self._scrub_timer)
+        except Exception:pass
+    def _go():
+        self._scrub_timer=None
+        if hasattr(self,'playback_ctrl') and gen!=self.playback_ctrl.seek_gen:return
+        self._halt_backend_pipeline()
+        self.playing=False
+        self.decode(fast_seek=False)
+    self._scrub_timer=self.r.after(8,_go)
+
+ def stop(self):
+    if hasattr(self,'playback_ctrl'):
+        self.playback_ctrl.stop()
+    else:
+        self._halt_backend_pipeline()
+        self.playing=False
+
  def toggle(self):
-    t0=time.perf_counter()
-    if self.playing:self.stop();self.form()
-    else:self.refresh(True)
-    self.perf_stats.last_play_response_ms=(time.perf_counter()-t0)*1000.0
+    if hasattr(self,'playback_ctrl'):
+        self.playback_ctrl.toggle_play_pause()
+    else:
+        if self.playing:self.stop();self.form()
+        else:self.refresh(True)
+
  def refresh(self,play=False,fast_seek=False):
     if getattr(self,'_edit_refresh_timer',None):
         self.r.after_cancel(self._edit_refresh_timer);self._edit_refresh_timer=None
-    self.stop()
     if not self.m['file']:
+        self._halt_backend_pipeline()
+        self.playing=False
+        if hasattr(self,'playback_ctrl'):self.playback_ctrl.notify_media_loaded(False)
         self._view_img_id=None
         self.view.delete('all');p=self.tm.colors
         vw=max(100,self.view.winfo_width());vh=max(100,self.view.winfo_height())
@@ -2949,16 +3223,22 @@ class Studio:
         self.view.create_text(vw/2,vh/2+14,text='Chưa có video',justify='center',fill=p['text_secondary'],font=('Segoe UI Semibold',-13))
         self.view.create_text(vw/2,vh/2+38,text=f'Kéo thả video hoặc nhấn Nhập Media để bắt đầu ({cw} × {ch})',justify='center',fill=p['text_muted'],font=('Segoe UI',-10))
         return
-    self.playing=play
-    if hasattr(self,'icon_mgr'):
-        ph=self.icon_mgr.get('pause' if play else 'play',size=30,circular=True)
-        self.playbtn._icon_ref=ph;self.playbtn.config(image=ph)
-    delay_ms=10 if (play or fast_seek) else 30
+    if play and hasattr(self,'playback_ctrl'):
+        self.playback_ctrl.play()
+        return
+    self._halt_backend_pipeline()
+    self.playing=False
+    if hasattr(self,'playback_ctrl'):
+        self.playback_ctrl._set_state(playback_controller.PlaybackState.PAUSED)
+    delay_ms=8 if fast_seek else 20
     self.timer=self.r.after(delay_ms,lambda fs=fast_seek:self.decode(fast_seek=fs))
- def decode(self,fast_seek=False):
+
+ def decode(self,fast_seek=False,ctrl_sid=None):
     self.timer=None
     if 'V1' in self.m['hidden']:self._view_img_id=None;self.view.delete('all');self.stop();return
     ep=self.epoch;play=self.playing;m=deepcopy(self.m);start=self.at
+    sid=ctrl_sid if ctrl_sid is not None else (self.playback_ctrl.session_id if hasattr(self,'playback_ctrl') else 0)
+    rate=float(getattr(self,'_play_rate',1.0) or 1.0) if play else 1.0
     vw=max(16,self.view.winfo_width());vh=max(16,self.view.winfo_height())
     cw,ch=C.canvas_dims(m)
     geom=playback_engine.compute_display_rect(vw,vh,cw,ch,self.view_mode,self.view_zoom,self.view_pan[0],self.view_pan[1])
@@ -3054,20 +3334,25 @@ class Studio:
                                             rt_ok=True
                                         except Exception:
                                             rt_ok=False
+                                    if hasattr(self,'playback_ctrl'):
+                                        self.playback_ctrl.clock.start(start,rate=rate)
                                     if not rt_ok:
                                         if direct_audio:
                                             audio=spawn(['ffplay','-v','error','-nodisp','-autoexit','-ss',str(start/1000),m['file']],stderr=subprocess.DEVNULL)
                                         elif sound:
                                             audio=spawn(['ffplay','-v','error','-nodisp','-autoexit',str(sound)],stderr=subprocess.DEVNULL)
-                                target_t=begin+idx/play_fps
-                                delay=target_t-time.monotonic()
-                                if delay>0.002:time.sleep(delay)
-                                drift_ms=(time.monotonic()-target_t)*1000.0
-                                # Drop expired preview frames cleanly (>1.5 frame late) to keep audio locked
+                                frame_pts_ms=start+(idx*1000.0/play_fps)
+                                clock_ms=self.playback_ctrl.clock.now_ms() if hasattr(self,'playback_ctrl') else (start+(time.monotonic()-begin)*1000.0*rate)
+                                wait_s=(frame_pts_ms-clock_ms)/(1000.0*max(0.25,rate))
+                                if wait_s>0.002:
+                                    time.sleep(min(0.12,wait_s))
+                                    clock_ms=self.playback_ctrl.clock.now_ms() if hasattr(self,'playback_ctrl') else (start+(time.monotonic()-begin)*1000.0*rate)
+                                drift_ms=clock_ms-frame_pts_ms
+                                # Drop expired preview frames cleanly (>1.5 frame late) to keep audio locked (§11)
                                 if drift_ms>(1500.0/play_fps) and n>0 and not fq.empty():
                                     self.perf_stats.record_drop(1)
                                     continue
-                                t_ms=start+round(idx*1000.0/play_fps)
+                                t_ms=int(round(frame_pts_ms))
                                 self.q.put(lambda data=data,w=w,h=h,t=t_ms,dm=dm,dr=drift_ms:self.paint(data,w,h,t,dm,dr) if ep==self.epoch else None)
                                 n+=1
                             if ep!=self.epoch and p.poll() is None:p.terminate()
@@ -3088,14 +3373,19 @@ class Studio:
                     n_frames,err_txt=run_decode_pass([])
                 if ep==self.epoch and n_frames==0:
                     raise ValueError(err_txt or 'Không có frame tại mốc này')
-                if play and ep==self.epoch:self.q.put(lambda:self.end(ep))
-        except Exception as exc:self.q.put(lambda s=str(exc):self.end(ep,s))
+                if play and ep==self.epoch:self.q.put(lambda s=sid:self.end(ep,'',ctrl_sid=s))
+        except Exception as exc:self.q.put(lambda s=str(exc),cs=sid:self.end(ep,s,ctrl_sid=cs))
     task(work)
- def end(self,ep,s=''):
+ def end(self,ep,s='',ctrl_sid=None):
     if ep==self.epoch:
-        self.stop();self.form()
+        if hasattr(self,'playback_ctrl') and ctrl_sid is not None:
+            if s:self.playback_ctrl.mark_error(ctrl_sid,s)
+            else:self.playback_ctrl.mark_ended(ctrl_sid)
+        else:
+            self.stop()
+        self.form()
         if s:self.status(s)
-        else:self.at=0;self.form();self.head();self.refresh()
+        else:self.head()
  def set_blur_before_only(self,flag):
     self._blur_before_only=bool(flag)
     self._render_blur_live(dragging=False)
@@ -3237,6 +3527,8 @@ class Studio:
     if self.perf_cfg.get('show_hud',False):
         self._draw_hud(v)
     self.head()
+    self._update_live_timecode(t)
+    self._update_active_timeline_highlights(t,is_playing=self.playing)
     now=time.monotonic()
     if not self.playing or (now-self._last_ui_sync)>=0.065:
         self._last_ui_sync=now

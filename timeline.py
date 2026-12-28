@@ -10,29 +10,59 @@ except Exception:
     ImageDraw = None
     ImageTk = None
 
-# Professional default track heights (px) — V1 reduced 50% from 108px -> 54px (Compact default)
+# Compact Professional default track heights (px) — Target total Timeline height ~130px (§01, §02)
 DEFAULT_TRACK_HEIGHTS = {
-    'V1': 54,
-    'S1': 34,
-    'S2': 34,
-    'T1': 34,
-    'A1': 44,
-    'A2': 44,
-    'A3': 44,
-    'V2': 34,
-    'C1': 32,
-    'F1': 32,
+    'V1': 36,
+    'S1': 22,
+    'S2': 22,
+    'T1': 22,
+    'A1': 22,
+    'A2': 22,
+    'A3': 22,
+    'V2': 22,
+    'C1': 20,
+    'F1': 20,
+}
+TIMELINE_HEIGHT_MODES = {
+    'Siêu gọn': {'S1': 16, 'S2': 16, 'T1': 16, 'V1': 24, 'A1': 16, 'A2': 16, 'A3': 16, 'V2': 16, 'C1': 16, 'F1': 16},
+    'Thu gọn':  {'S1': 22, 'S2': 22, 'T1': 22, 'V1': 36, 'A1': 22, 'A2': 22, 'A3': 22, 'V2': 22, 'C1': 20, 'F1': 20},
+    'Chi tiết': {'S1': 36, 'S2': 36, 'T1': 36, 'V1': 64, 'A1': 42, 'A2': 42, 'A3': 42, 'V2': 34, 'C1': 32, 'F1': 32},
 }
 V1_HEIGHT_PRESETS = {
-    'Compact': 54,    # 48–60px
-    'Standard': 90,   # 80–100px
-    'Expanded': 140,  # 120–180px
+    'Compact': 36,
+    'Standard': 64,
+    'Expanded': 110,
 }
-COLLAPSED_HEIGHT = 26
+COLLAPSED_HEIGHT = 18
 TRACK_HEIGHT_BOUNDS = {
-    'V1': (48, 240),
-    'default': (24, 120),
+    'V1': (20, 180),
+    'default': (14, 96),
 }
+
+
+def scale_track_heights(pct):
+    """Map height slider 0..100 -> smooth heights between Siêu gọn (0), Thu gọn (35), Chi tiết (100)."""
+    p = max(0.0, min(100.0, float(pct)))
+    if p <= 35.0:
+        t = p / 35.0
+        a, b = TIMELINE_HEIGHT_MODES['Siêu gọn'], TIMELINE_HEIGHT_MODES['Thu gọn']
+    else:
+        t = (p - 35.0) / 65.0
+        a, b = TIMELINE_HEIGHT_MODES['Thu gọn'], TIMELINE_HEIGHT_MODES['Chi tiết']
+    return {k: int(round(a[k] + (b[k] - a[k]) * t)) for k in a}
+
+
+def truncate_clip_text(text, avail_px, char_px=6.4):
+    """Fit subtitle text cleanly inside a clip width with '…' ellipsis, never overflowing."""
+    s = ' '.join(str(text or '').replace('\r', ' ').replace('\n', ' ').split())
+    if not s or avail_px < 12:
+        return ''
+    max_ch = max(1, int(avail_px / max(4.5, char_px)))
+    if len(s) <= max_ch:
+        return s
+    if max_ch <= 2:
+        return s[:1] + '…'
+    return s[:max_ch - 1].rstrip() + '…'
 
 WAVE_POS_MODES = ('bottom', 'center', 'top', 'custom')
 WAVE_POS_LABELS = {
