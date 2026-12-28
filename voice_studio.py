@@ -50,6 +50,7 @@ import channels
 import local_tts_hub as LTH
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
+import tts_diagnostics as TD
 import vn_tts_normalizer as VTN
 
 DM_DIR = Path.home() / '.dm_editor'
@@ -123,6 +124,7 @@ BRAND_PROFILES = {
             'OpenAI TTS': 'ash',
             'Piper TTS (Local)': 'ngochuyen1-manh_dung',
             'VieNeu-TTS v3 (Local)': 'Hải Đăng',
+            'KorvaTTS (Local)': 'hoang_nam',
             'Kokoro Vietnamese (Local)': 'hung_thinh',
             'Windows System TTS (Offline)': '',
         },
@@ -137,6 +139,7 @@ BRAND_PROFILES = {
             'OpenAI TTS': 'coral',
             'Piper TTS (Local)': 'ngoc-huyen',
             'VieNeu-TTS v3 (Local)': 'Ngọc Linh',
+            'KorvaTTS (Local)': 'khanh_vy',
             'Kokoro Vietnamese (Local)': 'diem_trinh',
             'Windows System TTS (Offline)': '',
         },
@@ -208,6 +211,24 @@ PROVIDER_CATALOG = {
         'supports_pitch': True,
         'quota_unit': 'OFFLINE • 48 kHz • Không cần API',
         'voices': _build_vieneu_voice_entries(),
+    },
+    'KorvaTTS (Local)': {
+        'models': ['korvatts-vi-local'],
+        'supports_emotion': False,
+        'supports_pitch': True,
+        'quota_unit': 'OFFLINE • Hai giọng Hoàng Nam / Khánh Vy',
+        'voices': [
+            {'id': 'hoang_nam', 'name': 'Hoàng Nam (Nam • KorvaTTS mặc định)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'khanh_vy', 'name': 'Khánh Vy (Nữ • KorvaTTS mặc định)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'gia_bao', 'name': 'Gia Bảo (Nam • KorvaTTS)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'huu_dat', 'name': 'Hữu Đạt (Nam • KorvaTTS)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'quang_huy', 'name': 'Quang Huy (Nam • KorvaTTS)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'thanh_phong', 'name': 'Thanh Phong (Nam • KorvaTTS)', 'gender': 'male', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'bao_kim', 'name': 'Bảo Kim (Nữ • KorvaTTS)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'ngoc_huyen', 'name': 'Ngọc Huyền (Nữ • KorvaTTS)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'phuong_linh', 'name': 'Phương Linh (Nữ • KorvaTTS)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+            {'id': 'quynh_nhu', 'name': 'Quỳnh Như (Nữ • KorvaTTS)', 'gender': 'female', 'lang': 'vi-VN', 'style': 'Offline'},
+        ],
     },
     'Piper TTS (Local)': {
         'models': ['piper-onnx-local'],
@@ -459,7 +480,13 @@ def clear_checkpoint():
 def provider_status(ui, provider_name: str):
     """Return (ready_bool, status_text) based on real installed packages/keys (§05)."""
     if provider_name == 'VieNeu-TTS v3 (Local)':
-        return (True, f'OFFLINE • Sẵn sàng 48kHz ({LTH.VIENEU_ENGINE._device_used})') if LTH.VIENEU_ENGINE.is_available() else (False, 'NOT INSTALLED (Thiếu SDK/trọng số VieNeu V3)')
+        return (True, f'OFFLINE • Sẵn sàng 48kHz ({LTH.VIENEU_ENGINE._device_used})') if LTH.VIENEU_ENGINE.is_available() else (False, 'Chưa cài đặt (Thiếu SDK/trọng số VieNeu V3)')
+    if provider_name == 'KorvaTTS (Local)':
+        st = channels.backend_status('korva')
+        return (True, f"OFFLINE • Sẵn sàng ({st['size_mb']} MB)") if st['installed'] else (False, 'Chưa cài đặt — bấm Quản lý model để cài KorvaTTS')
+    if provider_name == 'Kokoro Vietnamese (Local)':
+        st = channels.backend_status('kokoro')
+        return (True, f"OFFLINE • Sẵn sàng ({st['size_mb']} MB)") if st['installed'] else (False, 'Chưa cài đặt — bấm Quản lý model để cài Kokoro Vietnamese')
     if provider_name == 'Piper TTS (Local)':
         return (True, f'OFFLINE • Sẵn sàng ({len(LTH.PIPER_ENGINE.scan_voices())} giọng)') if LTH.PIPER_ENGINE.is_available() else (False, 'NOT INSTALLED (Chưa tải model Piper vi_VN)')
     if provider_name == 'Windows System TTS (Offline)':
@@ -606,10 +633,12 @@ def synthesize_one_cue(ui, text: str, provider: str, model_id: str, voice_id: st
             tmp_raw.unlink(missing_ok=True)
         return dur
 
-    if provider in ('VieNeu-TTS v3 (Local)', 'Kokoro Vietnamese (Local)'):
-        eng_k = 'vieneu' if 'VieNeu' in provider else 'kokoro'
+    if provider in ('KorvaTTS (Local)', 'Kokoro Vietnamese (Local)'):
+        eng_k = 'korva' if 'Korva' in provider else 'kokoro'
         with tempfile.TemporaryDirectory() as td:
-            channels.generate(eng_k, [{'id': 1, 'voice': voice_id, 'text': text}], Path(td), lambda _m: None)
+            errs = channels.generate(eng_k, [{'id': 1, 'voice': voice_id, 'text': text}], Path(td), lambda _m: None)
+            if errs:
+                raise RuntimeError(str(next(iter(errs.values()))))
             tmp_raw = Path(td) / '0001.wav'
             return _ffmpeg_convert_and_fit(tmp_raw, dst_wav, target_ms=target_ms, speed=speed, pitch_st=pitch_st, sync_mode=sync_mode)
 
@@ -719,7 +748,8 @@ class VoiceStudioRunner:
 
     def _emit(self, step_idx, pct, stage_text, stats_dict):
         if self.on_progress:
-            self.ui.q.put(lambda: self.on_progress(step_idx, pct, stage_text, dict(stats_dict)))
+            snap = dict(stats_dict)
+            self.ui.q.put(lambda si=step_idx, pc=pct, st=stage_text, sn=snap: self.on_progress(si, pc, st, sn))
 
     def _worker_count(self) -> int:
         th = str(self.cfg.get('threads', 'Auto'))
@@ -740,119 +770,294 @@ class VoiceStudioRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
         cfg = self.cfg
         total = len(self.cues)
-        stats = {'total': total, 'done': 0, 'ok': 0, 'cached': 0, 'failed': 0, 'review': 0, 'active': 0, 'elapsed': 0.0}
+        stats = {
+            'total': total, 'done': 0, 'ok': 0, 'cached': 0, 'failed': 0,
+            'review': 0, 'active': 0, 'pending': total, 'elapsed': 0.0, 'eta': 0.0,
+        }
         role_map = {}
-        results = {}     # cue_id -> dict(wav, dur_ms, voice_id, gender, emotion, needs_review, note)
-        errors = []      # list of dict(idx, cue, reason)
+        results = {}     # cue_id -> dict(wav, dur_ms, voice_id, gender, emotion, needs_review, note, state)
+        errors = []      # list of dict(idx, cue, code, reason, state)
         quota_hit = threading.Event()
 
+        def _refresh_timing_and_pct():
+            stats['elapsed'] = time.monotonic() - self.t0
+            stats['pending'] = max(0, total - stats['done'] - stats['active'])
+            done_n = stats['done']
+            if done_n > 0 and done_n < total:
+                stats['eta'] = (stats['elapsed'] / done_n) * (total - done_n)
+            else:
+                stats['eta'] = 0.0
+            # Exact honest percentage (§11: 32/38 = 84.2%, NEVER 77%!)
+            return round(100.0 * done_n / max(1, total), 1)
+
         try:
-            self._emit(1, 5, '01. Kiểm tra phụ đề & lọc dữ liệu kỹ thuật…', stats)
+            self._emit(1, 0.0, 'Giai đoạn 1/3: Kiểm tra nguồn giọng & giải phóng VRAM thừa…', stats)
+            if cfg['provider'] in ('VieNeu-TTS v3 (Local)', 'KorvaTTS (Local)', 'Kokoro Vietnamese (Local)'):
+                TD.release_ollama_vram_if_idle()
             ready, st_msg = provider_status(self.ui, cfg['provider'])
             if not ready:
-                raise RuntimeError(f"Nguồn giọng chưa sẵn sàng: {st_msg}")
-            self._emit(2, 10, f"02. Nguồn giọng: {cfg['provider']} ({st_msg})", stats)
+                raise RuntimeError(f"MODEL_NOT_FOUND: Nguồn giọng chưa sẵn sàng: {st_msg}")
+            self._emit(2, 0.0, f"Giai đoạn 1/3: {cfg['provider']} ({st_msg})", stats)
 
-            # Prepare sanitized job descriptors (Steps 3 & 4)
+            # Prepare sanitized job descriptors (separate subtitle_text vs dubbing_text §08)
             jobs = []
             for idx, c in enumerate(self.cues, 1):
                 raw = pick_cue_tts_text(c)
                 ok, clean, reason = validate_tts_text(raw)
                 gender = infer_cue_gender(c, role_map)
                 if not ok:
-                    errors.append({'idx': idx, 'cue': c, 'reason': reason})
+                    code, r_msg = TD.classify_tts_error(reason)
+                    errors.append({'idx': idx, 'cue': c, 'code': code, 'reason': r_msg, 'state': 'FAILED'})
+                    TD.log_cue_telemetry({
+                        'cue_id': c['id'], 'start_ms': c['a'], 'end_ms': c['b'],
+                        'model': cfg['model'], 'voice_id': '', 'chars': len(raw or ''),
+                        'target_ms': max(1, c['b'] - c['a']), 'actual_ms': 0,
+                        'state': 'FAILED', 'error_code': code, 'error_msg': r_msg,
+                    })
+                    stats['failed'] += 1
+                    stats['done'] += 1
+                    continue
+                dub_clean = VTN.normalize_vn_tts_text(clean)
+                if not dub_clean:
+                    errors.append({'idx': idx, 'cue': c, 'code': 'EMPTY_TEXT', 'reason': 'Nội dung đọc trống sau chuẩn hóa.', 'state': 'FAILED'})
                     stats['failed'] += 1
                     stats['done'] += 1
                     continue
                 vid = (cfg['voice_male'] if gender == 'male' else cfg['voice_female']) if cfg['dual_voice'] else cfg['voice_main']
-                emo = analyze_cue_emotion(clean, cfg['emotion']) if cfg['auto_emotion'] else cfg['emotion']
-                ck = build_tts_cache_key(clean, cfg['provider'], cfg['model'], vid, c.get('role', 'NV1'), cfg['speed'], cfg['pitch'], emo, cfg['genre'])
-                jobs.append((idx, c, clean, gender, vid, emo, ck))
+                emo = analyze_cue_emotion(dub_clean, cfg['emotion']) if cfg['auto_emotion'] else cfg['emotion']
+                target_ms = max(200, c['b'] - c['a'])
+                raw_ck = TD.build_raw_cache_key(dub_clean, cfg['provider'], cfg['model'], 'v1', vid, 'vi-VN', cfg['speed'], cfg['pitch'], emo, cfg['genre'])
+                timed_ck = TD.build_timed_cache_key(raw_ck, target_ms, cfg.get('sync_mode', ''))
+                jobs.append((idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms))
 
-            self._emit(4, 18, f'04. Đã phân vai & cảm xúc cho {len(jobs)} câu hợp lệ…', stats)
+            pct_now = _refresh_timing_and_pct()
+            self._emit(4, pct_now, f'Giai đoạn 2/3: Đang tạo giọng ({stats["done"]}/{total} • {pct_now:.1f}%)…', stats)
 
-            # Step 5 & 6: Concurrent synthesis with smart cache & bounded retries
-            max_w = self._worker_count()
             lock = threading.Lock()
+            is_batch_isolated = cfg['provider'] in ('KorvaTTS (Local)', 'Kokoro Vietnamese (Local)')
 
-            def _process_job(job):
-                idx, c, clean, gender, vid, emo, ck = job
-                while self.pause_ev.is_set() and not self.cancel_ev.is_set():
-                    time.sleep(0.1)
-                if self.cancel_ev.is_set() or quota_hit.is_set():
-                    return
-                with lock:
-                    stats['active'] += 1
-                try:
-                    cached_p, cached_dur = get_cached_wav(ck)
-                    dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
-                    if cached_p is not None:
-                        shutil.copyfile(cached_p, dst)
-                        dur_ms = cached_dur
-                        was_cached = True
+            def _finalize_cue_from_raw(idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms, raw_wav_p, infer_ms, was_cached, retries):
+                t_ff0 = time.perf_counter()
+                dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
+                timed_cache_p = TD.TIMED_CACHE_DIR / f'{timed_ck}.wav'
+                TD.TIMED_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                # Fast in-memory edge-silence trim + optional 0.90x-1.15x time-stretch (§09)
+                trim_tmp = dst.with_suffix('.trim.wav')
+                trim_dur, trim_sr = TD.trim_wav_edges_in_memory(raw_wav_p, trim_tmp)
+                if trim_dur > 0:
+                    ratio = TD.compute_safe_atempo(trim_dur, target_ms, 0.90, 1.15)
+                    if abs(ratio - 1.0) <= 0.02 and abs(float(cfg['pitch'])) < 0.05:
+                        shutil.copyfile(trim_tmp, timed_cache_p)
+                        dur_ms = trim_dur
                     else:
-                        # Bounded retry (max 2 retries on transient errors, ZERO retry on 401/403/429 quota!)
+                        dur_ms = _ffmpeg_convert_and_fit(
+                            trim_tmp, timed_cache_p, target_ms=target_ms, speed=1.0,
+                            pitch_st=cfg['pitch'], sync_mode=cfg.get('sync_mode', ''), out_sr=trim_sr,
+                        )
+                    trim_tmp.unlink(missing_ok=True)
+                else:
+                    dur_ms = _ffmpeg_convert_and_fit(
+                        raw_wav_p, timed_cache_p, target_ms=target_ms, speed=cfg['speed'],
+                        pitch_st=cfg['pitch'], sync_mode=cfg.get('sync_mode', ''),
+                    )
+                ffmpeg_ms = (time.perf_counter() - t_ff0) * 1000.0
+                ok_w, real_dur, w_err = TD.validate_wav_integrity(timed_cache_p)
+                if not ok_w:
+                    raise RuntimeError(f'{w_err}: File âm thanh đầu ra không hợp lệ.')
+                shutil.copyfile(timed_cache_p, dst)
+                needs_rev = real_dur > target_ms * 1.25
+                st_label = 'CACHED' if was_cached else ('WARNING' if needs_rev else 'SUCCESS')
+                TD.log_cue_telemetry({
+                    'cue_id': c['id'], 'start_ms': c['a'], 'end_ms': c['b'],
+                    'model': cfg['model'], 'voice_id': vid, 'chars': len(dub_clean),
+                    'target_ms': target_ms, 'actual_ms': real_dur,
+                    'infer_ms': infer_ms, 'ffmpeg_ms': ffmpeg_ms, 'retries': retries,
+                    'state': st_label, 'error_code': 'DURATION_OVERFLOW' if needs_rev else 'OK',
+                    'error_msg': f'Vượt thời lượng ({real_dur}ms > {target_ms}ms)' if needs_rev else '',
+                })
+                with lock:
+                    results[c['id']] = {
+                        'cue': c, 'wav': str(dst), 'dur_ms': real_dur, 'voice_id': vid,
+                        'gender': gender, 'emotion': emo, 'needs_review': needs_rev,
+                        'state': st_label,
+                        'note': f'Vượt thời lượng ({real_dur}ms > {target_ms}ms)' if needs_rev else '',
+                    }
+                    stats['ok'] += 1
+                    if was_cached:
+                        stats['cached'] += 1
+                    if needs_rev:
+                        stats['review'] += 1
+                    stats['done'] += 1
+                    pct = _refresh_timing_and_pct()
+                    self._emit(5, pct, f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total} • {pct:.1f}%)", stats)
+
+            if is_batch_isolated:
+                # Single persistent isolated worker for KorvaTTS / Kokoro (loads model ONCE per voice!)
+                eng_k = 'korva' if 'Korva' in cfg['provider'] else 'kokoro'
+                uncached_jobs = []
+                for j in jobs:
+                    if self.cancel_ev.is_set():
+                        break
+                    idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms = j
+                    tc_p, tc_dur = TD.get_cached_timed(timed_ck)
+                    if tc_p is not None:
+                        dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
+                        shutil.copyfile(tc_p, dst)
+                        needs_rev = tc_dur > target_ms * 1.25
+                        with lock:
+                            results[c['id']] = {
+                                'cue': c, 'wav': str(dst), 'dur_ms': tc_dur, 'voice_id': vid,
+                                'gender': gender, 'emotion': emo, 'needs_review': needs_rev, 'state': 'CACHED',
+                                'note': f'Vượt thời lượng ({tc_dur}ms > {target_ms}ms)' if needs_rev else '',
+                            }
+                            stats['ok'] += 1; stats['cached'] += 1; stats['done'] += 1
+                            if needs_rev:
+                                stats['review'] += 1
+                            pct = _refresh_timing_and_pct()
+                            self._emit(5, pct, f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total} • {pct:.1f}%)", stats)
+                        continue
+                    rc_p, _rc_dur = TD.get_cached_raw(raw_ck)
+                    if rc_p is not None:
+                        _finalize_cue_from_raw(idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms, rc_p, 0.0, True, 0)
+                        continue
+                    uncached_jobs.append(j)
+
+                if uncached_jobs and not self.cancel_ev.is_set():
+                    with tempfile.TemporaryDirectory() as batch_dir:
+                        b_path = Path(batch_dir)
+                        w_jobs = [{'id': j[0], 'voice': j[4], 'text': j[2]} for j in uncached_jobs]
+                        t_b0 = time.perf_counter()
+                        w_errs = channels.generate(
+                            eng_k, w_jobs, b_path,
+                            log=lambda m: self._emit(5, _refresh_timing_and_pct(), f'Giai đoạn 2/3: {m}', stats),
+                            cancel_ev=self.cancel_ev,
+                        )
+                        avg_inf = ((time.perf_counter() - t_b0) * 1000.0) / max(1, len(uncached_jobs))
+                        TD.RAW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                        for j in uncached_jobs:
+                            idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms = j
+                            if str(idx) in w_errs:
+                                code, r_msg = TD.classify_tts_error(w_errs[str(idx)])
+                                errors.append({'idx': idx, 'cue': c, 'code': code, 'reason': r_msg, 'state': 'FAILED'})
+                                TD.log_cue_telemetry({
+                                    'cue_id': c['id'], 'start_ms': c['a'], 'end_ms': c['b'],
+                                    'model': cfg['model'], 'voice_id': vid, 'chars': len(dub_clean),
+                                    'target_ms': target_ms, 'actual_ms': 0, 'infer_ms': avg_inf,
+                                    'state': 'FAILED', 'error_code': code, 'error_msg': r_msg,
+                                })
+                                with lock:
+                                    stats['failed'] += 1; stats['done'] += 1
+                                    pct = _refresh_timing_and_pct()
+                                    self._emit(5, pct, f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total} • {pct:.1f}%)", stats)
+                                continue
+                            raw_src = b_path / f'{idx:04}.wav'
+                            raw_dst = TD.RAW_CACHE_DIR / f'{raw_ck}.wav'
+                            ok_r, _rd, r_err = TD.validate_wav_integrity(raw_src)
+                            if not ok_r:
+                                errors.append({'idx': idx, 'cue': c, 'code': r_err, 'reason': 'Âm thanh đầu ra rỗng hoặc lỗi.', 'state': 'FAILED'})
+                                with lock:
+                                    stats['failed'] += 1; stats['done'] += 1
+                                    self._emit(5, _refresh_timing_and_pct(), f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total})", stats)
+                                continue
+                            shutil.copyfile(raw_src, raw_dst)
+                            _finalize_cue_from_raw(idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms, raw_dst, avg_inf, False, 0)
+            else:
+                max_w = self._worker_count()
+
+                def _process_job(job):
+                    idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms = job
+                    while self.pause_ev.is_set() and not self.cancel_ev.is_set():
+                        time.sleep(0.1)
+                    if self.cancel_ev.is_set() or quota_hit.is_set():
+                        return
+                    with lock:
+                        stats['active'] += 1
+                    try:
+                        tc_p, tc_dur = TD.get_cached_timed(timed_ck)
+                        if tc_p is not None:
+                            dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
+                            shutil.copyfile(tc_p, dst)
+                            needs_rev = tc_dur > target_ms * 1.25
+                            with lock:
+                                results[c['id']] = {
+                                    'cue': c, 'wav': str(dst), 'dur_ms': tc_dur, 'voice_id': vid,
+                                    'gender': gender, 'emotion': emo, 'needs_review': needs_rev, 'state': 'CACHED',
+                                    'note': f'Vượt thời lượng ({tc_dur}ms > {target_ms}ms)' if needs_rev else '',
+                                }
+                                stats['ok'] += 1; stats['cached'] += 1; stats['done'] += 1
+                                if needs_rev:
+                                    stats['review'] += 1
+                                pct = _refresh_timing_and_pct()
+                                self._emit(5, pct, f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total} • {pct:.1f}%)", stats)
+                            return
+
+                        rc_p, _rc_dur = TD.get_cached_raw(raw_ck)
+                        if rc_p is not None:
+                            _finalize_cue_from_raw(idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms, rc_p, 0.0, True, 0)
+                            return
+
+                        # Bounded 2-pass retry ONLY for recoverable errors (§07)
                         last_exc = None
-                        dur_ms = 0
+                        retries_used = 0
+                        t_inf0 = time.perf_counter()
+                        TD.RAW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                        raw_target = TD.RAW_CACHE_DIR / f'{raw_ck}.wav'
                         for attempt in range(3):
                             if self.cancel_ev.is_set() or quota_hit.is_set():
                                 return
+                            retries_used = attempt
                             try:
-                                cache_target = TTS_CACHE_DIR / f'{ck}.wav'
-                                dur_ms = synthesize_one_cue(
-                                    self.ui, clean, cfg['provider'], cfg['model'], vid, cache_target,
-                                    speed=cfg['speed'], pitch_st=cfg['pitch'], emotion=emo,
-                                    genre=cfg['genre'], target_ms=max(200, c['b'] - c['a']),
-                                    sync_mode=cfg.get('sync_mode', ''),
+                                synthesize_one_cue(
+                                    self.ui, dub_clean, cfg['provider'], cfg['model'], vid, raw_target,
+                                    speed=cfg['speed'], pitch_st=0.0, emotion=emo,
+                                    genre=cfg['genre'], target_ms=0, sync_mode='',
                                 )
-                                shutil.copyfile(cache_target, dst)
+                                ok_w, _rd, w_err = TD.validate_wav_integrity(raw_target)
+                                if not ok_w:
+                                    raise RuntimeError(f'{w_err}: Audio đầu ra rỗng hoặc lỗi.')
                                 last_exc = None
                                 break
                             except Exception as exc:
                                 last_exc = exc
-                                low = str(exc).lower()
-                                if any(k in low for k in ('429', 'quota', '401', '403', 'unauthorized')):
+                                code, _rm = TD.classify_tts_error(exc)
+                                if code == 'RATE_LIMIT':
                                     quota_hit.set()
                                     break
-                                time.sleep(0.4 * (attempt + 1))
+                                if code in TD.NON_RETRYABLE_CODES:
+                                    break
+                                time.sleep(0.35 * (attempt + 1))
                         if last_exc is not None:
                             raise last_exc
-                        was_cached = False
+                        infer_ms = (time.perf_counter() - t_inf0) * 1000.0
+                        _finalize_cue_from_raw(idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms, raw_target, infer_ms, False, retries_used)
+                    except Exception as exc:
+                        code, r_msg = TD.classify_tts_error(exc)
+                        TD.log_cue_telemetry({
+                            'cue_id': c['id'], 'start_ms': c['a'], 'end_ms': c['b'],
+                            'model': cfg['model'], 'voice_id': vid, 'chars': len(dub_clean),
+                            'target_ms': target_ms, 'actual_ms': 0,
+                            'state': 'FAILED', 'error_code': code, 'error_msg': r_msg,
+                        })
+                        with lock:
+                            errors.append({'idx': idx, 'cue': c, 'code': code, 'reason': r_msg, 'state': 'FAILED'})
+                            stats['failed'] += 1
+                            stats['done'] += 1
+                            pct = _refresh_timing_and_pct()
+                            self._emit(5, pct, f"Giai đoạn 2/3: Đang tạo giọng ({stats['done']}/{total} • {pct:.1f}%)", stats)
+                    finally:
+                        with lock:
+                            stats['active'] = max(0, stats['active'] - 1)
 
-                    if not dst.is_file() or dur_ms <= 40:
-                        raise RuntimeError('File âm thanh đầu ra rỗng hoặc lỗi giải mã')
+                with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix='dm_tts_w') as pool:
+                    futs = [pool.submit(_process_job, j) for j in jobs]
+                    for fut in as_completed(futs):
+                        fut.result()
 
-                    target_ms = max(1, c['b'] - c['a'])
-                    needs_rev = dur_ms > target_ms * 1.25
-                    with lock:
-                        results[c['id']] = {
-                            'cue': c, 'wav': str(dst), 'dur_ms': dur_ms, 'voice_id': vid,
-                            'gender': gender, 'emotion': emo, 'needs_review': needs_rev,
-                            'note': f'Vượt thời lượng ({dur_ms}ms > {target_ms}ms)' if needs_rev else '',
-                        }
-                        stats['ok'] += 1
-                        if was_cached:
-                            stats['cached'] += 1
-                        if needs_rev:
-                            stats['review'] += 1
-                        stats['done'] += 1
-                        stats['elapsed'] = time.monotonic() - self.t0
-                except Exception as exc:
-                    with lock:
-                        errors.append({'idx': idx, 'cue': c, 'reason': str(exc)[:180]})
-                        stats['failed'] += 1
-                        stats['done'] += 1
-                        stats['elapsed'] = time.monotonic() - self.t0
-                finally:
-                    with lock:
-                        stats['active'] = max(0, stats['active'] - 1)
-                        pct = 20 + int(68 * (stats['done'] / max(1, total)))
-                        self._emit(5, pct, f"05. Đang tạo giọng: {stats['done']}/{total} (Cache: {stats['cached']}, Lỗi: {stats['failed']})", stats)
-
-            with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix='dm_tts_w') as pool:
-                futs = [pool.submit(_process_job, j) for j in jobs]
-                for fut in as_completed(futs):
-                    fut.result()
+            # Detect overlapping audio segments (§09)
+            ordered_res = sorted(results.values(), key=lambda x: x['cue']['a'])
+            overlaps = TD.detect_audio_overlaps(ordered_res)
+            if overlaps:
+                stats['overlaps'] = len(overlaps)
 
             # Save checkpoint if cancelled or partial failures
             if errors or self.cancel_ev.is_set():
@@ -864,8 +1069,8 @@ class VoiceStudioRunner:
             else:
                 clear_checkpoint()
 
-            # Step 7 & 8: Commit to Timeline on UI thread (single Undo step!)
-            self._emit(8, 96, '08. Đang cập nhật Timeline & đồng bộ Player…', stats)
+            # Step 3/3: Commit to Timeline on UI thread (single Undo step!)
+            self._emit(8, _refresh_timing_and_pct(), 'Giai đoạn 3/3: Cập nhật Timeline & đồng bộ Player…', stats)
 
             def _commit():
                 try:
@@ -1409,6 +1614,7 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
                       cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(6, 0))
 
         if st == 'idle':
+            mk('Quản lý model', self.open_tts_model_manager)
             mk('Đóng', self.destroy)
             mk('Bắt đầu lồng tiếng', self.start_dubbing, acc=True)
         elif st == 'running':
@@ -1417,8 +1623,122 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
             mk('Hủy', lambda: self.runner.cancel() if self.runner else None, dng=True)
         else:
             if self.last_report and self.last_report.get('errors'):
-                mk('Chạy lại câu lỗi', lambda: self.start_dubbing(only_failed=True))
+                mk('Xem & sửa câu lỗi', self.open_failed_cues_dialog)
+                mk('Tạo lại câu lỗi', lambda: self.start_dubbing(only_failed=True))
+            mk('Quản lý model', self.open_tts_model_manager)
             mk('Đóng', self.destroy, acc=True)
+
+    def open_tts_model_manager(self):
+        """In-app Offline TTS Model Manager (§03): Install / Check / Test / Refresh / Uninstall without CMD."""
+        p = self.tm.colors
+        win = tk.Toplevel(self, bg=p['modal_bg'])
+        win.title(f'{BM.APP_NAME} — Quản lý Model Lồng tiếng Offline')
+        win.geometry('660x440')
+        win.transient(self)
+        tk.Label(win, text='QUẢN LÝ MODEL TTS OFFLINE (LOCAL)', bg=p['modal_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13)).pack(anchor='w', padx=14, pady=(12, 4))
+        log_lbl = tk.Label(win, text='Chọn model để tải, kiểm tra, nghe thử hoặc gỡ cài đặt.',
+                           bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -10))
+        log_lbl.pack(anchor='w', padx=14, pady=(0, 8))
+        rows_box = tk.Frame(win, bg=p['modal_bg'])
+        rows_box.pack(fill='both', expand=True, padx=14, pady=4)
+
+        def _refresh_rows():
+            for w in rows_box.winfo_children():
+                w.destroy()
+            entries = [
+                ('vieneu', 'VieNeu-TTS v3 Turbo (48 kHz ONNX)', LTH.VIENEU_ENGINE.is_available(), f'ONNX ({LTH.VIENEU_ENGINE._device_used})'),
+                ('korva', 'KorvaTTS (Hoàng Nam / Khánh Vy)', channels.is_installed('korva'), f"{channels.env_size_mb('korva')} MB"),
+                ('kokoro', 'Kokoro Vietnamese (Local CPU)', channels.is_installed('kokoro'), f"{channels.env_size_mb('kokoro')} MB"),
+                ('piper', 'Piper TTS (Siêu nhẹ CPU)', LTH.PIPER_ENGINE.is_available() or channels.is_installed('piper'), f"{channels.env_size_mb('piper')} MB"),
+            ]
+            for bk, title, ready, info in entries:
+                card = tk.Frame(rows_box, bg=p['card_bg'], highlightbackground=p['border_primary'], highlightthickness=1)
+                card.pack(fill='x', pady=4)
+                st_txt = '● Sẵn sàng' if ready else '○ Chưa cài đặt'
+                st_col = p['status_ok'] if ready else p['text_muted']
+                left = tk.Frame(card, bg=p['card_bg'])
+                left.pack(side='left', fill='x', expand=True, padx=10, pady=8)
+                tk.Label(left, text=title, bg=p['card_bg'], fg=p['text_primary'], font=('Segoe UI Semibold', -11)).pack(anchor='w')
+                tk.Label(left, text=f'{st_txt}  •  {info}', bg=p['card_bg'], fg=st_col, font=('Segoe UI', -9)).pack(anchor='w')
+                btns = tk.Frame(card, bg=p['card_bg'])
+                btns.pack(side='right', padx=8)
+
+                def _do_install(k=bk, nm=title):
+                    log_lbl.config(text=f'Đang tải & cài đặt {nm} (không cần CMD)…')
+                    def _w():
+                        try:
+                            channels.install(k, on_log=lambda m: self.ui.q.put(lambda s=m: log_lbl.config(text=s) if win.winfo_exists() else None))
+                            self.ui.q.put(lambda: (log_lbl.config(text=f'✓ Đã cài xong {nm}!'), _refresh_rows(), self._on_provider_change()) if win.winfo_exists() else None)
+                        except Exception as exc:
+                            self.ui.q.put(lambda e=str(exc): log_lbl.config(text=f'✖ Lỗi cài {nm}: {e[:120]}') if win.winfo_exists() else None)
+                    threading.Thread(target=_w, daemon=True).start()
+
+                def _do_remove(k=bk, nm=title):
+                    if mb.askyesno('Gỡ model', f'Gỡ môi trường {nm}?', parent=win):
+                        channels.uninstall(k)
+                        log_lbl.config(text=f'Đã gỡ {nm}.')
+                        _refresh_rows()
+                        self._on_provider_change()
+
+                if not ready:
+                    tk.Button(btns, text='Tải model', command=_do_install, bg=p['accent'], fg=p['active_button_text'],
+                              bd=0, padx=10, pady=4, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='left', padx=3)
+                else:
+                    tk.Button(btns, text='Thử giọng', command=lambda k=bk: self._audition_voice(channels.VOICES[k][0], 'Xin chào, đây là bản thử giọng tiếng Việt của TunVN.'),
+                              bg=p['input_bg'], fg=p['text_primary'], bd=0, padx=8, pady=4, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=3)
+                    if bk in ('korva', 'kokoro', 'piper'):
+                        tk.Button(btns, text='Gỡ model', command=_do_remove, bg=p['input_bg'], fg=p['status_err'],
+                                  bd=0, padx=8, pady=4, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=3)
+
+        _refresh_rows()
+        foot = tk.Frame(win, bg=p['modal_bg'])
+        foot.pack(fill='x', padx=14, pady=10)
+        tk.Button(foot, text='Làm mới', command=_refresh_rows, bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=12, pady=5, cursor='hand2').pack(side='left')
+        tk.Button(foot, text='Đóng', command=win.destroy, bg=p['accent'], fg=p['active_button_text'], bd=0, padx=14, pady=5, cursor='hand2').pack(side='right')
+
+    def open_failed_cues_dialog(self):
+        """Manual review & retry dialog for failed TTS cues (§07)."""
+        errs = (self.last_report or {}).get('errors', [])
+        if not errs:
+            return
+        p = self.tm.colors
+        win = tk.Toplevel(self, bg=p['modal_bg'])
+        win.title(f'{BM.APP_NAME} — Danh sách câu lỗi ({len(errs)} câu)')
+        win.geometry('740x420')
+        win.transient(self)
+        lb = tk.Listbox(win, bg=p['input_bg'], fg=p['text_primary'], selectbackground=p['accent'], font=('Segoe UI', -10))
+        lb.pack(fill='both', expand=True, padx=12, pady=(10, 6))
+        for e in errs:
+            c = e['cue']
+            lb.insert('end', f"#{e['idx']} [{e.get('code', 'ERROR')}] {c.get('text', '')[:50]}  —  {e.get('reason', '')[:90]}")
+        ed_row = tk.Frame(win, bg=p['modal_bg'])
+        ed_row.pack(fill='x', padx=12, pady=4)
+        v_edit = tk.StringVar()
+        tk.Label(ed_row, text='Sửa lời đọc:', bg=p['modal_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ent = tk.Entry(ed_row, textvariable=v_edit, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['accent'], bd=0, font=('Segoe UI', -10))
+        ent.pack(side='left', fill='x', expand=True, padx=8, ipady=4)
+
+        def _on_sel(_ev=None):
+            sel = lb.curselection()
+            if sel:
+                v_edit.set(errs[sel[0]]['cue'].get('dub') or errs[sel[0]]['cue'].get('text', ''))
+
+        def _save_edit():
+            sel = lb.curselection()
+            if not sel:
+                return
+            c = errs[sel[0]]['cue']
+            c['dub'] = v_edit.get().strip()
+            self.stage_lbl.config(text=f'Đã cập nhật lời đọc riêng cho câu #{errs[sel[0]]["idx"]} (không ghi đè phụ đề hiển thị).')
+
+        lb.bind('<<ListboxSelect>>', _on_sel)
+        foot = tk.Frame(win, bg=p['modal_bg'])
+        foot.pack(fill='x', padx=12, pady=10)
+        tk.Button(foot, text='Lưu lời đọc', command=_save_edit, bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=10, pady=5, cursor='hand2').pack(side='left', padx=4)
+        tk.Button(foot, text='Tạo lại câu lỗi', command=lambda: (win.destroy(), self.start_dubbing(only_failed=True)),
+                  bg=p['accent'], fg=p['active_button_text'], bd=0, padx=12, pady=5, cursor='hand2').pack(side='left', padx=4)
+        tk.Button(foot, text='Đóng', command=win.destroy, bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=12, pady=5, cursor='hand2').pack(side='right')
 
     def start_dubbing(self, only_failed=False):
         if self.runner and self.runner.running:
@@ -1446,19 +1766,28 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
         if not self.winfo_exists():
             return
         self.pb['value'] = pct
-        self.pct_lbl.config(text=f'{pct}%')
+        self.pct_lbl.config(text=f'{pct:.1f}%')
         self.stage_lbl.config(text=stage_text)
+        eta_s = f" • Còn ~{stats.get('eta', 0.0):.0f}s" if stats.get('eta', 0.0) > 0.5 else ''
         self.stats_lbl.config(
-            text=f"Tổng: {stats['total']}  •  Thành công: {stats['ok']}  •  Cache: {stats['cached']}  •  Cần kiểm tra: {stats['review']}  •  Lỗi: {stats['failed']}  •  {stats['elapsed']:.1f}s"
+            text=(
+                f"Tổng: {stats['total']} • Đã xử lý: {stats['done']} • Thành công: {stats['ok']} • "
+                f"Cache: {stats['cached']} • Đang chạy: {stats.get('active', 0)} • Chờ: {stats.get('pending', 0)} • "
+                f"Cần kiểm tra: {stats['review']} • Lỗi: {stats['failed']} • {stats['elapsed']:.1f}s{eta_s}"
+            )
         )
 
     def _on_done(self, rep: dict):
         self.last_report = rep
         if not self.winfo_exists():
             return
-        self.pb['value'] = 100; self.pct_lbl.config(text='100%')
+        final_pct = round(100.0 * rep['written'] / max(1, rep['total']), 1) if rep['failed'] > 0 else 100.0
+        self.pb['value'] = final_pct
+        self.pct_lbl.config(text=f'{final_pct:.1f}%')
         if rep['failed'] > 0:
-            self.stage_lbl.config(text=f"Hoàn tất có cảnh báo: {rep['written']}/{rep['total']} thành công · {rep['failed']} câu lỗi (bấm Chạy lại câu lỗi).")
+            self.stage_lbl.config(
+                text=f"⚠ Dừng với {rep['failed']} câu lỗi: {rep['written']}/{rep['total']} thành công ({rep['cached']} cache) — bấm 'Xem & sửa câu lỗi' hoặc 'Tạo lại câu lỗi'."
+            )
         else:
             self.stage_lbl.config(text=f"✓ Hoàn tất lồng tiếng {rep['written']}/{rep['total']} câu ({rep['cached']} từ cache) trong {rep['elapsed']}s!")
         self._render_buttons('done')

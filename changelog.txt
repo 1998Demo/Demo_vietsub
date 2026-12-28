@@ -80,3 +80,6 @@
 
 ## v4.8.0 (2026-12-28 07:55:38)
 - fix(stability): 64-bit Win32 HWND/HMONITOR safety, async PostMessageW drag, 0x0 minimize guard, fast tab dirty-check, C:\Users\Admin\AppData\Local/TunVN/logs faulthandler crash logging & session recovery (v4.8.0)
+
+## v4.9.0 (2026-12-28 09:08:25)
+- feat(tts): KorvaTTS (hoang_nam/khanh_vy) + Kokoro + VieNeu isolated batch workers, 14 error codes, two-tier raw/timed cache, exact 84.2% progress, in-app TTS Model Manager & Failed-Cue Editor (v4.9.0)

@@ -1,81 +1,242 @@
-import json,os,subprocess,sys,tempfile,wave,venv,shutil
+"""TunVN • Isolated Local TTS Backends (KorvaTTS, Kokoro Vietnamese, VieNeu-TTS v3, Piper).
+Each backend runs in its own isolated venv under .tts/<backend>/ to prevent PyTorch / ONNX / CUDA conflicts.
+Model is loaded ONCE per voice per batch (never respawned per cue), returning per-cue worker_errors.json."""
+import json
+import os
 from pathlib import Path
-ROOT=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
-MODELS=ROOT/'models'
-VOICES={'piper':['vi_VN-vais1000-medium','vi_VN-vivos-x_low'],'kokoro':['diem_trinh','hung_thinh','mai_linh'],'vieneu':['Hải Đăng']}
-PACKAGES={'piper':['piper-tts>=1.4,<2'],'kokoro':['git+https://github.com/iamdinhthuan/Kokoro-Vietnamese.git','soundfile'],'vieneu':['vieneu']}
-def interpreter(k):
-    if k not in VOICES:raise ValueError(k)
-    return ROOT/'.tts'/k/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+import shutil
+import subprocess
+import sys
+import tempfile
+import venv
+import wave
 
-def install(k):
-    py=interpreter(k)
-    if not py.exists():venv.create(ROOT/'.tts'/k,with_pip=True)
-    subprocess.run([str(py),'-m','pip','install',*PACKAGES[k]],check=True)
-    if k=='piper':
+ROOT = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+MODELS = ROOT / 'models'
+
+VOICES = {
+    'korva': [
+        'hoang_nam', 'khanh_vy', 'gia_bao', 'huu_dat', 'quang_huy',
+        'thanh_phong', 'bao_kim', 'ngoc_huyen', 'phuong_linh', 'quynh_nhu',
+    ],
+    'piper': ['vi_VN-vais1000-medium', 'vi_VN-vivos-x_low'],
+    'kokoro': ['diem_trinh', 'hung_thinh', 'mai_linh'],
+    'vieneu': ['Hải Đăng', 'Mai Anh', 'Phạm Tuyên', 'Xuân Vĩnh', 'Ngọc Linh'],
+}
+
+PACKAGES = {
+    'korva': ['korvatts'],
+    'piper': ['piper-tts>=1.4,<2'],
+    'kokoro': ['git+https://github.com/iamdinhthuan/Kokoro-Vietnamese.git', 'soundfile'],
+    'vieneu': ['vieneu'],
+}
+
+BACKEND_LABELS = {
+    'korva': 'KorvaTTS (Local • Hoàng Nam / Khánh Vy)',
+    'vieneu': 'VieNeu-TTS v3 Turbo (Local ONNX 48kHz)',
+    'kokoro': 'Kokoro Vietnamese (Local)',
+    'piper': 'Piper TTS (Local ONNX)',
+}
+
+
+def interpreter(k):
+    if k not in VOICES:
+        raise ValueError(f'Backend không hỗ trợ: {k}')
+    return ROOT / '.tts' / k / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+
+
+def is_installed(k):
+    if k not in VOICES:
+        return False
+    return interpreter(k).is_file()
+
+
+def env_size_mb(k):
+    d = ROOT / '.tts' / k
+    if not d.is_dir():
+        return 0.0
+    total = 0
+    for p in d.rglob('*'):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return round(total / (1024 * 1024), 1)
+
+
+def backend_status(k):
+    """Return honest status dict: installed, status_text, size_mb, voices."""
+    if k not in VOICES:
+        return {'installed': False, 'status': 'Lỗi model', 'size_mb': 0.0, 'voices': []}
+    py = interpreter(k)
+    if not py.is_file():
+        return {'installed': False, 'status': 'Chưa cài đặt', 'size_mb': 0.0, 'voices': list(VOICES[k])}
+    return {'installed': True, 'status': 'Sẵn sàng', 'size_mb': env_size_mb(k), 'voices': list(VOICES[k])}
+
+
+def install(k, on_log=None):
+    """Install backend into isolated .tts/<k>/ venv (no CMD required when called from UI)."""
+    py = interpreter(k)
+    env_dir = ROOT / '.tts' / k
+    if not py.is_file():
+        if on_log:
+            on_log(f'Đang tạo môi trường độc lập cho {k}…')
+        venv.create(env_dir, with_pip=True)
+    if on_log:
+        on_log(f'Đang cài đặt gói {", ".join(PACKAGES[k])}…')
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    proc = subprocess.Popen(
+        [str(py), '-m', 'pip', 'install', *PACKAGES[k]],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+        creationflags=flags,
+    )
+    tail = []
+    for line in proc.stdout:
+        s = line.strip()
+        if s:
+            tail.append(s)
+            if len(tail) > 12:
+                tail.pop(0)
+            if on_log:
+                on_log(s[:140])
+    if proc.wait() != 0:
+        raise RuntimeError(f'Cài đặt {k} thất bại: ' + ' | '.join(tail[-3:]))
+    if k == 'piper':
         MODELS.mkdir(exist_ok=True)
         for v in VOICES[k]:
-            subprocess.run([str(py),'-m','piper.download_voices','--download-dir',str(MODELS),v],check=True)
+            subprocess.run(
+                [str(py), '-m', 'piper.download_voices', '--download-dir', str(MODELS), v],
+                check=True, creationflags=flags,
+            )
 
-def build(k,v):
-    if k=='piper':
+
+def uninstall(k):
+    """Safely remove isolated backend environment .tts/<k>/."""
+    if k not in VOICES:
+        return False
+    env_dir = ROOT / '.tts' / k
+    if env_dir.is_dir():
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return True
+    return False
+
+
+def build(k, v):
+    """Instantiate model ONCE per voice inside the isolated worker process."""
+    if k == 'korva':
+        from korvatts import TTS
+        model = TTS()
+
+        def say(text, path):
+            wav, _ = model.synthesize(text, voice=v, lang='vi', total_steps=32)
+            model.save_audio(wav, str(path))
+
+        return say
+    if k == 'piper':
         from piper import PiperVoice
-        model=PiperVoice.load(str(MODELS/(v+'.onnx')))
-        def say(text,path):
-            with wave.open(str(path),'wb') as f:model.synthesize_wav(text,f)
-    elif k=='kokoro':
+        model = PiperVoice.load(str(MODELS / (v + '.onnx')))
+
+        def say(text, path):
+            with wave.open(str(path), 'wb') as f:
+                model.synthesize_wav(text, f)
+
+        return say
+    if k == 'kokoro':
         from kokoro_vietnamese import KokoroVietnamese
         import soundfile as sf
-        model=KokoroVietnamese(device='cpu',voice=v)
-        def say(text,path):
-            audio,_=model.synthesize(text)
-            sf.write(str(path),audio,24000)
-    elif k=='vieneu':
-        from vieneu import Vieneu
-        model=Vieneu(backend='onnx')
-        def say(text,path):
-            model.save(model.infer(text,voice=v),str(path))
-    else:raise ValueError(k)
-    return say
+        model = KokoroVietnamese(device='cpu', voice=v)
 
-def worker(k,folder):
-    jobs=json.loads((folder/'jobs.json').read_text(encoding='utf8'))
+        def say(text, path):
+            audio, _ = model.synthesize(text)
+            sf.write(str(path), audio, 24000)
+
+        return say
+    if k == 'vieneu':
+        from vieneu import Vieneu
+        model = Vieneu(backend='onnx')
+
+        def say(text, path):
+            model.save(model.infer(text, voice=v), str(path))
+
+        return say
+    raise ValueError(f'Backend không hỗ trợ: {k}')
+
+
+def worker(k, folder):
+    """Batch worker: loads model ONCE per voice, synthesizes all queued cues, records per-cue errors."""
+    jobs = json.loads((folder / 'jobs.json').read_text(encoding='utf8'))
+    errors = {}
     for v in dict.fromkeys(j['voice'] for j in jobs):
-        say=build(k,v)
-        for j in jobs:
-            if j['voice']==v:
-                i=int(j['id'])
-                print('DM_TTS',i,flush=True)
-                say(j['text'],folder/f'{i:04}.wav')
+        group = [x for x in jobs if x['voice'] == v]
+        try:
+            say = build(k, v)
+        except Exception as exc:
+            for j in group:
+                errors[str(j['id'])] = f'MODEL_LOAD_FAILED: Nạp giọng {v}: {exc}'[:450]
+            continue
+        for j in group:
+            i = int(j['id'])
+            target = folder / f'{i:04}.wav'
+            tmp = folder / f'{i:04}.tmp.wav'
+            try:
+                say(j['text'], tmp)
+                tmp.replace(target)
+            except Exception as exc:
+                errors[str(i)] = f'{type(exc).__name__}: {exc}'[:450]
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            print('DM_TTS', i, flush=True)
         del say
+    (folder / 'worker_errors.json').write_text(json.dumps(errors, ensure_ascii=False), encoding='utf8')
 
-def generate(k,jobs,folder,log):
-    py=interpreter(k)
-    if not py.exists():raise ValueError('Chạy Cai_TTS.cmd để cài '+k)
-    (folder/'jobs.json').write_text(json.dumps(jobs,ensure_ascii=False),encoding='utf8')
+
+def generate(k, jobs, folder, log=None, cancel_ev=None):
+    """Run a single persistent isolated worker subprocess for a whole batch of cues."""
+    py = interpreter(k)
+    if not py.is_file():
+        raise RuntimeError(f'MODEL_NOT_FOUND: Chưa cài môi trường {k}. Mở Quản lý model để cài đặt.')
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'jobs.json').write_text(json.dumps(jobs, ensure_ascii=False), encoding='utf8')
     from collections import deque
-    tail=deque(maxlen=8)
-    with subprocess.Popen([str(py),'-u',str(ROOT/'channels.py'),'worker',k,str(folder)],
-            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace',
-            env={**os.environ,'PYTHONUTF8':'1'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as proc:
+    tail = deque(maxlen=10)
+    script_path = Path(__file__).resolve()
+    with subprocess.Popen(
+        [str(py), '-u', str(script_path), 'worker', k, str(folder)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace',
+        env={**os.environ, 'PYTHONUTF8': '1'},
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    ) as proc:
         for line in proc.stdout:
-            if line.startswith('DM_TTS '):log(k+' · câu '+line.strip().split()[-1])
-            else:tail.append(line[-200:])
-        if proc.wait():raise RuntimeError(k+' · '+''.join(tail)[-850:])
-    for j in jobs:
-        if not (folder/("%04d.wav"%j['id'])).is_file():raise ValueError('Thiếu WAV ID '+str(j['id']))
+            if cancel_ev is not None and cancel_ev.is_set():
+                proc.terminate()
+                break
+            if line.startswith('DM_TTS '):
+                if log:
+                    log(k + ' · câu ' + line.strip().split()[-1])
+            else:
+                tail.append(line[-200:])
+        rc = proc.wait()
+        if rc and not (cancel_ev is not None and cancel_ev.is_set()):
+            raise RuntimeError(f'WORKER_CRASH: {k} · ' + ''.join(tail)[-850:])
+    report = folder / 'worker_errors.json'
+    return json.loads(report.read_text(encoding='utf8')) if report.is_file() else {}
 
-if __name__=='__main__':
-    action,k=sys.argv[1:3]
-    if action=='worker':worker(k,Path(sys.argv[3]))
-    elif action=='install':install(k)
-    elif action=='test':
+
+if __name__ == '__main__':
+    action, k = sys.argv[1:3]
+    if action == 'worker':
+        worker(k, Path(sys.argv[3]))
+    elif action == 'install':
+        install(k, on_log=print)
+    elif action == 'test':
         with tempfile.TemporaryDirectory() as tmp:
-            generate(k,[dict(id=1,voice=VOICES[k][0],text='Xin chào, đây là bản thử giọng tiếng Việt của DM Tool.')],Path(tmp),print)
-            dest=ROOT/('Thu_'+k+'.wav')
-            shutil.copyfile(Path(tmp)/'0001.wav',dest)
+            errs = generate(k, [dict(id=1, voice=VOICES[k][0], text='Xin chào, đây là bản thử giọng tiếng Việt của TunVN.')], Path(tmp), print)
+            if errs:
+                raise RuntimeError(str(errs))
+            dest = ROOT / f'Thu_{k}.wav'
+            shutil.copyfile(Path(tmp) / '0001.wav', dest)
             print(dest)
-    elif action=='voices' and k=='vieneu':
-        from vieneu import Vieneu
-        print(Vieneu(backend='onnx').list_preset_voices())
-

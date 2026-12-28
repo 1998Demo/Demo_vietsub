@@ -229,6 +229,8 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'realtime_audio_mixer',
         '--hidden-import', 'local_tts_hub',
         '--hidden-import', 'voice_studio',
+        '--hidden-import', 'channels',
+        '--hidden-import', 'tts_diagnostics',
         '--hidden-import', 'subtitle_style_panel',
         '--hidden-import', 'crash_logger',
         '--hidden-import', 'session_recovery',
