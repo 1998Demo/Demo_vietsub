@@ -1,30 +1,52 @@
+import importlib as _importlib
+
+
+class _LazyModule:
+    """Zero-cost lazy module proxy: defers heavy dialog/AI/TTS imports until first attribute access."""
+    __slots__ = ('_name', '_mod')
+
+    def __init__(self, name):
+        object.__setattr__(self, '_name', name)
+        object.__setattr__(self, '_mod', None)
+
+    def _load(self):
+        mod = object.__getattribute__(self, '_mod')
+        if mod is None:
+            mod = _importlib.import_module(object.__getattribute__(self, '_name'))
+            object.__setattr__(self, '_mod', mod)
+        return mod
+
+    def __getattr__(self, item):
+        return getattr(self._load(), item)
+
+
 import branding_manager
-import voice_studio
+voice_studio = _LazyModule('voice_studio')
 import themes
 import icons
 import icon_system
 import header
 import media_library
 import playback_engine
-import export_dialog
+export_dialog = _LazyModule('export_dialog')
 import timeline
 import timeline_context
-import stt_studio
+stt_studio = _LazyModule('stt_studio')
 import font_manager
 import gemini_provider
-import gemini_settings_dialog
-import chatgpt_oauth_provider
-import chatgpt_account_dialog
+gemini_settings_dialog = _LazyModule('gemini_settings_dialog')
+chatgpt_oauth_provider = _LazyModule('chatgpt_oauth_provider')
+chatgpt_account_dialog = _LazyModule('chatgpt_account_dialog')
 import performance_engine
 import hardware_manager
-import subtitle_style_panel
+subtitle_style_panel = _LazyModule('subtitle_style_panel')
 import subtitle_renderer
-import blur_engine
-import blur_panel
-import color_engine
-import color_panel
+blur_engine = _LazyModule('blur_engine')
+blur_panel = _LazyModule('blur_panel')
+color_engine = _LazyModule('color_engine')
+color_panel = _LazyModule('color_panel')
 import realtime_audio_mixer
-import workspace_reset
+workspace_reset = _LazyModule('workspace_reset')
 import ui_perf_monitor
 from bisect import bisect_right
 import tkinter as tk

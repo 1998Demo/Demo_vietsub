@@ -71,3 +71,6 @@
 
 ## v4.7.0 (2026-12-28 07:07:07)
 - feat(fonts): install 16 new Vietnamese TTF fonts (TH Super Dessert, TH Cungcap 8, TH Yorkmade, TH Nhatban 2, TH Hoaico 2, TH The Mantra Key, TH Bungee, TH Queen Rocker & full Nunito pack) (v4.7.0)
+
+## v4.7.1 (2026-12-28 07:16:04)
+- fix(startup): lazy-load heavy modules & SSL client, eliminate 93-font GDI lock storm, instant Splash & global windowed crash guards (v4.7.1)

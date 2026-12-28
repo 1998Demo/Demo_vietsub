@@ -29,8 +29,19 @@ def get_resource_path(*parts):
 
 
 def setup_frozen_environment():
-    """Ensure TunVN/bin (ffmpeg, ffprobe, ffplay) is on PATH and UTF-8 is enabled in frozen mode."""
+    """Ensure TunVN/bin (ffmpeg, ffprobe, ffplay) is on PATH, UTF-8 is enabled, and stdout/stderr are never None in windowed EXE."""
     os.environ.setdefault('PYTHONUTF8', '1')
+    # Prevent 'NoneType' object has no attribute 'write' crashes in --windowed PyInstaller EXE
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+        except Exception:
+            pass
+    if sys.stderr is None:
+        try:
+            sys.stderr = open(os.devnull, 'w', encoding='utf-8')
+        except Exception:
+            pass
     root = get_app_root()
     candidates = [root / 'bin', get_bundle_dir() / 'bin', root]
     cur_path = os.environ.get('PATH', '')

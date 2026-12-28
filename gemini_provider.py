@@ -656,25 +656,35 @@ class GeminiProvider:
         self._httpx_client = None
         self._session = None
         self._http2_enabled = False
-        # Prefer httpx with true HTTP/2 multiplexing over a single persistent TLS pool (fastest!)
-        if _httpx is not None:
-            use_h2 = self.base_url.startswith('https://')
-            try:
-                self._httpx_client = _httpx.Client(
-                    http2=use_h2,
-                    limits=_httpx.Limits(max_connections=32, max_keepalive_connections=24, keepalive_expiry=90.0),
-                    timeout=_httpx.Timeout(connect=8.0, read=90.0, write=15.0, pool=20.0),
-                    headers={'Accept-Encoding': 'gzip, deflate'},
-                )
-                self._http2_enabled = use_h2
-            except Exception:
-                self._httpx_client = None
-        if self._httpx_client is None and _requests is not None:
-            s = _requests.Session()
-            ad = _HTTPAdapter(pool_connections=8, pool_maxsize=16)
-            s.mount('https://', ad)
-            s.mount('http://', ad)
-            self._session = s
+        self._client_init_done = False
+        self._client_lock = threading.Lock()
+
+    def _ensure_http_client(self):
+        if self._client_init_done:
+            return
+        with self._client_lock:
+            if self._client_init_done:
+                return
+            self._client_init_done = True
+            # Prefer httpx with true HTTP/2 multiplexing over a single persistent TLS pool (fastest!)
+            if _httpx is not None:
+                use_h2 = self.base_url.startswith('https://')
+                try:
+                    self._httpx_client = _httpx.Client(
+                        http2=use_h2,
+                        limits=_httpx.Limits(max_connections=32, max_keepalive_connections=24, keepalive_expiry=90.0),
+                        timeout=_httpx.Timeout(connect=8.0, read=90.0, write=15.0, pool=20.0),
+                        headers={'Accept-Encoding': 'gzip, deflate'},
+                    )
+                    self._http2_enabled = use_h2
+                except Exception:
+                    self._httpx_client = None
+            if self._httpx_client is None and _requests is not None:
+                s = _requests.Session()
+                ad = _HTTPAdapter(pool_connections=8, pool_maxsize=16)
+                s.mount('https://', ad)
+                s.mount('http://', ad)
+                self._session = s
 
     def set_api_key(self, key):
         self._api_key = (key or '').strip()
@@ -711,6 +721,7 @@ class GeminiProvider:
     def _request_json(self, method, path, params=None, body=None, timeout=60, job_id=''):
         if not self._api_key:
             raise GeminiAPIError(401, 'Chưa cấu hình Google Gemini API Key.')
+        self._ensure_http_client()
         url = f'{self.base_url}{path}'
         if params:
             url += '?' + urlencode(params)
