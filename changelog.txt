@@ -152,3 +152,9 @@
 
 ## v5.13.0 (2026-12-28 22:18:36)
 - feat(text): upgrade 10 professional motion text effects with real-time preview and timeline synchronization
+
+## v5.14.0 (2026-12-28 22:35:41)
+- feat(tts): integrate TunVN Giong Phim (v3turbo) 8 cinema voice presets & FFmpeg mastering
+
+## v5.14.0 (2026-12-28 22:37:57)
+- feat(tts): integrate TunVN Giong Phim (v3turbo) 8 cinema voice presets & FFmpeg mastering

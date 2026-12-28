@@ -14,6 +14,19 @@ import wave
 ROOT = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
 MODELS = ROOT / 'models'
 
+# Character labels are local presets, not speaker identities (TunVN • Giọng phim tiếng Việt).
+CINEMA = {
+    # speaker, pitch (semitones), pace, warmth (dB)
+    'Tào Tháo · Trầm uy quyền': ('Anh Khôi', -1.2, 0.94, 2.0),
+    'Quân sư · Điềm tĩnh': ('Thanh Bình', -0.5, 0.96, 1.2),
+    'Tướng quân · Dứt khoát': ('Mạnh Dũng', -0.7, 1.02, 1.5),
+    'Nam kể chuyện · Ấm sâu': ('Thái Sơn', -0.6, 0.95, 2.2),
+    'Nam trẻ · Dịu dàng': ('Xuân Vĩnh', 0, 0.98, 1.3),
+    'Nữ kể chuyện · Ấm áp': ('Ngọc Linh', -0.3, 0.96, 1.6),
+    'Nữ cổ trang · Trầm tĩnh': ('Kim Thanh', -0.5, 0.94, 1.4),
+    'Nữ trẻ · Hoạt ngôn': ('Trúc Ly', 0, 1.06, 0.8),
+}
+
 VOICES = {
     'korva': [
         'hoang_nam', 'khanh_vy', 'gia_bao', 'huu_dat', 'quang_huy',
@@ -22,6 +35,7 @@ VOICES = {
     'piper': ['vi_VN-vais1000-medium', 'vi_VN-vivos-x_low'],
     'kokoro': ['diem_trinh', 'hung_thinh', 'mai_linh'],
     'vieneu': ['Hải Đăng', 'Mai Anh', 'Phạm Tuyên', 'Xuân Vĩnh', 'Ngọc Linh'],
+    'v3turbo': list(CINEMA),
 }
 
 PACKAGES = {
@@ -29,9 +43,11 @@ PACKAGES = {
     'piper': ['piper-tts>=1.4,<2'],
     'kokoro': ['git+https://github.com/iamdinhthuan/Kokoro-Vietnamese.git', 'soundfile'],
     'vieneu': ['vieneu'],
+    'v3turbo': ['vieneu'],
 }
 
 BACKEND_LABELS = {
+    'v3turbo': 'VieNeu v3 Turbo • Giọng Phim (8 vai điện ảnh)',
     'korva': 'KorvaTTS (Local • Hoàng Nam / Khánh Vy)',
     'vieneu': 'VieNeu-TTS v3 Turbo (Local ONNX 48kHz)',
     'kokoro': 'Kokoro Vietnamese (Local)',
@@ -163,9 +179,56 @@ def build(k, v):
     raise ValueError(f'Backend không hỗ trợ: {k}')
 
 
+def cinema_audio(source, dest, preset):
+    """Apply 48 kHz FFmpeg cinema voice mastering (pitch, pace, 195Hz warmth EQ, limiter)."""
+    _, semitones, pace, gain = CINEMA[preset]
+    ratio = 2 ** (semitones / 12)
+    rate = round(48000 * ratio)
+    chain = (
+        f'aresample=48000,asetrate={rate},aresample=48000,atempo={pace / ratio:.6f},'
+        f'equalizer=f=195:t=q:w=0.85:g={gain},alimiter=limit=0.93:level=0:latency=1'
+    )
+    subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(source),
+         '-af', chain, '-ac', '1', '-c:a', 'pcm_s16le', str(dest)],
+        check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    with wave.open(str(dest), 'rb') as w:
+        if not w.getnframes():
+            raise ValueError('Âm thanh trống')
+
+
+def cinema_worker(jobs, folder):
+    """Batch worker for v3turbo Giọng Phim channel using VieNeu() + FFmpeg cinema mastering."""
+    if not shutil.which('ffmpeg'):
+        raise RuntimeError('Cần cài FFmpeg và thêm vào PATH.')
+    from vieneu import Vieneu
+    model = Vieneu()
+    catalog = list(model.list_preset_voices())
+    speakers = {}
+    for preset in dict.fromkeys(j['voice'] for j in jobs):
+        speaker = CINEMA[preset][0]
+        hits = [vid for label, vid in catalog if speaker.casefold() in (str(label) + ' ' + str(vid)).casefold()]
+        if len(hits) != 1:
+            raise ValueError(f'Không xác định được giọng {speaker}. Hãy thử cấu hình khác hoặc kiểm tra phiên bản VieNeu.')
+        speakers[preset] = speaker
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        for j in jobs:
+            i = int(j['id'])
+            print('DM_TTS', i, flush=True)
+            raw = Path(tmp) / f'{i}.wav'
+            audio = model.infer(j['text'], voice=speakers[j['voice']])
+            model.save(audio, str(raw))
+            cinema_audio(raw, folder / f'{i:04}.wav', j['voice'])
+
+
 def worker(k, folder):
     """Batch worker: loads model ONCE per voice, synthesizes all queued cues, records per-cue errors."""
     jobs = json.loads((folder / 'jobs.json').read_text(encoding='utf8'))
+    if k == 'v3turbo':
+        cinema_worker(jobs, folder)
+        (folder / 'worker_errors.json').write_text('{}', encoding='utf8')
+        return
     errors = {}
     for v in dict.fromkeys(j['voice'] for j in jobs):
         group = [x for x in jobs if x['voice'] == v]

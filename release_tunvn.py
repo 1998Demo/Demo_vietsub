@@ -37,7 +37,7 @@ MANAGED_APP_ENTRIES = ('TunVN.exe', '_internal', 'assets', 'version.json', 'chan
 USER_PRESERVED_DIRS = ('models', 'config', 'outputs', 'projects', 'runtime')
 
 SYNC_SOURCE_GLOBS = (
-    '*.py', 'AGENTS.md', 'version.json', 'changelog.txt', 'release_tunvn.bat',
+    '*.py', 'AGENTS.md', 'Giong_phim.md', 'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
 )
 
 SECRET_PATTERNS = (
@@ -295,7 +295,7 @@ def _sync_commit_and_push(commit_msg):
             if p.is_file():
                 shutil.copy2(p, GIT_REPO_DIR / p.name)
     # Sync fonts/licenses/manifests/modules/tools (NEVER push >50MB binary AI weights to Git!)
-    for rel_dir in ('assets/fonts', 'modules/subtitle_remover', 'tools', 'resources/licenses', 'resources/manifests'):
+    for rel_dir in ('assets/fonts', 'example', 'modules/subtitle_remover', 'tools', 'resources/licenses', 'resources/manifests'):
         sdir = SRC_DIR / rel_dir
         if not sdir.is_dir():
             continue
