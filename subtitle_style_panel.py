@@ -1059,29 +1059,49 @@ class LiveSubtitleStylePanel(tk.Frame):
 
         bx = self._font_btn.winfo_rootx()
         by = self._font_btn.winfo_rooty() + self._font_btn.winfo_height() + 2
-        bw = max(230, self._font_btn.winfo_width())
-        bh = 10 * 38 + 12
+        bw = max(246, self._font_btn.winfo_width())
+        n_fonts = len(font_manager.CURATED_10_FONTS)
+        bh = min(460, n_fonts * 38 + 12)
         sh = self.ui.r.winfo_screenheight()
         if by + bh > sh - 24:
             by = max(24, self._font_btn.winfo_rooty() - bh - 4)
         pop.geometry(f'{bw}x{bh}+{bx}+{by}')
 
-        frame = tk.Frame(pop, bg=p['modal_bg'], padx=4, pady=4,
+        outer = tk.Frame(pop, bg=p['modal_bg'],
                          highlightthickness=1, highlightbackground=p['border_primary'])
-        frame.pack(fill='both', expand=True)
+        outer.pack(fill='both', expand=True)
+
+        cv = tk.Canvas(outer, bg=p['modal_bg'], bd=0, highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient='vertical', command=cv.yview)
+        frame = tk.Frame(cv, bg=p['modal_bg'], padx=4, pady=4)
+        win_id = cv.create_window((0, 0), window=frame, anchor='nw')
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        cv.pack(side='left', fill='both', expand=True)
+
+        frame.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
+        cv.bind('<Configure>', lambda e: cv.itemconfigure(win_id, width=e.width))
+
+        def _on_wheel(ev):
+            cv.yview_scroll(int(-1 * (ev.delta / 120)), 'units')
+            return 'break'
+
+        pop.bind('<MouseWheel>', _on_wheel)
+        cv.bind('<MouseWheel>', _on_wheel)
 
         cur_low = (cur_font or '').strip().lower()
         pop._photos = []
+        img_w = max(180, bw - 26)
         for fn in font_manager.CURATED_10_FONTS:
             is_sel = (fn.lower() == cur_low)
             row_bg = p['accent_bg'] if is_sel else p['modal_bg']
             ph = font_manager.render_font_name_photo(
-                fn, w=bw - 12, h=36, bg_hex=row_bg, fg_hex=p['text_primary'],
+                fn, w=img_w, h=36, bg_hex=row_bg, fg_hex=p['text_primary'],
                 selected=is_sel, accent_hex=p['accent'],
             )
             pop._photos.append(ph)
 
-            def _on_enter(_e, f_name=fn, b_ref=None):
+            def _on_enter(_e, f_name=fn):
                 if c is not None:
                     c['style']['font'] = f_name
                     self.ui._draw_overlays(dragging_clip=c)
@@ -1091,8 +1111,8 @@ class LiveSubtitleStylePanel(tk.Frame):
                 self._close_font_popup(restore=False)
                 # Keep valid weight for new family
                 wts = font_manager.get_font_weights(f_name)
-                cur_w = (c['style'] if c else self.ui.default_sub_style).get('weight', 'ExtraBold')
-                new_w = cur_w if cur_w in wts else ('ExtraBold' if 'ExtraBold' in wts else ('Bold' if 'Bold' in wts else wts[0]))
+                cur_w = (c['style'] if c else self.ui.default_sub_style).get('weight', 'Black')
+                new_w = cur_w if cur_w in wts else ('Black' if 'Black' in wts else ('ExtraBold' if 'ExtraBold' in wts else ('Bold' if 'Bold' in wts else wts[0])))
                 self._apply_style(c, {'font': f_name, 'weight': new_w}, mark_undo=True, redraw_panel=True)
                 self.ui.inspector()
 
@@ -1102,6 +1122,7 @@ class LiveSubtitleStylePanel(tk.Frame):
             )
             btn.pack(fill='x', pady=1)
             btn.bind('<Enter>', _on_enter)
+            btn.bind('<MouseWheel>', _on_wheel)
 
         pop.bind('<Escape>', lambda _e: self._close_font_popup(restore=True))
         pop.bind('<FocusOut>', lambda _e: self.after(80, lambda: self._close_font_popup(restore=True) if self._font_popup and not self._font_popup.focus_displayof() else None))

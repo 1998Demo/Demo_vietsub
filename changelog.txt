@@ -86,3 +86,6 @@
 
 ## v4.10.0 (2026-12-28 09:28:51)
 - feat(translation-turbo): High-Performance Qwen3 Turbo Engine (Siêu nhanh/Cân bằng/Chất lượng cao), real Ollama GPU/VRAM/tok-s profiler, lean src->text prompt, dynamic batching & 2-tier RAM+Disk cache (v4.10.0)
+
+## v4.10.1 (2026-12-28 09:35:30)
+- fix(fonts-ui): add scrollable mouse-wheel font dropdown in Subtitle & Text panel so all 18 Vietnamese fonts (including 8 new TH/Bungee fonts) are visible and selectable (v4.10.1)
