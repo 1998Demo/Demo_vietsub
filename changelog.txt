@@ -170,3 +170,6 @@
 
 ## v5.18.0 (2026-12-28 23:42:38)
 - feat(player): integrate TunVN_PlayerFix windowed PCM audio streaming and instant seek/resume
+
+## v5.19.0 (2026-12-28 23:55:41)
+- feat(text-fx): live animated effect cards unified with preview/export renderer and word-level timing

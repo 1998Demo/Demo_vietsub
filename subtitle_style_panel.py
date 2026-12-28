@@ -1107,6 +1107,24 @@ class LiveSubtitleStylePanel(tk.Frame):
             except Exception:
                 pass
             self._fx_anim_tok = None
+        card_tok = getattr(self, '_fx_card_anim_tok', None)
+        if card_tok:
+            try:
+                self.after_cancel(card_tok)
+            except Exception:
+                pass
+            self._fx_card_anim_tok = None
+        # Restore hovered card back to its static hero frame cleanly
+        active_card = getattr(self, '_fx_card_anim_target', None)
+        self._fx_card_anim_target = None
+        if active_card is not None:
+            lbl_w, hero_ph = active_card
+            try:
+                if lbl_w.winfo_exists():
+                    lbl_w.configure(image=hero_ph)
+                    lbl_w._cur_ph = hero_ph
+            except Exception:
+                pass
         if restore and getattr(self, '_fx_hover_orig', None) is not None:
             cl, old_fx = self._fx_hover_orig
             self._fx_hover_orig = None
@@ -1189,13 +1207,16 @@ class LiveSubtitleStylePanel(tk.Frame):
             highlightthickness=1, bd=0, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10),
         ).pack(fill='x', pady=(0, 6))
 
-        # 3. Exact 2-Column x 5-Row Premium 10 Effects Grid ("TunVN" real thumbnails §02)
+        # 3. Exact 2-Column x 5-Row Premium 10 Effects Grid (Real Unified Engine Hero + 1.5s Hover Loop!)
         items = list(TE.PREMIUM_EFFECT_CATALOG)
         grid = tk.Frame(f, bg=p['main_panel_bg'])
         grid.pack(fill='x', pady=(0, 8))
         grid.columnconfigure(0, weight=1, uniform='fxcol')
         grid.columnconfigure(1, weight=1, uniform='fxcol')
         self._fx_card_photos = []
+        # Stop card animations automatically if tab is hidden / unmapped (§8)
+        grid.bind('<Unmap>', lambda _e: self._stop_fx_preview(restore=True))
+        grid.bind('<Destroy>', lambda _e: self._stop_fx_preview(restore=False))
 
         for idx, fx_item in enumerate(items):
             eid = fx_item['id']
@@ -1208,11 +1229,12 @@ class LiveSubtitleStylePanel(tk.Frame):
                             highlightthickness=bd_w, cursor='hand2')
             card.grid(row=idx // 2, column=idx % 2, sticky='nsew', padx=4, pady=4)
 
-            pil_th = TE.render_effect_thumbnail_pil(eid, w=134, h=52, bg_hex=card_bg, text='TunVN')
+            pil_th = TE.render_effect_thumbnail_pil(eid, w=134, h=52, bg_hex=card_bg, text='TunVN', accent_hex=p['accent'])
             ph = ImageTk.PhotoImage(pil_th)
             self._fx_card_photos.append(ph)
 
             lbl_img = tk.Label(card, image=ph, bg=card_bg, bd=0, cursor='hand2')
+            lbl_img._cur_ph = ph
             lbl_img.pack(fill='x', padx=2, pady=(4, 0))
             lbl_nm = tk.Label(card, text=fx_item['short'], bg=card_bg,
                               fg=p['accent'] if is_sel else p['text_secondary'],
@@ -1222,12 +1244,32 @@ class LiveSubtitleStylePanel(tk.Frame):
                 tk.Label(card, text='✓', bg=p['accent'], fg=p['active_button_text'],
                          font=('Segoe UI Bold', -9), padx=4, pady=0).place(relx=1.0, x=-5, y=5, anchor='ne')
 
-            def _on_enter(_ev, eid0=eid, cd=card, sel0=is_sel):
+            def _on_enter(_ev, eid0=eid, cd=card, sel0=is_sel, li=lbl_img, hero_ph=ph, cbg=card_bg, acc=p['accent']):
                 if not sel0:
-                    cd.configure(highlightbackground=p['accent'], highlightthickness=1)
+                    cd.configure(highlightbackground=acc, highlightthickness=1)
                 self._stop_fx_preview(restore=False)
                 if getattr(self, '_fx_hover_orig', None) is None:
                     self._fx_hover_orig = (c, c['style'].get('effect', 'none'))
+                # Start 1.5s looping live card animation using the real unified Text Effects Engine (§4, §7, §8)
+                self._fx_card_anim_target = (li, hero_ph)
+                t_start = __import__('time').perf_counter()
+
+                def _card_tick():
+                    if not li.winfo_exists() or getattr(self, '_fx_card_anim_target', None) is None:
+                        self._fx_card_anim_tok = None
+                        return
+                    el_ms = ((__import__('time').perf_counter() - t_start) * 1000.0) % 1500.0
+                    frm = TE.render_effect_preview_frame_pil(
+                        eid0, local_ms=el_ms, clip_dur_ms=1500, w=134, h=52,
+                        bg_hex=cbg, text='TunVN', accent_hex=acc,
+                    )
+                    fph = ImageTk.PhotoImage(frm)
+                    li.configure(image=fph)
+                    li._cur_ph = fph
+                    self._fx_card_anim_tok = self.after(55, _card_tick)
+
+                _card_tick()
+
                 def _apply_hover():
                     self._fx_hover_tok = None
                     c['style']['effect'] = eid0
@@ -1236,6 +1278,14 @@ class LiveSubtitleStylePanel(tk.Frame):
                 self._fx_hover_tok = self.after(95, _apply_hover)
 
             def _on_leave(_ev, cd=card, sel0=is_sel):
+                # Ignore internal Enter/Leave between card container and child labels
+                try:
+                    wx, wy = cd.winfo_pointerxy()
+                    under = cd.winfo_containing(wx, wy)
+                    if under is not None and (under is cd or str(under).startswith(str(cd) + '.')):
+                        return
+                except Exception:
+                    pass
                 if not sel0:
                     cd.configure(highlightbackground=p['border_primary'], highlightthickness=1)
                 self._stop_fx_preview(restore=True)
@@ -1250,13 +1300,26 @@ class LiveSubtitleStylePanel(tk.Frame):
                 w_b.bind('<Leave>', _on_leave)
                 w_b.bind('<Button-1>', _on_click)
 
-        # 4. ĐIỀU CHỈNH HIỆU ỨNG (only sliders relevant to active effect + quick speed marks §13)
+        # 4. ĐIỀU CHỈNH HIỆU ỨNG (only sliders relevant to active effect + quick speed & direction marks §5)
         fx_meta = TE.EFFECT_BY_ID.get(cur_eid, {})
         param_keys = fx_meta.get('params', ())
         if param_keys:
             self._divider(f, pady=4)
             tk.Label(f, text='ĐIỀU CHỈNH HIỆU ỨNG', bg=p['main_panel_bg'], fg=p['text_muted'],
                      font=('Segoe UI Semibold', -9), anchor='w').pack(fill='x', pady=(0, 3))
+            if 'fx_angle' in param_keys:
+                dir_r = tk.Frame(f, bg=p['main_panel_bg'])
+                dir_r.pack(fill='x', pady=(0, 4))
+                cur_ang = int(round(float(st.get('fx_angle', 90 if cur_eid == 'smooth_slide' else 45)))) % 360
+                for d_lbl, d_ang in (('↑ Lên', 90), ('↓ Xuống', 270), ('← Trái', 0), ('→ Phải', 180)):
+                    on_d = abs(cur_ang - d_ang) <= 10
+                    tk.Button(
+                        dir_r, text=d_lbl,
+                        command=lambda a0=d_ang: self._apply_style(c, {'fx_angle': a0}, mark_undo=True, redraw_panel=True),
+                        bg=p['accent'] if on_d else p['card_bg'],
+                        fg=p['active_button_text'] if on_d else p['text_secondary'],
+                        bd=0, padx=3, pady=2, cursor='hand2', font=('Segoe UI Semibold' if on_d else 'Segoe UI', -9),
+                    ).pack(side='left', fill='x', expand=True, padx=1)
             if 'fx_speed' in param_keys:
                 sp_r = tk.Frame(f, bg=p['main_panel_bg'])
                 sp_r.pack(fill='x', pady=(0, 4))

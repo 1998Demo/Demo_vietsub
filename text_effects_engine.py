@@ -316,24 +316,48 @@ STYLE_PRESETS = [
 # =============================================================================
 # 05. REALTIME FRAME EVALUATOR (SHARED BY PREVIEW & EXPORT §15, §18)
 # =============================================================================
-def eval_effect_state(style, local_ms, clip_dur_ms):
+def eval_effect_state(style, local_ms, clip_dur_ms, words=None):
     """Compute exact visual/transform state at timestamp local_ms inside clip of length clip_dur_ms.
-    Deterministic & timestamp-driven (never frame-counter dependent!)."""
+    Deterministic & timestamp-driven (never frame-counter dependent!).
+    Uses optional STT word timestamps (`words=[{'w':..., 'a':..., 'b':...}]`) for Karaoke Sync & Dynamic Pop."""
     eid = resolve_effect_id(style.get('effect', 'none'))
     intensity = clamp(float(style.get('fx_intensity', 65)) / 100.0, 0.0, 1.0)
     speed = max(0.1, min(5.0, float(style.get('fx_speed', 1.0))))
-    dur_ms = max(50.0, min(float(clip_dur_ms or 2000) * 0.75, float(style.get('fx_dur', 0.40)) * 1000.0))
+    dur_ms = max(50.0, min(float(clip_dur_ms or 2000) * 0.75, float(style.get('fx_dur', 0.45)) * 1000.0))
     delay_ms = max(0.0, float(style.get('fx_delay', 0.0)) * 1000.0)
     blur_amt = clamp(float(style.get('fx_blur', 40)) / 100.0, 0.0, 1.0)
     glow_amt = clamp(float(style.get('fx_glow', 55)) / 100.0, 0.0, 1.0)
     depth_px = max(0.0, float(style.get('fx_depth', 8)))
-    fx_angle = float(style.get('fx_angle', 45))
+    fx_angle = float(style.get('fx_angle', 90 if eid == 'smooth_slide' else 45))
 
     t_in = clamp((float(local_ms) - delay_ms) / max(1.0, dur_ms / speed), 0.0, 1.0)
     rem_ms = max(0.0, float(clip_dur_ms or 2000) - float(local_ms))
     t_out = clamp(1.0 - rem_ms / max(1.0, dur_ms / speed), 0.0, 1.0)
     sec = float(local_ms) / 1000.0 * speed
     clip_frac = clamp(float(local_ms) / max(1.0, float(clip_dur_ms or 2000)), 0.0, 1.0)
+
+    # Optional real word-level progress from Whisper/STT word timestamps
+    word_prog = clamp(clip_frac * speed, 0.0, 1.0)
+    active_word_idx = -1
+    if words and isinstance(words, list) and len(words) > 0:
+        w0 = float(words[0].get('a', 0))
+        abs_t = w0 + float(local_ms) * speed
+        total_w = len(words)
+        for wi, wd in enumerate(words):
+            wa = float(wd.get('a', 0))
+            wb = max(wa + 1.0, float(wd.get('b', wa + 200.0)))
+            if abs_t < wa:
+                word_prog = wi / float(total_w)
+                active_word_idx = max(0, wi - 1)
+                break
+            if wa <= abs_t <= wb:
+                sub_p = (abs_t - wa) / (wb - wa)
+                word_prog = (wi + sub_p) / float(total_w)
+                active_word_idx = wi
+                break
+        else:
+            word_prog = 1.0
+            active_word_idx = total_w - 1
 
     out = {
         'id': eid,
@@ -345,76 +369,81 @@ def eval_effect_state(style, local_ms, clip_dur_ms):
         'char_frac': 1.0,
         'reveal_frac': 1.0,
         'word_frac': -1.0,
-        'visual_mode': 'normal',  # normal | gold_pop | neon | double_stroke | gradient | 3d | deep_shadow | cute | glitch | sparkle | karaoke | word_pop | speech_color
+        'active_word_idx': active_word_idx,
+        'visual_mode': 'normal',
         'glow_px': 0.0,
         'depth_px': depth_px,
         'fx_angle': fx_angle,
         'intensity': intensity,
+        'rgb_offset_px': 0.0,
+        'sweep_pos': -1.0,
     }
 
     # --- PROFESSIONAL 10 MOTION TEXT EFFECTS (§03..§12) ---
     if eid == 'cinematic_reveal':
-        eff_d = min(max(80.0, dur_ms / speed), float(clip_dur_ms or 2000) * 0.45)
-        e = 1.0 - pow(1.0 - clamp(float(local_ms) / max(1.0, eff_d), 0.0, 1.0), 3)
+        eff_d = min(max(120.0, dur_ms / speed), float(clip_dur_ms or 2000) * 0.55)
+        e = 1.0 - pow(1.0 - clamp((float(local_ms) - delay_ms) / max(1.0, eff_d), 0.0, 1.0), 3)
         out['alpha'] = e
-        out['dy_pct'] = (1.0 - e) * (3.0 * max(0.3, intensity))
-        out['scale_x'] = out['scale_y'] = 0.97 + 0.03 * e
+        out['dy_pct'] = (1.0 - e) * (4.0 * max(0.3, intensity))
+        out['scale_x'] = out['scale_y'] = 0.96 + 0.04 * e
     elif eid == 'digital_typewriter':
-        eff_d = max(120.0, float(clip_dur_ms or 2000) * 0.72 / speed)
+        eff_d = max(160.0, float(clip_dur_ms or 2000) * 0.72 / speed)
         prog = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
-        out['char_frac'] = max(0.02, prog)
-        out['cursor_on'] = (prog < 1.0) and ((int(float(local_ms) // 300) % 2) == 0)
+        out['char_frac'] = max(0.05, prog)
+        out['cursor_on'] = (prog < 0.99) and ((int(float(local_ms) // 260) % 2) == 0)
     elif eid == 'karaoke_sync':
         out['visual_mode'] = 'karaoke'
-        out['word_frac'] = clamp(clip_frac * speed, 0.0, 1.0)
+        out['word_frac'] = word_prog
     elif eid == 'dynamic_pop':
-        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 220.0 / speed))
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 240.0 / speed))
         p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
         c1 = 1.70158 * max(0.5, intensity * 1.4)
         c3 = c1 + 1.0
         eb = 1.0 + c3 * pow(p - 1.0, 3) + c1 * pow(p - 1.0, 2) if p < 1.0 else 1.0
-        out['scale_x'] = out['scale_y'] = max(0.6, min(1.25, 0.80 + 0.20 * eb))
+        out['scale_x'] = out['scale_y'] = max(0.75, min(1.22, 0.84 + 0.16 * eb))
         out['alpha'] = clamp(p * 3.0)
         out['visual_mode'] = 'word_pop'
+        out['word_frac'] = word_prog
     elif eid == 'smooth_slide':
-        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 300.0 / speed))
+        eff_d = max(100.0, min(float(clip_dur_ms or 2000) * 0.50, 340.0 / speed))
         p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
         e = 1.0 - pow(1.0 - p, 4)
         rad = math.radians(fx_angle)
-        dist = 6.0 * max(0.3, intensity)
+        dist = 10.0 * max(0.35, intensity)
         out['dx_pct'] = (1.0 - e) * dist * math.cos(rad)
         out['dy_pct'] = (1.0 - e) * dist * math.sin(rad)
         out['alpha'] = clamp(p * 2.2)
     elif eid == 'focus_blur':
-        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 350.0 / speed))
+        eff_d = max(120.0, min(float(clip_dur_ms or 2000) * 0.50, 420.0 / speed))
         p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
         e = 1.0 - pow(1.0 - p, 3)
-        out['blur_px'] = (1.0 - e) * (12.0 * max(0.25, blur_amt * 1.6))
-        out['alpha'] = e
-        out['scale_x'] = out['scale_y'] = 1.03 - 0.03 * e
+        out['blur_px'] = (1.0 - e) * (12.0 * max(0.3, blur_amt * 1.6))
+        out['alpha'] = max(0.15, e)
+        out['scale_x'] = out['scale_y'] = 1.04 - 0.04 * e
     elif eid == 'neon_pulse':
         out['visual_mode'] = 'neon'
-        pulse = 0.65 + 0.35 * math.sin((float(local_ms) / 1000.0) * speed * (2.0 * math.pi / 1.2))
-        out['glow_px'] = max(3.0, 8.0 * max(0.3, glow_amt) * pulse)
+        pulse = 0.55 + 0.45 * math.sin((float(local_ms) / 1000.0) * speed * (2.0 * math.pi / 1.2))
+        out['glow_px'] = max(4.0, 14.0 * max(0.35, glow_amt) * pulse)
+        out['glow_alpha'] = 0.45 + 0.52 * pulse
     elif eid == 'digital_glitch':
         out['visual_mode'] = 'glitch'
-        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.35, 180.0 / speed))
-        in_burst = (float(local_ms) <= eff_d) or ((int(float(local_ms) * speed) % 2400) < 120)
+        eff_d = max(120.0, min(float(clip_dur_ms or 2000) * 0.38, 220.0 / speed))
+        in_burst = (float(local_ms) <= eff_d) or ((int(float(local_ms) * speed) % 1400) < 160)
         if in_burst:
             h_val = int(hashlib.md5(f'{int(local_ms // 35)}|{int(fx_angle)}'.encode()).hexdigest()[:6], 16)
-            out['dx_pct'] = ((h_val % 11) - 5) * 0.12 * max(0.3, intensity)
-            out['rgb_offset_px'] = max(1.0, 2.0 * max(0.4, intensity))
+            out['dx_pct'] = ((h_val % 11) - 5) * 0.22 * max(0.35, intensity)
+            out['rgb_offset_px'] = max(2.0, 5.0 * max(0.4, intensity))
         else:
             out['rgb_offset_px'] = 0.0
     elif eid == 'light_sweep':
         out['visual_mode'] = 'shine_sweep'
-        pause_s = max(0.0, float(style.get('fx_pause', 0.6)))
-        sweep_s = max(0.2, 0.80 / max(0.1, speed))
+        pause_s = max(0.0, float(style.get('fx_pause', 0.45)))
+        sweep_s = max(0.2, 0.85 / max(0.1, speed))
         cycle = sweep_s + pause_s
         t_cyc = (float(local_ms) / 1000.0) % cycle
         out['sweep_pos'] = clamp(t_cyc / sweep_s, 0.0, 1.0) if t_cyc <= sweep_s else -1.0
     elif eid == 'mask_reveal':
-        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.5, 400.0 / speed))
+        eff_d = max(120.0, min(float(clip_dur_ms or 2000) * 0.55, 440.0 / speed))
         p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
         out['reveal_frac'] = 4 * p * p * p if p < 0.5 else 1 - pow(-2 * p + 2, 3) / 2.0
 
@@ -628,120 +657,114 @@ def _make_linear_gradient(w, h, col1, col2, angle_deg=45.0):
     return grad
 
 
-def render_effect_thumbnail_pil(effect_id, w=146, h=86, bg_hex='#1C222A', text='Chào'):
-    """Render a crisp 1:1 visual thumbnail for an effect card using real bundled TTF font."""
-    key = (effect_id, w, h, bg_hex, text)
-    hit = _THUMB_CACHE.get(key)
+# Representative hero timestamp (ms inside a 1600ms preview clip) so EVERY card looks distinct even when idle!
+HERO_PREVIEW_MS = {
+    'none': 800,
+    'cinematic_reveal': 200,
+    'digital_typewriter': 680,
+    'karaoke_sync': 860,
+    'dynamic_pop': 320,
+    'smooth_slide': 170,
+    'focus_blur': 150,
+    'neon_pulse': 420,
+    'digital_glitch': 70,
+    'light_sweep': 400,
+    'mask_reveal': 250,
+}
+
+_PREVIEW_FRAME_CACHE = OrderedDict()
+_PREVIEW_FRAME_MAX = 256
+
+
+def render_effect_preview_frame_pil(
+    effect_id,
+    local_ms=None,
+    clip_dur_ms=1600,
+    w=140,
+    h=54,
+    bg_hex='#1C222A',
+    text='TunVN',
+    accent_hex='#50E3BE',
+    font_family='Be Vietnam Pro',
+):
+    """Unified 1:1 Effect Card Preview Renderer:
+    Uses the EXACT SAME `subtitle_renderer.render_subtitles_rgba()` + `eval_effect_state()` engine
+    used by the live Player Preview & Export — ZERO fake mockups!
+    Bounded LRU cache (256 frames) guarantees <0.2ms hover loop playback with fixed RAM."""
+    eid = resolve_effect_id(effect_id)
+    if local_ms is None:
+        local_ms = HERO_PREVIEW_MS.get(eid, 500)
+    t_bucket = int(round(float(local_ms) / 50.0)) * 50  # 20 FPS quantized bucket for high cache hit
+    key = (eid, t_bucket, int(clip_dur_ms), int(w), int(h), str(bg_hex), str(text), str(accent_hex), str(font_family))
+    hit = _PREVIEW_FRAME_CACHE.get(key)
     if hit is not None:
-        _THUMB_CACHE.move_to_end(key)
+        _PREVIEW_FRAME_CACHE.move_to_end(key)
         return hit
 
     def _hex(hx, a=255):
-        s = hx.lstrip('#')
+        s = str(hx or '#1C222A').lstrip('#')
+        if len(s) != 6:
+            return (28, 34, 42, a)
         return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), a)
 
-    img = Image.new('RGBA', (w, h), _hex(bg_hex, 255))
-    fp = FM.find_font_file('Be Vietnam Pro', weight='Black', bold=True)
-    try:
-        font = ImageFont.truetype(str(fp), 30) if fp else ImageFont.load_default()
-    except Exception:
-        font = ImageFont.load_default()
+    # Render through the REAL subtitle_renderer pipeline on a virtual clip
+    import subtitle_renderer as SR
+    sample_txt = 'Xin chào!' if eid in ('karaoke_sync', 'dynamic_pop') and text == 'TunVN' else text
+    v_style = {
+        'font': font_family,
+        'weight': 'Black',
+        'bold': True,
+        'size': 210 if len(sample_txt) <= 6 else 170,
+        'color': '#FFFFFF',
+        'accent_color': accent_hex if eid == 'karaoke_sync' else '#FFE344',
+        'edge': '#000000',
+        'outline': 14,
+        'outline_enabled': True,
+        'outline_alpha': 100,
+        'shadow': 6,
+        'shadow_enabled': True,
+        'shadow_color': '#000000',
+        'shadow_alpha': 55,
+        'alpha': 100,
+        'x': 50,
+        'y': 52,
+        'anchor': 5,
+        'v_anchor': 'middle',
+        'box_w': 96,
+        'max_rows': 1,
+        'effect': eid,
+        'fx_speed': 1.0,
+        'fx_intensity': 78,
+        'fx_dur': 0.55,
+        'fx_blur': 62,
+        'fx_glow': 72,
+        'fx_angle': 90 if eid == 'smooth_slide' else 45,
+        'fx_pause': 0.35,
+    }
+    v_clip = {
+        'id': f'_fxcard_{eid}',
+        'k': 'T1',
+        'a': 0,
+        'b': int(clip_dur_ms),
+        'text': sample_txt,
+        'style': v_style,
+    }
+    bg = Image.new('RGBA', (int(w), int(h)), _hex(bg_hex, 255))
+    fg = SR.render_subtitles_rgba([v_clip], int(w), int(h), 1080, 420, t_ms=t_bucket)
+    if fg is not None:
+        bg = Image.alpha_composite(bg, fg)
 
-    eid = resolve_effect_id(effect_id)
-    cx, cy = w // 2, h // 2 - 4
-    dr = ImageDraw.Draw(img)
-    bb = dr.textbbox((0, 0), text, font=font, stroke_width=3)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    tx, ty = cx - tw // 2 - bb[0], cy - th // 2 - bb[1]
+    _PREVIEW_FRAME_CACHE[key] = bg
+    if len(_PREVIEW_FRAME_CACHE) > _PREVIEW_FRAME_MAX:
+        _PREVIEW_FRAME_CACHE.popitem(last=False)
+    return bg
 
-    if eid == 'shine_sweep':
-        # Crisp diagonal light band strictly masked inside text alpha (§05)
-        mask = Image.new('L', (w, h), 0)
-        ImageDraw.Draw(mask).text((tx, ty), text, font=font, fill=255)
-        base = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(base).text((tx, ty), text, font=font, fill=(215, 226, 236, 255))
-        band = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(band).polygon([(cx - 16, 0), (cx + 6, 0), (cx - 12, h), (cx - 34, h)], fill=(255, 255, 255, 240))
-        band = band.filter(ImageFilter.GaussianBlur(3))
-        band_masked = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        band_masked.paste(band, (0, 0), mask)
-        dr.text((tx, ty), text, font=font, fill=(0, 0, 0, 0), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-        img = Image.alpha_composite(img, base)
-        img = Image.alpha_composite(img, band_masked)
-    elif eid == 'light_particles':
-        dr.text((tx, ty), text, font=font, fill=(241, 245, 247, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-        for px0, py0, r0 in ((tx + 6, ty - 4, 2), (tx + tw - 8, ty - 2, 2), (cx - 14, ty + th + 3, 2), (cx + 18, ty - 6, 1), (tx + tw // 2, ty + th + 2, 2), (tx + 24, ty - 7, 1)):
-            dr.ellipse((px0 - r0, py0 - r0, px0 + r0, py0 + r0), fill=(80, 227, 190, 230))
-    elif eid == 'karaoke_pro':
-        c_hi = (80, 227, 190, 255)
-        split_i = max(1, len(text) // 2)
-        dr.text((tx, ty), text[:split_i], font=font, fill=c_hi, stroke_width=2, stroke_fill=(0, 0, 0, 255))
-        bb1 = dr.textbbox((0, 0), text[:split_i], font=font)
-        dr.text((tx + (bb1[2] - bb1[0]), ty), text[split_i:], font=font, fill=(241, 245, 247, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    elif eid == 'smooth_pop':
-        dr.text((tx, ty), text, font=font, fill=(80, 227, 190, 80), stroke_width=4, stroke_fill=(80, 227, 190, 70))
-        dr.text((tx, ty), text, font=font, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    elif eid == 'cinematic_fade':
-        dr.text((tx, ty), text, font=font, fill=(225, 235, 242, 210), stroke_width=1, stroke_fill=(0, 0, 0, 160))
-    elif eid == 'gold_pop':
-        # 3D amber shadow + gold gradient + crisp black stroke
-        for d in range(5, 0, -1):
-            dr.text((tx, ty + d), text, font=font, fill=(120, 62, 0, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
-        mask = Image.new('L', (w, h), 0)
-        ImageDraw.Draw(mask).text((tx, ty), text, font=font, fill=255)
-        grad = _make_linear_gradient(w, h, (255, 240, 120), (255, 168, 0), 90)
-        dr.text((tx, ty), text, font=font, fill=(0, 0, 0, 0), stroke_width=3, stroke_fill=(0, 0, 0, 255))
-        img.paste(grad, (0, 0), mask)
-    elif eid in ('neon_glow', 'soft_glow', 'sparkle'):
-        glow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        g_col = (189, 103, 255, 230) if eid == 'neon_glow' else ((69, 230, 181, 220) if eid == 'soft_glow' else (255, 225, 100, 220))
-        ImageDraw.Draw(glow).text((tx, ty), text, font=font, fill=g_col, stroke_width=3, stroke_fill=g_col)
-        glow = glow.filter(ImageFilter.GaussianBlur(5))
-        img = Image.alpha_composite(img, glow)
-        ImageDraw.Draw(img).text((tx, ty), text, font=font, fill=(248, 238, 255, 255))
-    elif eid in ('karaoke', 'word_pop', 'speech_color'):
-        c_hi = (0, 229, 204, 255) if eid == 'karaoke' else ((255, 213, 0, 255) if eid == 'word_pop' else (255, 112, 143, 255))
-        dr.text((tx, ty), text[:2], font=font, fill=c_hi, stroke_width=2, stroke_fill=(0, 0, 0, 255))
-        bb1 = dr.textbbox((0, 0), text[:2], font=font)
-        dr.text((tx + (bb1[2] - bb1[0]), ty), text[2:], font=font, fill=(244, 246, 248, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    elif eid in ('double_stroke', 'cute_cartoon'):
-        main_c = (255, 92, 92, 255) if eid == 'double_stroke' else (255, 112, 143, 255)
-        outer_c = (255, 255, 255, 255)
-        dr.text((tx, ty), text, font=font, fill=outer_c, stroke_width=5, stroke_fill=outer_c)
-        dr.text((tx, ty), text, font=font, fill=main_c, stroke_width=2, stroke_fill=(65, 24, 48, 255))
-    elif eid == 'gradient_flow':
-        mask = Image.new('L', (w, h), 0)
-        ImageDraw.Draw(mask).text((tx, ty), text, font=font, fill=255)
-        grad = _make_linear_gradient(w, h, (0, 217, 255), (135, 91, 255), 35)
-        dr.text((tx, ty), text, font=font, fill=(0, 0, 0, 0), stroke_width=2, stroke_fill=(10, 14, 24, 255))
-        img.paste(grad, (0, 0), mask)
-    elif eid in ('text_3d', 'deep_shadow'):
-        for d in range(6, 0, -1):
-            sh = (30, 120, 160, 255) if eid == 'text_3d' else (0, 0, 0, 180)
-            dr.text((tx + d, ty + d), text, font=font, fill=sh)
-        dr.text((tx, ty), text, font=font, fill=(244, 246, 248, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    elif eid == 'glitch_rgb':
-        dr.text((tx - 3, ty), text, font=font, fill=(0, 240, 255, 210))
-        dr.text((tx + 3, ty), text, font=font, fill=(255, 40, 120, 210))
-        dr.text((tx, ty), text, font=font, fill=(255, 255, 255, 255))
-    elif eid in ('blur_in', 'blur_out'):
-        tmp = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(tmp).text((tx, ty), text, font=font, fill=(244, 246, 248, 230))
-        tmp = tmp.filter(ImageFilter.GaussianBlur(2.2))
-        img = Image.alpha_composite(img, tmp)
-    else:
-        # Clean crisp typography with subtle directional cue for motion effects
-        col = (244, 246, 248, 255)
-        if eid in ('slide_up', 'slide_down', 'slide_left', 'slide_right', 'slide_out', 'hop_bounce', 'bounce_in', 'bounce_out'):
-            dr.text((tx, ty + 3), text, font=font, fill=(69, 230, 181, 90))
-        elif eid in ('fade_in', 'fade_out', 'dissolve'):
-            col = (244, 246, 248, 185)
-        dr.text((tx, ty), text, font=font, fill=col, stroke_width=2, stroke_fill=(0, 0, 0, 255))
 
-    _THUMB_CACHE[key] = img
-    if len(_THUMB_CACHE) > _THUMB_MAX:
-        _THUMB_CACHE.popitem(last=False)
-    return img
+def render_effect_thumbnail_pil(effect_id, w=146, h=86, bg_hex='#1C222A', text='TunVN', accent_hex='#50E3BE'):
+    """Render a crisp 1:1 hero thumbnail for an effect card using the unified real Text Effects Engine."""
+    return render_effect_preview_frame_pil(
+        effect_id, local_ms=None, clip_dur_ms=1600, w=w, h=h, bg_hex=bg_hex, text=text, accent_hex=accent_hex,
+    )
 
 
 # =============================================================================

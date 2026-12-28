@@ -275,7 +275,7 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
             continue
         clip_dur = max(100.0, float(c.get('b', 2000) - c.get('a', 0)))
         local_ms = max(0.0, float((t_ms if t_ms is not None else c.get('a', 0) + clip_dur * 0.5) - c.get('a', 0)))
-        fx = TE.eval_effect_state(s, local_ms, clip_dur)
+        fx = TE.eval_effect_state(s, local_ms, clip_dur, words=c.get('words'))
         alpha_pct = base_alpha * float(fx['alpha'])
         if alpha_pct <= 0.5:
             continue
@@ -318,13 +318,14 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
         if vmode in ('neon', 'soft_glow', 'sparkle') and fx['glow_px'] > 0.5:
             glow_img = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
             g_hex = '#BD67FF' if vmode == 'neon' else ('#45E6B5' if vmode == 'soft_glow' else '#FFE066')
-            g_col = _hex_to_rgba(g_hex, min(100.0, alpha_pct * 0.92))
+            g_alpha = float(fx.get('glow_alpha', 0.92))
+            g_col = _hex_to_rgba(g_hex, min(100.0, alpha_pct * g_alpha))
             ImageDraw.Draw(glow_img).multiline_text(
                 (draw_x, draw_y), wrapped_txt, font=lay['font'], fill=g_col,
                 spacing=lay['spacing_px'], align=lay['align'],
                 stroke_width=max(2, stroke_px + 2), stroke_fill=g_col,
             )
-            glow_img = glow_img.filter(ImageFilter.GaussianBlur(max(1.0, fx['glow_px'] * scale * 0.9)))
+            glow_img = glow_img.filter(ImageFilter.GaussianBlur(max(1.2, fx['glow_px'] * max(0.35, scale) * 0.9)))
             layer = Image.alpha_composite(layer, glow_img)
             dr = ImageDraw.Draw(layer)
             dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
@@ -365,13 +366,50 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
                               spacing=lay['spacing_px'], align=lay['align'],
                               stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
         elif vmode == 'glitch':
-            off = max(2, int(round(5 * scale * max(0.3, fx['intensity']))))
-            dr.multiline_text((draw_x - off, draw_y), wrapped_txt, font=lay['font'], fill=(0, 240, 255, int(210 * alpha_pct / 100.0)),
-                              spacing=lay['spacing_px'], align=lay['align'])
-            dr.multiline_text((draw_x + off, draw_y), wrapped_txt, font=lay['font'], fill=(255, 40, 120, int(210 * alpha_pct / 100.0)),
-                              spacing=lay['spacing_px'], align=lay['align'])
+            raw_off = float(fx.get('rgb_offset_px', 0.0))
+            off = int(round(raw_off * max(0.45, scale * 1.6))) if raw_off > 0.05 else 0
+            if off >= 1:
+                dr.multiline_text((draw_x - off, draw_y), wrapped_txt, font=lay['font'], fill=(0, 240, 255, int(220 * alpha_pct / 100.0)),
+                                  spacing=lay['spacing_px'], align=lay['align'])
+                dr.multiline_text((draw_x + off, draw_y), wrapped_txt, font=lay['font'], fill=(255, 40, 120, int(220 * alpha_pct / 100.0)),
+                                  spacing=lay['spacing_px'], align=lay['align'])
             dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
-                              spacing=lay['spacing_px'], align=lay['align'])
+                              spacing=lay['spacing_px'], align=lay['align'],
+                              stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
+            if off >= 2:
+                # Subtle horizontal digital slice shift on upper third of text
+                sy0 = max(0, int(round(ty0 + (ty1 - ty0) * 0.28)))
+                sy1 = min(dh, max(sy0 + 2, int(round(ty0 + (ty1 - ty0) * 0.44))))
+                if sy1 > sy0 + 1:
+                    sl = layer.crop((0, sy0, dw, sy1))
+                    layer.paste(sl, (off, sy0))
+        elif vmode == 'shine_sweep':
+            # Crisp diagonal light band strictly masked inside text alpha (1:1 card & player!)
+            if stroke_px > 0:
+                dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=(0, 0, 0, 0),
+                                  spacing=lay['spacing_px'], align=lay['align'],
+                                  stroke_width=stroke_px, stroke_fill=edge_col)
+            base_txt = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+            ImageDraw.Draw(base_txt).multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                                                    spacing=lay['spacing_px'], align=lay['align'])
+            layer = Image.alpha_composite(layer, base_txt)
+            sp = float(fx.get('sweep_pos', -1.0))
+            if 0.0 <= sp <= 1.0:
+                mask = Image.new('L', (dw, dh), 0)
+                ImageDraw.Draw(mask).multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=255,
+                                                    spacing=lay['spacing_px'], align=lay['align'])
+                bw_band = max(12.0, (tx1 - tx0) * 0.22)
+                bx = (tx0 - bw_band) + sp * ((tx1 - tx0) + bw_band * 2.0)
+                band = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+                skew = max(8.0, (ty1 - ty0) * 0.35)
+                ImageDraw.Draw(band).polygon(
+                    [(bx, ty0 - 6), (bx + bw_band, ty0 - 6), (bx + bw_band - skew, ty1 + 6), (bx - skew, ty1 + 6)],
+                    fill=(255, 255, 255, int(235 * alpha_pct / 100.0)),
+                )
+                band = band.filter(ImageFilter.GaussianBlur(max(1.5, bw_band * 0.18)))
+                band_masked = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+                band_masked.paste(band, (0, 0), mask)
+                layer = Image.alpha_composite(layer, band_masked)
         else:
             # Standard Shadow + Crisp Fill + Stroke (plus Karaoke/Word Pop highlight tint!)
             if s.get('shadow_enabled', True) and float(s.get('shadow', 2)) > 0:
@@ -382,7 +420,6 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
             if vmode in ('karaoke', 'word_pop', 'speech_color') and fx['word_frac'] >= 0.0:
                 hi_hex = s.get('accent_color') or ('#00E5CC' if vmode == 'karaoke' else ('#FFE344' if vmode == 'word_pop' else '#FF708F'))
                 hi_col = _hex_to_rgba(hi_hex, alpha_pct)
-                # Base text + progressive highlight mask (preserves Vietnamese diacritics intact!)
                 dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
                                   spacing=lay['spacing_px'], align=lay['align'],
                                   stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
@@ -390,10 +427,24 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
                 ImageDraw.Draw(hi_layer).multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=hi_col,
                                                         spacing=lay['spacing_px'], align=lay['align'],
                                                         stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
-                cut_x = int(round(tx0 + dx_eff + (tx1 - tx0) * fx['word_frac']))
-                clip_m = Image.new('L', (dw, dh), 0)
-                ImageDraw.Draw(clip_m).rectangle([0, 0, max(0, cut_x), dh], fill=255)
-                layer.paste(hi_layer, (0, 0), clip_m)
+                if vmode == 'word_pop':
+                    # Highlight the active word segment (not cumulative) for unmistakable per-word pop!
+                    words_tok = wrapped_txt.split()
+                    n_w = max(1, len(words_tok))
+                    wi = fx.get('active_word_idx', -1)
+                    if wi < 0 or wi >= n_w:
+                        wi = min(n_w - 1, int(fx['word_frac'] * n_w))
+                    seg_w = (tx1 - tx0) / float(n_w)
+                    wx0 = int(round(tx0 + dx_eff + wi * seg_w))
+                    wx1 = int(round(tx0 + dx_eff + (wi + 1) * seg_w))
+                    clip_m = Image.new('L', (dw, dh), 0)
+                    ImageDraw.Draw(clip_m).rectangle([max(0, wx0), 0, min(dw, wx1), dh], fill=255)
+                    layer.paste(hi_layer, (0, 0), clip_m)
+                else:
+                    cut_x = int(round(tx0 + dx_eff + (tx1 - tx0) * fx['word_frac']))
+                    clip_m = Image.new('L', (dw, dh), 0)
+                    ImageDraw.Draw(clip_m).rectangle([0, 0, max(0, cut_x), dh], fill=255)
+                    layer.paste(hi_layer, (0, 0), clip_m)
             else:
                 dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
                                   spacing=lay['spacing_px'], align=lay['align'],
