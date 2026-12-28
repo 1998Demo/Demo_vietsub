@@ -122,3 +122,6 @@
 
 ## v5.6.1 (2026-12-28 20:25:39)
 - fix(text-effects): implement _add_sub_at_playhead, _add_text_at_playhead (T1 separation) and _render_scope_row in LiveSubtitleStylePanel; 0 missing callbacks verified (v5.6.1)
+
+## v5.7.0 (2026-12-28 20:38:37)
+- feat(text-effects): streamline to exact 10 Premium Text Effects (2x5 TunVN grid, quick speed marks 0.25x-5x, Copy/Paste/Reset/Clear FX & legacy project compat v5.7.0)

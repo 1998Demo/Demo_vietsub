@@ -555,31 +555,56 @@ class LiveSubtitleStylePanel(tk.Frame):
         self.render()
         return c
 
+    def _copy_fx(self, c):
+        import text_effects_engine as TE
+        st = c.get('style', {})
+        self._fx_clipboard = {k: st[k] for k in TE.FX_PARAM_KEYS if k in st}
+        if hasattr(self.ui, 'status'):
+            self.ui.status(f"Đã sao chép hiệu ứng ({self._fx_clipboard.get('effect', 'none')})")
+
+    def _paste_fx(self, c):
+        cb = getattr(self, '_fx_clipboard', None)
+        if not cb:
+            if hasattr(self.ui, 'status'):
+                self.ui.status('Chưa có hiệu ứng nào trong bộ nhớ tạm.')
+            return
+        self._apply_style(c, dict(cb), mark_undo=True, redraw_panel=True)
+        if hasattr(self.ui, 'status'):
+            self.ui.status(f"Đã dán hiệu ứng ({cb.get('effect', 'none')})")
+
+    def _reset_fx(self, c):
+        import text_effects_engine as TE
+        defaults = {k: TE.PARAM_META[k]['default'] for k in TE.FX_PARAM_KEYS if k in TE.PARAM_META}
+        self._apply_style(c, defaults, mark_undo=True, redraw_panel=True)
+
+    def _clear_fx(self, c):
+        self._apply_style(c, {'effect': 'none'}, mark_undo=True, redraw_panel=True)
+
     def _render_scope_row(self, f, p):
-        """Real scope selector synced to ui.style_sync_scope (§04)."""
+        """Real scope selector synced to ui.style_sync_scope (default: Đối tượng hiện tại §14)."""
         self._divider(f, pady=4)
         row = tk.Frame(f, bg=p['main_panel_bg'])
         row.pack(fill='x', pady=(2, 6))
         tk.Label(row, text='Áp dụng cho:', bg=p['main_panel_bg'], fg=p['text_secondary'],
                  font=('Segoe UI', -10)).pack(side='left', padx=(0, 6))
         scopes = [
-            ('current', 'Chỉ câu hiện tại'),
+            ('current', 'Đối tượng hiện tại'),
+            ('selected', 'Các đối tượng đang chọn'),
             ('from_current', 'Từ câu hiện tại đến cuối Track'),
             ('track', 'Toàn bộ Track'),
-            ('selected', 'Các câu đang chọn'),
         ]
-        cur_k = getattr(self.ui, 'style_sync_scope', 'from_current')
+        cur_k = getattr(self.ui, 'style_sync_scope', 'current')
         k_to_l = dict(scopes)
         l_to_k = {l: k for k, l in scopes}
-        v_sc = tk.StringVar(value=k_to_l.get(cur_k, 'Từ câu hiện tại đến cuối Track'))
+        v_sc = tk.StringVar(value=k_to_l.get(cur_k, 'Đối tượng hiện tại'))
         cb = ttk.Combobox(row, textvariable=v_sc, values=[l for _k, l in scopes], state='readonly')
         cb.pack(side='left', fill='x', expand=True)
 
         def _on_sc(_e=None):
-            nk = l_to_k.get(v_sc.get(), 'from_current')
+            nk = l_to_k.get(v_sc.get(), 'current')
             self.ui.style_sync_scope = nk
             if hasattr(self.ui, 'status'):
-                self.ui.status(f'Phạm vi đồng bộ kiểu chữ: {v_sc.get()}')
+                self.ui.status(f'Phạm vi áp dụng hiệu ứng: {v_sc.get()}')
 
         cb.bind('<<ComboboxSelected>>', _on_sc)
 
@@ -1143,36 +1168,29 @@ class LiveSubtitleStylePanel(tk.Frame):
 
         st = c['style']
         cur_eid = TE.resolve_effect_id(st.get('effect', 'none'))
-        cur_grp = getattr(self, '_fx_group', None)
-        if cur_grp not in ('Xuất hiện', 'Nhấn chữ', 'Biến mất'):
-            cur_grp = TE.EFFECT_BY_ID.get(cur_eid, {}).get('group', 'Nhấn chữ')
-            self._fx_group = cur_grp
 
-        # 1. Top Quick Add Bar: Văn bản [+ Thêm T1]
+        # 1. Header: HIỆU ỨNG CHỮ + [+ Thêm T1]
         top_r = tk.Frame(f, bg=p['main_panel_bg'])
         top_r.pack(fill='x', pady=(0, 6))
-        tk.Label(top_r, text='Hiệu ứng văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
+        tk.Label(top_r, text='HIỆU ỨNG CHỮ', bg=p['main_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -12)).pack(side='left')
         tk.Button(top_r, text='+ Thêm', command=self._add_text_at_playhead,
                   bg=p['accent'], fg=p['active_button_text'], activebackground=p['accent_hover'],
                   bd=0, padx=10, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
 
-        # 2. 3 Segmented Group Pills: [Xuất hiện] [Nhấn chữ] [Biến mất]
-        seg = tk.Frame(f, bg=p['input_bg'], padx=2, pady=2)
-        seg.pack(fill='x', pady=(0, 8))
-        for g_nm in ('Xuất hiện', 'Nhấn chữ', 'Biến mất'):
-            is_g = (g_nm == cur_grp)
-            tk.Button(
-                seg, text=g_nm,
-                command=lambda g0=g_nm: (setattr(self, '_fx_group', g0), self.render()),
-                bg=p['accent'] if is_g else p['input_bg'],
-                fg=p['active_button_text'] if is_g else p['text_secondary'],
-                activebackground=p['accent_hover'] if is_g else p['hover_bg'],
-                bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
-            ).pack(side='left', fill='x', expand=True, padx=1)
+        # 2. Top "Không hiệu ứng" button (§02)
+        is_none = (cur_eid == 'none')
+        tk.Button(
+            f, text=('✓  Không hiệu ứng' if is_none else 'Không hiệu ứng'),
+            command=lambda: self._clear_fx(c),
+            bg=p['active_bg'] if is_none else p['card_bg'],
+            fg=p['accent'] if is_none else p['text_secondary'],
+            activebackground=p['hover_bg'], highlightbackground=p['accent'] if is_none else p['border_primary'],
+            highlightthickness=1, bd=0, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10),
+        ).pack(fill='x', pady=(0, 6))
 
-        # 3. 2-Column Real Rendered Thumbnail Grid (1:1 with Video Output!)
-        items = [e for e in TE.EFFECT_CATALOG if e['group'] == cur_grp]
+        # 3. Exact 2-Column x 5-Row Premium 10 Effects Grid ("TunVN" real thumbnails §02)
+        items = list(TE.PREMIUM_EFFECT_CATALOG)
         grid = tk.Frame(f, bg=p['main_panel_bg'])
         grid.pack(fill='x', pady=(0, 8))
         grid.columnconfigure(0, weight=1, uniform='fxcol')
@@ -1190,7 +1208,7 @@ class LiveSubtitleStylePanel(tk.Frame):
                             highlightthickness=bd_w, cursor='hand2')
             card.grid(row=idx // 2, column=idx % 2, sticky='nsew', padx=4, pady=4)
 
-            pil_th = TE.render_effect_thumbnail_pil(eid, w=134, h=64, bg_hex=card_bg, text='Chào')
+            pil_th = TE.render_effect_thumbnail_pil(eid, w=134, h=52, bg_hex=card_bg, text='TunVN')
             ph = ImageTk.PhotoImage(pil_th)
             self._fx_card_photos.append(ph)
 
@@ -1198,7 +1216,7 @@ class LiveSubtitleStylePanel(tk.Frame):
             lbl_img.pack(fill='x', padx=2, pady=(4, 0))
             lbl_nm = tk.Label(card, text=fx_item['short'], bg=card_bg,
                               fg=p['accent'] if is_sel else p['text_secondary'],
-                              font=('Segoe UI Semibold' if is_sel else 'Segoe UI', -10), pady=4)
+                              font=('Segoe UI Semibold' if is_sel else 'Segoe UI', -10), pady=3)
             lbl_nm.pack(fill='x')
             if is_sel:
                 tk.Label(card, text='✓', bg=p['accent'], fg=p['active_button_text'],
@@ -1232,21 +1250,46 @@ class LiveSubtitleStylePanel(tk.Frame):
                 w_b.bind('<Leave>', _on_leave)
                 w_b.bind('<Button-1>', _on_click)
 
-        # 4. Dynamic Parameters Panel with Mouse-Wheel Support (§06, §07)
+        # 4. ĐIỀU CHỈNH HIỆU ỨNG (only sliders relevant to active effect + quick speed marks §13)
         fx_meta = TE.EFFECT_BY_ID.get(cur_eid, {})
         param_keys = fx_meta.get('params', ())
         if param_keys:
             self._divider(f, pady=4)
+            tk.Label(f, text='ĐIỀU CHỈNH HIỆU ỨNG', bg=p['main_panel_bg'], fg=p['text_muted'],
+                     font=('Segoe UI Semibold', -9), anchor='w').pack(fill='x', pady=(0, 3))
+            if 'fx_speed' in param_keys:
+                sp_r = tk.Frame(f, bg=p['main_panel_bg'])
+                sp_r.pack(fill='x', pady=(0, 4))
+                cur_sp = round(float(st.get('fx_speed', 1.0)), 2)
+                for mk in TE.SPEED_PRESET_MARKS:
+                    on_s = abs(cur_sp - mk) < 0.03
+                    tk.Button(
+                        sp_r, text=f'{mk:g}×',
+                        command=lambda m0=mk: self._apply_style(c, {'fx_speed': m0}, mark_undo=True, redraw_panel=True),
+                        bg=p['accent'] if on_s else p['card_bg'],
+                        fg=p['active_button_text'] if on_s else p['text_secondary'],
+                        bd=0, padx=3, pady=2, cursor='hand2', font=('Segoe UI Semibold' if on_s else 'Segoe UI', -9),
+                    ).pack(side='left', fill='x', expand=True, padx=1)
+
             for pk in param_keys:
                 pm = TE.PARAM_META[pk]
                 cur_val = float(st.get(pk, pm['default']))
                 row = tk.Frame(f, bg=p['main_panel_bg'])
-                row.pack(fill='x', pady=3)
-                tk.Label(row, text=pm['label'], width=10, anchor='w', bg=p['main_panel_bg'],
-                         fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+                row.pack(fill='x', pady=2)
+                tk.Label(row, text=pm['label'], width=11, anchor='w', bg=p['main_panel_bg'],
+                         fg=p['text_secondary'], font=('Segoe UI', -9)).pack(side='left')
                 var = tk.DoubleVar(value=cur_val)
                 val_lbl = tk.Label(row, text=pm['fmt'].format(cur_val), width=6, bg=p['input_bg'],
-                                   fg=p['text_primary'], font=('Segoe UI Semibold', -10), pady=2)
+                                   fg=p['text_primary'], font=('Segoe UI Semibold', -9), pady=2)
+
+                def _step_val(delta, k0=pk, pm0=pm, vr=var, vl=val_lbl):
+                    nv = max(pm0['min'], min(pm0['max'], round(float(vr.get()) + delta, 2)))
+                    vr.set(nv)
+                    vl.configure(text=pm0['fmt'].format(nv))
+                    self._apply_style(c, {k0: nv}, mark_undo=True, redraw_panel=False)
+
+                tk.Button(row, text='−', command=lambda s=pm['step'], fn=_step_val: fn(-s), bg=p['card_bg'],
+                          fg=p['text_primary'], bd=0, width=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(0, 2))
 
                 def _on_sc(v, k0=pk, pm0=pm, vl=val_lbl):
                     fv = round(float(v), 2)
@@ -1254,15 +1297,22 @@ class LiveSubtitleStylePanel(tk.Frame):
                     self._live_drag(c, k0, fv)
 
                 sc = ttk.Scale(row, from_=pm['min'], to=pm['max'], variable=var, orient='horizontal', command=_on_sc)
-                sc.pack(side='left', fill='x', expand=True, padx=(0, 6))
+                sc.pack(side='left', fill='x', expand=True, padx=2)
+                tk.Button(row, text='+', command=lambda s=pm['step'], fn=_step_val: fn(s), bg=p['card_bg'],
+                          fg=p['text_primary'], bd=0, width=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(2, 3))
                 val_lbl.pack(side='left')
                 sc.bind('<ButtonPress-1>', lambda _e, k0=pk: self._begin_drag(c, k0))
                 sc.bind('<ButtonRelease-1>', lambda _e, k0=pk, vr=var: self._commit_drag(c, k0, round(float(vr.get()), 2)))
 
                 def _on_wheel(ev, k0=pk, pm0=pm, vr=var, vl=val_lbl):
                     direction = 1 if ev.delta > 0 else -1
-                    mult = 5.0 if (ev.state & 0x0001) else (0.5 if (ev.state & 0x0004) else 1.0)
-                    nv = max(pm0['min'], min(pm0['max'], round(float(vr.get()) + direction * pm0['step'] * mult, 2)))
+                    if ev.state & 0x0004:  # Ctrl: fine step (0.01x for speed §13)
+                        step_u = 0.01 if k0 == 'fx_speed' else max(0.01, pm0['step'] * 0.2)
+                    elif ev.state & 0x0001:  # Shift: fast step
+                        step_u = pm0['step'] * 5.0
+                    else:
+                        step_u = pm0['step']
+                    nv = max(pm0['min'], min(pm0['max'], round(float(vr.get()) + direction * step_u, 2)))
                     vr.set(nv)
                     vl.configure(text=pm0['fmt'].format(nv))
                     self._apply_style(c, {k0: nv}, mark_undo=True, redraw_panel=False)
@@ -1278,33 +1328,24 @@ class LiveSubtitleStylePanel(tk.Frame):
                     w_wh.bind('<MouseWheel>', _on_wheel)
                     w_wh.bind('<Double-Button-1>', _on_dbl)
 
-        # 5. Action Bar: [▶ Xem thử] [↺] + 8 Quick Presets
+        # 5. Action Bar: [▶ Xem thử] [Sao chép] [Dán] [Đặt lại] [Xóa FX] (§14)
         act_r = tk.Frame(f, bg=p['main_panel_bg'])
-        act_r.pack(fill='x', pady=(8, 6))
-        tk.Button(act_r, text='▶  Xem thử', command=lambda: self._play_fx_preview(c),
-                  bg=p['card_bg'], fg=p['accent'], activeforeground=p['accent'],
-                  highlightbackground=p['accent'], highlightthickness=1, bd=0,
-                  padx=14, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(0, 6))
-        tk.Button(act_r, text='↺', command=lambda: self._apply_style(c, {'effect': 'none', 'fx_intensity': 65, 'fx_speed': 1.0, 'fx_dur': 0.40}, mark_undo=True, redraw_panel=True),
-                  bg=p['card_bg'], fg=p['text_secondary'], bd=0, padx=9, pady=5, cursor='hand2',
-                  font=('Segoe UI Semibold', -11)).pack(side='left')
-
-        # 6. 8 Ready-to-Use Style Presets Strip (§04)
-        self._divider(f, pady=4)
-        tk.Label(f, text='MẪU CHỮ NHANH (8 PRESET)', bg=p['main_panel_bg'], fg=p['text_muted'],
-                 font=('Segoe UI Semibold', -9), anchor='w').pack(fill='x', pady=(0, 4))
-        pg = tk.Frame(f, bg=p['main_panel_bg'])
-        pg.pack(fill='x', pady=(0, 6))
-        pg.columnconfigure(0, weight=1); pg.columnconfigure(1, weight=1)
-        for pidx, pr in enumerate(TE.STYLE_PRESETS):
+        act_r.pack(fill='x', pady=(8, 4))
+        for txt, fn, is_acc in (
+            ('▶ Xem thử', lambda: self._play_fx_preview(c), True),
+            ('Sao chép', lambda: self._copy_fx(c), False),
+            ('Dán', lambda: self._paste_fx(c), False),
+            ('Đặt lại', lambda: self._reset_fx(c), False),
+            ('Xóa FX', lambda: self._clear_fx(c), False),
+        ):
             tk.Button(
-                pg, text=pr['name'],
-                command=lambda st0=pr['style']: self._apply_style(c, dict(st0), mark_undo=True, redraw_panel=True),
-                bg=p['card_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
-                bd=0, pady=4, cursor='hand2', font=('Segoe UI', -9),
-            ).grid(row=pidx // 2, column=pidx % 2, sticky='ew', padx=2, pady=2)
+                act_r, text=txt, command=fn,
+                bg=p['card_bg'], fg=p['accent'] if is_acc else p['text_primary'],
+                activebackground=p['hover_bg'], bd=0, padx=6, pady=4, cursor='hand2',
+                font=('Segoe UI Semibold' if is_acc else 'Segoe UI', -9),
+            ).pack(side='left', fill='x', expand=True, padx=1)
 
-        # 7. Scope Selector: Áp dụng cho [ Toàn bộ Track ▼ ]
+        # 6. Scope Selector: Áp dụng cho [ Đối tượng hiện tại ▼ ] (§14)
         self._render_scope_row(f, p)
 
     # =========================================================================

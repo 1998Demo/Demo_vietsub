@@ -1,9 +1,11 @@
 """TunVN • Professional Text Effects Engine (40 Real Effects, 8 Presets, Keyframes & 1:1 Thumbnails).
 Shared by Preview Renderer (subtitle_renderer.py), Effects Panel (subtitle_style_panel.py) & Export (lettering.py)."""
 from collections import OrderedDict
+import hashlib
 import json
 import math
 from pathlib import Path
+import unicodedata
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageTk
 
 import font_manager as FM
@@ -78,10 +80,32 @@ def eval_keyframes(keyframes, local_ms, default_val):
 
 
 # =============================================================================
-# 02. 40 REAL TEXT EFFECTS CATALOG (12 Xuất hiện + 18 Nhấn chữ + 10 Biến mất)
+# 02. PREMIUM 10 TEXT EFFECTS CATALOG (2x5 Grid — §02..§12)
 # =============================================================================
-# Each effect defines: id, name, group, params (only relevant sliders shown in UI!)
-EFFECT_CATALOG = [
+PREMIUM_EFFECT_CATALOG = [
+    {'id': 'karaoke_pro',     'name': 'Karaoke Pro',     'short': 'Karaoke Pro',     'group': 'Premium', 'params': ('fx_speed', 'fx_brightness', 'fx_softness')},
+    {'id': 'neon_glow',       'name': 'Neon Glow',       'short': 'Neon Glow',       'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_size', 'fx_softness', 'fx_opacity')},
+    {'id': 'shine_sweep',     'name': 'Shine Sweep',     'short': 'Shine Sweep',     'group': 'Premium', 'params': ('fx_speed', 'fx_size', 'fx_angle', 'fx_brightness', 'fx_softness', 'fx_pause')},
+    {'id': 'gradient_flow',   'name': 'Gradient Flow',   'short': 'Gradient Flow',   'group': 'Premium', 'params': ('fx_speed', 'fx_angle', 'fx_intensity', 'fx_softness')},
+    {'id': 'typewriter',      'name': 'Typewriter',      'short': 'Typewriter',      'group': 'Premium', 'params': ('fx_speed', 'fx_dur', 'fx_delay')},
+    {'id': 'smooth_pop',      'name': 'Smooth Pop',      'short': 'Smooth Pop',      'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_dur')},
+    {'id': 'wave_motion',     'name': 'Wave Motion',     'short': 'Wave Motion',     'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_angle')},
+    {'id': 'sparkle',         'name': 'Sparkle',         'short': 'Sparkle',         'group': 'Premium', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_brightness', 'fx_opacity')},
+    {'id': 'light_particles', 'name': 'Light Particles', 'short': 'Light Particles', 'group': 'Premium', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_opacity', 'fx_angle')},
+    {'id': 'cinematic_fade',  'name': 'Cinematic Fade',  'short': 'Cinematic Fade',  'group': 'Premium', 'params': ('fx_speed', 'fx_dur', 'fx_softness', 'fx_intensity')},
+]
+
+PREMIUM_IDS = [e['id'] for e in PREMIUM_EFFECT_CATALOG]
+SPEED_PRESET_MARKS = (0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)
+MAX_PARTICLES_PER_CLIP = 24
+FX_PARAM_KEYS = (
+    'effect', 'fx_speed', 'fx_intensity', 'fx_density', 'fx_size',
+    'fx_brightness', 'fx_opacity', 'fx_softness', 'fx_angle',
+    'fx_delay', 'fx_pause', 'fx_dur', 'fx_blur', 'fx_glow', 'fx_depth',
+)
+
+# Full catalog retains legacy IDs for backward-compatible project loading while UI displays ONLY PREMIUM_EFFECT_CATALOG
+EFFECT_CATALOG = list(PREMIUM_EFFECT_CATALOG) + [
     # --- A. XUẤT HIỆN (12) ---
     {'id': 'fade_in', 'name': 'Mờ dần (Fade In)', 'short': 'Fade In', 'group': 'Xuất hiện', 'params': ('fx_dur', 'fx_delay', 'fx_intensity')},
     {'id': 'pop_up', 'name': 'Bật nổi (Pop Up)', 'short': 'Pop Up', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_speed', 'fx_dur')},
@@ -91,18 +115,15 @@ EFFECT_CATALOG = [
     {'id': 'slide_left', 'name': 'Trượt trái (Slide Left)', 'short': 'Trượt trái', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_dur', 'fx_delay')},
     {'id': 'slide_right', 'name': 'Trượt phải (Slide Right)', 'short': 'Trượt phải', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_dur', 'fx_delay')},
     {'id': 'bounce_in', 'name': 'Nảy nhẹ (Bounce In)', 'short': 'Bounce In', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_speed', 'fx_dur')},
-    {'id': 'typewriter', 'name': 'Gõ chữ (Typewriter)', 'short': 'Typewriter', 'group': 'Xuất hiện', 'params': ('fx_speed', 'fx_dur', 'fx_delay')},
     {'id': 'reveal', 'name': 'Mở dần (Reveal)', 'short': 'Reveal', 'group': 'Xuất hiện', 'params': ('fx_dur', 'fx_delay', 'fx_angle')},
     {'id': 'blur_in', 'name': 'Từ mờ rõ (Blur In)', 'short': 'Blur In', 'group': 'Xuất hiện', 'params': ('fx_blur', 'fx_dur', 'fx_delay')},
     {'id': 'spring', 'name': 'Đàn hồi (Spring)', 'short': 'Spring', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_speed', 'fx_dur')},
 
-    # --- B. NHẤN CHỮ (18) ---
+    # --- B. NHẤN CHỮ ---
     {'id': 'none', 'name': 'Nguyên bản', 'short': 'Nguyên bản', 'group': 'Nhấn chữ', 'params': ()},
     {'id': 'gold_pop', 'name': 'Nổi bật vàng đen', 'short': 'Nổi bật', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_depth')},
-    {'id': 'neon_glow', 'name': 'Ánh sáng Neon', 'short': 'Ánh sáng', 'group': 'Nhấn chữ', 'params': ('fx_glow', 'fx_intensity')},
     {'id': 'karaoke', 'name': 'Karaoke Highlight', 'short': 'Karaoke', 'group': 'Nhấn chữ', 'params': ('fx_speed', 'fx_intensity')},
     {'id': 'double_stroke', 'name': 'Viền đôi', 'short': 'Viền đôi', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_depth')},
-    {'id': 'gradient_flow', 'name': 'Gradient chuyển sắc', 'short': 'Chuyển sắc', 'group': 'Nhấn chữ', 'params': ('fx_angle', 'fx_intensity')},
     {'id': 'text_3d', 'name': 'Chữ 3D', 'short': 'Chữ 3D', 'group': 'Nhấn chữ', 'params': ('fx_depth', 'fx_angle')},
     {'id': 'deep_shadow', 'name': 'Chữ nổi bóng sâu', 'short': 'Bóng sâu', 'group': 'Nhấn chữ', 'params': ('fx_depth', 'fx_blur')},
     {'id': 'soft_glow', 'name': 'Chữ phát sáng', 'short': 'Phát sáng', 'group': 'Nhấn chữ', 'params': ('fx_glow', 'fx_intensity')},
@@ -110,8 +131,6 @@ EFFECT_CATALOG = [
     {'id': 'gentle_shake', 'name': 'Chữ rung nhẹ', 'short': 'Rung nhẹ', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
     {'id': 'heartbeat', 'name': 'Chữ nhịp tim', 'short': 'Nhịp tim', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
     {'id': 'hop_bounce', 'name': 'Chữ nhún nhảy', 'short': 'Nhún nhảy', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
-    {'id': 'wave_motion', 'name': 'Chữ sóng', 'short': 'Chữ sóng', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
-    {'id': 'sparkle', 'name': 'Chữ lấp lánh', 'short': 'Lấp lánh', 'group': 'Nhấn chữ', 'params': ('fx_glow', 'fx_speed')},
     {'id': 'glitch_rgb', 'name': 'Chữ Glitch', 'short': 'Glitch', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
     {'id': 'word_pop', 'name': 'Nhấn từng từ', 'short': 'Từng từ', 'group': 'Nhấn chữ', 'params': ('fx_intensity', 'fx_speed')},
     {'id': 'speech_color', 'name': 'Đổi màu theo lời thoại', 'short': 'Theo thoại', 'group': 'Nhấn chữ', 'params': ('fx_speed', 'fx_intensity')},
@@ -164,14 +183,20 @@ def resolve_effect_id(val):
 # 03. PARAMETER SPECIFICATIONS FOR MOUSE-WHEEL SLIDERS (§06, §07)
 # =============================================================================
 PARAM_META = {
-    'fx_intensity': {'label': 'Cường độ', 'min': 0, 'max': 100, 'step': 1, 'default': 65, 'fmt': '{:.0f}%'},
-    'fx_speed': {'label': 'Tốc độ', 'min': 0.1, 'max': 5.0, 'step': 0.1, 'default': 1.0, 'fmt': '{:.1f}×'},
-    'fx_dur': {'label': 'Thời lượng', 'min': 0.05, 'max': 5.0, 'step': 0.05, 'default': 0.40, 'fmt': '{:.2f}s'},
-    'fx_delay': {'label': 'Độ trễ', 'min': 0.0, 'max': 3.0, 'step': 0.05, 'default': 0.0, 'fmt': '{:.2f}s'},
-    'fx_angle': {'label': 'Góc chuyển', 'min': 0, 'max': 360, 'step': 1, 'default': 45, 'fmt': '{:.0f}°'},
-    'fx_blur': {'label': 'Độ mờ', 'min': 0, 'max': 100, 'step': 1, 'default': 40, 'fmt': '{:.0f}%'},
-    'fx_glow': {'label': 'Phát sáng', 'min': 0, 'max': 100, 'step': 1, 'default': 55, 'fmt': '{:.0f}%'},
-    'fx_depth': {'label': 'Độ sâu', 'min': 0, 'max': 50, 'step': 1, 'default': 8, 'fmt': '{:.0f}px'},
+    'fx_speed':      {'label': 'Tốc độ',          'min': 0.1,  'max': 5.0,   'step': 0.1,  'default': 1.0,  'fmt': '{:.2f}×'},
+    'fx_intensity':  {'label': 'Cường độ',        'min': 0,    'max': 100,   'step': 1,    'default': 65,   'fmt': '{:.0f}%'},
+    'fx_density':    {'label': 'Mật độ họa tiết', 'min': 0,    'max': 100,   'step': 2,    'default': 60,   'fmt': '{:.0f}%'},
+    'fx_size':       {'label': 'Kích thước',      'min': 1,    'max': 100,   'step': 1,    'default': 18,   'fmt': '{:.0f}px'},
+    'fx_brightness': {'label': 'Độ sáng',         'min': 0,    'max': 100,   'step': 1,    'default': 75,   'fmt': '{:.0f}%'},
+    'fx_opacity':    {'label': 'Độ hiện',         'min': 0,    'max': 100,   'step': 1,    'default': 90,   'fmt': '{:.0f}%'},
+    'fx_softness':   {'label': 'Độ mềm',          'min': 0,    'max': 100,   'step': 1,    'default': 50,   'fmt': '{:.0f}%'},
+    'fx_angle':      {'label': 'Góc chạy',        'min': 0,    'max': 360,   'step': 1,    'default': 45,   'fmt': '{:.0f}°'},
+    'fx_delay':      {'label': 'Độ trễ',          'min': 0.0,  'max': 5.0,   'step': 0.05, 'default': 0.0,  'fmt': '{:.2f}s'},
+    'fx_pause':      {'label': 'Khoảng nghỉ',     'min': 0.0,  'max': 5.0,   'step': 0.1,  'default': 0.8,  'fmt': '{:.1f}s'},
+    'fx_dur':        {'label': 'Thời lượng',      'min': 0.05, 'max': 5.0,   'step': 0.05, 'default': 0.45, 'fmt': '{:.2f}s'},
+    'fx_blur':       {'label': 'Độ mờ',           'min': 0,    'max': 100,   'step': 1,    'default': 40,   'fmt': '{:.0f}%'},
+    'fx_glow':       {'label': 'Phát sáng',       'min': 0,    'max': 100,   'step': 1,    'default': 55,   'fmt': '{:.0f}%'},
+    'fx_depth':      {'label': 'Độ sâu',          'min': 0,    'max': 50,    'step': 1,    'default': 8,    'fmt': '{:.0f}px'},
 }
 
 
@@ -287,8 +312,41 @@ def eval_effect_state(style, local_ms, clip_dur_ms):
         'intensity': intensity,
     }
 
-    # --- A. XUẤT HIỆN (12 distinct algorithms) ---
-    if eid == 'fade_in':
+    # --- PREMIUM 10 EFFECTS (§03..§12) ---
+    if eid == 'karaoke_pro':
+        out['visual_mode'] = 'karaoke'
+        out['word_frac'] = clamp(clip_frac * speed, 0.0, 1.0)
+    elif eid == 'shine_sweep':
+        out['visual_mode'] = 'shine_sweep'
+        pause_s = max(0.0, float(style.get('fx_pause', 0.8)))
+        sweep_s = max(0.2, 1.2 / max(0.1, speed))
+        cycle = sweep_s + pause_s
+        t_cyc = (float(local_ms) / 1000.0) % cycle
+        out['sweep_pos'] = clamp(t_cyc / sweep_s, 0.0, 1.0) if t_cyc <= sweep_s else -1.0
+    elif eid == 'smooth_pop':
+        # 85% -> 105% -> 100% Ease Out Back (never mutates base font size §08)
+        c1 = 1.70158 * max(0.4, intensity)
+        c3 = c1 + 1.0
+        eb = 1.0 + c3 * pow(t_in - 1.0, 3) + c1 * pow(t_in - 1.0, 2) if t_in < 1.0 else 1.0
+        s = 0.85 + 0.15 * eb
+        out['scale_x'] = out['scale_y'] = max(0.5, min(1.25, s))
+        out['alpha'] = clamp(t_in * 3.0)
+    elif eid == 'light_particles':
+        out['visual_mode'] = 'light_particles'
+        out['particle_count'] = max(4, min(MAX_PARTICLES_PER_CLIP, int(round(MAX_PARTICLES_PER_CLIP * clamp(float(style.get('fx_density', 60)) / 100.0, 0.15, 1.0)))))
+        out['glow_px'] = 3.0
+    elif eid == 'cinematic_fade':
+        eff_d = min(dur_ms / max(0.1, speed), float(clip_dur_ms or 2000) * 0.45)
+        fi = clamp(float(local_ms) / max(1.0, eff_d), 0.0, 1.0)
+        fo = clamp(rem_ms / max(1.0, eff_d), 0.0, 1.0)
+        a_in = ease_value(fi, 'Ease Out')
+        a_out = ease_value(fo, 'Ease In')
+        out['alpha'] = min(a_in, a_out)
+        out['dy_pct'] = (1.0 - a_in) * (3.2 * max(0.3, intensity))
+        out['scale_x'] = out['scale_y'] = 0.96 + 0.04 * a_in
+
+    # --- A. XUẤT HIỆN (legacy compat) ---
+    elif eid == 'fade_in':
         out['alpha'] = ease_value(t_in, 'Ease Out')
     elif eid == 'pop_up':
         e = ease_value(t_in, 'Elastic')
@@ -490,7 +548,36 @@ def render_effect_thumbnail_pil(effect_id, w=146, h=86, bg_hex='#1C222A', text='
     tw, th = bb[2] - bb[0], bb[3] - bb[1]
     tx, ty = cx - tw // 2 - bb[0], cy - th // 2 - bb[1]
 
-    if eid == 'gold_pop':
+    if eid == 'shine_sweep':
+        # Crisp diagonal light band strictly masked inside text alpha (§05)
+        mask = Image.new('L', (w, h), 0)
+        ImageDraw.Draw(mask).text((tx, ty), text, font=font, fill=255)
+        base = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(base).text((tx, ty), text, font=font, fill=(215, 226, 236, 255))
+        band = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(band).polygon([(cx - 16, 0), (cx + 6, 0), (cx - 12, h), (cx - 34, h)], fill=(255, 255, 255, 240))
+        band = band.filter(ImageFilter.GaussianBlur(3))
+        band_masked = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        band_masked.paste(band, (0, 0), mask)
+        dr.text((tx, ty), text, font=font, fill=(0, 0, 0, 0), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        img = Image.alpha_composite(img, base)
+        img = Image.alpha_composite(img, band_masked)
+    elif eid == 'light_particles':
+        dr.text((tx, ty), text, font=font, fill=(241, 245, 247, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        for px0, py0, r0 in ((tx + 6, ty - 4, 2), (tx + tw - 8, ty - 2, 2), (cx - 14, ty + th + 3, 2), (cx + 18, ty - 6, 1), (tx + tw // 2, ty + th + 2, 2), (tx + 24, ty - 7, 1)):
+            dr.ellipse((px0 - r0, py0 - r0, px0 + r0, py0 + r0), fill=(80, 227, 190, 230))
+    elif eid == 'karaoke_pro':
+        c_hi = (80, 227, 190, 255)
+        split_i = max(1, len(text) // 2)
+        dr.text((tx, ty), text[:split_i], font=font, fill=c_hi, stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        bb1 = dr.textbbox((0, 0), text[:split_i], font=font)
+        dr.text((tx + (bb1[2] - bb1[0]), ty), text[split_i:], font=font, fill=(241, 245, 247, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+    elif eid == 'smooth_pop':
+        dr.text((tx, ty), text, font=font, fill=(80, 227, 190, 80), stroke_width=4, stroke_fill=(80, 227, 190, 70))
+        dr.text((tx, ty), text, font=font, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+    elif eid == 'cinematic_fade':
+        dr.text((tx, ty), text, font=font, fill=(225, 235, 242, 210), stroke_width=1, stroke_fill=(0, 0, 0, 160))
+    elif eid == 'gold_pop':
         # 3D amber shadow + gold gradient + crisp black stroke
         for d in range(5, 0, -1):
             dr.text((tx, ty + d), text, font=font, fill=(120, 62, 0, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
@@ -563,7 +650,18 @@ def build_ass_effect_tags(style, x, y, dur_ms):
     pos = rf'\pos({x},{y})'
     word_mode = ''
 
-    if eid == 'fade_in':
+    if eid == 'karaoke_pro':
+        word_mode = 'karaoke'
+    elif eid == 'shine_sweep':
+        pos += rf'\1c&HDCE6EE&\t({d},{d + max(180, t)},\1c&HFFFFFF&)\t({d + max(180, t)},{d + max(360, t * 2)},\1c&HDCE6EE&)'
+    elif eid == 'smooth_pop':
+        pos += rf'\fscx85\fscy85\t({d},{d + max(60, t // 2)},\fscx105\fscy105)\t({d + max(60, t // 2)},{d + t},\fscx100\fscy100)'
+    elif eid == 'light_particles':
+        pos += r'\blur3\3c&HBEE350&\bord3'
+    elif eid == 'cinematic_fade':
+        f_d = min(t, max(80, int(dur_ms * 0.42)))
+        pos = rf'\move({x},{y + 24},{x},{y},{d},{d + f_d})\fscx96\fscy96\t({d},{d + f_d},\fscx100\fscy100)\fad({f_d},{f_d})'
+    elif eid == 'fade_in':
         pos += rf'\fad({t},0)'
     elif eid == 'pop_up':
         pos += rf'\fscx40\fscy40\t({d},{d + max(60, t // 2)},\fscx112\fscy112)\t({d + max(60, t // 2)},{d + t},\fscx100\fscy100)'
