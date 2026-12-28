@@ -110,3 +110,6 @@
 
 ## v5.3.0 (2026-12-28 15:57:40)
 - feat(sub-remover): TunVN Smart Sub Remover AI Offline (PP-OCRv4/v6, STTN Det/Auto, Big-LaMa, OpenCV, Adaptive Mask, Face Protection, B1 non-destructive layer, Model Manager & Offline Pack v5.3.0)
+
+## v5.4.0 (2026-12-28 16:10:50)
+- feat(smart-blur): 7-mode Smart Subtitle Cover (Smart Blur AI, Glass, Adaptive, Soft, Bg Recovery, AI Inpaint, Manual), 4-tab UI, AI Auto Track Scanner & LRU cache (v5.4.0)

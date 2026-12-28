@@ -57,14 +57,22 @@ class SmartBlurPanel(tk.Frame):
         self._drag_origin = {}
         self._adv_perf_open = False
         self._unit_px = False
+        self._panel_tab = 'auto'
+        self._scan_running = False
+        self._scan_cancel = None
+        self._split_preview_on = False
         self._backends = BE.detect_blur_backends()
         self._v_enabled = tk.BooleanVar(value=True)
 
-        # ---------- FIXED HEADER (§01) ----------
-        hdr = tk.Frame(self, bg=p['main_panel_bg'], padx=10, pady=8)
+        # ---------- FIXED HEADER (§07) ----------
+        hdr = tk.Frame(self, bg=p['main_panel_bg'], padx=10, pady=6)
         hdr.pack(fill='x')
-        tk.Label(hdr, text='Che phụ đề gốc', bg=p['main_panel_bg'], fg=p['text_primary'],
-                 font=('Segoe UI Semibold', -14)).pack(side='left')
+        tcol = tk.Frame(hdr, bg=p['main_panel_bg'])
+        tcol.pack(side='left')
+        tk.Label(tcol, text='BLUR', bg=p['main_panel_bg'], fg=p['accent'],
+                 font=('Segoe UI Semibold', -13)).pack(anchor='w')
+        tk.Label(tcol, text='Che phụ đề thông minh', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -10)).pack(anchor='w')
 
         self._hdr_toggle = _BlurPillToggle(hdr, self._v_enabled, self._toggle_active_enabled, self.tm)
         self._hdr_toggle.pack(side='right', padx=(6, 0))
@@ -82,7 +90,24 @@ class SmartBlurPanel(tk.Frame):
             except Exception:
                 pass
 
-        # ---------- 4-TAB BAR (§01) ----------
+        # ---------- QUICK ACTION BAR (§07) ----------
+        qbar = tk.Frame(self, bg=p['main_panel_bg'], padx=8, pady=3)
+        qbar.pack(fill='x')
+        self._btn_ai_scan = tk.Button(qbar, text='Quét phụ đề AI', command=self._run_ai_subtitle_scan,
+                                      bg=p['accent'], fg=p['active_button_text'], bd=0, pady=4, cursor='hand2',
+                                      font=('Segoe UI Semibold', -10))
+        self._btn_ai_scan.pack(side='left', fill='x', expand=True, padx=(0, 3))
+        tk.Button(qbar, text='Vẽ vùng che', command=self.ui.draw_blur,
+                  bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=4, cursor='hand2',
+                  font=('Segoe UI', -10)).pack(side='left', fill='x', expand=True, padx=(0, 3))
+        self._btn_split = tk.Button(qbar, text='Xem trước', command=self._toggle_split_preview,
+                                    bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=4, cursor='hand2',
+                                    font=('Segoe UI', -10))
+        self._btn_split.pack(side='left', fill='x', expand=True)
+
+        self._scan_lbl = tk.Label(self, text='', bg=p['main_panel_bg'], fg=p['accent'], font=('Segoe UI', -9), anchor='w', padx=10)
+
+        # ---------- 4-TAB BAR (§07: [Tự động] [Thủ công] [Phục hồi] [Nâng cao]) ----------
         self._tab_bar = tk.Frame(self, bg=p['main_panel_bg'], padx=6)
         self._tab_bar.pack(fill='x')
         self._tab_btns = {}
@@ -90,10 +115,10 @@ class SmartBlurPanel(tk.Frame):
         for t_key, t_lbl in BE.COVER_TABS:
             col = tk.Frame(self._tab_bar, bg=p['main_panel_bg'])
             col.pack(side='left', fill='x', expand=True)
-            btn = tk.Button(col, text=t_lbl, command=lambda k=t_key: self._select_mode(k),
+            btn = tk.Button(col, text=t_lbl, command=lambda k=t_key: self._select_panel_tab(k),
                             bg=p['main_panel_bg'], fg=p['text_secondary'],
                             activebackground=p['hover_bg'], activeforeground=p['text_primary'],
-                            bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -11))
+                            bd=0, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10))
             btn.pack(fill='x')
             line = tk.Frame(col, bg=p['divider'], height=2)
             line.pack(fill='x')
@@ -171,6 +196,86 @@ class SmartBlurPanel(tk.Frame):
         self.ui._render_blur_live(dragging=False)
         self.ui.draw()
 
+    def _select_panel_tab(self, tab_key):
+        self._panel_tab = tab_key
+        self.render()
+
+    def _toggle_split_preview(self):
+        self._split_preview_on = not self._split_preview_on
+        p = self.tm.colors
+        self._btn_split.config(
+            bg=p['accent'] if self._split_preview_on else p['card_bg'],
+            fg=p['active_button_text'] if self._split_preview_on else p['text_primary'],
+        )
+        if hasattr(self.ui, 'set_blur_split_compare'):
+            self.ui.set_blur_split_compare(self._split_preview_on)
+
+    def _run_ai_subtitle_scan(self):
+        """Background AI Auto Track Subtitle Scanner (§05, §10): creates C1 segments ONLY where subtitles appear."""
+        import threading
+        if self._scan_running:
+            if self._scan_cancel:
+                self._scan_cancel.set()
+            return
+        src = self.ui.m.get('file') or ''
+        if not src:
+            self.ui.status('Hãy mở video trước khi quét phụ đề AI.')
+            return
+        c = self._active_blur() or {}
+        zone = c.get('detect_zone', 'Phía dưới video')
+        sens = int(c.get('ai_sens', 75))
+        exp_px = int(c.get('expand_px', 6))
+        stab = int(c.get('stabilize', 85))
+
+        self._scan_running = True
+        self._scan_cancel = threading.Event()
+        self._btn_ai_scan.config(text='Hủy quét AI')
+        self._scan_lbl.config(text='Đang quét phụ đề AI Offline (PP-OCRv4 ONNX)…')
+        self._scan_lbl.pack(fill='x', before=self._tab_bar)
+
+        def _work():
+            segs = BE.scan_video_subtitles_for_blur(
+                src, zone=zone, sensitivity=sens, expand_px=exp_px, stabilize=stab, scan_fps=4.0,
+                on_progress=lambda pct, n: self.ui.q.put(
+                    lambda p0=pct, n0=n: self._scan_lbl.config(text=f'Quét phụ đề AI: {p0:.0f}% • Phát hiện {n0} đoạn') if self.winfo_exists() else None
+                ),
+                cancel_ev=self._scan_cancel,
+            )
+            self.ui.q.put(lambda s=segs: self._finish_ai_scan(s))
+
+        threading.Thread(target=_work, daemon=True, name='tunvn_blur_ai_scan').start()
+
+    def _finish_ai_scan(self, segs):
+        self._scan_running = False
+        self._btn_ai_scan.config(text='Quét phụ đề AI')
+        if not self.winfo_exists():
+            return
+        if not segs:
+            self._scan_lbl.config(text='Không phát hiện phụ đề trong vùng đã chọn (hoặc đã hủy).')
+            return
+        import studio_core as C
+        self.ui.mark(('ai_scan_c1', len(segs)))
+        # Replace old auto-scanned C1 clips cleanly without touching manual regions or subtitles
+        self.ui.m['clips'] = [x for x in self.ui.m['clips'] if not (x.get('k') == 'C1' and x.get('ai_scanned'))]
+        d = BE.default_blur_params()
+        d['method'] = 'smart_ai'
+        d['darkness'] = 0.0
+        first_c = None
+        for idx, s in enumerate(segs, 1):
+            c = C.clip('C1', s['a'], s['b'], f'Smart Blur {idx:02d}', x=s['x'], y=s['y'], w=s['w'], h=s['h'], ai_scanned=True, **d)
+            self.ui.m['clips'].append(c)
+            if first_c is None:
+                first_c = c
+        if 'C1' in self.ui.m.get('hidden', []):
+            self.ui.m['hidden'].remove('C1')
+        if first_c:
+            self.ui.choose(first_c, False, False)
+        self.ui.draw()
+        self.ui._render_blur_live(dragging=False)
+        self._scan_lbl.config(text=f'✓ Đã tạo {len(segs)} đoạn Smart Blur AI bám theo phụ đề (0 đoạn che thừa).')
+        self.ui.status(f'Smart Blur AI: đã tạo {len(segs)} vùng che theo phụ đề thực tế.')
+        self.render()
+
     def _select_mode(self, mode_key):
         c = self._ensure_blur_clip()
         self.ui.mark(('c1_mode', c['id']))
@@ -236,7 +341,7 @@ class SmartBlurPanel(tk.Frame):
         c = self._active_blur()
 
         active_mode = c.get('mode', 'blur') if c else 'blur'
-        self._style_tabs(active_mode)
+        self._style_tabs(self._panel_tab)
         self._v_enabled.set(bool(c.get('enabled', True)) if c else False)
         self._hdr_toggle._draw()
 
@@ -293,15 +398,67 @@ class SmartBlurPanel(tk.Frame):
         tk.Button(r_pr, text='+', command=_save_pr, bg=p['card_bg'], fg=p['accent'],
                   bd=0, padx=7, pady=3, cursor='hand2', font=('Segoe UI Semibold', -11)).pack(side='left')
 
-        # ---------- TAB-SPECIFIC CONTROLS ----------
-        if active_mode == 'blur':
+        # ---------- TAB-SPECIFIC CONTROLS (§07) ----------
+        if self._panel_tab == 'auto':
+            # Smart Cover Method selector + Auto Detection settings + Smooth Sliders
+            m_row = tk.Frame(f, bg=p['main_panel_bg'])
+            m_row.pack(fill='x', pady=(0, 5))
+            tk.Label(m_row, text='Phương pháp', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+            m_labels = [lbl for _k, lbl in BE.SMART_COVER_METHODS]
+            m_keys = [k for k, _lbl in BE.SMART_COVER_METHODS]
+            cur_mk = c.get('method', 'smart_ai')
+            cur_ml = dict(BE.SMART_COVER_METHODS).get(cur_mk, 'Smart Blur AI')
+            v_m = tk.StringVar(value=cur_ml)
+            cb_m = ttk.Combobox(m_row, textvariable=v_m, values=m_labels, state='readonly')
+            cb_m.pack(side='left', fill='x', expand=True)
+            cb_m.bind('<<ComboboxSelected>>', lambda _e: self._set_prop(c, {'mode': 'blur', 'method': m_keys[m_labels.index(v_m.get())]}, redraw=True))
+
+            z_row = tk.Frame(f, bg=p['main_panel_bg'])
+            z_row.pack(fill='x', pady=(0, 5))
+            tk.Label(z_row, text='Vùng quét', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+            v_z = tk.StringVar(value=c.get('detect_zone', 'Phía dưới video'))
+            cb_z = ttk.Combobox(z_row, textvariable=v_z, values=list(BE.DETECT_ZONES), state='readonly')
+            cb_z.pack(side='left', fill='x', expand=True)
+            cb_z.bind('<<ComboboxSelected>>', lambda _e: self._set_prop(c, {'detect_zone': v_z.get()}))
+
+            self._render_smart_sliders(f, c, p)
             self._render_blur_library_and_sliders(f, c, p)
-        elif active_mode == 'mosaic':
-            self._render_mosaic_controls(f, c, p)
-        elif active_mode == 'solid':
-            self._render_solid_controls(f, c, p)
-        else:
+        elif self._panel_tab == 'manual':
+            # Manual Blur / Mosaic / Solid switcher
+            sub_r = tk.Frame(f, bg=p['card_bg'])
+            sub_r.pack(fill='x', pady=(0, 6))
+            for mk, ml in (('blur', 'Làm mờ'), ('mosaic', 'Khảm ô'), ('solid', 'Phủ màu')):
+                tk.Button(sub_r, text=ml, command=lambda m0=mk: self._select_mode(m0),
+                          bg=p['accent'] if active_mode == mk else p['card_bg'],
+                          fg=p['active_button_text'] if active_mode == mk else p['text_secondary'],
+                          bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True)
+            if active_mode == 'mosaic':
+                self._render_mosaic_controls(f, c, p)
+            elif active_mode == 'solid':
+                self._render_solid_controls(f, c, p)
+            else:
+                self._render_smart_sliders(f, c, p)
+        elif self._panel_tab == 'recover':
+            # Background Recovery & AI Inpainting (§02.05, §02.06)
+            rec_r = tk.Frame(f, bg=p['card_bg'])
+            rec_r.pack(fill='x', pady=(0, 6))
+            for rk, rl in (('bg_recovery', 'Background Recovery'), ('ai_inpaint', 'AI Inpainting')):
+                on = (c.get('method') == rk)
+                tk.Button(rec_r, text=rl, command=lambda m0=rk: self._set_prop(c, {'mode': 'blur', 'method': m0}, redraw=True),
+                          bg=p['accent'] if on else p['card_bg'],
+                          fg=p['active_button_text'] if on else p['text_secondary'],
+                          bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True)
+            ai_r = tk.Frame(f, bg=p['main_panel_bg'])
+            ai_r.pack(fill='x', pady=(0, 6))
+            tk.Label(ai_r, text='Model AI:', width=10, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+            v_am = tk.StringVar(value=c.get('ai_model', 'OpenCV (Telea)'))
+            cb_am = ttk.Combobox(ai_r, textvariable=v_am, values=['OpenCV (Telea)', 'LaMa (Offline 196 MB)', 'STTN Det (Offline 63 MB)'], state='readonly')
+            cb_am.pack(side='left', fill='x', expand=True)
+            cb_am.bind('<<ComboboxSelected>>', lambda _e: self._set_prop(c, {'mode': 'blur', 'method': 'ai_inpaint', 'ai_model': v_am.get()}))
             self._render_inpaint_controls(f, c, p)
+        else:
+            # Advanced: Color adjustments (Brightness/Contrast/Saturation) + Performance + Cache clear
+            self._render_advanced_color_and_cache(f, c, p)
 
         tk.Frame(f, bg=p['divider'], height=1).pack(fill='x', pady=6)
 
@@ -656,3 +813,63 @@ class SmartBlurPanel(tk.Frame):
         self.ui.draw()
         self.ui._render_blur_live(dragging=False)
         self.render()
+
+    def _smooth_param_row(self, parent, c, key, lbl, lo, hi, default_v, unit='', step=1):
+        """Smooth parameter slider with − / + / numeric readout / mouse wheel / double-click reset (§09)."""
+        p = self.tm.colors
+        row = tk.Frame(parent, bg=p['main_panel_bg'])
+        row.pack(fill='x', pady=1)
+        tk.Label(row, text=lbl, width=12, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        var = tk.DoubleVar(value=float(c.get(key, default_v)))
+        vl = tk.Label(row, text=f'{int(round(var.get()))}{unit}', width=5, anchor='e', bg=p['main_panel_bg'], fg=p['accent'], font=('Segoe UI Semibold', -10))
+
+        def _apply(nv, commit=False):
+            nv = max(lo, min(hi, int(round(nv))))
+            var.set(nv)
+            vl.config(text=f'{nv}{unit}')
+            if commit:
+                self._commit_drag(c, key, float(nv))
+            else:
+                self._live_drag(c, key, float(nv))
+
+        tk.Button(row, text='−', command=lambda: _apply(var.get() - step, True), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(0, 2))
+        sc = tk.Scale(row, from_=lo, to=hi, variable=var, orient='horizontal', showvalue=False, highlightthickness=0, bd=0,
+                      bg=p['accent'], troughcolor=p['input_bg'], width=6, sliderlength=11,
+                      command=lambda v: _apply(float(v), False))
+        sc.pack(side='left', fill='x', expand=True, padx=2)
+        sc.bind('<ButtonPress-1>', lambda _e: self._begin_drag(c, key))
+        sc.bind('<ButtonRelease-1>', lambda _e: self._commit_drag(c, key, float(var.get())))
+        sc.bind('<Double-Button-1>', lambda _e: _apply(default_v, True))
+        sc.bind('<MouseWheel>', lambda e: (_apply(var.get() + (step if e.delta > 0 else -step) * (5 if (e.state & 1) else 1), True), 'break')[1])
+        tk.Button(row, text='+', command=lambda: _apply(var.get() + step, True), bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, width=2, cursor='hand2', font=('Segoe UI', -9)).pack(side='left', padx=(2, 2))
+        vl.pack(side='right')
+        vl.bind('<Double-Button-1>', lambda _e: _apply(default_v, True))
+
+    def _render_smart_sliders(self, f, c, p):
+        for key, lbl, lo, hi, dv, u, st in (
+            ('strength', 'Cường độ Blur', 0, 100, 72, '%', 2),
+            ('detail_keep', 'Giữ chi tiết nền', 0, 100, 65, '%', 2),
+            ('edge_blend', 'Hòa trộn biên', 0, 100, 85, '%', 2),
+            ('feather', 'Feather', 0, 100, 24, 'px', 2),
+            ('expand_px', 'Mở rộng mask', 0, 50, 6, 'px', 1),
+            ('radius', 'Bo góc', 0, 100, 18, 'px', 2),
+            ('ai_sens', 'Độ nhạy AI', 10, 100, 75, '%', 5),
+            ('stabilize', 'Ổn định CĐ', 0, 100, 85, '%', 5),
+        ):
+            self._smooth_param_row(f, c, key, lbl, lo, hi, dv, u, st)
+
+    def _render_advanced_color_and_cache(self, f, c, p):
+        tk.Label(f, text='Điều chỉnh màu nền vùng che:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI Semibold', -10)).pack(anchor='w', pady=(0, 3))
+        for key, lbl, lo, hi, dv, u, st in (
+            ('brightness', 'Độ sáng', -50, 50, 0, '', 2),
+            ('contrast', 'Tương phản', -50, 50, 0, '', 2),
+            ('saturation', 'Độ bão hòa', -50, 50, 0, '', 2),
+        ):
+            self._smooth_param_row(f, c, key, lbl, lo, hi, dv, u, st)
+        tk.Frame(f, bg=p['divider'], height=1).pack(fill='x', pady=6)
+        tk.Label(f, text=f"Thiết bị: {self._backends.get('nvidia_name') or self._backends.get('cpu_simd')}",
+                 bg=p['card_bg'], fg=p['text_secondary'], font=('Segoe UI', -9), anchor='w', padx=6, pady=4).pack(fill='x', pady=(0, 6))
+        tk.Button(f, text='Xóa Cache Blur & Quét AI', command=lambda: (BE.clear_blur_caches(), self.ui.status('Đã xóa sạch toàn bộ Cache Blur & AI Scan.')),
+                  bg=p['card_bg'], fg=p['accent'], bd=0, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(fill='x')

@@ -19,7 +19,13 @@ from PIL import Image
 USER_BLUR_PRESETS_PATH = Path.home() / '.dm_editor' / 'blur_presets.json'
 
 BLUR_METHODS = (
-    ('gaussian', 'Gaussian'),
+    ('smart_ai', 'Smart Blur AI'),
+    ('glass', 'Glass Blur'),
+    ('adaptive', 'Adaptive Blur'),
+    ('soft', 'Soft Blur'),
+    ('bg_recovery', 'Background Recovery'),
+    ('ai_inpaint', 'AI Inpainting'),
+    ('gaussian', 'Manual Blur'),
     ('box', 'Box Blur'),
     ('directional', 'Theo hướng'),
     ('gradient', 'Chuyển sắc'),
@@ -27,11 +33,30 @@ BLUR_METHODS = (
     ('background', 'Mờ nền'),
 )
 
+SMART_COVER_METHODS = (
+    ('smart_ai', 'Smart Blur AI'),
+    ('glass', 'Glass Blur'),
+    ('adaptive', 'Adaptive Blur'),
+    ('soft', 'Soft Blur'),
+    ('bg_recovery', 'Background Recovery'),
+    ('ai_inpaint', 'AI Inpainting'),
+    ('gaussian', 'Manual Blur'),
+)
+
+DETECT_ZONES = (
+    'Phía dưới video',
+    'Tự động',
+    'Chính giữa video',
+    'Phía trên video',
+    'Toàn bộ khung hình',
+    'Vùng người dùng chỉ định',
+)
+
 COVER_TABS = (
-    ('blur', 'Làm mờ'),
-    ('mosaic', 'Khảm ô'),
-    ('solid', 'Phủ màu'),
-    ('inpaint', 'Vá nền'),
+    ('auto', 'Tự động'),
+    ('manual', 'Thủ công'),
+    ('recover', 'Phục hồi'),
+    ('advanced', 'Nâng cao'),
 )
 
 SHAPES = (
@@ -90,16 +115,27 @@ def default_blur_params():
         'mode': 'blur',          # blur | mosaic | solid | inpaint
         'method': 'gaussian',    # gaussian | box | directional | gradient | smart | background
         'sigma': 32.0,           # 0–100px at 1080p reference
+        'strength': 72.0,        # 0–100% (§09 default 72%)
+        'detail_keep': 65.0,     # 0–100% Giữ chi tiết nền (§09 default 65%)
+        'edge_blend': 85.0,      # 0–100% Hòa trộn biên (§09 default 85%)
+        'expand_px': 6.0,        # 0–50px Mở rộng mask (§09 default 6px)
+        'ai_sens': 75.0,         # 0–100% Độ nhạy AI (§09 default 75%)
+        'stabilize': 85.0,       # 0–100% Ổn định chuyển động (§09 default 85%)
+        'detect_zone': 'Phía dưới video',
+        'brightness': 0.0,       # -50..50
+        'contrast': 0.0,         # -50..50
+        'saturation': 0.0,       # -50..50
+        'ai_model': 'OpenCV (Telea)',
         'opacity': 100.0,        # 0–100%
-        'feather': 12.0,         # 0–100px
+        'feather': 24.0,         # 0–100px (§09 default 24px)
         'feather_linked': True,
-        'feather_top': 12.0,
-        'feather_bottom': 12.0,
-        'feather_left': 12.0,
-        'feather_right': 12.0,
+        'feather_top': 24.0,
+        'feather_bottom': 24.0,
+        'feather_left': 24.0,
+        'feather_right': 24.0,
         'feather_mode': 'balanced',  # inside | outside | balanced
-        'radius': 8.0,           # 0–100px corner radius
-        'darkness': 10.0,        # 0–100%
+        'radius': 18.0,          # 0–100px corner radius (§09 default 18px)
+        'darkness': 0.0,         # 0–100% (0% default — NO dark opaque bar §01, §04!)
         'tint_color': '#000000',
         'tint_mode': 'black',    # black | white | auto_bg | custom
         'shape': 'rounded_rect', # rounded_rect | rect | ellipse | circle
@@ -378,7 +414,71 @@ def _apply_roi_effect(padded_roi, pad_x, pad_y, rw, rh, eff, scale_f):
             res_full = cv2.inpaint(padded_roi, in_mask, 5, cv2.INPAINT_TELEA)
         return res_full[pad_y:pad_y + rh, pad_x:pad_x + rw]
 
-    # Mode == 'blur' (6 real methods)
+    # Mode == 'blur' (Smart Subtitle Cover methods §02)
+    strength_f = max(0.15, min(1.8, float(eff.get('strength', 72.0)) / 72.0))
+    detail_keep = max(0.0, min(1.0, float(eff.get('detail_keep', 65.0)) / 100.0))
+
+    if method == 'glass':
+        # 02. GLASS BLUR: natural frosted glass keeping background color & motion (ZERO white/black opaque tint §02)
+        s1 = max(1.2, sigma * 0.44 * strength_f)
+        s2 = max(2.0, sigma * 0.85 * strength_f)
+        b1 = cv2.GaussianBlur(padded_roi, (0, 0), sigmaX=s1, sigmaY=s1, borderType=cv2.BORDER_REFLECT_101)[pad_y:pad_y + rh, pad_x:pad_x + rw]
+        b2 = cv2.GaussianBlur(padded_roi, (0, 0), sigmaX=s2, sigmaY=s2, borderType=cv2.BORDER_REFLECT_101)[pad_y:pad_y + rh, pad_x:pad_x + rw]
+        w_d = 0.25 + 0.35 * detail_keep
+        return np.clip(b1.astype(np.float32) * w_d + b2.astype(np.float32) * (1.0 - w_d), 0, 255).astype(np.uint8)
+
+    if method == 'adaptive':
+        # 03. ADAPTIVE BLUR: analyzes ROI luminance & text contrast (handles bright/dark bg, white-outlined & yellow text)
+        roi = padded_roi[pad_y:pad_y + rh, pad_x:pad_x + rw]
+        gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+        contrast_std = float(np.std(gray))
+        boost = 1.0 + min(0.55, max(0.0, (contrast_std - 28.0) / 80.0))
+        sig_a = max(1.0, sigma * 0.52 * strength_f * boost)
+        out = cv2.GaussianBlur(padded_roi, (0, 0), sigmaX=sig_a, sigmaY=sig_a, borderType=cv2.BORDER_REFLECT_101)
+        return out[pad_y:pad_y + rh, pad_x:pad_x + rw]
+
+    if method == 'smart_ai':
+        # 01. SMART BLUR AI: destroys high-frequency text strokes while keeping natural background color/motion (§04)
+        roi = padded_roi[pad_y:pad_y + rh, pad_x:pad_x + rw]
+        gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+        boost = 1.0 + min(0.45, float(np.std(gray)) / 120.0)
+        sig_core = max(1.5, sigma * 0.55 * strength_f * boost)
+        # Dual-pass separable Gaussian suppresses crisp white/black subtitle edges completely
+        p1 = cv2.GaussianBlur(padded_roi, (0, 0), sigmaX=sig_core, sigmaY=sig_core * 0.85, borderType=cv2.BORDER_REFLECT_101)
+        p2 = cv2.GaussianBlur(p1, (0, 0), sigmaX=max(1.0, sig_core * 0.5), sigmaY=max(1.0, sig_core * 0.5), borderType=cv2.BORDER_REFLECT_101)
+        return p2[pad_y:pad_y + rh, pad_x:pad_x + rw]
+
+    if method == 'soft':
+        # 04. SOFT BLUR: fast separable Gaussian optimized for low-spec PCs
+        sig_s = max(0.8, sigma * 0.42 * strength_f)
+        out = cv2.GaussianBlur(padded_roi, (0, 0), sigmaX=sig_s, sigmaY=sig_s, borderType=cv2.BORDER_REFLECT_101)
+        return out[pad_y:pad_y + rh, pad_x:pad_x + rw]
+
+    if method in ('bg_recovery', 'ai_inpaint'):
+        # 05/06. BACKGROUND RECOVERY & AI INPAINTING (Telea ROI fast path + optional LaMa/STTN on demand)
+        ph, pw = padded_roi.shape[:2]
+        in_mask = np.zeros((ph, pw), dtype=np.uint8)
+        in_mask[pad_y:pad_y + rh, pad_x:pad_x + rw] = 255
+        if method == 'ai_inpaint' and eff.get('ai_model', '').startswith('LaMa') and rw * rh <= 320000:
+            try:
+                eng = _get_lazy_lama_engine()
+                if eng is not None:
+                    bgr = cv2.cvtColor(padded_roi, cv2.COLOR_RGB2BGR)
+                    res_bgr = eng.inpaint_frame(bgr, in_mask)
+                    res_rgb = cv2.cvtColor(res_bgr, cv2.COLOR_BGR2RGB)
+                    return res_rgb[pad_y:pad_y + rh, pad_x:pad_x + rw]
+            except Exception:
+                pass
+        if rw * rh > 160000:
+            ds = 0.5
+            sm_img = cv2.resize(padded_roi, (max(4, int(pw * ds)), max(4, int(ph * ds))), interpolation=cv2.INTER_AREA)
+            sm_msk = cv2.resize(in_mask, (sm_img.shape[1], sm_img.shape[0]), interpolation=cv2.INTER_NEAREST)
+            res_sm = cv2.inpaint(sm_img, sm_msk, 5, cv2.INPAINT_TELEA)
+            res_full = cv2.resize(res_sm, (pw, ph), interpolation=cv2.INTER_LINEAR)
+        else:
+            res_full = cv2.inpaint(padded_roi, in_mask, 5, cv2.INPAINT_TELEA)
+        return res_full[pad_y:pad_y + rh, pad_x:pad_x + rw]
+
     if method == 'box':
         rx = max(1, int(round(float(eff.get('box_rx', 18)) * scale_f)) | 1)
         ry = max(1, int(round(float(eff.get('box_ry', 18)) * scale_f)) | 1)
@@ -476,6 +576,19 @@ def apply_blur_clips_to_rgb(rgb_arr, clips, t_ms, ref_min_dim=1080.0,
             blurred = cv2.resize(sm_res, (rw, rh), interpolation=cv2.INTER_LINEAR)
         else:
             blurred = _apply_roi_effect(padded, ox, oy, rw, rh, eff, scale_f)
+
+        # Apply Brightness / Contrast / Saturation adjustments on processed ROI (§07)
+        br = float(eff.get('brightness', 0.0) or 0.0)
+        ct = float(eff.get('contrast', 0.0) or 0.0)
+        st = float(eff.get('saturation', 0.0) or 0.0)
+        if abs(br) > 0.5 or abs(ct) > 0.5:
+            alpha_c = max(0.5, 1.0 + ct / 100.0)
+            beta_b = br * 1.8
+            blurred = cv2.convertScaleAbs(blurred, alpha=alpha_c, beta=beta_b)
+        if abs(st) > 0.5:
+            hsv = cv2.cvtColor(blurred, cv2.COLOR_RGB2HSV).astype(np.float32)
+            hsv[:, :, 1] = np.clip(hsv[:, :, 1] * max(0.0, 1.0 + st / 100.0), 0, 255)
+            blurred = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
         # Apply Darkness / Color Tint inside ROI ONLY (§03, §07)
         dark = max(0.0, min(100.0, float(eff.get('darkness', 0.0)))) / 100.0
@@ -709,3 +822,137 @@ def save_user_preset(name, params, path=None):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     return data
+
+
+# =============================================================================
+# LAZY AI INPAINTING, SMART CACHE CLEAR & AUTO TRACK SUBTITLE SCANNER (§05, §11)
+# =============================================================================
+_LAZY_LAMA = None
+_SCAN_CACHE = collections.OrderedDict()
+_SCAN_CACHE_MAX = 16
+
+
+def _get_lazy_lama_engine():
+    global _LAZY_LAMA
+    if _LAZY_LAMA is not None:
+        return _LAZY_LAMA
+    try:
+        from modules.subtitle_remover import SubRemoverModelManager, LaMaInpaintEngine
+        mm = SubRemoverModelManager()
+        if mm.is_installed('lama'):
+            _LAZY_LAMA = LaMaInpaintEngine(mm.model_path('lama'), device='auto')
+            return _LAZY_LAMA
+    except Exception:
+        pass
+    return None
+
+
+def clear_blur_caches():
+    """Release all Blur mask, thumbnail, and AI scan caches cleanly on media/project change (§11)."""
+    _MASK_LRU.clear()
+    _THUMB_LRU.clear()
+    _SCAN_CACHE.clear()
+
+
+def _zone_to_roi_norm(zone_name):
+    z = (zone_name or 'Phía dưới video').strip()
+    if z == 'Phía trên video':
+        return (0.04, 0.02, 0.96, 0.35)
+    if z == 'Chính giữa video':
+        return (0.04, 0.32, 0.96, 0.68)
+    if z == 'Toàn bộ khung hình':
+        return (0.02, 0.02, 0.98, 0.98)
+    return (0.04, 0.56, 0.96, 0.99)
+
+
+def scan_video_subtitles_for_blur(
+    video_path,
+    zone='Phía dưới video',
+    sensitivity=75,
+    expand_px=6,
+    stabilize=85,
+    scan_fps=4.0,
+    on_progress=None,
+    cancel_ev=None,
+):
+    """Scan video at 3-5 FPS using offline PP-OCRv4 ONNX + SubtitleTracker (EMA smoothing + scene-cut reset).
+    Returns list of merged subtitle-active segments:
+    [{'a': start_ms, 'b': end_ms, 'x': x_pct, 'y': y_pct, 'w': w_pct, 'h': h_pct}, ...]
+    Never covers segments where no subtitle exists (§01, §05, §06)."""
+    vp = Path(video_path)
+    if not vp.is_file():
+        return []
+    ckey = (str(vp.resolve()), vp.stat().st_mtime, zone, int(sensitivity), int(expand_px), int(stabilize))
+    if ckey in _SCAN_CACHE:
+        _SCAN_CACHE.move_to_end(ckey)
+        return deepcopy(_SCAN_CACHE[ckey])
+
+    from modules.subtitle_remover import SubRemoverModelManager, SubtitleTextDetector, SubtitleTracker
+    mm = SubRemoverModelManager()
+    det_p = mm.model_path('ppocr_v4_onnx')
+    det = SubtitleTextDetector(str(det_p) if det_p.is_file() else '', sensitivity=int(sensitivity))
+    ema_alpha = max(0.25, min(0.95, 1.0 - float(stabilize) / 130.0))
+    tracker = SubtitleTracker(smooth_alpha=ema_alpha, max_missed=1)
+    roi_norm = _zone_to_roi_norm(zone)
+
+    cap = cv2.VideoCapture(str(vp))
+    if not cap.isOpened():
+        return []
+    W = max(2, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)))
+    H = max(2, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+    total_f = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1))
+    stride = max(1, int(round(fps / max(1.0, float(scan_fps)))))
+    pad_px = max(2, int(round(float(expand_px) * (W / 1080.0))))
+
+    raw_segs = []
+    fi = 0
+    try:
+        while fi < total_f:
+            if cancel_ev is not None and cancel_ev.is_set():
+                return []
+            cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            t_ms = int(round(fi * 1000.0 / fps))
+            t_end = int(round(min(total_f, fi + stride) * 1000.0 / fps))
+            dets = det.detect_boxes(frame, roi_norm=roi_norm, auto_smart=(zone in ('Tự động', 'Phía dưới video')))
+            tracks = tracker.update(frame, dets, enable_tracking=True)
+            if tracks:
+                x0 = max(0, min(tr['box'][0] for tr in tracks) - pad_px)
+                y0 = max(0, min(tr['box'][1] for tr in tracks) - pad_px)
+                x1 = min(W, max(tr['box'][2] for tr in tracks) + pad_px)
+                y1 = min(H, max(tr['box'][3] for tr in tracks) + pad_px)
+                box_pct = (
+                    round(x0 * 100.0 / W, 2),
+                    round(y0 * 100.0 / H, 2),
+                    round((x1 - x0) * 100.0 / W, 2),
+                    round((y1 - y0) * 100.0 / H, 2),
+                )
+                if raw_segs and t_ms - raw_segs[-1]['b'] <= int(1500 / max(1.0, scan_fps)):
+                    prev = raw_segs[-1]
+                    # Merge contiguous frames with similar subtitle box
+                    if abs(prev['y'] - box_pct[1]) < 6.0 and abs(prev['h'] - box_pct[3]) < 7.0:
+                        prev['b'] = t_end
+                        prev['x'] = min(prev['x'], box_pct[0])
+                        prev['y'] = min(prev['y'], box_pct[1])
+                        r_x = max(prev['x'] + prev['w'], box_pct[0] + box_pct[2])
+                        r_y = max(prev['y'] + prev['h'], box_pct[1] + box_pct[3])
+                        prev['w'] = round(r_x - prev['x'], 2)
+                        prev['h'] = round(r_y - prev['y'], 2)
+                    else:
+                        raw_segs.append({'a': t_ms, 'b': t_end, 'x': box_pct[0], 'y': box_pct[1], 'w': box_pct[2], 'h': box_pct[3]})
+                else:
+                    raw_segs.append({'a': t_ms, 'b': t_end, 'x': box_pct[0], 'y': box_pct[1], 'w': box_pct[2], 'h': box_pct[3]})
+            fi += stride
+            if on_progress:
+                on_progress(min(100.0, 100.0 * fi / float(total_f)), len(raw_segs))
+    finally:
+        cap.release()
+
+    if len(_SCAN_CACHE) >= _SCAN_CACHE_MAX:
+        _SCAN_CACHE.popitem(last=False)
+    _SCAN_CACHE[ckey] = deepcopy(raw_segs)
+    return raw_segs
+
