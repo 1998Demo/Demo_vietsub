@@ -17,9 +17,9 @@ LABELS={'title':'T1 · Text','source':'S1 · Chữ gốc','subtitle':'S2 · Bả
 
 def default(key):
     return dict(anchor=5,alpha=100,spacing=0,enabled=False,
-                font='Be Vietnam Pro',weight='ExtraBold',size=64 if key=='title' else 48,
+                font='Be Vietnam Pro',weight='Black',size=64 if key=='title' else 56,
                 color='#FFFFFF',edge='#000000',
-                outline=5,outline_enabled=True,outline_alpha=100,outline_join='round',
+                outline=4,outline_enabled=True,outline_alpha=100,outline_join='round',
                 shadow=2,shadow_enabled=True,shadow_color='#000000',shadow_alpha=60,shadow_blur=4,shadow_dist=3,shadow_angle=90,
                 bold=True,italic=False,underline=False,strikeout=False,effect=EFFECTS[0],
                 x=50,y={'title':18,'source':72,'subtitle':82}[key],
@@ -37,11 +37,10 @@ def wrap_text_for_box(text, max_rows=0, wrap_mode='balanced', box_w=84, font_siz
     if not raw:
         return '', 0, ''
     w, h = shape if shape and min(shape) > 0 else (1080, 1920)
-    scale = 720.0 / min(w, h)
-    W = round(w * scale)
-    avail_px = max(80.0, W * max(15, min(100, float(box_w or 84))) / 100.0)
-    char_px = max(8.0, float(font_size or 40) * 0.50)
-    chars_per_line = max(6, int(avail_px / char_px))
+    W = int(round(w))
+    avail_px = max(120.0, W * max(15, min(100, float(box_w or 84))) / 100.0)
+    char_px = max(8.0, float(font_size or 48) * 0.52)
+    chars_per_line = max(4, int(avail_px / char_px))
 
     mr = int(max_rows or 0)
     # Preserve manual newlines when max_rows == 0 (Auto)
@@ -155,9 +154,8 @@ def content(text):
     return text.replace('\\','＼').replace('{','｛').replace('}','｝').replace('\r','').replace('\n',r'\N')
 
 def script(project,shape):
-    w,h=shape
-    scale=720/min(w,h)
-    W,H=round(w*scale),round(h*scale)
+    w,h=shape if shape and min(shape)>0 else (1080,1920)
+    W,H=int(round(w)),int(round(h))
     head=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -176,6 +174,11 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         size=number(s['size'],8,300)
         is_bold=bool(s.get('bold')) or str(s.get('weight','')).lower() in ('semibold','bold','extrabold','black')
         is_italic=bool(s.get('italic')) or str(s.get('weight','')).lower()=='italic'
+        try:
+            import subtitle_renderer as _SR
+            ass_size=round(size*_SR.get_ass_fontsize_multiplier(font,s.get('weight','Black'),is_bold,is_italic))
+        except Exception:
+            ass_size=round(size*1.27)
         flags=','.join('-1' if v else '0' for v in (is_bold,is_italic,bool(s.get('underline')),bool(s.get('strikeout'))))
         fx=s.get('effect',EFFECTS[0])
         if fx not in EFFECTS:fx=EFFECTS[0]
@@ -196,7 +199,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         ang=number(s.get('angle',0),-180,180)
         box_w=max(15,min(100,int(s.get('box_w',84))))
         margin_h=max(12,round(W*(100-box_w)/200))
-        head+=f"Style: {key},{font},{size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},{back_col},{flags},{sx},{sy},{spacing},{ang},{bstyle},{border},{shadow},{align},{margin_h},{margin_h},0,1\n"
+        head+=f"Style: {key},{font},{ass_size},{color(s['color'])},&H00FFFFFF,{color(s['edge'])},{back_col},{flags},{sx},{sy},{spacing},{ang},{bstyle},{border},{shadow},{align},{margin_h},{margin_h},0,1\n"
         x=round(W*number(s['x'],0,100)/100)
         y=round(H*number(s['y'],0,100)/100)
         if key=='title':

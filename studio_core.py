@@ -124,7 +124,7 @@ def _fit_to_canvas_filter(src_w,src_h,W,H,fit_mode='fit',bg_hex='#000000',tag='s
     if len(col)!=6:col='000000'
     return f'scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{col},setsar=1'
 
-def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False):
+def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False,include_subtitles=True):
     src_file=source_override or m['file']
     seek_flags=['-noaccurate_seek'] if fast_seek else []
     hw_flags=list(hwaccel_args) if hwaccel_args else []
@@ -200,10 +200,11 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
                 n+=1
                 args+=['-i',c['file']]
                 g+=f"[base{n}];[{n}:v]scale={max(2,r)}:-2,format=rgba,colorchannelmixer=aa={c['opacity']/100}[logo{n}];[base{n}][logo{n}]overlay={x}:{y}:{en}"
-    sub=ass(m)
-    if sub:
-        Path(d,'text.ass').write_text(sub,encoding='utf8')
-        g+=','+L.font_filter(d)
+    if include_subtitles:
+        sub=ass(m)
+        if sub:
+            Path(d,'text.ass').write_text(sub,encoding='utf8')
+            g+=','+L.font_filter(d)
     g+=',setpts=PTS-STARTPTS[v]'
     return args,g,W,H
 def mix(m,d,start=0):

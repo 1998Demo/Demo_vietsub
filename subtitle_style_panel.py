@@ -71,12 +71,12 @@ def load_style_scope(path=None):
     p = Path(path or STYLE_SYNC_PREFS_PATH)
     if p.is_file():
         try:
-            sc = json.loads(p.read_text(encoding='utf-8')).get('style_scope', 'track')
+            sc = json.loads(p.read_text(encoding='utf-8')).get('style_scope', 'from_current')
             if sc in VALID_SCOPES:
                 return sc
         except Exception:
             pass
-    return 'track'
+    return 'from_current'
 
 
 def save_style_scope(scope, path=None):
@@ -99,9 +99,9 @@ def resolve_style_targets(ui, c, scope=None):
     if c['k'] in locked_tracks or c.get('locked'):
         return [], 1
 
-    sc = scope or getattr(ui, 'style_scope', 'track')
+    sc = scope or getattr(ui, 'style_scope', 'from_current')
     if sc not in VALID_SCOPES:
-        sc = 'track'
+        sc = 'from_current'
 
     same_track = sorted(
         enumerate(x for x in ui.m['clips'] if x.get('k') == c['k']),
@@ -109,7 +109,12 @@ def resolve_style_targets(ui, c, scope=None):
     )
     ordered = [x for _i, x in same_track]
 
-    if sc == 'current':
+    # If user explicitly multi-selected >1 clips on this track, limit sync to that selection (§7)
+    sel_ids_all = set(getattr(ui, 'ids', set()) or set())
+    multi_sel_same_track = [x for x in ordered if x['id'] in sel_ids_all]
+    if scope is None and len(multi_sel_same_track) > 1 and any(x['id'] == c['id'] for x in multi_sel_same_track):
+        candidates = multi_sel_same_track
+    elif sc == 'current':
         candidates = [c]
     elif sc == 'from_current':
         c_idx = next((i for i, x in enumerate(ordered) if x['id'] == c['id']), None)

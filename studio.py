@@ -18,6 +18,7 @@ import chatgpt_account_dialog
 import performance_engine
 import hardware_manager
 import subtitle_style_panel
+import subtitle_renderer
 import blur_engine
 import blur_panel
 import color_engine
@@ -461,7 +462,9 @@ class Studio:
     for event,fn in [('<Configure>',_on_tl_configure),('<Button-1>',self.down),('<B1-Motion>',self.move),('<ButtonRelease-1>',self.release),('<Motion>',self._tl_hover),('<Button-3>',self.timeline_context_click),('<Control-MouseWheel>',self._tl_ctrl_wheel)]:
         self.tl.bind(event,fn)
     def _global_key(e,fn,kname):
-        if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox'):return
+        foc=r.focus_get()
+        if e.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'):return
+        if foc is not None and foc.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'):return
         if self.media_panel and str(e.widget).startswith(str(self.media_panel)) and kname in ('Delete','Control-z','Control-y'):return
         fn()
         return 'break'
@@ -1046,12 +1049,18 @@ class Studio:
         if c_drag and c_drag.get('k') in TEXT:
             st=c_drag['style']
             changed={}
-            for k_ch in ('x','y','size','outline','shadow','box_w','max_rows','v_anchor','angle'):
+            for k_ch in ('x','y','size','outline','shadow','box_w','max_rows','v_anchor','angle','scale_x','scale_y'):
                 if st.get(k_ch)!=s0.get(k_ch):
                     changed[k_ch]=st.get(k_ch)
             if changed:
                 # canvas_move already called self.mark((c['id'],'drag')) once -> single Undo step for whole batch!
                 subtitle_style_panel.sync_style_changes(self,c_drag,changed,mark_undo=False)
+            self.inspector()
+            if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
+                self.sub_style_panel.render()
+            # Layered crisp text overlay: ZERO FFmpeg restart, ZERO Timeline reload!
+            self._render_subtitle_overlay_live()
+            return
         self.inspector()
         if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
             self.sub_style_panel.render()
@@ -2406,30 +2415,12 @@ class Studio:
         self.form();self.refresh(False)
     self.perf_stats.last_seek_response_ms=(time.perf_counter()-t0)*1000.0
  def _text_box_metrics(self,c):
-    """Compute display bounding box (x0,y0,x1,y1), wrapped_text, n_rows, line_h in Player coordinates."""
+    """Compute exact tight display bounding box (x0,y0,x1,y1), wrapped_text, n_rows, line_h
+    including stroke width & Vietnamese diacritics at true 1:1 source-canvas scale."""
     w,h,x,y=self.W,self.H,self.OX,self.OY
-    s=c['style']
     cw,ch=self._current_canvas_dims()
-    box_w_pct=max(15,min(100,int(s.get('box_w',84))))
-    wrapped,n_rows,_warn=L.wrap_text_for_box(
-        c.get('text',''),max_rows=s.get('max_rows',0),wrap_mode=s.get('wrap_mode','balanced'),
-        box_w=box_w_pct,font_size=s.get('size',40),shape=(cw,ch),
-    )
-    n_rows=max(1,n_rows)
-    line_h=max(16.0,s.get('size',40)*min(w,h)/720.0*float(s.get('line_spacing',1.2))*1.18)
-    H_box=max(20.0,line_h*n_rows+6.0)
-    W_box=max(64.0,min(w,w*box_w_pct/100.0))
-    cx=x+s.get('x',50)*w/100.0
-    cy=y+s.get('y',82)*h/100.0
-    cx+=({4:1,6:-1}.get(s.get('anchor',5),0))*W_box/2.0
-    va=s.get('v_anchor','bottom' if c['k']=='S2' else 'middle')
-    if va=='bottom':
-        y0,y1=cy-H_box,cy
-    elif va=='top':
-        y0,y1=cy,cy+H_box
-    else:
-        y0,y1=cy-H_box/2.0,cy+H_box/2.0
-    return (cx-W_box/2.0,y0,cx+W_box/2.0,y1),wrapped,n_rows,line_h
+    lay=subtitle_renderer.measure_subtitle_layout(c,w,h,x,y,cw,ch)
+    return lay['rect'],lay['wrapped'],lay['n_rows'],lay['line_h']
 
  def _hit_transform_handle(self,ex,ey,rect,is_text):
     """Hit-test 8 transform handles + rotation knob with generous 16px touch target (§03)."""
@@ -2477,11 +2468,13 @@ class Studio:
     self.view.focus_set();self.boxdrag=None;self._pan_drag=None
     if self.region is not None:
         self.region=(e.x,e.y);return
-    del_hit=getattr(self,'_ov_del_rect',None)
-    if del_hit:
-        dx0,dy0,dx1,dy1,dc=del_hit
+    desel_hit=getattr(self,'_ov_del_rect',None)
+    if desel_hit:
+        dx0,dy0,dx1,dy1,_dc=desel_hit
         if dx0<=e.x<=dx1 and dy0<=e.y<=dy1:
-            self.tl_actions.delete_subtitle_clip(dc,delete_linked_audio=False,interactive=False)
+            # Red circular 'X' deselects cleanly without deleting the subtitle clip
+            self.sel=None;self.ids.clear()
+            self._draw_overlays();self.draw();self.inspector()
             return
     for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
         is_txt=c['k'] in TEXT
@@ -2510,6 +2503,9 @@ class Studio:
             return
     if self.view_mode in ('100%','custom'):
         self._pan_drag=(e.x,e.y,self.view_pan[0],self.view_pan[1])
+    elif self.sel is not None:
+        self.sel=None;self.ids.clear()
+        self._draw_overlays();self.draw();self.inspector()
 
  def _render_subtitle_overlay_live(self,dragging_clip=None,drag_hud='',snap_x=False,snap_y=False):
     """True Layered Subtitle Overlay (§08): renders active subtitle text/style directly on Preview Canvas
@@ -2517,9 +2513,9 @@ class Studio:
     self._draw_overlays(dragging_clip=dragging_clip,drag_hud=drag_hud,snap_x=snap_x,snap_y=snap_y,force_live_text=True)
 
  def _open_inline_preview_text_edit(self,e):
-    """Double-click any subtitle on Preview to edit text inline (UniKey/EVKey compatible §03)."""
+    """Double-click any editable subtitle on Preview for multi-line inline editing (Vietnamese/UniKey, Enter newline, Ctrl+Z/Y, Space/Delete safe)."""
     for x,y,r,b,c in reversed(getattr(self,'bounds',[])):
-        if c.get('k') in TEXT and x-8<=e.x<=r+8 and y-8<=e.y<=b+8:
+        if c.get('k') in TEXT and x-10<=e.x<=r+10 and y-10<=e.y<=b+10:
             if c['k'] in self.m.get('locked',[]) or c.get('locked'):
                 return
             self.choose(c,False,False)
@@ -2527,22 +2523,31 @@ class Studio:
             if old_ed and old_ed.winfo_exists():
                 old_ed.destroy()
             orig_txt=c.get('text','')
-            v_ed=tk.StringVar(value=orig_txt)
             p=self.tm.colors
-            ed=tk.Entry(
-                self.view,textvariable=v_ed,bg=p['input_bg'],fg=p['text_primary'],
-                insertbackground=p['accent'],bd=0,highlightthickness=2,
-                highlightbackground=p['accent'],justify='center',font=('Segoe UI Semibold',-13),
+            ed=tk.Text(
+                self.view,bg=p['input_bg'],fg=p['text_primary'],
+                insertbackground='#00E5FF',bd=0,highlightthickness=2,
+                highlightbackground='#00E5FF',highlightcolor='#00E5FF',
+                wrap='word',undo=True,autoseparators=True,maxundo=50,
+                font=('Segoe UI Semibold',-13),padx=6,pady=4,
             )
+            ed.insert('1.0',orig_txt)
+            ed.edit_reset()
             self._inline_sub_entry=ed
-            ew=max(180,int(r-x+40))
+            ew=max(220,min(max(220,self.view.winfo_width()-16),int(r-x+48)))
+            eh=max(46,min(140,int(b-y+22)))
             ex=max(8,min(max(8,self.view.winfo_width()-ew-8),int((x+r)/2-ew/2)))
-            ey=max(8,min(max(8,self.view.winfo_height()-34),int((y+b)/2-14)))
-            ed.place(x=ex,y=ey,width=ew,height=30)
-            ed.focus_set();ed.icursor('end')
+            ey=max(8,min(max(8,self.view.winfo_height()-eh-8),int((y+b)/2-eh/2)))
+            ed.place(x=ex,y=ey,width=ew,height=eh)
+            ed.focus_set();ed.mark_set('insert','end')
+            committed=[False]
 
-            def _live(*_):
-                nt=v_ed.get()
+            def _get_txt():
+                return ed.get('1.0','end-1c')
+
+            def _live(_ev=None):
+                if not ed.winfo_exists():return
+                nt=_get_txt()
                 if nt!=c.get('text',''):
                     c['text']=nt;c['manual']=True
                     self._render_subtitle_overlay_live(dragging_clip=c)
@@ -2550,35 +2555,64 @@ class Studio:
                         self._update_tl_clip_label_inplace(c)
 
             def _commit(_ev=None):
-                nt=v_ed.get()
+                if committed[0]:return 'break'
+                committed[0]=True
+                nt=_get_txt() if ed.winfo_exists() else c.get('text','')
                 if nt!=orig_txt:
                     self.mark_delta([(c['id'],False,'text',orig_txt,nt)],group=('inline_sub',c['id']))
                     c['text']=nt;c['manual']=True
-                    self._render_subtitle_overlay_live(dragging_clip=c)
+                    self._render_subtitle_overlay_live()
                     if hasattr(self,'_update_tl_clip_label_inplace'):
                         self._update_tl_clip_label_inplace(c)
+                    if getattr(self,'sub_style_panel',None) and self.sub_style_panel.winfo_exists():
+                        self.sub_style_panel.render()
                 if ed.winfo_exists():ed.destroy()
+                self._inline_sub_entry=None
+                self.view.focus_set()
+                return 'break'
 
             def _cancel(_ev=None):
+                if committed[0]:return 'break'
+                committed[0]=True
                 c['text']=orig_txt
-                self._render_subtitle_overlay_live(dragging_clip=c)
+                self._render_subtitle_overlay_live()
+                if hasattr(self,'_update_tl_clip_label_inplace'):
+                    self._update_tl_clip_label_inplace(c)
                 if ed.winfo_exists():ed.destroy()
+                self._inline_sub_entry=None
+                self.view.focus_set()
+                return 'break'
 
-            v_ed.trace_add('write',_live)
-            ed.bind('<Return>',_commit)
+            ed.bind('<KeyRelease>',_live)
+            ed.bind('<Control-Return>',_commit)
             ed.bind('<Escape>',_cancel)
             ed.bind('<FocusOut>',_commit)
             return
 
  def _draw_overlays(self,dragging_clip=None,drag_hud='',snap_x=False,snap_y=False,force_live_text=False):
-    """Lightweight (<0.5ms) Canvas-only redraw of 8-handle Bounding Box, snap guides & live drag ghost."""
-    v=self.view;v.delete('ov');v.delete('drag_preview')
+    """Crisp Layered Subtitle Renderer + Cyan Dashed Bounding Box, 4 Corner + Edge Handles, Badge & Red X Deselect (<2ms)."""
+    v=self.view;v.delete('ov');v.delete('drag_preview');v.delete('sub_layer')
     w,h,x,y=self.W,self.H,self.OX,self.OY
     if w<=0 or h<=0:return
     t=self.at
+    cw,ch=self._current_canvas_dims()
     self.bounds=[];self._ov_del_rect=None
     p=self.tm.colors
+    cyan='#00E5FF'
     accent=p.get('accent','#00E5FF')
+
+    # 1. Render ALL active visible editable text/subtitle clips crisply at display resolution (ZERO double scaling!)
+    active_txt_clips=[
+        c for c in sorted(self.m['clips'],key=lambda cc:{'S1':0,'S2':1,'T1':2}.get(cc['k'],3))
+        if c['k'] in TEXT and c['k'] not in self.m['hidden'] and c['a']<=t<c['b'] and (c.get('text') or '').strip()
+    ]
+    if active_txt_clips and _PILImageTk is not None:
+        sub_rgba=subtitle_renderer.render_subtitles_rgba(active_txt_clips,w,h,cw,ch)
+        if sub_rgba is not None:
+            self._sub_layer_photo=_PILImageTk.PhotoImage(sub_rgba)
+            v.create_image(x,y,anchor='nw',image=self._sub_layer_photo,tags='sub_layer')
+
+    # 2. Compute hit bounds and draw selection box + handles
     for c in self.m['clips']:
         k=c['k']
         if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
@@ -2593,71 +2627,58 @@ class Studio:
         self.bounds.append((*rect,c))
         if self.sel==c['id'] and (not self.playing or dragging_clip is c):
             x0,y0,x1,y1=rect;mx,my=(x0+x1)/2.0,(y0+y1)/2.0
-            # Center & safe-zone snap guide lines when snapping
-            if snap_x:
-                v.create_line(x+w/2,y,x+w/2,y+h,fill=accent,dash=(4,3),width=1,tags='ov')
-            if snap_y:
-                sy_line=y+h*(0.82 if abs(c['style'].get('y',82)-82)<=1.5 else 0.50)
-                v.create_line(x,sy_line,x+w,sy_line,fill=accent,dash=(4,3),width=1,tags='ov')
-            # Thin crisp 1.5px Bounding Box
-            v.create_rectangle(x0,y0,x1,y1,outline=accent,width=1.5,tags='ov')
-            # 4 Corner handles (8x8px)
-            for hx,hy in ((x0,y0),(x1,y0),(x0,y1),(x1,y1)):
-                v.create_rectangle(hx-4,hy-4,hx+4,hy+4,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-            if k=='C1':
-                # Full 8-handle Bounding Box + Rotation Knob + Feather Preview Ring for DM Smart Blur (§10, §11)
-                for hx in (x0,x1):
-                    v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-                for hy in (y0,y1):
-                    v.create_rectangle(mx-7,hy-3,mx+7,hy+3,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-                v.create_line(mx,y0-3,mx,y0-15,fill=accent,width=1,tags='ov')
-                v.create_oval(mx-4,y0-22,mx+4,y0-14,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-                f_px=max(0,min(24,int(round(float(c.get('feather',12))*min(w,h)/1080.0))))
-                if f_px>=2:
-                    v.create_rectangle(x0+f_px,y0+f_px,x1-f_px,y1-f_px,outline=accent,dash=(3,3),width=1,tags='ov')
             if k in TEXT:
-                # Left & Right width handles (vertical bars 6x14px)
+                # Safe-zone & center alignment guides while dragging
+                if dragging_clip is c:
+                    sx_m,sy_m=w*0.08,h*0.08
+                    v.create_rectangle(x+sx_m,y+sy_m,x+w-sx_m,y+h-sy_m,outline='#64748B',dash=(4,4),width=1,tags='ov')
+                if snap_x:
+                    v.create_line(x+w/2,y,x+w/2,y+h,fill=cyan,dash=(5,3),width=1.5,tags='ov')
+                if snap_y:
+                    sy_line=y+h*(0.82 if abs(c['style'].get('y',82)-82)<=1.5 else 0.50)
+                    v.create_line(x,sy_line,x+w,sy_line,fill=cyan,dash=(5,3),width=1.5,tags='ov')
+                # Dashed cyan selection box tightly hugging real text + stroke + Vietnamese diacritics
+                v.create_rectangle(x0,y0,x1,y1,outline=cyan,dash=(6,4),width=2,tags='ov')
+                # 4 Fixed-UI-pixel square corner handles (proportional font scaling)
+                for hx,hy in ((x0,y0),(x1,y0),(x0,y1),(x1,y1)):
+                    v.create_rectangle(hx-4,hy-4,hx+4,hy+4,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
+                # Left & Right fixed-UI-pixel width handles (auto word-wrap)
                 for hx in (x0,x1):
-                    v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-                # Top & Bottom row-count handles (horizontal pills 16x6px)
-                for hy in (y0,y1):
-                    v.create_rectangle(mx-8,hy-3,mx+8,hy+3,fill=accent,outline='#FFFFFF',width=1,tags='ov')
-                # Rotation knob above top-center
-                v.create_line(mx,y0-3,mx,y0-15,fill=accent,width=1,tags='ov')
-                v.create_oval(mx-4,y0-22,mx+4,y0-14,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
-                # Info badge + Delete 'X'
+                    v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=cyan,width=1.5,tags='ov')
+                # Top-left cyan pill badge: "T1 · 96 px" (never covers text)
                 s=c['style']
-                badge=f"{k} · {s.get('font','Arial')} {s.get('size',40)}px · {n_rows} dòng"
-                bx0,by0=x0,max(2,y0-40)
-                bx1=bx0+max(120,len(badge)*6.1)
-                v.create_rectangle(bx0,by0,bx1,by0+18,fill='#0D1B24',outline=accent,width=1,tags='ov')
-                v.create_text(bx0+5,by0+9,text=badge,anchor='w',fill=accent,font=('Segoe UI Semibold',-10),tags='ov')
-                dx0,dy0=max(x1-18,bx1+4),by0
-                v.create_rectangle(dx0,dy0,dx0+18,dy0+18,fill=p['status_err'],outline='#FFFFFF',width=1,tags='ov')
-                v.create_text(dx0+9,dy0+9,text='✕',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
-                self._ov_del_rect=(dx0,dy0,dx0+18,dy0+18,c)
-                if dragging_clip is c or force_live_text:
-                    fpx=max(10,int(round(s['size']*min(w,h)/720)))
-                    wt='bold' if s.get('bold') else 'normal'
-                    sl='italic' if s.get('italic') else 'roman'
-                    ul='underline' if s.get('underline') else ''
-                    ov='overstrike' if s.get('strike') else ''
-                    fstyle=' '.join(x for x in (wt,sl,ul,ov) if x)
-                    if s.get('bg_on'):
-                        v.create_rectangle(x0-4,y0-2,x1+4,y1+2,fill=s.get('bg_color','#000000'),outline='',tags='drag_preview')
-                    if int(s.get('outline',0))>0:
-                        oc=s.get('outline_color','#000000')
-                        for ox,oy in ((-1,0),(1,0),(0,-1),(0,1)):
-                            v.create_text(mx+ox,my+oy,text=wrapped,fill=oc,justify='center',
-                                          font=(s.get('font','Arial'),-fpx,fstyle),tags='drag_preview')
-                    v.create_text(mx,my,text=wrapped,fill=s.get('color','#FFFFFF'),justify='center',
-                                  font=(s.get('font','Arial'),-fpx,fstyle),tags='drag_preview')
-                    if drag_hud:
-                        hw=max(74,len(drag_hud)*6.4+12)
-                        hx0=max(4,min(v.winfo_width()-hw-4,mx-hw/2))
-                        hy0=min(v.winfo_height()-24,y1+8)
-                        v.create_rectangle(hx0,hy0,hx0+hw,hy0+20,fill='#0D1B24',outline=accent,width=1,tags='drag_preview')
-                        v.create_text(hx0+hw/2,hy0+10,text=drag_hud,fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='drag_preview')
+                badge=f"{k} · {int(round(float(s.get('size',48))))} px"
+                bw=max(68,len(badge)*6.8+12)
+                bx0=max(x+2,min(x+w-bw-24,x0))
+                by0=max(y+2,y0-24)
+                v.create_rectangle(bx0,by0,bx0+bw,by0+19,fill='#0EA5E9',outline=cyan,width=1,tags='ov')
+                v.create_text(bx0+bw/2,by0+9.5,text=badge,anchor='center',fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='ov')
+                # Top-right red circular 'X' button to DESELECT (not delete!)
+                rx_c=min(x+w-11,max(x1,bx0+bw+14))
+                ry_c=max(y+11,y0-12)
+                v.create_oval(rx_c-9,ry_c-9,rx_c+9,ry_c+9,fill='#EF4444',outline='#FFFFFF',width=1.5,tags='ov')
+                v.create_text(rx_c,ry_c,text='✕',fill='#FFFFFF',font=('Segoe UI Bold',-10),tags='ov')
+                self._ov_del_rect=(rx_c-10,ry_c-10,rx_c+10,ry_c+10,c)
+                if drag_hud:
+                    hw=max(76,len(drag_hud)*6.4+14)
+                    hx0=max(4,min(v.winfo_width()-hw-4,mx-hw/2))
+                    hy0=min(v.winfo_height()-24,y1+8)
+                    v.create_rectangle(hx0,hy0,hx0+hw,hy0+20,fill='#0D1B24',outline=cyan,width=1,tags='drag_preview')
+                    v.create_text(hx0+hw/2,hy0+10,text=drag_hud,fill='#FFFFFF',font=('Segoe UI Semibold',-10),tags='drag_preview')
+            else:
+                v.create_rectangle(x0,y0,x1,y1,outline=accent,width=1.5,tags='ov')
+                for hx,hy in ((x0,y0),(x1,y0),(x0,y1),(x1,y1)):
+                    v.create_rectangle(hx-4,hy-4,hx+4,hy+4,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                if k=='C1':
+                    for hx in (x0,x1):
+                        v.create_rectangle(hx-3,my-7,hx+3,my+7,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                    for hy in (y0,y1):
+                        v.create_rectangle(mx-7,hy-3,mx+7,hy+3,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                    v.create_line(mx,y0-3,mx,y0-15,fill=accent,width=1,tags='ov')
+                    v.create_oval(mx-4,y0-22,mx+4,y0-14,fill='#FFFFFF',outline=accent,width=1.5,tags='ov')
+                    f_px=max(0,min(24,int(round(float(c.get('feather',12))*min(w,h)/1080.0))))
+                    if f_px>=2:
+                        v.create_rectangle(x0+f_px,y0+f_px,x1-f_px,y1-f_px,outline=accent,dash=(3,3),width=1,tags='ov')
     if self.grid_on:
         gl=self.tm.get('grid_line')
         for f in (1/3,2/3):
@@ -2686,19 +2707,22 @@ class Studio:
     snap_x=False;snap_y=False;hud=''
     if c['k'] in TEXT:
         if handle in ('tl','tr','bl','br'):
+            cw,ch=self._current_canvas_dims()
+            disp_scale=max(0.15,subtitle_renderer.compute_display_scale(self.W,self.H,cw,ch))
             dx=(x0-e.x) if 'l' in handle else (e.x-x0)
             dy=(y0-e.y) if 't' in handle else (e.y-y0)
-            delta=round((dx+dy)*0.32)
-            base_sz=max(10,int(s0.get('size',40)))
-            new_sz=max(10,min(240,base_sz+delta))
+            delta=round(((dx+dy)*0.5)/disp_scale)
+            base_sz=max(12,int(s0.get('size',48)))
+            new_sz=max(12,min(300,base_sz+delta))
             t['size']=new_sz
+            t['scale_x']=100;t['scale_y']=100
             ratio=new_sz/float(base_sz)
             if s0.get('scale_stroke',True):
-                t['outline']=max(0,min(20,round(s0.get('outline',2)*ratio)))
+                t['outline']=max(0,min(20,round(s0.get('outline',4)*ratio)))
             if s0.get('scale_shadow',True):
-                t['shadow']=max(0,min(20,round(s0.get('shadow',1)*ratio)))
+                t['shadow']=max(0,min(20,round(s0.get('shadow',2)*ratio)))
             _r,_w,nr,_lh=self._text_box_metrics(c)
-            hud=f"Font: {new_sz}px · Scale: {round(ratio*100)}% · {nr} dòng"
+            hud=f"Cỡ chữ: {new_sz} px · {nr} dòng"
         elif handle in ('ml','mr'):
             # Adjust width keeping opposite edge fixed (or symmetric if Alt held)
             dx_px=(x0-e.x) if handle=='ml' else (e.x-x0)
@@ -2882,6 +2906,7 @@ class Studio:
                     args,g,w,h=C.video(
                         m,d,start,size,play_fps if play else None,
                         hwaccel_args=cur_hw_args,source_override=proxy_src,fast_seek=fast_seek and not play,
+                        include_subtitles=False,
                     )
                     frame_bytes=w*h*3
                     with tempfile.TemporaryFile() as err:

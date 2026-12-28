@@ -62,3 +62,6 @@
 
 ## v4.5.0 (2026-12-28 06:36:52)
 - feat(qwen3-offline): OllamaManager auto-start, in-app Qwen3 Model Manager, Local-only UI, Cho dich table & Local error modals
+
+## v4.6.0 (2026-12-28 06:57:21)
+- feat(player-text): 1:1 source-canvas subtitle renderer, cyan dashed bbox, 4 corner & edge handles, multi-line inline edit & calibrated Export parity (v4.6.0)

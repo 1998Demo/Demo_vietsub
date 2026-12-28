@@ -38,7 +38,7 @@ CURATED_10_FONTS = (
     'Open Sans',
 )
 DEFAULT_FONT_FAMILY = 'Be Vietnam Pro'
-DEFAULT_FONT_WEIGHT = 'ExtraBold'
+DEFAULT_FONT_WEIGHT = 'Black'
 
 FONT_FILE_PREFIXES = {
     'Be Vietnam Pro': 'BeVietnamPro',
