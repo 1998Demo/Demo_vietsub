@@ -171,7 +171,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         if not s['enabled']:continue
         font=s['font'].strip()
         if not font or re.search(r'[,\r\n]',font):raise ValueError('Tên phông không hợp lệ')
-        size=number(s['size'],8,300)
+        size=number(s['size'],8,1200)
         is_bold=bool(s.get('bold')) or str(s.get('weight','')).lower() in ('semibold','bold','extrabold','black')
         is_italic=bool(s.get('italic')) or str(s.get('weight','')).lower()=='italic'
         try:
@@ -182,8 +182,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         flags=','.join('-1' if v else '0' for v in (is_bold,is_italic,bool(s.get('underline')),bool(s.get('strikeout'))))
         fx=s.get('effect',EFFECTS[0])
         if fx not in EFFECTS:fx=EFFECTS[0]
-        border=number(s['outline'],0,20) if s.get('outline_enabled',True) else 0
-        shadow=number(s['shadow'],0,20) if s.get('shadow_enabled',True) else 0
+        border=number(s['outline'],0,60) if s.get('outline_enabled',True) else 0
+        shadow=number(s['shadow'],0,60) if s.get('shadow_enabled',True) else 0
         h_align=number(s['anchor'],4,6)
         v_anc=s.get('v_anchor','middle')
         if v_anc=='bottom':align={4:1,5:2,6:3}[h_align]

@@ -72,16 +72,24 @@ def rows(data):
     return result
 def subtitles(m,k):
     return sorted([x for x in m['clips'] if x['k']==k],key=lambda x:x['a'])
-def ass(m):
+def ass(m,target_dims=None):
     headers={}; events=[];template=''
+    base_w,base_h=canvas_dims(m)
+    out_w,out_h=target_dims if (target_dims and min(target_dims)>0) else (base_w,base_h)
+    res_scale=min(float(out_w)/max(1.0,float(base_w)),float(out_h)/max(1.0,float(base_h)))
     for c in sorted(m['clips'],key=lambda x: {'S1':0,'S2':1,'T1':2}.get(x['k'],3)):
         k=c['k']
         if k not in TEXT or k in m['hidden'] or not c['text'].strip():continue
         key=TEXT[k];s=dict(c['style'],enabled=True)
+        # Render subtitles & vector text directly at output resolution (e.g. 8K 4320x7680 §12!)
+        if abs(res_scale-1.0)>0.02:
+            s['size']=max(8,min(600,int(round(float(s.get('size',48))*res_scale))))
+            s['outline']=max(0,min(60,int(round(float(s.get('outline',4))*res_scale))))
+            s['shadow']=max(0,min(60,int(round(float(s.get('shadow',2))*res_scale))))
         name='s'+str(len(headers))
         row={key:c['text'],'start':c['a'],'end':c['b']}
         data={'rows':[row],'title':row,'styles':{key:s}}
-        part=L.script(data,canvas_dims(m))
+        part=L.script(data,(out_w,out_h))
         template=part.partition('\nStyle: ')[0]+'\n'
         for line in part.splitlines():
             if line.startswith('Style: '):headers[name]=line.replace('Style: '+key+',','Style: '+name+',')
@@ -124,14 +132,17 @@ def _fit_to_canvas_filter(src_w,src_h,W,H,fit_mode='fit',bg_hex='#000000',tag='s
     if len(col)!=6:col='000000'
     return f'scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{col},setsar=1'
 
-def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False,include_subtitles=True):
+def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,fast_seek=False,include_subtitles=True,exact_size=False,upscale_post_filter=''):
     src_file=source_override or m['file']
     seek_flags=['-noaccurate_seek'] if fast_seek else []
     hw_flags=list(hwaccel_args) if hwaccel_args else []
     args=base()+hw_flags+seek_flags+['-ss',str(start/1000),'-i',src_file]
     cw,ch=canvas_dims(m)
-    scale=min(size[0]/cw,size[1]/ch) if size else 1.0
-    W,H=[max(2,round(z*scale/2)*2) for z in (cw,ch)]
+    if exact_size and size:
+        W,H=[max(2,int(z)//2*2) for z in size]
+    else:
+        scale=min(size[0]/cw,size[1]/ch) if size else 1.0
+        W,H=[max(2,round(z*scale/2)*2) for z in (cw,ch)]
     fit_mode=m.get('canvas_fit','fit')
     bg_hex=m.get('canvas_bg','#000000')
     fit_flt=_fit_to_canvas_filter(m.get('w',cw),m.get('h',ch),W,H,fit_mode,bg_hex,'c0')
@@ -165,6 +176,8 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
                 spd_flt=f',setpts=(PTS-STARTPTS)/{spd:.4f}+{a}/1000/TB' if abs(spd-1.0)>=0.01 else f',setpts=PTS-STARTPTS+{a}/1000/TB'
                 g+=f"[bgv{n}];[{n}:v:0]{pfit}{transform(c,W,H)}{spd_flt}[part{n}];[bgv{n}][part{n}]overlay=eof_action=pass:{inside(c)}"
     else:g+=transform(clips[0],W,H)
+    if upscale_post_filter:
+        g+=','+upscale_post_filter.lstrip(',')
     if fps:g+=f',fps={fps}'
     # Unified 1:1 Realtime Color Grading -> FFmpeg lut3d (applied BEFORE Blur, Logos & Subtitles §23!)
     cg=m.get('color_grade')
@@ -201,7 +214,7 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
                 args+=['-i',c['file']]
                 g+=f"[base{n}];[{n}:v]scale={max(2,r)}:-2,format=rgba,colorchannelmixer=aa={c['opacity']/100}[logo{n}];[base{n}][logo{n}]overlay={x}:{y}:{en}"
     if include_subtitles:
-        sub=ass(m)
+        sub=ass(m,target_dims=(W,H))
         if sub:
             Path(d,'text.ass').write_text(sub,encoding='utf8')
             g+=','+L.font_filter(d)

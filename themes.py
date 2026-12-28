@@ -24,6 +24,7 @@ DENSITY_METRICS = {
 # 16 built-in themes (13 Dark + 3 Light).
 _PRESET_TUPLES = {
     'NHQTools':         ('#F43F5E', '#0F1016', '#161822', '#1C1F2B', '#252A3A', '#F1F5F9', '#94A3B8'),
+    'Midnight Violet':  ('#BC98FF', '#0E1019', '#171A29', '#202338', '#25283D', '#F7F7FC', '#A7ACC1'),
     'Graphite Mint':    ('#59E4BB', '#101214', '#111315', '#171A1D', '#23272B', '#F4F6F8', '#A6AFB8'),
     'Default Dark':     ('#3B82F6', '#111216', '#181A20', '#20222A', '#2A2D37', '#EAECEF', '#9AA0AE'),
     'Legacy Dark':      ('#E94366', '#14151B', '#1B1D24', '#22252E', '#2D313D', '#ECEFF6', '#949BAE'),
@@ -47,13 +48,23 @@ PRESETS = {
 }
 
 DARK_PRESETS = [
-    'NHQTools', 'Graphite Mint', 'Default Dark', 'Legacy Dark', 'Catppuccin', 'Dracula',
+    'NHQTools', 'Midnight Violet', 'Graphite Mint', 'Default Dark', 'Legacy Dark', 'Catppuccin', 'Dracula',
     'Everforest', 'Gruvbox Material', 'Monokai', 'Nord', 'One Dark Pro',
     'Tokyo Night', 'Solarized Dark', 'Vesper',
 ]
 LIGHT_PRESETS = ['Default Light', 'Catppuccin Latte', 'Solarized Light']
 
 PRESET_OVERRIDES = {
+    'Midnight Violet': {
+        'app_bg': '#0E1019', 'window_bg': '#0E1019', 'title_bar_bg': '#131624', 'header_bg': '#131624',
+        'toolbar_bg': '#171A29', 'sidebar_bg': '#171A29', 'main_panel_bg': '#171A29',
+        'secondary_panel_bg': '#1A1E2E', 'card_bg': '#202338', 'input_bg': '#25283D',
+        'hover_bg': '#2A2E46', 'active_bg': '#2E264D', 'accent_bg': '#2E264D',
+        'border_primary': '#393D55', 'border_secondary': '#2B2F45', 'divider': '#2B2F45',
+        'focus_border': '#BC98FF', 'accent': '#BC98FF', 'accent_hover': '#CEB3FF',
+        'active_button_text': '#0E1019', 'text_primary': '#F7F7FC', 'text_secondary': '#A7ACC1',
+        'text_muted': '#7B819A', 'status_ok': '#4ADE80', 'status_warn': '#F8BB50', 'status_err': '#FF5C70',
+    },
     'Graphite Mint': {
         'app_bg': '#101214', 'window_bg': '#101214', 'title_bar_bg': '#111315', 'header_bg': '#111315',
         'toolbar_bg': '#171A1D', 'sidebar_bg': '#171A1D', 'main_panel_bg': '#171A1D',

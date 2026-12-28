@@ -47,6 +47,8 @@ RESOLUTION_PRESETS = [
     ('1080 × 1920 (9:16 Dọc)', 1080, 1920),
     ('1440 × 2560 (9:16 2K)', 1440, 2560),
     ('2160 × 3840 (9:16 4K)', 2160, 3840),
+    ('7680 × 4320 (8K UHD)', 7680, 4320),
+    ('4320 × 7680 (9:16 8K Dọc)', 4320, 7680),
     ('720 × 720 (1:1 Vuông)', 720, 720),
     ('1080 × 1080 (1:1 Vuông)', 1080, 1080),
     ('1080 × 1350 (4:5)', 1080, 1350),
@@ -221,6 +223,15 @@ class ExportConfig:
     out_ms: int = 0
     priority: str = 'Cân bằng'
     overwrite: bool = False
+    upscale_enabled: bool = False
+    upscale_model: str = 'lanczos'
+    upscale_scaler: str = 'lanczos'
+    upscale_sharpen: int = 20
+    upscale_denoise: int = 0
+    upscale_detail: int = 0
+    upscale_tile: int = 512
+    preserve_face: bool = True
+    preserve_color: bool = True
     layers: dict = field(default_factory=lambda: {'V1': True, 'V2': True, 'C1': True, 'F1': True, 'T1': True, 'S1': False, 'S2': True, 'A1': True, 'A2': True, 'A3': True})
 
 
@@ -281,6 +292,8 @@ def _has_visual_edits(m, cfg, start_ms, end_ms):
     th = cfg.height if cfg.height else ch
     if (tw, th) != (m['w'], m['h']):
         return True, f'Thay đổi khung hình / độ phân giải sang {tw}×{th}.'
+    if getattr(cfg, 'upscale_enabled', False):
+        return True, f'Bật nâng cấp hình ảnh ({getattr(cfg, "upscale_model", "lanczos")}).'
     if cfg.fps_label not in ('Auto theo Timeline', 'Theo video nguồn'):
         return True, f'Chuyển đổi FPS sang {cfg.fps_label}.'
     for k in ('F1', 'C1', 'V2'):
@@ -333,13 +346,28 @@ def plan_render(m, cfg, probe):
         tier, tname, enc = 2, 'Tier 2 – Video Copy + Audio Render', 'copy'
         reason = 'Hình ảnh giữ nguyên, chỉ mix & mã hóa lại âm thanh / giọng lồng tiếng.'
     else:
-        enc, is_gpu = _resolve_encoder(cfg.vcodec, cfg.engine_choice, probe)
+        eff_vcodec = cfg.vcodec
+        enc_note = ''
+        if max(tw, th) > 4096 and eff_vcodec == 'H.264 / AVC':
+            eff_vcodec = 'H.265 / HEVC'
+            enc_note = 'Tự chuyển H.265/HEVC cho độ phân giải >4096px (8K).'
+        if max(tw, th) > 4096 and cfg.engine_choice != 'CPU Software':
+            try:
+                import ai_upscale_manager as AUM
+                enc = AUM.select_verified_encoder(tw, th, eff_vcodec, fps=tfps)
+                is_gpu = enc.endswith(('_nvenc', '_qsv', '_amf'))
+            except Exception:
+                enc, is_gpu = _resolve_encoder(eff_vcodec, cfg.engine_choice, probe)
+        else:
+            enc, is_gpu = _resolve_encoder(eff_vcodec, cfg.engine_choice, probe)
         if is_gpu:
             tier, tname = 4, 'Tier 4 – GPU Full Render'
             reason = (vis_reason or 'Mã hóa lại theo cấu hình đầu ra.') + f' Dùng GPU ({enc}).'
         else:
             tier, tname = 5, 'Tier 5 – CPU Compatibility Render'
             reason = (vis_reason or 'Mã hóa tương thích bằng CPU.') + f' Dùng {enc}.'
+        if enc_note:
+            reason += f' {enc_note}'
 
     # Size estimation
     dur_s = dur_ms / 1000.0
@@ -666,14 +694,46 @@ class ExportJobRunner:
                             cmd += ['-i', self.m['file'], '-c:v', 'copy', '-an']
                     else:
                         # Tier 4 / Tier 5 Full Render (uses ORIGINAL full-resolution source, NEVER Proxy or Preview Quality!)
+                        # Keep export_m['canvas_w'/'canvas_h'] as original source canvas so C.ass(..., target_dims=(W,H))
+                        # scales subtitle fonts/outlines cleanly to 4K/8K without double-scaling!
                         fps_arg = None if self.cfg.fps_label in ('Auto theo Timeline', 'Theo video nguồn') else plan.target_fps
                         export_m = deepcopy(self.m)
-                        export_m['canvas_w'] = plan.target_w
-                        export_m['canvas_h'] = plan.target_h
                         fit_map = {'Fit': 'fit', 'Fill': 'fill', 'Crop': 'fill', 'Blur Background': 'blur_bg'}
                         if self.cfg.fit_mode in fit_map:
                             export_m['canvas_fit'] = fit_map[self.cfg.fit_mode]
-                        args, g, _w, _h = C.video(export_m, d, start=start_ms, size=(plan.target_w, plan.target_h), fps=fps_arg)
+                        # Free Ollama VRAM before heavy 4K/8K NVENC encode if idle
+                        if max(plan.target_w, plan.target_h) >= 2160:
+                            try:
+                                import tts_diagnostics as _TD
+                                _TD.release_ollama_vram_if_idle()
+                            except Exception:
+                                pass
+                        upscale_post = ''
+                        if getattr(self.cfg, 'upscale_enabled', False):
+                            try:
+                                import ai_upscale_manager as AUM
+                                # Build detail/sharpen/denoise filter (scale is already handled by C.video)
+                                post_parts = []
+                                dn = max(0, min(100, int(getattr(self.cfg, 'upscale_denoise', 0))))
+                                if dn > 0:
+                                    luma = round(dn * 0.04, 2)
+                                    chroma = round(dn * 0.03, 2)
+                                    post_parts.append(f'hqdn3d={luma}:{chroma}:{round(luma*1.2,2)}:{round(chroma*1.2,2)}')
+                                sh = max(0, min(100, int(getattr(self.cfg, 'upscale_sharpen', 0))))
+                                dt = max(0, min(100, int(getattr(self.cfg, 'upscale_detail', 0))))
+                                total_sh = min(100, sh + int(dt * 0.5))
+                                if total_sh > 0:
+                                    amt = round(total_sh * 0.015, 3)
+                                    post_parts.append(f'unsharp=5:5:{amt}:5:5:0.0')
+                                upscale_post = ','.join(post_parts)
+                            except Exception:
+                                upscale_post = ''
+                        args, g, _w, _h = C.video(
+                            export_m, d, start=start_ms,
+                            size=(plan.target_w, plan.target_h),
+                            fps=fps_arg, exact_size=True,
+                            upscale_post_filter=upscale_post,
+                        )
                         Path(d, 'graph.txt').write_text(g, encoding='utf8')
                         sound = None if self.cfg.audio_mode == 'Chỉ xuất video' else C.mix(self.m, d, start_ms)
                         cmd = args + (['-i', str(sound)] if sound else [])
