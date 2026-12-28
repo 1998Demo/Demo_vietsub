@@ -775,7 +775,10 @@ class Studio:
 
  def apply_perf_cfg(self,new_cfg):
     self.perf_cfg.update(new_cfg)
+    self.perf_cfg['show_hud']=bool(self.perf_cfg.get('show_player_hud',False))
     playback_engine.save_perf_cfg(self.perf_cfg)
+    if not self.perf_cfg['show_hud'] and hasattr(self,'view') and self.view.winfo_exists():
+        self.view.delete('perf_hud')
     if self.preview_qual_var.get()!=self.perf_cfg.get('preview_quality','Auto'):
         self.preview_qual_var.set(self.perf_cfg.get('preview_quality','Auto'))
     if self.perf_cfg.get('auto_proxy') and self.m.get('file') and max(self.m.get('w',0),self.m.get('h',0))>=1920:
@@ -3752,8 +3755,10 @@ class Studio:
     self._draw_overlays()
     ren_ms=(time.perf_counter()-t_r)*1000.0
     self.perf_stats.record_frame(dec_ms,ren_ms,drift_ms)
-    if self.perf_cfg.get('show_hud',False):
+    if self.perf_cfg.get('show_player_hud',False):
         self._draw_hud(v)
+    else:
+        v.delete('perf_hud')
     self.head()
     self._update_live_timecode(t)
     self._update_active_timeline_highlights(t,is_playing=self.playing)
@@ -3769,6 +3774,9 @@ class Studio:
             self.sync=False
 
  def _draw_hud(self,v):
+    if not self.perf_cfg.get('show_player_hud',False):
+        v.delete('perf_hud')
+        return
     now=time.monotonic()
     if now-self._last_gpu_poll>2.0:
         self._last_gpu_poll=now
@@ -3784,8 +3792,9 @@ class Studio:
         f"Preview: {st.active_quality}  |  Proxy: {self.proxy_mgr.status_text}",
         f"RAM: {ram_s}  |  GPU: {gpu_s}",
     ]
-    v.create_rectangle(8,8,350,96,fill='#141414',outline=self.tm.get('accent'),width=1,tags='ov')
-    v.create_text(16,14,text='\n'.join(lines),anchor='nw',fill='#E2CCA9',font=('Consolas',-10),tags='ov')
+    v.delete('perf_hud')
+    v.create_rectangle(8,8,350,96,fill='#141414',outline=self.tm.get('accent'),width=1,tags='perf_hud')
+    v.create_text(16,14,text='\n'.join(lines),anchor='nw',fill='#E2CCA9',font=('Consolas',-10),tags='perf_hud')
  def photo(self):
     if not self.m['file']:return
     p=fd.asksaveasfilename(defaultextension='.png')

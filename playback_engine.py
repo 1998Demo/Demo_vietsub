@@ -48,6 +48,7 @@ DEFAULT_PERF_CFG = {
     'cache_wave': True,
     'throttle_bg': True,
     'show_hud': False,
+    'show_player_hud': False,
     'auto_proxy': False,
     'cache_limit_mb': 512,
 }
@@ -61,6 +62,12 @@ def load_perf_cfg(path=PERF_CFG_PATH):
             for k in cfg:
                 if k in raw:
                     cfg[k] = raw[k]
+            # Default OFF for Player Performance Overlay unless user explicitly opted into show_player_hud
+            if 'show_player_hud' not in raw:
+                cfg['show_player_hud'] = False
+                cfg['show_hud'] = False
+            else:
+                cfg['show_hud'] = bool(cfg['show_player_hud'])
     except Exception:
         pass
     return cfg
@@ -571,7 +578,7 @@ def open_performance_dialog(ui):
         ('cache_thumb', 'Cache thumbnail'),
         ('cache_wave', 'Cache waveform'),
         ('throttle_bg', 'Tạm giảm tác vụ nền khi phát'),
-        ('show_hud', 'Hiển thị thông số hiệu suất thực tế (HUD)'),
+        ('show_player_hud', 'Hiển thị thông số hiệu suất Player'),
         ('auto_proxy', 'Tự động đề xuất / tạo Proxy cho video 4K / HEVC'),
     ]
     for k, lbl_txt in checks:

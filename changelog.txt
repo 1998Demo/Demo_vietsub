@@ -158,3 +158,6 @@
 
 ## v5.14.0 (2026-12-28 22:37:57)
 - feat(tts): integrate TunVN Giong Phim (v3turbo) 8 cinema voice presets & FFmpeg mastering
+
+## v5.15.0 (2026-12-28 22:51:31)
+- feat(player): hide Player Performance HUD by default with toggle in Performance Settings
