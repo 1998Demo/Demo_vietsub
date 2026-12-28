@@ -514,12 +514,74 @@ class LiveSubtitleStylePanel(tk.Frame):
                  font=('Segoe UI Semibold', -10), anchor='w').pack(fill='x', pady=(4, 4))
 
     def _add_sub_with_defaults(self):
-        self.ui.add('S2')
+        return self._add_sub_at_playhead()
+
+    def _add_sub_at_playhead(self):
+        """Add a real subtitle cue at current Playhead on active subtitle track (S2/S1),
+        respecting track lock, video duration bounds, default style & Undo (§02, §03)."""
+        cur = self._active_sub()
+        track_k = cur['k'] if (cur and cur.get('k') in ('S1', 'S2')) else 'S2'
+        if track_k in self.ui.m.get('locked', []):
+            if hasattr(self.ui, 'status'):
+                self.ui.status(f'Track {track_k} đang bị khóa — mở khóa trước khi thêm phụ đề.')
+            return None
+        self.ui.add(track_k)
         c = self._active_sub()
         if c and getattr(self.ui, 'default_sub_style', None):
             c['style'].update(deepcopy(self.ui.default_sub_style))
-            self.ui._draw_overlays(dragging_clip=c)
+            if hasattr(self.ui, '_draw_overlays'):
+                self.ui._draw_overlays(dragging_clip=c)
         self.render()
+        return c
+
+    def _add_text_at_playhead(self):
+        """Add a free Text clip on T1 at current Playhead (3s default, clamped to video dur).
+        Never creates S1/S2 subtitle clips unintentionally (§03)."""
+        if 'T1' in self.ui.m.get('locked', []):
+            if hasattr(self.ui, 'status'):
+                self.ui.status('Track T1 đang bị khóa — mở khóa trước khi thêm văn bản.')
+            return None
+        self.ui.add('T1')
+        c = self._active_sub()
+        if c:
+            dur = max(1000, int(self.ui.m.get('dur') or 10000))
+            a = max(0, min(dur - 200, int(getattr(self.ui, 'at', 0))))
+            c['a'] = a
+            c['b'] = min(dur, a + 3000)
+            if hasattr(self.ui, 'draw'):
+                self.ui.draw()
+            if hasattr(self.ui, '_draw_overlays'):
+                self.ui._draw_overlays(dragging_clip=c)
+        self.render()
+        return c
+
+    def _render_scope_row(self, f, p):
+        """Real scope selector synced to ui.style_sync_scope (§04)."""
+        self._divider(f, pady=4)
+        row = tk.Frame(f, bg=p['main_panel_bg'])
+        row.pack(fill='x', pady=(2, 6))
+        tk.Label(row, text='Áp dụng cho:', bg=p['main_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -10)).pack(side='left', padx=(0, 6))
+        scopes = [
+            ('current', 'Chỉ câu hiện tại'),
+            ('from_current', 'Từ câu hiện tại đến cuối Track'),
+            ('track', 'Toàn bộ Track'),
+            ('selected', 'Các câu đang chọn'),
+        ]
+        cur_k = getattr(self.ui, 'style_sync_scope', 'from_current')
+        k_to_l = dict(scopes)
+        l_to_k = {l: k for k, l in scopes}
+        v_sc = tk.StringVar(value=k_to_l.get(cur_k, 'Từ câu hiện tại đến cuối Track'))
+        cb = ttk.Combobox(row, textvariable=v_sc, values=[l for _k, l in scopes], state='readonly')
+        cb.pack(side='left', fill='x', expand=True)
+
+        def _on_sc(_e=None):
+            nk = l_to_k.get(v_sc.get(), 'from_current')
+            self.ui.style_sync_scope = nk
+            if hasattr(self.ui, 'status'):
+                self.ui.status(f'Phạm vi đồng bộ kiểu chữ: {v_sc.get()}')
+
+        cb.bind('<<ComboboxSelected>>', _on_sc)
 
     # =========================================================================
     # TAB 1: PHỤ ĐỀ (§05)
@@ -1064,7 +1126,19 @@ class LiveSubtitleStylePanel(tk.Frame):
 
         self._stop_fx_preview(restore=False)
         if not c:
-            self._render_empty_state(f, p)
+            card = tk.Frame(f, bg=p['secondary_panel_bg'], padx=12, pady=14)
+            card.pack(fill='x', pady=(4, 8))
+            tk.Label(card, text='Hiệu ứng văn bản', bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                     font=('Segoe UI Semibold', -12)).pack(pady=(0, 4))
+            tk.Label(card, text='Chọn văn bản hoặc thêm văn bản để áp dụng hiệu ứng.',
+                     bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10),
+                     wraplength=245, justify='center').pack(pady=(0, 10))
+            tk.Button(card, text='+ Thêm văn bản (T1)', command=self._add_text_at_playhead,
+                      bg=p['accent'], fg=p['active_button_text'], activebackground=p['accent_hover'],
+                      bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(fill='x', pady=2)
+            tk.Button(card, text='+ Thêm phụ đề (S2)', command=self._add_sub_at_playhead,
+                      bg=p['card_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
+                      bd=0, pady=5, cursor='hand2', font=('Segoe UI', -10)).pack(fill='x', pady=2)
             return
 
         st = c['style']
@@ -1074,12 +1148,12 @@ class LiveSubtitleStylePanel(tk.Frame):
             cur_grp = TE.EFFECT_BY_ID.get(cur_eid, {}).get('group', 'Nhấn chữ')
             self._fx_group = cur_grp
 
-        # 1. Top Quick Add Bar: Văn bản [+ Thêm]
+        # 1. Top Quick Add Bar: Văn bản [+ Thêm T1]
         top_r = tk.Frame(f, bg=p['main_panel_bg'])
         top_r.pack(fill='x', pady=(0, 6))
         tk.Label(top_r, text='Hiệu ứng văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -12)).pack(side='left')
-        tk.Button(top_r, text='+ Thêm', command=self._add_sub_at_playhead,
+        tk.Button(top_r, text='+ Thêm', command=self._add_text_at_playhead,
                   bg=p['accent'], fg=p['active_button_text'], activebackground=p['accent_hover'],
                   bd=0, padx=10, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
 

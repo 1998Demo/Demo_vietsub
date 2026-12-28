@@ -119,3 +119,6 @@
 
 ## v5.6.0 (2026-12-28 20:16:12)
 - feat(timeline-playback): Graphite Mint palette & track colors, Zero-Allocation Smart Play & EQ reuse (0.07ms/frame), Dynamic Auto-Appearing Tracks, DPI cm heights (38/38/38/113/57px), Zoom 25%-25600% & Space key-repeat guard (v5.6.0)
+
+## v5.6.1 (2026-12-28 20:25:39)
+- fix(text-effects): implement _add_sub_at_playhead, _add_text_at_playhead (T1 separation) and _render_scope_row in LiveSubtitleStylePanel; 0 missing callbacks verified (v5.6.1)
