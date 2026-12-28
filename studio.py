@@ -46,6 +46,7 @@ blur_engine = _LazyModule('blur_engine')
 blur_panel = _LazyModule('blur_panel')
 color_engine = _LazyModule('color_engine')
 color_panel = _LazyModule('color_panel')
+sub_remover_panel = _LazyModule('sub_remover_panel')
 import realtime_audio_mixer
 workspace_reset = _LazyModule('workspace_reset')
 import ui_perf_monitor
@@ -1294,7 +1295,6 @@ class Studio:
     if name=='Tách âm':return self.audio_out()
     if name=='OCR':return self.dialog('Tách phụ đề',True)
     if name=='Sticker':return self.add('V2')
-    if name=='Xóa sub':return self.panel('Blur')
     if name=='Text':return self.add('T1')
     t0=time.perf_counter()
     prev_page=getattr(self,'page',None)
@@ -1319,6 +1319,9 @@ class Studio:
         elif name=='LUT':
             page_w=color_panel.ColorGradingPanel(p,self)
             self.color_panel=page_w
+        elif name=='Xóa sub':
+            page_w=sub_remover_panel.SmartSubRemoverPanel(p,self)
+            self.sub_remover_panel=page_w
         else:
             page_w=tk.Frame(p,bg=self.tm.get('main_panel_bg'),bd=0,highlightthickness=0)
             page_w._bg_role='main_panel_bg'

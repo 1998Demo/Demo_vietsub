@@ -1,0 +1,77 @@
+{
+  "app": "TunVN Smart Sub Remover",
+  "version": "5.3.0",
+  "updated_at": "2026-12-28 15:55:56",
+  "models": [
+    {
+      "id": "ppocr_v4_onnx",
+      "name": "PP-OCRv4 Det (ONNX Siêu nhanh)",
+      "version": "v4.0-onnx",
+      "installed": true,
+      "size_mb": 4.53,
+      "rel_path": "resources/models/ocr/ppocr_v4_onnx/ch_PP-OCRv4_det_infer.onnx",
+      "license": "Apache-2.0 (PaddleOCR / RapidOCR)",
+      "sha256": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
+    },
+    {
+      "id": "ppocr_v6_tiny",
+      "name": "PP-OCRv6 Tiny Det",
+      "version": "v6.0-tiny",
+      "installed": true,
+      "size_mb": 1.86,
+      "rel_path": "resources/models/ocr/ppocr_v6_tiny/PP-OCRv6_tiny_det_infer",
+      "license": "Apache-2.0 (PaddleOCR)",
+      "sha256": ""
+    },
+    {
+      "id": "ppocr_v5_mobile",
+      "name": "PP-OCRv5 Mobile Det",
+      "version": "v5.0-mobile",
+      "installed": false,
+      "size_mb": 0.0,
+      "rel_path": "resources/models/ocr/ppocr_v5_mobile/PP-OCRv5_mobile_det_infer",
+      "license": "Apache-2.0 (PaddleOCR)",
+      "sha256": ""
+    },
+    {
+      "id": "sttn_det",
+      "name": "STTN Det (Mặc định – Xóa Sub Video)",
+      "version": "v1.0-vsr",
+      "installed": true,
+      "size_mb": 63.18,
+      "rel_path": "resources/models/inpainting/sttn/sttn_det.pth",
+      "license": "MIT (YaoFANGUK/video-subtitle-remover & researchmm/STTN)",
+      "sha256": "25b0c2c30042d82efd1893bd42ec726764262d94115393a1718f8d65d2a7817b"
+    },
+    {
+      "id": "sttn_auto",
+      "name": "STTN Auto (Vùng cố định nhanh)",
+      "version": "v1.0-vsr",
+      "installed": true,
+      "size_mb": 63.2,
+      "rel_path": "resources/models/inpainting/sttn/sttn_auto.pth",
+      "license": "MIT (YaoFANGUK/video-subtitle-remover & researchmm/STTN)",
+      "sha256": "c8408c9dd1300bd7000ea3a81b8236db89d9c0f185837781e38283c1e464675b"
+    },
+    {
+      "id": "lama",
+      "name": "LaMa (Big-LaMa TorchScript)",
+      "version": "big-lama-v1",
+      "installed": true,
+      "size_mb": 196.27,
+      "rel_path": "resources/models/inpainting/lama/big-lama.pt",
+      "license": "Apache-2.0 (advimman/lama)",
+      "sha256": "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3cd1a3b2210c9e6b4c"
+    },
+    {
+      "id": "opencv",
+      "name": "OpenCV Inpaint (Telea / NS)",
+      "version": "built-in",
+      "installed": true,
+      "size_mb": 0.0,
+      "rel_path": "",
+      "license": "Apache-2.0 (OpenCV)",
+      "sha256": ""
+    }
+  ]
+}

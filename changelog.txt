@@ -107,3 +107,6 @@
 
 ## v5.2.0 (2026-12-28 15:35:22)
 - feat(playback-timeline): single-source PlaybackController, instant Play/Pause & Master Audio Clock, Compact Professional Timeline (~130px) & real PCM Stereo VU Meter / Audio Visualizer (v5.2.0)
+
+## v5.3.0 (2026-12-28 15:57:40)
+- feat(sub-remover): TunVN Smart Sub Remover AI Offline (PP-OCRv4/v6, STTN Det/Auto, Big-LaMa, OpenCV, Adaptive Mask, Face Protection, B1 non-destructive layer, Model Manager & Offline Pack v5.3.0)

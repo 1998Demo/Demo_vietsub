@@ -221,6 +221,15 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'text_effects_engine',
         '--hidden-import', 'ai_upscale_manager',
         '--hidden-import', 'playback_controller',
+        '--hidden-import', 'sub_remover_panel',
+        '--hidden-import', 'modules.subtitle_remover',
+        '--hidden-import', 'modules.subtitle_remover.device_manager',
+        '--hidden-import', 'modules.subtitle_remover.model_manager',
+        '--hidden-import', 'modules.subtitle_remover.text_detector',
+        '--hidden-import', 'modules.subtitle_remover.mask_generator',
+        '--hidden-import', 'modules.subtitle_remover.subtitle_tracker',
+        '--hidden-import', 'modules.subtitle_remover.inpaint_engines',
+        '--hidden-import', 'modules.subtitle_remover.pipeline',
         '--hidden-import', 'character_memory',
         '--hidden-import', 'stt_dialog_v2',
         '--hidden-import', 'workspace_reset',
@@ -278,14 +287,18 @@ def _sync_commit_and_push(commit_msg):
         for p in SRC_DIR.glob(pat):
             if p.is_file():
                 shutil.copy2(p, GIT_REPO_DIR / p.name)
-    # Sync fonts/licenses if any new ones exist
-    dst_fonts = GIT_REPO_DIR / 'assets' / 'fonts'
-    dst_fonts.mkdir(parents=True, exist_ok=True)
-    for fp in (SRC_DIR / 'assets' / 'fonts').glob('*'):
-        if fp.is_file():
-            dp = dst_fonts / fp.name
-            if not dp.is_file() or dp.stat().st_size != fp.stat().st_size:
-                shutil.copy2(fp, dp)
+    # Sync fonts/licenses/manifests/modules/tools (NEVER push >50MB binary AI weights to Git!)
+    for rel_dir in ('assets/fonts', 'modules/subtitle_remover', 'tools', 'resources/licenses', 'resources/manifests'):
+        sdir = SRC_DIR / rel_dir
+        if not sdir.is_dir():
+            continue
+        ddir = GIT_REPO_DIR / rel_dir
+        ddir.mkdir(parents=True, exist_ok=True)
+        for fp in sdir.glob('*'):
+            if fp.is_file() and fp.stat().st_size < 10 * 1024 * 1024:
+                dp = ddir / fp.name
+                if not dp.is_file() or dp.stat().st_size != fp.stat().st_size:
+                    shutil.copy2(fp, dp)
 
     _run(['git', 'add', '-A'], cwd=GIT_REPO_DIR)
     st = _run(['git', 'status', '--porcelain'], cwd=GIT_REPO_DIR).stdout.strip()
