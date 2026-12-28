@@ -166,6 +166,8 @@ class TranslatorV2AcceptanceTest(unittest.TestCase):
             self.s.m['clips'].append(C.clip('S1', i * 1500, i * 1500 + 1300, f'原文字幕 {i + 1}', role='NV1'))
         TR._TRANS_CACHE.clear()
         self.mock_mode.update(mode='drop3', calls=0)
+        dlg.v_provider.set('Google Gemini')
+        dlg._on_provider_change()
         cfg_run = dlg._build_cfg()
         s1_live = C.subtitles(self.s.m, 'S1')
         s1_live[1]['text'] = 'Câu người dùng sửa tay khi đang dịch'

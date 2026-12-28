@@ -2697,7 +2697,7 @@ class Studio:
         if c['k'] in TEXT and c['k'] not in self.m['hidden'] and c['a']<=t<c['b'] and (c.get('text') or '').strip()
     ]
     if active_txt_clips and _PILImageTk is not None:
-        sub_rgba=subtitle_renderer.render_subtitles_rgba(active_txt_clips,w,h,cw,ch)
+        sub_rgba=subtitle_renderer.render_subtitles_rgba(active_txt_clips,w,h,cw,ch,t_ms=t)
         if sub_rgba is not None:
             self._sub_layer_photo=_PILImageTk.PhotoImage(sub_rgba)
             v.create_image(x,y,anchor='nw',image=self._sub_layer_photo,tags='sub_layer')

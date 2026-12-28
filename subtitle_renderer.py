@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import font_manager as FM
 import lettering as L
+import text_effects_engine as TE
 
 _FONT_CACHE = OrderedDict()
 _FONT_CACHE_MAX = 128
@@ -223,31 +224,42 @@ def measure_subtitle_layout(c, disp_w, disp_h, ox, oy, cw, ch):
     }
 
 
-def _style_cache_key(c, disp_w, disp_h, cw, ch):
+def _style_cache_key(c, disp_w, disp_h, cw, ch, t_bucket=0):
     s = c.get('style') or {}
     return (
         c.get('id', ''),
         c.get('k', ''),
         c.get('text', ''),
-        disp_w, disp_h, cw, ch,
+        disp_w, disp_h, cw, ch, t_bucket,
         s.get('font'), s.get('weight'), s.get('size'),
-        s.get('color'), s.get('edge'), s.get('outline_color'),
+        s.get('color'), s.get('accent_color'), s.get('edge'), s.get('outline_color'),
         s.get('outline'), s.get('outline_enabled'),
         s.get('shadow'), s.get('shadow_enabled'), s.get('shadow_color'), s.get('shadow_alpha'), s.get('shadow_dist'),
         s.get('bold'), s.get('italic'), s.get('underline'), s.get('strikeout'),
         s.get('alpha'), s.get('x'), s.get('y'), s.get('anchor'), s.get('v_anchor'),
         s.get('bg_enabled'), s.get('bg_color'), s.get('bg_alpha'), s.get('bg_radius'),
         s.get('box_w'), s.get('max_rows'), s.get('wrap_mode'), s.get('line_spacing'), s.get('angle'),
+        s.get('effect'), s.get('fx_intensity'), s.get('fx_speed'), s.get('fx_dur'),
+        s.get('fx_delay'), s.get('fx_angle'), s.get('fx_blur'), s.get('fx_glow'), s.get('fx_depth'),
     )
 
 
-def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch):
-    """Render all active subtitle clips onto a single crisp transparent RGBA image of size (disp_w, disp_h).
-    Cached via LRU so playback takes <0.3ms and drag/edit takes <2ms."""
+def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
+    """Render all active subtitle clips onto a single crisp transparent RGBA image of size (disp_w, disp_h)
+    with full realtime Text Effects Engine (40 effects, Gradient, Neon, 3D, Double Stroke, Glitch, Karaoke, Keyframes)."""
     dw, dh = max(2, int(round(disp_w))), max(2, int(round(disp_h)))
     if not active_clips:
         return None
-    cache_key = tuple(_style_cache_key(c, dw, dh, cw, ch) for c in active_clips)
+    # Quantize time bucket to 33ms (~30fps) ONLY for clips with time-varying effects; static clips use 0 for 100% cache hit
+    t_buckets = []
+    for c in active_clips:
+        eid = TE.resolve_effect_id((c.get('style') or {}).get('effect', 'none'))
+        has_kf = bool((c.get('style') or {}).get('keyframes'))
+        if t_ms is not None and (eid not in ('none', 'gold_pop', 'neon_glow', 'double_stroke', 'gradient_flow', 'text_3d', 'deep_shadow', 'soft_glow') or has_kf):
+            t_buckets.append(int(round(max(0, t_ms - c.get('a', 0)) / 33.0)))
+        else:
+            t_buckets.append(0)
+    cache_key = tuple(_style_cache_key(c, dw, dh, cw, ch, tb) for c, tb in zip(active_clips, t_buckets))
     cached = _LAYER_CACHE.get(cache_key)
     if cached is not None:
         _LAYER_CACHE.move_to_end(cache_key)
@@ -258,19 +270,33 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch):
         if not (c.get('text') or '').strip():
             continue
         s = c.get('style') or {}
-        alpha_pct = float(s.get('alpha', 100))
-        if alpha_pct <= 0:
+        base_alpha = float(s.get('alpha', 100))
+        if base_alpha <= 0:
             continue
+        clip_dur = max(100.0, float(c.get('b', 2000) - c.get('a', 0)))
+        local_ms = max(0.0, float((t_ms if t_ms is not None else c.get('a', 0) + clip_dur * 0.5) - c.get('a', 0)))
+        fx = TE.eval_effect_state(s, local_ms, clip_dur)
+        alpha_pct = base_alpha * float(fx['alpha'])
+        if alpha_pct <= 0.5:
+            continue
+
         lay = measure_subtitle_layout(c, dw, dh, 0.0, 0.0, cw, ch)
         tx0, ty0, tx1, ty1 = lay['ink_rect']
         bb_ox, bb_oy = lay['bbox_offset']
-        draw_x = tx0 - bb_ox
-        draw_y = ty0 - bb_oy
+        dx_eff = float(fx['dx_pct']) * dw / 100.0
+        dy_eff = float(fx['dy_pct']) * dh / 100.0
+        draw_x = tx0 - bb_ox + dx_eff
+        draw_y = ty0 - bb_oy + dy_eff
         scale = lay['scale']
         stroke_px = lay['stroke_px']
+        wrapped_txt = lay['wrapped']
+        if fx['char_frac'] < 0.999:
+            n_ch = max(1, int(round(len(wrapped_txt) * fx['char_frac'])))
+            wrapped_txt = wrapped_txt[:n_ch]
 
         layer = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
         dr = ImageDraw.Draw(layer)
+        vmode = fx['visual_mode']
 
         # 1. Optional Background Box
         if s.get('bg_enabled') or s.get('bg_on'):
@@ -278,48 +304,134 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch):
             px_pad = max(4, int(round(float(s.get('bg_pad_x', 12)) * scale)))
             py_pad = max(2, int(round(float(s.get('bg_pad_y', 6)) * scale)))
             rad = max(0, int(round(float(s.get('bg_radius', 6)) * scale)))
-            bx0, by0 = tx0 - px_pad, ty0 - py_pad
-            bx1, by1 = tx1 + px_pad, ty1 + py_pad
             try:
-                dr.rounded_rectangle([bx0, by0, bx1, by1], radius=rad, fill=bg_col)
+                dr.rounded_rectangle([tx0 + dx_eff - px_pad, ty0 + dy_eff - py_pad, tx1 + dx_eff + px_pad, ty1 + dy_eff + py_pad], radius=rad, fill=bg_col)
             except Exception:
-                dr.rectangle([bx0, by0, bx1, by1], fill=bg_col)
+                dr.rectangle([tx0 + dx_eff - px_pad, ty0 + dy_eff - py_pad, tx1 + dx_eff + px_pad, ty1 + dy_eff + py_pad], fill=bg_col)
 
-        # 2. Optional Drop Shadow
-        if s.get('shadow_enabled', True) and float(s.get('shadow', 2)) > 0:
-            sh_dist = max(1, int(round(float(s.get('shadow_dist', s.get('shadow', 2))) * scale)))
-            sh_col = _hex_to_rgba(s.get('shadow_color', '#000000'), float(s.get('shadow_alpha', 60)) * alpha_pct / 100.0)
-            dr.multiline_text(
-                (draw_x + sh_dist, draw_y + sh_dist),
-                lay['wrapped'], font=lay['font'], fill=sh_col,
-                spacing=lay['spacing_px'], align=lay['align'],
-                stroke_width=stroke_px, stroke_fill=sh_col,
-            )
-
-        # 3. Main Fill + Crisp Stroke
+        # 2. Visual Effect Rendering Modes
         fill_col = _hex_to_rgba(s.get('color', '#FFFFFF'), alpha_pct)
         edge_hex = s.get('edge') or s.get('outline_color') or '#000000'
         edge_col = _hex_to_rgba(edge_hex, float(s.get('outline_alpha', 100)) * alpha_pct / 100.0)
-        dr.multiline_text(
-            (draw_x, draw_y),
-            lay['wrapped'], font=lay['font'], fill=fill_col,
-            spacing=lay['spacing_px'], align=lay['align'],
-            stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None,
-        )
 
-        # 4. Optional Underline / Strikeout
+        if vmode in ('neon', 'soft_glow', 'sparkle') and fx['glow_px'] > 0.5:
+            glow_img = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+            g_hex = '#BD67FF' if vmode == 'neon' else ('#45E6B5' if vmode == 'soft_glow' else '#FFE066')
+            g_col = _hex_to_rgba(g_hex, min(100.0, alpha_pct * 0.92))
+            ImageDraw.Draw(glow_img).multiline_text(
+                (draw_x, draw_y), wrapped_txt, font=lay['font'], fill=g_col,
+                spacing=lay['spacing_px'], align=lay['align'],
+                stroke_width=max(2, stroke_px + 2), stroke_fill=g_col,
+            )
+            glow_img = glow_img.filter(ImageFilter.GaussianBlur(max(1.0, fx['glow_px'] * scale * 0.9)))
+            layer = Image.alpha_composite(layer, glow_img)
+            dr = ImageDraw.Draw(layer)
+            dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                              spacing=lay['spacing_px'], align=lay['align'])
+        elif vmode in ('gold_pop', 'gradient'):
+            depth_d = max(1, int(round(fx['depth_px'] * scale))) if vmode == 'gold_pop' else 0
+            for dd in range(depth_d, 0, -1):
+                dr.multiline_text((draw_x, draw_y + dd), wrapped_txt, font=lay['font'],
+                                  fill=(110, 56, 0, int(255 * alpha_pct / 100.0)),
+                                  spacing=lay['spacing_px'], align=lay['align'],
+                                  stroke_width=max(2, stroke_px), stroke_fill=edge_col)
+            if stroke_px > 0:
+                dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=(0, 0, 0, 0),
+                                  spacing=lay['spacing_px'], align=lay['align'],
+                                  stroke_width=stroke_px, stroke_fill=edge_col)
+            mask = Image.new('L', (dw, dh), 0)
+            ImageDraw.Draw(mask).multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=int(255 * alpha_pct / 100.0),
+                                                spacing=lay['spacing_px'], align=lay['align'])
+            c1 = (255, 240, 110) if vmode == 'gold_pop' else _hex_to_rgba(s.get('color', '#00D9FF'))[:3]
+            c2 = (255, 165, 0) if vmode == 'gold_pop' else _hex_to_rgba(s.get('accent_color', '#875BFF'))[:3]
+            grad = TE._make_linear_gradient(dw, dh, c1, c2, 90.0 if vmode == 'gold_pop' else fx['fx_angle'])
+            layer.paste(grad, (0, 0), mask)
+        elif vmode in ('double_stroke', 'cute'):
+            outer_w = max(4, stroke_px + max(2, int(round(4 * scale))))
+            outer_c = (255, 255, 255, int(255 * alpha_pct / 100.0))
+            inner_c = _hex_to_rgba('#491E38' if vmode == 'cute' else edge_hex, alpha_pct)
+            dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=outer_c,
+                              spacing=lay['spacing_px'], align=lay['align'], stroke_width=outer_w, stroke_fill=outer_c)
+            dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                              spacing=lay['spacing_px'], align=lay['align'], stroke_width=max(1, stroke_px), stroke_fill=inner_c)
+        elif vmode in ('3d', 'deep_shadow'):
+            steps = max(2, min(14, int(round(fx['depth_px'] * scale))))
+            sh_c = (26, 110, 150, int(240 * alpha_pct / 100.0)) if vmode == '3d' else (0, 0, 0, int(190 * alpha_pct / 100.0))
+            for dd in range(steps, 0, -1):
+                dr.multiline_text((draw_x + dd, draw_y + dd), wrapped_txt, font=lay['font'], fill=sh_c,
+                                  spacing=lay['spacing_px'], align=lay['align'])
+            dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                              spacing=lay['spacing_px'], align=lay['align'],
+                              stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
+        elif vmode == 'glitch':
+            off = max(2, int(round(5 * scale * max(0.3, fx['intensity']))))
+            dr.multiline_text((draw_x - off, draw_y), wrapped_txt, font=lay['font'], fill=(0, 240, 255, int(210 * alpha_pct / 100.0)),
+                              spacing=lay['spacing_px'], align=lay['align'])
+            dr.multiline_text((draw_x + off, draw_y), wrapped_txt, font=lay['font'], fill=(255, 40, 120, int(210 * alpha_pct / 100.0)),
+                              spacing=lay['spacing_px'], align=lay['align'])
+            dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                              spacing=lay['spacing_px'], align=lay['align'])
+        else:
+            # Standard Shadow + Crisp Fill + Stroke (plus Karaoke/Word Pop highlight tint!)
+            if s.get('shadow_enabled', True) and float(s.get('shadow', 2)) > 0:
+                sh_dist = max(1, int(round(float(s.get('shadow_dist', s.get('shadow', 2))) * scale)))
+                sh_col = _hex_to_rgba(s.get('shadow_color', '#000000'), float(s.get('shadow_alpha', 60)) * alpha_pct / 100.0)
+                dr.multiline_text((draw_x + sh_dist, draw_y + sh_dist), wrapped_txt, font=lay['font'], fill=sh_col,
+                                  spacing=lay['spacing_px'], align=lay['align'], stroke_width=stroke_px, stroke_fill=sh_col)
+            if vmode in ('karaoke', 'word_pop', 'speech_color') and fx['word_frac'] >= 0.0:
+                hi_hex = s.get('accent_color') or ('#00E5CC' if vmode == 'karaoke' else ('#FFE344' if vmode == 'word_pop' else '#FF708F'))
+                hi_col = _hex_to_rgba(hi_hex, alpha_pct)
+                # Base text + progressive highlight mask (preserves Vietnamese diacritics intact!)
+                dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                                  spacing=lay['spacing_px'], align=lay['align'],
+                                  stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
+                hi_layer = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+                ImageDraw.Draw(hi_layer).multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=hi_col,
+                                                        spacing=lay['spacing_px'], align=lay['align'],
+                                                        stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
+                cut_x = int(round(tx0 + dx_eff + (tx1 - tx0) * fx['word_frac']))
+                clip_m = Image.new('L', (dw, dh), 0)
+                ImageDraw.Draw(clip_m).rectangle([0, 0, max(0, cut_x), dh], fill=255)
+                layer.paste(hi_layer, (0, 0), clip_m)
+            else:
+                dr.multiline_text((draw_x, draw_y), wrapped_txt, font=lay['font'], fill=fill_col,
+                                  spacing=lay['spacing_px'], align=lay['align'],
+                                  stroke_width=stroke_px, stroke_fill=edge_col if stroke_px > 0 else None)
+
+        # 3. Optional Underline / Strikeout
         if s.get('underline') or s.get('strikeout'):
             lw = max(1, int(round(lay['disp_font_px'] * 0.06)))
             if s.get('underline'):
-                dr.line([(tx0, ty1 - lw), (tx1, ty1 - lw)], fill=fill_col, width=lw)
+                dr.line([(tx0 + dx_eff, ty1 + dy_eff - lw), (tx1 + dx_eff, ty1 + dy_eff - lw)], fill=fill_col, width=lw)
             if s.get('strikeout'):
-                my = (ty0 + ty1) / 2.0
-                dr.line([(tx0, my), (tx1, my)], fill=fill_col, width=lw)
+                my = (ty0 + ty1) / 2.0 + dy_eff
+                dr.line([(tx0 + dx_eff, my), (tx1 + dx_eff, my)], fill=fill_col, width=lw)
 
-        # 5. Optional Rotation around ink center
-        ang = float(s.get('angle', 0) or 0)
+        # 4. Reveal / Wipe clip mask
+        if fx['reveal_frac'] < 0.999:
+            cut_x = int(round(tx0 + dx_eff + (tx1 - tx0 + 20) * fx['reveal_frac']))
+            rm = Image.new('L', (dw, dh), 0)
+            ImageDraw.Draw(rm).rectangle([0, 0, max(0, cut_x), dh], fill=255)
+            empty = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+            empty.paste(layer, (0, 0), rm)
+            layer = empty
+
+        # 5. Dynamic Blur In / Blur Out
+        if fx['blur_px'] >= 0.8:
+            layer = layer.filter(ImageFilter.GaussianBlur(min(18.0, fx['blur_px'] * scale)))
+
+        # 6. Dynamic Scale & Rotation around ink center
+        cx_r, cy_r = (tx0 + tx1) / 2.0 + dx_eff, (ty0 + ty1) / 2.0 + dy_eff
+        if abs(fx['scale_x'] - 1.0) > 0.01 or abs(fx['scale_y'] - 1.0) > 0.01:
+            sx, sy = max(0.08, fx['scale_x']), max(0.08, fx['scale_y'])
+            nw_s, nh_s = max(2, int(round(dw * sx))), max(2, int(round(dh * sy)))
+            scaled = layer.resize((nw_s, nh_s), Image.BILINEAR)
+            tmp_s = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
+            tmp_s.paste(scaled, (int(round(cx_r - cx_r * sx)), int(round(cy_r - cy_r * sy))))
+            layer = tmp_s
+
+        ang = float(s.get('angle', 0) or 0) + float(fx['rot_deg'])
         if abs(ang) >= 0.5:
-            cx_r, cy_r = (tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0
             layer = layer.rotate(-ang, resample=Image.BICUBIC, center=(cx_r, cy_r))
 
         canvas = Image.alpha_composite(canvas, layer)

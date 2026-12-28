@@ -89,3 +89,9 @@
 
 ## v4.10.1 (2026-12-28 09:35:30)
 - fix(fonts-ui): add scrollable mouse-wheel font dropdown in Subtitle & Text panel so all 18 Vietnamese fonts (including 8 new TH/Bungee fonts) are visible and selectable (v4.10.1)
+
+## v5.0.0 (2026-12-28 14:49:04)
+- feat(text-effects): TunVN Professional Text Effects Engine with 40 real effects, 8 presets, keyframes, 2-col real thumbnail grid, hover preview, mouse-wheel sliders & 1:1 Export parity (v5.0.0)
+
+## v5.0.0 (2026-12-28 14:52:41)
+- feat(text-effects): TunVN Professional Text Effects Engine with 40 real effects, 8 presets, keyframes, 2-col real thumbnail grid, hover preview, mouse-wheel sliders & 1:1 Export parity (v5.0.0)

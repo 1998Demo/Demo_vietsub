@@ -215,32 +215,19 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             a,b=r['start'],r['end']
             if not 0<=a<b:raise ValueError('Kiểm tra thời gian hiển thị chữ')
             dur_ms=max(10,b-a)
-            t=min(360,max(1,dur_ms//3))
-            pos=rf'\pos({x},{y})'
-            if fx=='Mờ dần':pos+=rf'\fad({t},{t})'
-            elif fx=='Phóng to':pos+=rf'\fscx55\fscy55\t(0,{t},\fscx100\fscy100)'
-            elif fx=='Pop In':pos+=rf'\fscx40\fscy40\t(0,{max(60,t//2)},\fscx112\fscy112)\t({max(60,t//2)},{t},\fscx100\fscy100)'
-            elif fx=='Bounce In':pos+=rf'\fscx60\fscy60\t(0,{t//2},\fscx115\fscy92)\t({t//2},{t},\fscx100\fscy100)'
-            elif fx=='Trượt lên':pos=rf'\move({x},{y+80},{x},{y},0,{t})'
-            elif fx=='Trượt xuống':pos=rf'\move({x},{y-80},{x},{y},0,{t})'
-            elif fx=='Trượt ngang':pos=rf'\move({x-160},{y},{x},{y},0,{t})'
-            elif fx=='Phát sáng':pos+=r'\blur5\bord6'
-            elif fx=='Pulse':pos+=rf'\t(0,{dur_ms//2},\fscx106\fscy106)\t({dur_ms//2},{dur_ms},\fscx100\fscy100)'
-            elif fx=='Shake':pos+=rf'\t(0,120,\frz2)\t(120,240,\frz-2)\t(240,360,\frz0)'
-            elif fx=='Wave':pos+=rf'\t(0,{dur_ms//2},\frz1.5)\t({dur_ms//2},{dur_ms},\frz-1.5)'
-            elif fx=='Gradient':pos+=r'\blur2\3c&HFF6600&'
-            elif fx=='Fade Out':pos+=rf'\fad(0,{t})'
-            elif fx=='Zoom Out':pos+=rf'\t({max(0,dur_ms-t)},{dur_ms},\fscx55\fscy55\alpha&HFF&)'
-            elif fx=='Slide Out':pos=rf'\move({x},{y},{x},{y+70},{max(0,dur_ms-t)},{dur_ms})'
-            elif fx=='Blur Out':pos+=rf'\t({max(0,dur_ms-t)},{dur_ms},\blur12\alpha&HFF&)'
+            try:
+                import text_effects_engine as _TE
+                pos,word_mode=_TE.build_ass_effect_tags(s,x,y,dur_ms)
+            except Exception:
+                pos,word_mode=rf'\pos({x},{y})',''
             if alpha:pos+=rf'\alpha&H{alpha:02X}&'
             cs=a//10
             body_txt=content(text)
-            if fx in ('Karaoke','Highlight','Typewriter'):
+            if word_mode in ('karaoke','highlight','typewriter'):
                 words=body_txt.split(' ')
                 if len(words)>1:
                     k_cs=max(5,int((dur_ms/10)/len(words)))
-                    tag='\\kf' if fx=='Karaoke' else '\\k'
+                    tag='\\kf' if word_mode=='karaoke' else '\\k'
                     body_txt=' '.join(f'{{{tag}{k_cs}}}{w_i}' for w_i in words)
             events.append(f"Dialogue: {int(key=='title')},{stamp(cs)},{stamp(max(cs+1,b//10))},{key},,0,0,0,,{{{pos}}}{body_txt}")
     return head+'\n'.join(events)+'\n'

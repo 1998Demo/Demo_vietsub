@@ -21,7 +21,8 @@ SYNCABLE_STYLE_KEYS = frozenset({
     'font', 'weight', 'size', 'color', 'edge',
     'outline', 'outline_enabled', 'outline_alpha', 'outline_join',
     'shadow', 'shadow_enabled', 'shadow_color', 'shadow_alpha', 'shadow_blur', 'shadow_dist', 'shadow_angle',
-    'bold', 'italic', 'underline', 'strikeout', 'effect', 'fx_dur', 'fx_speed',
+    'bold', 'italic', 'underline', 'strikeout', 'effect', 'accent_color',
+    'fx_intensity', 'fx_speed', 'fx_dur', 'fx_delay', 'fx_angle', 'fx_blur', 'fx_glow', 'fx_depth', 'keyframes',
     'x', 'y', 'anchor', 'v_anchor', 'alpha', 'spacing', 'line_spacing',
     'bg_enabled', 'bg_color', 'bg_alpha', 'bg_radius', 'bg_pad_x', 'bg_pad_y', 'bg_mode',
     'angle', 'scale_x', 'scale_y', 'box_w', 'max_rows', 'wrap_mode',
@@ -1002,32 +1003,235 @@ class LiveSubtitleStylePanel(tk.Frame):
                   font=('Segoe UI', -10)).pack(side='right')
 
     # =========================================================================
-    # TAB 3: HIỆU ỨNG (§17 — ONLY real backend-supported effects!)
+    # TAB 3: HIỆU ỨNG VĂN BẢN CHUYÊN NGHIỆP (40 Hiệu ứng, 8 Preset, Hover & Wheel)
     # =========================================================================
+    def _stop_fx_preview(self, restore=True):
+        tok = getattr(self, '_fx_hover_tok', None)
+        if tok:
+            try:
+                self.after_cancel(tok)
+            except Exception:
+                pass
+            self._fx_hover_tok = None
+        anim_tok = getattr(self, '_fx_anim_tok', None)
+        if anim_tok:
+            try:
+                self.after_cancel(anim_tok)
+            except Exception:
+                pass
+            self._fx_anim_tok = None
+        if restore and getattr(self, '_fx_hover_orig', None) is not None:
+            cl, old_fx = self._fx_hover_orig
+            self._fx_hover_orig = None
+            if cl is not None:
+                cl['style']['effect'] = old_fx
+                if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                    self.ui._render_subtitle_overlay_live()
+
+    def _play_fx_preview(self, c):
+        """Play a smooth 1.6s live animation preview directly on Player (hiding selection handles during preview)."""
+        self._stop_fx_preview(restore=False)
+        if not c:
+            return
+        orig_at = int(getattr(self.ui, 'at', 0))
+        a_ms = int(c.get('a', 0))
+        dur = max(400, min(1800, int(c.get('b', a_ms + 1500) - a_ms)))
+        t0 = __import__('time').perf_counter()
+        orig_sel = self.ui.sel
+        self.ui.sel = None  # Hide selection handles during preview (§10)
+
+        def _tick():
+            if not self.winfo_exists():
+                return
+            el_ms = (__import__('time').perf_counter() - t0) * 1000.0
+            if el_ms >= dur:
+                self._fx_anim_tok = None
+                self.ui.at = orig_at
+                self.ui.sel = orig_sel
+                if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                    self.ui._render_subtitle_overlay_live()
+                return
+            self.ui.at = a_ms + int(el_ms)
+            if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                self.ui._render_subtitle_overlay_live()
+            self._fx_anim_tok = self.after(33, _tick)
+
+        _tick()
+
     def _render_effects_tab(self, f, c, p):
+        import text_effects_engine as TE
+        from PIL import ImageTk
+
+        self._stop_fx_preview(restore=False)
         if not c:
             self._render_empty_state(f, p)
             return
+
         st = c['style']
-        cur_fx = st.get('effect', L.EFFECTS[0])
-        for grp_name, fx_list in L.EFFECT_GROUPS.items():
-            tk.Label(f, text=grp_name.upper(), bg=p['main_panel_bg'], fg=p['text_muted'],
-                     font=('Segoe UI Semibold', -10), anchor='w').pack(fill='x', pady=(4, 4))
-            grid = tk.Frame(f, bg=p['main_panel_bg'])
-            grid.pack(fill='x', pady=(0, 6))
-            for idx, fx in enumerate(fx_list):
-                is_a = (fx == cur_fx)
-                btn = tk.Button(
-                    grid, text=fx,
-                    command=lambda fx0=fx: self._apply_style(c, {'effect': fx0}, mark_undo=True, redraw_panel=True),
-                    bg=p['accent'] if is_a else p['card_bg'],
-                    fg=p['active_button_text'] if is_a else p['text_primary'],
-                    activebackground=p['accent_hover'] if is_a else p['hover_bg'],
-                    bd=0, pady=6, cursor='hand2', font=('Segoe UI Semibold', -10),
-                )
-                btn.grid(row=idx // 2, column=idx % 2, sticky='ew', padx=2, pady=2)
-            grid.columnconfigure(0, weight=1)
-            grid.columnconfigure(1, weight=1)
+        cur_eid = TE.resolve_effect_id(st.get('effect', 'none'))
+        cur_grp = getattr(self, '_fx_group', None)
+        if cur_grp not in ('Xuất hiện', 'Nhấn chữ', 'Biến mất'):
+            cur_grp = TE.EFFECT_BY_ID.get(cur_eid, {}).get('group', 'Nhấn chữ')
+            self._fx_group = cur_grp
+
+        # 1. Top Quick Add Bar: Văn bản [+ Thêm]
+        top_r = tk.Frame(f, bg=p['main_panel_bg'])
+        top_r.pack(fill='x', pady=(0, 6))
+        tk.Label(top_r, text='Hiệu ứng văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -12)).pack(side='left')
+        tk.Button(top_r, text='+ Thêm', command=self._add_sub_at_playhead,
+                  bg=p['accent'], fg=p['active_button_text'], activebackground=p['accent_hover'],
+                  bd=0, padx=10, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
+
+        # 2. 3 Segmented Group Pills: [Xuất hiện] [Nhấn chữ] [Biến mất]
+        seg = tk.Frame(f, bg=p['input_bg'], padx=2, pady=2)
+        seg.pack(fill='x', pady=(0, 8))
+        for g_nm in ('Xuất hiện', 'Nhấn chữ', 'Biến mất'):
+            is_g = (g_nm == cur_grp)
+            tk.Button(
+                seg, text=g_nm,
+                command=lambda g0=g_nm: (setattr(self, '_fx_group', g0), self.render()),
+                bg=p['accent'] if is_g else p['input_bg'],
+                fg=p['active_button_text'] if is_g else p['text_secondary'],
+                activebackground=p['accent_hover'] if is_g else p['hover_bg'],
+                bd=0, pady=4, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='left', fill='x', expand=True, padx=1)
+
+        # 3. 2-Column Real Rendered Thumbnail Grid (1:1 with Video Output!)
+        items = [e for e in TE.EFFECT_CATALOG if e['group'] == cur_grp]
+        grid = tk.Frame(f, bg=p['main_panel_bg'])
+        grid.pack(fill='x', pady=(0, 8))
+        grid.columnconfigure(0, weight=1, uniform='fxcol')
+        grid.columnconfigure(1, weight=1, uniform='fxcol')
+        self._fx_card_photos = []
+
+        for idx, fx_item in enumerate(items):
+            eid = fx_item['id']
+            is_sel = (eid == cur_eid)
+            card_bg = p['card_bg']
+            bd_col = p['accent'] if is_sel else p['border_primary']
+            bd_w = 2 if is_sel else 1
+
+            card = tk.Frame(grid, bg=card_bg, highlightbackground=bd_col, highlightcolor=bd_col,
+                            highlightthickness=bd_w, cursor='hand2')
+            card.grid(row=idx // 2, column=idx % 2, sticky='nsew', padx=4, pady=4)
+
+            pil_th = TE.render_effect_thumbnail_pil(eid, w=134, h=64, bg_hex=card_bg, text='Chào')
+            ph = ImageTk.PhotoImage(pil_th)
+            self._fx_card_photos.append(ph)
+
+            lbl_img = tk.Label(card, image=ph, bg=card_bg, bd=0, cursor='hand2')
+            lbl_img.pack(fill='x', padx=2, pady=(4, 0))
+            lbl_nm = tk.Label(card, text=fx_item['short'], bg=card_bg,
+                              fg=p['accent'] if is_sel else p['text_secondary'],
+                              font=('Segoe UI Semibold' if is_sel else 'Segoe UI', -10), pady=4)
+            lbl_nm.pack(fill='x')
+            if is_sel:
+                tk.Label(card, text='✓', bg=p['accent'], fg=p['active_button_text'],
+                         font=('Segoe UI Bold', -9), padx=4, pady=0).place(relx=1.0, x=-5, y=5, anchor='ne')
+
+            def _on_enter(_ev, eid0=eid, cd=card, sel0=is_sel):
+                if not sel0:
+                    cd.configure(highlightbackground=p['accent'], highlightthickness=1)
+                self._stop_fx_preview(restore=False)
+                if getattr(self, '_fx_hover_orig', None) is None:
+                    self._fx_hover_orig = (c, c['style'].get('effect', 'none'))
+                def _apply_hover():
+                    self._fx_hover_tok = None
+                    c['style']['effect'] = eid0
+                    if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                        self.ui._render_subtitle_overlay_live(dragging_clip=c)
+                self._fx_hover_tok = self.after(95, _apply_hover)
+
+            def _on_leave(_ev, cd=card, sel0=is_sel):
+                if not sel0:
+                    cd.configure(highlightbackground=p['border_primary'], highlightthickness=1)
+                self._stop_fx_preview(restore=True)
+
+            def _on_click(_ev, eid0=eid):
+                self._fx_hover_orig = None
+                self._stop_fx_preview(restore=False)
+                self._apply_style(c, {'effect': eid0}, mark_undo=True, redraw_panel=True)
+
+            for w_b in (card, lbl_img, lbl_nm):
+                w_b.bind('<Enter>', _on_enter)
+                w_b.bind('<Leave>', _on_leave)
+                w_b.bind('<Button-1>', _on_click)
+
+        # 4. Dynamic Parameters Panel with Mouse-Wheel Support (§06, §07)
+        fx_meta = TE.EFFECT_BY_ID.get(cur_eid, {})
+        param_keys = fx_meta.get('params', ())
+        if param_keys:
+            self._divider(f, pady=4)
+            for pk in param_keys:
+                pm = TE.PARAM_META[pk]
+                cur_val = float(st.get(pk, pm['default']))
+                row = tk.Frame(f, bg=p['main_panel_bg'])
+                row.pack(fill='x', pady=3)
+                tk.Label(row, text=pm['label'], width=10, anchor='w', bg=p['main_panel_bg'],
+                         fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+                var = tk.DoubleVar(value=cur_val)
+                val_lbl = tk.Label(row, text=pm['fmt'].format(cur_val), width=6, bg=p['input_bg'],
+                                   fg=p['text_primary'], font=('Segoe UI Semibold', -10), pady=2)
+
+                def _on_sc(v, k0=pk, pm0=pm, vl=val_lbl):
+                    fv = round(float(v), 2)
+                    vl.configure(text=pm0['fmt'].format(fv))
+                    self._live_drag(c, k0, fv)
+
+                sc = ttk.Scale(row, from_=pm['min'], to=pm['max'], variable=var, orient='horizontal', command=_on_sc)
+                sc.pack(side='left', fill='x', expand=True, padx=(0, 6))
+                val_lbl.pack(side='left')
+                sc.bind('<ButtonPress-1>', lambda _e, k0=pk: self._begin_drag(c, k0))
+                sc.bind('<ButtonRelease-1>', lambda _e, k0=pk, vr=var: self._commit_drag(c, k0, round(float(vr.get()), 2)))
+
+                def _on_wheel(ev, k0=pk, pm0=pm, vr=var, vl=val_lbl):
+                    direction = 1 if ev.delta > 0 else -1
+                    mult = 5.0 if (ev.state & 0x0001) else (0.5 if (ev.state & 0x0004) else 1.0)
+                    nv = max(pm0['min'], min(pm0['max'], round(float(vr.get()) + direction * pm0['step'] * mult, 2)))
+                    vr.set(nv)
+                    vl.configure(text=pm0['fmt'].format(nv))
+                    self._apply_style(c, {k0: nv}, mark_undo=True, redraw_panel=False)
+                    return 'break'
+
+                def _on_dbl(_ev, k0=pk, pm0=pm, vr=var, vl=val_lbl):
+                    vr.set(pm0['default'])
+                    vl.configure(text=pm0['fmt'].format(pm0['default']))
+                    self._apply_style(c, {k0: pm0['default']}, mark_undo=True, redraw_panel=False)
+                    return 'break'
+
+                for w_wh in (sc, val_lbl):
+                    w_wh.bind('<MouseWheel>', _on_wheel)
+                    w_wh.bind('<Double-Button-1>', _on_dbl)
+
+        # 5. Action Bar: [▶ Xem thử] [↺] + 8 Quick Presets
+        act_r = tk.Frame(f, bg=p['main_panel_bg'])
+        act_r.pack(fill='x', pady=(8, 6))
+        tk.Button(act_r, text='▶  Xem thử', command=lambda: self._play_fx_preview(c),
+                  bg=p['card_bg'], fg=p['accent'], activeforeground=p['accent'],
+                  highlightbackground=p['accent'], highlightthickness=1, bd=0,
+                  padx=14, pady=5, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='left', padx=(0, 6))
+        tk.Button(act_r, text='↺', command=lambda: self._apply_style(c, {'effect': 'none', 'fx_intensity': 65, 'fx_speed': 1.0, 'fx_dur': 0.40}, mark_undo=True, redraw_panel=True),
+                  bg=p['card_bg'], fg=p['text_secondary'], bd=0, padx=9, pady=5, cursor='hand2',
+                  font=('Segoe UI Semibold', -11)).pack(side='left')
+
+        # 6. 8 Ready-to-Use Style Presets Strip (§04)
+        self._divider(f, pady=4)
+        tk.Label(f, text='MẪU CHỮ NHANH (8 PRESET)', bg=p['main_panel_bg'], fg=p['text_muted'],
+                 font=('Segoe UI Semibold', -9), anchor='w').pack(fill='x', pady=(0, 4))
+        pg = tk.Frame(f, bg=p['main_panel_bg'])
+        pg.pack(fill='x', pady=(0, 6))
+        pg.columnconfigure(0, weight=1); pg.columnconfigure(1, weight=1)
+        for pidx, pr in enumerate(TE.STYLE_PRESETS):
+            tk.Button(
+                pg, text=pr['name'],
+                command=lambda st0=pr['style']: self._apply_style(c, dict(st0), mark_undo=True, redraw_panel=True),
+                bg=p['card_bg'], fg=p['text_primary'], activebackground=p['hover_bg'],
+                bd=0, pady=4, cursor='hand2', font=('Segoe UI', -9),
+            ).grid(row=pidx // 2, column=pidx % 2, sticky='ew', padx=2, pady=2)
+
+        # 7. Scope Selector: Áp dụng cho [ Toàn bộ Track ▼ ]
+        self._render_scope_row(f, p)
 
     # =========================================================================
     # FLOATING 10-FONT VISUAL DROPDOWN WITH HOVER LIVE PREVIEW (§07–§08)
