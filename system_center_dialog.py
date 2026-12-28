@@ -268,7 +268,7 @@ class SystemCenterDialog(tk.Toplevel):
         self.protocol('WM_DELETE_WINDOW', self._on_close)
 
         if not self.mgr._scanned:
-            self.mgr.refresh_all_async(force_net=False)
+            self.mgr.refresh_all_async(force_net=False, on_done=self.mgr.auto_resume_pending)
         self._refresh_all_views()
         self._poll_queue()
 
@@ -371,8 +371,14 @@ class SystemCenterDialog(tk.Toplevel):
         b_chk = tk.Button(foot, text='Kiểm tra tất cả', command=self._check_all_now,
                           bg=t['surface_elevated'], fg=t['text_primary'], activebackground=t['surface_hover'],
                           highlightthickness=1, highlightbackground=t['border'], bd=0,
-                          padx=16, pady=6, cursor='hand2', font=('Segoe UI Semibold', -12))
+                          padx=14, pady=6, cursor='hand2', font=('Segoe UI Semibold', -12))
         b_chk.pack(side='right', pady=6)
+
+        b_rep = tk.Button(foot, text='Kiểm tra và sửa tất cả', command=self._repair_all_clicked,
+                          bg=t['card_bg'], fg=t['accent'], activebackground=t['surface_hover'],
+                          highlightthickness=1, highlightbackground=t['accent'], bd=0,
+                          padx=14, pady=6, cursor='hand2', font=('Segoe UI Semibold', -12))
+        b_rep.pack(side='right', padx=(0, 8), pady=6)
 
         # ── PERSISTENT TAB CONTENT CONTAINER (Zero flicker!) ──────────────────
         self.body_stack = tk.Frame(self.outer, bg=t['background'])
@@ -690,17 +696,25 @@ class SystemCenterDialog(tk.Toplevel):
                               pady=6, cursor='hand2', font=('Segoe UI Semibold', -12))
             b_act.pack(side='right', padx=(10, 4))
 
-            # 3. Center Status LED OR Digital Segmented LED Progress Bar (§10, §12)
+            # 3. Center Status LED OR Digital Segmented LED Progress Bar (§10, §12, §16)
             mid = tk.Frame(row, bg=t['surface'])
             mid.pack(side='right', padx=14)
             if st.status in (SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.PAUSED.value,
-                             SRM.ResourceStatus.VERIFYING.value, SRM.ResourceStatus.INSTALLING.value):
-                led = DigitalLedProgress(mid, t, width=168, height=10)
+                             SRM.ResourceStatus.VERIFYING.value, SRM.ResourceStatus.INSTALLING.value,
+                             SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value,
+                             SRM.ResourceStatus.RESUMING.value):
+                led = DigitalLedProgress(mid, t, width=152, height=10)
                 led.set_progress(st.progress_pct)
                 led.pack(side='left', padx=(0, 10))
-                spd_s = f'  •  {st.speed_mbps:.1f} MB/s' if st.speed_mbps > 0 else ''
-                tk.Label(mid, text=f'{int(round(st.progress_pct))}%{spd_s}', bg=t['surface'],
-                         fg=t['text_primary'], font=('Consolas', -12), width=16, anchor='w').pack(side='left')
+                if st.status in (SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value, SRM.ResourceStatus.RESUMING.value):
+                    txt_p = f'{int(round(st.progress_pct))}% • {SRM.STATUS_LABELS_VI.get(st.status, st.status)}'
+                else:
+                    spd_s = f' • {st.speed_mbps:.1f} MB/s' if st.speed_mbps > 0 else ''
+                    mb_s = f' ({st.downloaded_mb:.1f}/{st.total_mb:.1f} MB)' if st.total_mb > 0 else ''
+                    txt_p = f'{int(round(st.progress_pct))}%{spd_s}{mb_s}'
+                tk.Label(mid, text=txt_p, bg=t['surface'],
+                         fg=t['warning'] if st.status in (SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value) else t['text_primary'],
+                         font=('Consolas', -11), width=22, anchor='w').pack(side='left')
             else:
                 led_col = {
                     SRM.ResourceStatus.READY.value: t['success'],
@@ -726,7 +740,8 @@ class SystemCenterDialog(tk.Toplevel):
         sid = st.spec.id
         if st.status == SRM.ResourceStatus.READY.value:
             return ('Kiểm tra', lambda: self._test_single(st.spec), t['text_primary'], t['border'])
-        if st.status == SRM.ResourceStatus.DOWNLOADING.value:
+        if st.status in (SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.WAITING_NETWORK.value,
+                         SRM.ResourceStatus.RETRY_WAIT.value, SRM.ResourceStatus.RESUMING.value):
             return ('II  Tạm dừng', lambda: self.mgr.pause_download(sid), t['text_primary'], t['border_active'])
         if st.status == SRM.ResourceStatus.PAUSED.value:
             return ('▶  Tiếp tục', lambda: self.mgr.resume_download(sid), t['accent'], t['accent'])
@@ -810,6 +825,8 @@ class SystemCenterDialog(tk.Toplevel):
             SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.QUEUED.value,
             SRM.ResourceStatus.PAUSED.value, SRM.ResourceStatus.VERIFYING.value,
             SRM.ResourceStatus.INSTALLING.value, SRM.ResourceStatus.FAILED.value,
+            SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value,
+            SRM.ResourceStatus.RESUMING.value,
         )]
         if not active:
             tk.Label(self.dl_inner, text='Không có tác vụ tải xuống nào đang chạy.\nBạn có thể đóng cửa sổ này trong khi tải — tiến trình vẫn chạy nền an toàn.',
@@ -819,13 +836,39 @@ class SystemCenterDialog(tk.Toplevel):
             row = tk.Frame(self.dl_inner, bg=t['card_bg'], padx=14, pady=10,
                            highlightthickness=1, highlightbackground=t['border'])
             row.pack(fill='x', padx=10, pady=6)
-            tk.Label(row, text=f'{st.spec.name}  —  {SRM.STATUS_LABELS_VI.get(st.status, st.status)}',
-                     bg=t['card_bg'], fg=t['text_primary'], font=('Segoe UI Semibold', -13)).pack(anchor='w')
-            led = DigitalLedProgress(row, t, width=260, height=10)
+            top_r = tk.Frame(row, bg=t['card_bg'])
+            top_r.pack(fill='x')
+            tk.Label(top_r, text=f'{st.spec.name}  —  {SRM.STATUS_LABELS_VI.get(st.status, st.status)}',
+                     bg=t['card_bg'], fg=t['text_primary'], font=('Segoe UI Semibold', -13)).pack(side='left')
+            # Inline Pause/Resume + Cancel buttons (§16)
+            sid = st.spec.id
+            tk.Button(top_r, text='Hủy', command=lambda r=sid: self.mgr.cancel_download(r),
+                      bg=t['surface_elevated'], fg=t['error'], bd=0, padx=10, pady=3, cursor='hand2',
+                      font=('Segoe UI', -11)).pack(side='right', padx=(6, 0))
+            if st.status == SRM.ResourceStatus.PAUSED.value:
+                tk.Button(top_r, text='▶ Tiếp tục', command=lambda r=sid: self.mgr.resume_download(r),
+                          bg=t['surface_elevated'], fg=t['accent'], bd=0, padx=10, pady=3, cursor='hand2',
+                          font=('Segoe UI Semibold', -11)).pack(side='right')
+            elif st.status == SRM.ResourceStatus.FAILED.value:
+                tk.Button(top_r, text='↻ Thử lại', command=lambda r=sid: self.mgr.start_download(r),
+                          bg=t['surface_elevated'], fg=t['warning'], bd=0, padx=10, pady=3, cursor='hand2',
+                          font=('Segoe UI Semibold', -11)).pack(side='right')
+            else:
+                tk.Button(top_r, text='II Tạm dừng', command=lambda r=sid: self.mgr.pause_download(r),
+                          bg=t['surface_elevated'], fg=t['text_primary'], bd=0, padx=10, pady=3, cursor='hand2',
+                          font=('Segoe UI', -11)).pack(side='right')
+
+            prog_r = tk.Frame(row, bg=t['card_bg'])
+            prog_r.pack(fill='x', pady=(6, 0))
+            led = DigitalLedProgress(prog_r, t, width=260, height=10)
             led.set_progress(st.progress_pct)
-            led.pack(anchor='w', pady=6)
+            led.pack(side='left', padx=(0, 12))
+            mb_txt = f'{st.downloaded_mb:.1f}/{st.total_mb:.1f} MB' if st.total_mb > 0 else f'{st.downloaded_mb:.1f} MB'
+            spd_txt = f' • {st.speed_mbps:.1f} MB/s' if st.speed_mbps > 0 else ''
+            tk.Label(prog_r, text=f'{int(round(st.progress_pct))}% • {mb_txt}{spd_txt}',
+                     bg=t['card_bg'], fg=t['text_secondary'], font=('Consolas', -11)).pack(side='left')
             if st.error_msg:
-                tk.Label(row, text=st.error_msg, bg=t['card_bg'], fg=t['error'], font=('Segoe UI', -11)).pack(anchor='w')
+                tk.Label(row, text=st.error_msg, bg=t['card_bg'], fg=t['error'], font=('Segoe UI', -11)).pack(anchor='w', pady=(4, 0))
 
     def _open_recommended_packs(self):
         """Smart 3-Pack Recommended Installer Dialog (§15)."""
@@ -904,6 +947,50 @@ class SystemCenterDialog(tk.Toplevel):
     def _check_all_now(self):
         self.mgr.refresh_all_async(force_net=True)
         self.ui.status('Đang kiểm tra toàn bộ tài nguyên AI trong nền…')
+
+    def _repair_all_clicked(self):
+        """[Kiểm tra và sửa tất cả] — scan failed/resumable resources, Ollama & AI errors with confirmation (§17)."""
+        plan = self.mgr.repair_all_plan()
+        failed_ai_count = 0
+        try:
+            ai_mgr = getattr(self.ui, 'ai_recovery', None)
+            if ai_mgr is not None and hasattr(ai_mgr, 'errors'):
+                failed_ai_count = sum(
+                    1 for r in ai_mgr.errors.records
+                    if r.status in ('FAILED', 'WARNING', 'STALE')
+                )
+        except Exception:
+            failed_ai_count = 0
+
+        lines = []
+        if plan['repair_ids']:
+            names = [self.mgr.states[r].spec.name for r in plan['repair_ids'] if r in self.mgr.states]
+            lines.append(f'• Tiếp tục / sửa chữa {len(names)} tài nguyên: {", ".join(names)}')
+        if plan['ollama_needs_start']:
+            lines.append('• Khởi động lại dịch vụ Ollama cục bộ (127.0.0.1:11434)')
+        if failed_ai_count > 0:
+            lines.append(f'• Mở trình phục hồi cho {failed_ai_count} câu tác vụ AI bị lỗi / cần kiểm tra')
+
+        if not lines:
+            self._check_all_now()
+            mb.showinfo('Hệ thống ổn định', 'Không phát hiện tài nguyên hỏng, tác vụ tải gián đoạn hay lỗi AI cần sửa.\nĐã kích hoạt kiểm tra lại toàn bộ tài nguyên trong nền.', parent=self)
+            return
+
+        msg = 'Phát hiện các mục cần khôi phục:\n\n' + '\n'.join(lines) + '\n\nBạn có muốn tự động kiểm tra và sửa ngay bây giờ không?'
+        if not mb.askyesno('Kiểm tra và sửa tất cả', msg, parent=self):
+            return
+
+        res = self.mgr.execute_repair_all(resource_ids=plan['repair_ids'], recover_ollama=True)
+        if res.get('queued'):
+            self.switch_tab('downloads')
+        if failed_ai_count > 0:
+            try:
+                import ai_recovery_dialog as _ard
+                _ard.open_recovery_dialog(self.ui)
+            except Exception:
+                pass
+        self._refresh_all_views()
+        self.ui.status(f"✓ Đã kích hoạt tự động sửa chữa ({len(res.get('queued', []))} tài nguyên)")
 
     def _mark_all_notices_read(self):
         if hasattr(self.ui, 'bell') and self.ui.bell:

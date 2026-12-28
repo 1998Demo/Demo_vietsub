@@ -8,6 +8,7 @@
   Piper TTS, VieNeu-TTS, Kokoro TTS, Real-ESRGAN, LaMa, Demucs, ONNX/PyTorch, Fonts/LUT/Stickers.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -17,8 +18,10 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,13 +36,16 @@ import version_info
 
 CONFIG_DIR = Path.home() / '.dm_editor'
 CENTER_SETTINGS_PATH = CONFIG_DIR / 'system_center_settings.json'
-DOWNLOAD_STATE_PATH = CONFIG_DIR / 'download_queue_state.json'
+DOWNLOAD_QUEUE_DB = CONFIG_DIR / 'download_queue.db'
 
 
 class ResourceStatus(str, Enum):
     NOT_INSTALLED = 'NOT_INSTALLED'
     QUEUED = 'QUEUED'
     DOWNLOADING = 'DOWNLOADING'
+    WAITING_NETWORK = 'WAITING_NETWORK'
+    RETRY_WAIT = 'RETRY_WAIT'
+    RESUMING = 'RESUMING'
     PAUSED = 'PAUSED'
     VERIFYING = 'VERIFYING'
     INSTALLING = 'INSTALLING'
@@ -54,14 +60,17 @@ class ResourceStatus(str, Enum):
 STATUS_LABELS_VI = {
     ResourceStatus.NOT_INSTALLED.value: 'Chưa cài đặt',
     ResourceStatus.QUEUED.value: 'Đang chờ',
-    ResourceStatus.DOWNLOADING.value: 'Đang tải',
+    ResourceStatus.DOWNLOADING.value: 'Đang tải xuống…',
+    ResourceStatus.WAITING_NETWORK.value: 'Đang chờ kết nối mạng…',
+    ResourceStatus.RETRY_WAIT.value: 'Đang kết nối lại…',
+    ResourceStatus.RESUMING.value: 'Đang tiếp tục tải…',
     ResourceStatus.PAUSED.value: 'Đã tạm dừng',
-    ResourceStatus.VERIFYING.value: 'Đang xác minh',
-    ResourceStatus.INSTALLING.value: 'Đang cài đặt',
+    ResourceStatus.VERIFYING.value: 'Đang xác minh tài nguyên…',
+    ResourceStatus.INSTALLING.value: 'Đang cài đặt…',
     ResourceStatus.READY.value: 'Sẵn sàng',
     ResourceStatus.UPDATE_AVAILABLE.value: 'Có cập nhật',
     ResourceStatus.CORRUPTED.value: 'File bị hỏng',
-    ResourceStatus.FAILED.value: 'Tải thất bại',
+    ResourceStatus.FAILED.value: 'Cần người dùng xử lý',
     ResourceStatus.INCOMPATIBLE.value: 'Không tương thích',
     ResourceStatus.IN_USE.value: 'Đang sử dụng',
 }
@@ -263,34 +272,47 @@ RESOURCE_MANIFEST: list[ResourceSpec] = [
         desc='Phát hiện vùng phụ đề cứng cho Xóa Sub AI', icon_kind='ocr',
         version='v4-onnx', license='Apache-2.0',
         official_url='https://github.com/PaddlePaddle/PaddleOCR',
-        install_mode='verify', install_arg='subremover/ch_PP-OCRv4_det_infer.onnx',
-        est_size_mb=4.6, device='CPU / ONNX', languages='ZH / VI / EN',
+        download_url='https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_tiny_det_infer.tar',
+        install_mode='http_file', install_arg='ocr/ppocr_v6_tiny_det_infer.tar',
+        est_size_mb=5.8, device='CPU / ONNX', languages='ZH / VI / EN',
         test_label='Quét ảnh thử',
     ),
     ResourceSpec(
-        id='lama_inpaint', name='LaMa & STTN Inpainting', group='Xóa phụ đề',
-        desc='Xóa phụ đề gốc AI Offline (giữ chi tiết nền)', icon_kind='video',
-        version='big-lama + sttn', license='Apache-2.0',
+        id='lama_inpaint', name='LaMa Inpainting', group='Xóa phụ đề',
+        desc='Xóa phụ đề tĩnh AI Offline (Big-LaMa TorchScript)', icon_kind='video',
+        version='big-lama-v1', license='Apache-2.0',
         official_url='https://github.com/advimman/lama',
-        install_mode='verify', install_arg='subremover/big-lama.pt',
-        est_size_mb=323.0, device='NVIDIA GPU CUDA / CPU', languages='Mọi ngôn ngữ',
+        download_url='https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt',
+        install_mode='http_file', install_arg='inpainting/lama/big-lama.pt',
+        est_size_mb=196.3, device='NVIDIA GPU CUDA / CPU', languages='Mọi ngôn ngữ',
+        min_vram_gb=4.0, test_label='Xem trước kết quả',
+    ),
+    ResourceSpec(
+        id='sttn_inpaint', name='STTN Video Inpainting', group='Xóa phụ đề',
+        desc='Xóa phụ đề video theo chuỗi thời gian (STTN Det)', icon_kind='video',
+        version='v1.0-vsr', license='MIT',
+        official_url='https://github.com/YaoFANGUK/video-subtitle-remover',
+        download_url='https://github.com/YaoFANGUK/video-subtitle-remover/raw/main/backend/models/sttn-det/sttn.pth',
+        install_mode='http_file', install_arg='inpainting/sttn/sttn_det.pth',
+        est_size_mb=63.2, device='NVIDIA GPU CUDA / CPU', languages='Mọi ngôn ngữ',
         min_vram_gb=4.0, test_label='Xem trước kết quả',
     ),
     ResourceSpec(
         id='realesrgan_upscale', name='Real-ESRGAN Upscaler', group='Nâng cấp hình ảnh',
-        desc='Nâng cấp video 2K / 4K / 8K UHD cục bộ', icon_kind='video',
-        version='x4plus', license='BSD-3-Clause',
+        desc='Nâng cấp video 2K / 4K / 8K UHD cục bộ (x4v3)', icon_kind='video',
+        version='v0.2.5.0', license='BSD-3-Clause',
         official_url='https://github.com/xinntao/Real-ESRGAN',
-        install_mode='verify', install_arg='upscale',
-        est_size_mb=67.0, device='NVIDIA GPU / CPU', languages='N/A',
+        download_url='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
+        install_mode='http_file', install_arg='upscale/realesr-general-x4v3.pth',
+        est_size_mb=18.0, device='NVIDIA GPU / CPU', languages='N/A',
         test_label='Xem trước kết quả',
     ),
     ResourceSpec(
         id='kokoro_tts', name='Kokoro Vietnamese TTS', group='Lồng tiếng AI',
-        desc='Giọng đọc tiếng Việt bổ sung (ONNX/HuggingFace)', icon_kind='tts',
+        desc='Giọng đọc tiếng Việt độc lập (.tts/kokoro)', icon_kind='tts',
         version='v1.0', license='Apache-2.0',
-        official_url='https://huggingface.co/anphunl/Kokoro-Vietnamese',
-        install_mode='cmd_guide', est_size_mb=310.0, device='CPU / GPU',
+        official_url='https://github.com/iamdinhthuan/Kokoro-Vietnamese',
+        install_mode='channel_venv', install_arg='kokoro', est_size_mb=310.0, device='CPU / GPU',
         languages='Tiếng Việt', test_label='Nghe thử',
     ),
     ResourceSpec(
@@ -482,26 +504,68 @@ class ResourceVerifier:
             return st
 
         if rid == 'paddle_ocr':
-            p = self.models_root / 'subremover' / 'ch_PP-OCRv4_det_infer.onnx'
-            if p.is_file() and p.stat().st_size > 1_000_000:
+            cands = (
+                self.app_root / 'resources' / 'models' / 'ocr' / 'ppocr_v4' / 'ch_PP-OCRv4_det_infer.onnx',
+                self.app_root.parent / 'resources' / 'models' / 'ocr' / 'ppocr_v4' / 'ch_PP-OCRv4_det_infer.onnx',
+                self.models_root / 'subremover' / 'ch_PP-OCRv4_det_infer.onnx',
+                self.models_root / 'ocr' / 'ppocr_v6_tiny_det_infer.tar',
+            )
+            hit = next((p for p in cands if p.is_file() and p.stat().st_size > 1_000_000), None)
+            if hit:
                 st.status = ResourceStatus.READY.value
-                st.local_path = str(p)
-                st.detail = f'PP-OCRv4 ONNX sẵn sàng ({p.stat().st_size / 1e6:.2f} MB)'
+                st.local_path = str(hit)
+                st.detail = f'PaddleOCR Det sẵn sàng ({hit.stat().st_size / 1e6:.2f} MB)'
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
-                st.detail = 'Chưa có file ch_PP-OCRv4_det_infer.onnx'
+                st.detail = 'Chưa tải model phát hiện chữ PaddleOCR'
             return st
 
         if rid == 'lama_inpaint':
-            p_lama = self.models_root / 'subremover' / 'big-lama.pt'
-            p_sttn = self.models_root / 'subremover' / 'sttn_det.pth'
-            if p_lama.is_file() and p_lama.stat().st_size > 50_000_000:
+            cands = (
+                self.app_root / 'resources' / 'models' / 'inpainting' / 'lama' / 'big-lama.pt',
+                self.app_root.parent / 'resources' / 'models' / 'inpainting' / 'lama' / 'big-lama.pt',
+                self.models_root / 'inpainting' / 'lama' / 'big-lama.pt',
+                self.models_root / 'subremover' / 'big-lama.pt',
+            )
+            hit = next((p for p in cands if p.is_file() and p.stat().st_size > 50_000_000), None)
+            if hit:
                 st.status = ResourceStatus.READY.value
-                st.local_path = str(p_lama)
-                st.detail = f'Big-LaMa ({p_lama.stat().st_size / 1e6:.1f} MB)' + (' + STTN Det' if p_sttn.is_file() else '')
+                st.local_path = str(hit)
+                st.detail = f'Big-LaMa TorchScript sẵn sàng ({hit.stat().st_size / 1e6:.1f} MB)'
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
-                st.detail = 'Chưa tải trọng số Big-LaMa / STTN'
+                st.detail = 'Chưa tải trọng số Big-LaMa (~196 MB)'
+            return st
+
+        if rid == 'sttn_inpaint':
+            cands = (
+                self.app_root / 'resources' / 'models' / 'inpainting' / 'sttn' / 'sttn_det.pth',
+                self.app_root.parent / 'resources' / 'models' / 'inpainting' / 'sttn' / 'sttn_det.pth',
+                self.models_root / 'inpainting' / 'sttn' / 'sttn_det.pth',
+                self.models_root / 'subremover' / 'sttn_det.pth',
+            )
+            hit = next((p for p in cands if p.is_file() and p.stat().st_size > 20_000_000), None)
+            if hit:
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(hit)
+                st.detail = f'STTN Video Inpainting sẵn sàng ({hit.stat().st_size / 1e6:.1f} MB)'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.detail = 'Chưa tải trọng số STTN Det (~63 MB)'
+            return st
+
+        if rid == 'kokoro_tts':
+            try:
+                import channels as _ch
+                if _ch.is_installed('kokoro'):
+                    st.status = ResourceStatus.READY.value
+                    st.local_path = str(_ch.interpreter('kokoro'))
+                    st.detail = f'Kokoro Vietnamese sẵn sàng ({_ch.env_size_mb("kokoro")} MB)'
+                    return st
+            except Exception:
+                pass
+            st.status = ResourceStatus.NOT_INSTALLED.value
+            st.detail = 'Chưa cài môi trường Kokoro Vietnamese TTS'
             return st
 
         if rid == 'realesrgan_upscale':
@@ -563,17 +627,144 @@ class ResourceVerifier:
         return st
 
 
-# ── INDEPENDENT BACKGROUND DOWNLOAD MANAGER (§11–§13, §20) ───────────────────
+class DownloadQueueStore:
+    """Persistent SQLite Download Queue (§09) surviving app exit without losing .part progress."""
+
+    def __init__(self, db_path: Path = None):
+        self.db_path = Path(db_path) if db_path else DOWNLOAD_QUEUE_DB
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self):
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self):
+        with self._lock:
+            with closing(self._connect()) as conn:
+                with conn:
+                    conn.execute('''
+                        CREATE TABLE IF NOT EXISTS download_tasks (
+                            resource_id TEXT PRIMARY KEY,
+                            version TEXT,
+                            status TEXT,
+                            downloaded_bytes INTEGER DEFAULT 0,
+                            total_bytes INTEGER DEFAULT 0,
+                            etag TEXT DEFAULT '',
+                            part_path TEXT DEFAULT '',
+                            final_path TEXT DEFAULT '',
+                            retry_count INTEGER DEFAULT 0,
+                            last_error TEXT DEFAULT '',
+                            user_paused INTEGER DEFAULT 0,
+                            updated_at TEXT
+                        )
+                    ''')
+
+    def upsert(self, resource_id: str, version: str, status: str, downloaded_bytes: int = 0,
+               total_bytes: int = 0, etag: str = '', part_path: str = '', final_path: str = '',
+               retry_count: int = 0, last_error: str = '', user_paused: bool = False):
+        now = datetime.now().isoformat(timespec='seconds')
+        with self._lock:
+            with closing(self._connect()) as conn:
+                with conn:
+                    conn.execute('''
+                        INSERT OR REPLACE INTO download_tasks (
+                            resource_id, version, status, downloaded_bytes, total_bytes, etag,
+                            part_path, final_path, retry_count, last_error, user_paused, updated_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                    ''', (
+                        resource_id, version, status, int(downloaded_bytes), int(total_bytes),
+                        str(etag or ''), str(part_path or ''), str(final_path or ''),
+                        int(retry_count), str(last_error or '')[:240], 1 if user_paused else 0, now,
+                    ))
+
+    def load_resumable(self) -> list:
+        with self._lock:
+            with closing(self._connect()) as conn:
+                rows = conn.execute(
+                    "SELECT * FROM download_tasks WHERE user_paused = 0 AND status IN ('DOWNLOADING','WAITING_NETWORK','RETRY_WAIT','RESUMING','QUEUED')"
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+    list_resumable = load_resumable
+
+    def mark_paused(self, resource_id: str, paused: bool):
+        now = datetime.now().isoformat(timespec='seconds')
+        with self._lock:
+            with closing(self._connect()) as conn:
+                with conn:
+                    conn.execute(
+                        "UPDATE download_tasks SET user_paused = ?, status = ?, updated_at = ? WHERE resource_id = ?",
+                        (1 if paused else 0, ResourceStatus.PAUSED.value if paused else ResourceStatus.DOWNLOADING.value, now, resource_id),
+                    )
+
+    def remove(self, resource_id: str):
+        with self._lock:
+            with closing(self._connect()) as conn:
+                with conn:
+                    conn.execute("DELETE FROM download_tasks WHERE resource_id = ?", (resource_id,))
+
+
+def _is_html_or_lfs_pointer(first_bytes: bytes, content_type: str = '') -> str:
+    """Reject HTML error pages or Git LFS text pointers disguised as model weights (§02, §20.17)."""
+    ct = str(content_type or '').lower()
+    if 'text/html' in ct:
+        return 'Máy chủ trả về trang HTML thay vì tệp model nhị phân'
+    head = (first_bytes or b'')[:160].lstrip()
+    low = head.lower()
+    if low.startswith((b'<!doctype html', b'<html', b'<head')):
+        return 'Nội dung tải về là HTML thay vì tệp model'
+    if head.startswith(b'version https://git-lfs.github.com/spec/v1'):
+        return 'Nội dung tải về là Git LFS pointer thay vì trọng số model thật'
+    return ''
+
+
+def auto_recover_ollama_service() -> tuple[bool, str]:
+    """Check 127.0.0.1:11434; if Ollama is installed but stopped, start `ollama serve` silently (§14)."""
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=1.2) as r:
+            if getattr(r, 'status', 200) == 200:
+                return True, 'Ollama đang hoạt động'
+    except Exception:
+        pass
+    exe = shutil.which('ollama')
+    if not exe:
+        return False, 'Chưa cài đặt Ollama trên máy'
+    try:
+        subprocess.Popen(
+            [exe, 'serve'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except Exception as exc:
+        return False, f'Không khởi động được Ollama: {exc}'
+    for _ in range(12):
+        time.sleep(0.4)
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=1.0) as r:
+                if getattr(r, 'status', 200) == 200:
+                    return True, 'Đã tự khởi động dịch vụ Ollama Local'
+        except Exception:
+            pass
+    return False, 'Đã gọi ollama serve nhưng cổng 11434 chưa phản hồi'
+
+
+# ── INDEPENDENT BACKGROUND DOWNLOAD MANAGER (§06–§09, §11–§13, §18) ──────────
 class SystemDownloadManager:
     """Window-independent Resource & Download Manager attached to Studio (`ui.sys_res_mgr`).
-    Survives closing/reopening System Center; streams chunks to disk; supports Pause/Resume/Cancel."""
+    - Auto Reconnect with 6-step jittered backoff (2s, 5s, 10s, 20s, 40s, 60s) + Retry-After
+    - HTTP Range + If-Range + ETag + 206/200/416 Auto Resume + HTML/LFS rejection
+    - SQLite persistent queue surviving restart without losing .part files."""
 
-    RETRY_BACKOFFS = (2.0, 5.0, 10.0)
+    RETRY_BACKOFFS = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)
+    NON_RETRYABLE_HTTP = (401, 403, 404, 410)
 
-    def __init__(self, ui=None):
+    def __init__(self, ui=None, db_path: Path = None):
         self.ui = ui
         self.settings = load_center_settings()
         self.verifier = ResourceVerifier()
+        self.queue_store = DownloadQueueStore(db_path=db_path)
         self._lock = threading.Lock()
         self.states: dict[str, ResourceRuntimeState] = {s.id: ResourceRuntimeState(spec=s) for s in RESOURCE_MANIFEST}
         self._pause_flags: dict[str, threading.Event] = {}
@@ -633,11 +824,71 @@ class SystemDownloadManager:
         downloading = sum(1 for v in vals if v.status in (
             ResourceStatus.DOWNLOADING.value, ResourceStatus.QUEUED.value,
             ResourceStatus.VERIFYING.value, ResourceStatus.INSTALLING.value,
+            ResourceStatus.WAITING_NETWORK.value, ResourceStatus.RETRY_WAIT.value,
+            ResourceStatus.RESUMING.value,
         ))
         issues = sum(1 for v in vals if v.status in (
             ResourceStatus.FAILED.value, ResourceStatus.CORRUPTED.value, ResourceStatus.INCOMPATIBLE.value,
         ))
         return {'ready': ready, 'not_installed': not_inst, 'downloading': downloading, 'issues': issues}
+
+    def auto_resume_pending(self) -> list[str]:
+        """Automatically resume unfinished non-paused downloads from SQLite queue (§09)."""
+        if not self.settings.get('auto_resume_on_start', True):
+            return []
+        resumed = []
+        for row in self.queue_store.list_resumable():
+            rid = row.get('resource_id', '')
+            if rid not in self.states:
+                continue
+            with self._lock:
+                st = self.states[rid]
+                if st.status == ResourceStatus.READY.value or rid in self._active_ids:
+                    continue
+            ok, _ = self.start_download(rid)
+            if ok:
+                resumed.append(rid)
+        return resumed
+
+    def repair_all_plan(self) -> dict:
+        """Analyze failed, corrupted, resumable resources and Ollama health for [Kiểm tra và sửa tất cả] (§17)."""
+        resumable = [r['resource_id'] for r in self.queue_store.list_resumable() if r['resource_id'] in self.states]
+        failed = []
+        with self._lock:
+            for sid, st in self.states.items():
+                if st.status in (ResourceStatus.FAILED.value, ResourceStatus.CORRUPTED.value):
+                    if sid not in resumable:
+                        failed.append(sid)
+        ollama_installed = bool(shutil.which('ollama'))
+        ollama_ok = False
+        if ollama_installed:
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=1.5) as r:
+                    ollama_ok = (r.status == 200)
+            except Exception:
+                ollama_ok = False
+        return {
+            'resumable': resumable,
+            'failed': failed,
+            'repair_ids': list(dict.fromkeys(resumable + failed)),
+            'ollama_needs_start': ollama_installed and (not ollama_ok),
+        }
+
+    def execute_repair_all(self, resource_ids: list[str] = None, recover_ollama: bool = True) -> dict:
+        """Execute background auto-repair for failed/resumable resources and Ollama service (§17)."""
+        plan = self.repair_all_plan()
+        targets = list(resource_ids) if resource_ids is not None else plan['repair_ids']
+        queued = []
+        for rid in targets:
+            ok, _ = self.start_download(rid)
+            if ok:
+                queued.append(rid)
+        ollama_res = (True, 'Ollama không cần khởi động lại')
+        if recover_ollama and plan['ollama_needs_start']:
+            ollama_res = auto_recover_ollama_service()
+            if ollama_res[0]:
+                self.refresh_all_async(force_net=True)
+        return {'queued': queued, 'ollama': ollama_res}
 
     def start_download(self, res_id: str) -> tuple[bool, str]:
         with self._lock:
@@ -679,12 +930,17 @@ class SystemDownloadManager:
             ev.set()
         with self._lock:
             st = self.states.get(res_id)
-            if st and st.status == ResourceStatus.DOWNLOADING.value:
+            if st and st.status in (
+                ResourceStatus.DOWNLOADING.value, ResourceStatus.WAITING_NETWORK.value,
+                ResourceStatus.RETRY_WAIT.value, ResourceStatus.RESUMING.value,
+            ):
                 st.status = ResourceStatus.PAUSED.value
                 st.speed_mbps = 0.0
+        self.queue_store.mark_paused(res_id, True)
         self._emit_change(res_id)
 
     def resume_download(self, res_id: str):
+        self.queue_store.mark_paused(res_id, False)
         ev = self._pause_flags.get(res_id)
         if ev and res_id in self._active_ids:
             ev.clear()
@@ -703,6 +959,7 @@ class SystemDownloadManager:
         pev = self._pause_flags.get(res_id)
         if pev:
             pev.clear()
+        self.queue_store.remove(res_id)
 
     def _run_download_worker(self, res_id: str, pause_ev: threading.Event, cancel_ev: threading.Event):
         st = self.states[res_id]
@@ -710,12 +967,14 @@ class SystemDownloadManager:
         try:
             if spec.install_mode == 'http_file' and spec.download_url:
                 self._download_http_file(st, pause_ev, cancel_ev)
+            elif spec.install_mode == 'channel_venv' and spec.install_arg:
+                self._install_channel_venv(st, cancel_ev)
             elif spec.install_mode == 'ollama' and spec.install_arg:
                 self._download_ollama_model(st, cancel_ev)
             elif spec.install_mode == 'pip' and spec.install_arg:
                 self._install_pip_package(st, cancel_ev)
             else:
-                raise RuntimeError(f'Tài nguyên "{spec.name}" cần tải thủ công từ nguồn chính thức: {spec.official_url}')
+                raise RuntimeError(f'Tài nguyên "{spec.name}" không có phương thức tải tự động khả dụng: {spec.official_url}')
         except Exception as exc:
             with self._lock:
                 if cancel_ev.is_set():
@@ -731,29 +990,66 @@ class SystemDownloadManager:
                 self._active_ids.discard(res_id)
             self._emit_change(res_id)
 
-    def _download_http_file(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event):
+    def _install_channel_venv(self, st: ResourceRuntimeState, cancel_ev: threading.Event):
+        spec = st.spec
+        with self._lock:
+            st.status = ResourceStatus.INSTALLING.value
+            st.progress_pct = 20.0
+        self._emit_change(spec.id)
+        import channels as _ch
+        _ch.install(spec.install_arg, on_log=lambda _msg: None)
+        if cancel_ev.is_set():
+            return
+        checked = self.verifier.check_one(spec, force_net=False)
+        with self._lock:
+            st.status = checked.status
+            st.detail = checked.detail
+            st.local_path = checked.local_path
+            st.progress_pct = 100.0
+        self._notify_bell('Xong', f'Cài đặt {spec.name} thành công', st.detail)
+
+    def _download_http_file(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event, sleep_fn=time.sleep):
         spec = st.spec
         res_dir = Path(self.settings.get('resource_dir') or version_info.get_models_root())
         dest = res_dir / spec.install_arg
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + '.part')
+        meta_p = dest.with_suffix(dest.suffix + '.download.json')
 
-        max_tries = 3 if self.settings.get('auto_retry_offline', True) else 1
+        saved_meta = {}
+        if meta_p.is_file():
+            try:
+                saved_meta = json.loads(meta_p.read_text(encoding='utf-8'))
+            except Exception:
+                saved_meta = {}
+
+        max_tries = len(self.RETRY_BACKOFFS) + 1 if self.settings.get('auto_retry_offline', True) else 1
         last_err = None
         for attempt in range(max_tries):
             if cancel_ev.is_set():
                 return
             try:
                 existing = part.stat().st_size if part.is_file() else 0
-                headers = {'User-Agent': 'TunVN-ResourceCenter/6.0'}
+                saved_etag = str(saved_meta.get('etag') or '')
+                headers = {'User-Agent': 'TunVN-ResourceCenter/6.1'}
                 if existing > 0:
                     headers['Range'] = f'bytes={existing}-'
+                    if saved_etag:
+                        headers['If-Range'] = saved_etag
+                    with self._lock:
+                        st.status = ResourceStatus.RESUMING.value
+                    self._emit_change(spec.id)
+
                 req = urllib.request.Request(spec.download_url, headers=headers)
-                with urllib.request.urlopen(req, timeout=25) as resp:
+                with urllib.request.urlopen(req, timeout=20) as resp:
                     status_code = getattr(resp, 'status', 200)
+                    ctype = resp.headers.get('Content-Type', '')
+                    etag = resp.headers.get('ETag', '') or saved_etag
                     cl = resp.headers.get('Content-Length')
                     rem_bytes = int(cl) if (cl and cl.isdigit()) else 0
-                    if status_code == 206 and existing > 0:
+
+                    # ETag mismatch check -> restart cleanly rather than corrupting mixed versions (§08)
+                    if status_code == 206 and existing > 0 and (not saved_etag or not etag or saved_etag == etag):
                         total_bytes = existing + rem_bytes
                         mode = 'ab'
                         got = existing
@@ -766,18 +1062,27 @@ class SystemDownloadManager:
                         st.status = ResourceStatus.DOWNLOADING.value
                         st.total_mb = round(total_bytes / (1024 * 1024), 2) if total_bytes > 0 else spec.est_size_mb
                     self._emit_change(spec.id)
+                    self.queue_store.upsert(spec.id, spec.version, ResourceStatus.DOWNLOADING.value, got, total_bytes, etag, str(part), str(dest), attempt)
 
                     t_win = time.monotonic()
                     bytes_win = 0
+                    first_checked = (mode == 'ab')
                     with open(part, mode) as fh:
                         while True:
                             if cancel_ev.is_set():
+                                self.queue_store.remove(spec.id)
                                 return
                             while pause_ev.is_set() and not cancel_ev.is_set():
-                                time.sleep(0.15)
-                            chunk = resp.read(65536)
+                                self.queue_store.upsert(spec.id, spec.version, ResourceStatus.PAUSED.value, got, total_bytes, etag, str(part), str(dest), attempt, user_paused=True)
+                                sleep_fn(0.15)
+                            chunk = resp.read(262144)  # 256 KB streaming chunks
                             if not chunk:
                                 break
+                            if not first_checked:
+                                first_checked = True
+                                bad_reason = _is_html_or_lfs_pointer(chunk, ctype)
+                                if bad_reason:
+                                    raise ValueError(bad_reason)
                             fh.write(chunk)
                             got += len(chunk)
                             bytes_win += len(chunk)
@@ -792,17 +1097,22 @@ class SystemDownloadManager:
                                     st.speed_mbps = round(spd, 2)
                                     st.eta_s = eta
                                 self._emit_change(spec.id)
+                                meta_p.write_text(json.dumps({
+                                    'resource_id': spec.id, 'version': spec.version, 'etag': etag,
+                                    'downloaded_bytes': got, 'total_bytes': total_bytes,
+                                }, indent=2), encoding='utf-8')
                                 t_win = now
                                 bytes_win = 0
 
-                # Verify & atomic move
                 with self._lock:
+                    st.downloaded_mb = round(got / (1024 * 1024), 2)
                     st.status = ResourceStatus.VERIFYING.value
                 self._emit_change(spec.id)
                 if not part.is_file() or part.stat().st_size == 0:
                     raise RuntimeError('Tệp tải về bị rỗng (0 byte)')
                 part.replace(dest)
-                # Refresh real status via verifier
+                meta_p.unlink(missing_ok=True)
+                self.queue_store.remove(spec.id)
                 checked = self.verifier.check_one(spec, force_net=False)
                 with self._lock:
                     st.status = checked.status
@@ -812,10 +1122,47 @@ class SystemDownloadManager:
                     st.speed_mbps = 0.0
                 self._notify_bell('Xong', f'Tải {spec.name} thành công', st.detail)
                 return
+            except urllib.error.HTTPError as he:
+                if he.code == 416 and part.is_file() and part.stat().st_size > 0:
+                    # 416 Range Not Satisfiable -> file may already be complete (§08)
+                    part.replace(dest)
+                    meta_p.unlink(missing_ok=True)
+                    self.queue_store.remove(spec.id)
+                    checked = self.verifier.check_one(spec, force_net=False)
+                    with self._lock:
+                        st.status = checked.status
+                        st.detail = checked.detail
+                        st.local_path = str(dest)
+                        st.progress_pct = 100.0
+                    return
+                if he.code in self.NON_RETRYABLE_HTTP:
+                    self.queue_store.remove(spec.id)
+                    raise RuntimeError(f'HTTP {he.code} — Không thể tải từ nguồn ({he.reason})')
+                last_err = he
+                ra = he.headers.get('Retry-After') if he.headers else None
+                wait_s = float(ra) if (ra and ra.isdigit()) else self.RETRY_BACKOFFS[min(attempt, len(self.RETRY_BACKOFFS) - 1)]
+                if attempt + 1 < max_tries and not cancel_ev.is_set():
+                    with self._lock:
+                        st.status = ResourceStatus.RETRY_WAIT.value
+                        st.speed_mbps = 0.0
+                    self._emit_change(spec.id)
+                    sleep_fn(wait_s + random.uniform(0.05, 0.4))
+            except ValueError:
+                # HTML/LFS content rejection is non-retryable
+                part.unlink(missing_ok=True)
+                meta_p.unlink(missing_ok=True)
+                self.queue_store.remove(spec.id)
+                raise
             except Exception as exc:
                 last_err = exc
                 if attempt + 1 < max_tries and not cancel_ev.is_set():
-                    time.sleep(self.RETRY_BACKOFFS[min(attempt, len(self.RETRY_BACKOFFS) - 1)])
+                    with self._lock:
+                        st.status = ResourceStatus.WAITING_NETWORK.value
+                        st.speed_mbps = 0.0
+                    self._emit_change(spec.id)
+                    self.queue_store.upsert(spec.id, spec.version, ResourceStatus.WAITING_NETWORK.value, part.stat().st_size if part.is_file() else 0, 0, '', str(part), str(dest), attempt + 1, str(exc))
+                    wait_s = self.RETRY_BACKOFFS[min(attempt, len(self.RETRY_BACKOFFS) - 1)]
+                    sleep_fn(wait_s + random.uniform(0.05, 0.4))
         raise last_err
 
     def _download_ollama_model(self, st: ResourceRuntimeState, cancel_ev: threading.Event):

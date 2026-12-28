@@ -164,3 +164,6 @@
 
 ## v5.16.0 (2026-12-28 23:02:04)
 - fix(core): resolve critical TTS failures, playback freezes, preview latency and audio synchronization
+
+## v5.17.0 (2026-12-28 23:20:18)
+- fix(resources): enable background downloads, automatic reconnect, resumable model installation and AI task recovery
