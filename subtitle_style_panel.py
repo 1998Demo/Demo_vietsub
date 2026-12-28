@@ -1306,9 +1306,9 @@ class LiveSubtitleStylePanel(tk.Frame):
 
                 def _on_wheel(ev, k0=pk, pm0=pm, vr=var, vl=val_lbl):
                     direction = 1 if ev.delta > 0 else -1
-                    if ev.state & 0x0004:  # Ctrl: fine step (0.01x for speed §13)
-                        step_u = 0.01 if k0 == 'fx_speed' else max(0.01, pm0['step'] * 0.2)
-                    elif ev.state & 0x0001:  # Shift: fast step
+                    if ev.state & 0x0001:  # Shift: fine step (§14)
+                        step_u = 0.01 if k0 == 'fx_speed' else max(0.01, pm0['step'] * 0.25)
+                    elif ev.state & 0x0004:  # Ctrl: coarse step (§14)
                         step_u = pm0['step'] * 5.0
                     else:
                         step_u = pm0['step']

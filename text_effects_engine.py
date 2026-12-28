@@ -3,7 +3,9 @@ Shared by Preview Renderer (subtitle_renderer.py), Effects Panel (subtitle_style
 from collections import OrderedDict
 import hashlib
 import json
+import hashlib
 import math
+import unicodedata
 from pathlib import Path
 import unicodedata
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageTk
@@ -80,19 +82,58 @@ def eval_keyframes(keyframes, local_ms, default_val):
 
 
 # =============================================================================
-# 02. PREMIUM 10 TEXT EFFECTS CATALOG (2x5 Grid — §02..§12)
+# 02. PROFESSIONAL 10 MOTION TEXT EFFECTS CATALOG (2x5 Grid — §03..§12)
 # =============================================================================
+def split_graphemes(text: str) -> list:
+    """Unicode-safe grapheme cluster splitter (§04):
+    NEVER splits Vietnamese combining diacritics or ZWJ emoji sequences."""
+    if not text:
+        return []
+    clusters = []
+    buf = ''
+    zwj = False
+    for ch in str(text):
+        if ch == '\u200d':
+            buf += ch
+            zwj = True
+            continue
+        if buf and (unicodedata.combining(ch) != 0 or unicodedata.category(ch) in ('Mn', 'Mc', 'Me') or ch in ('\ufe0e', '\ufe0f') or zwj):
+            buf += ch
+            zwj = False
+        else:
+            if buf:
+                clusters.append(buf)
+            buf = ch
+            zwj = False
+    if buf:
+        clusters.append(buf)
+    return clusters
+
+
 PREMIUM_EFFECT_CATALOG = [
-    {'id': 'karaoke_pro',     'name': 'Karaoke Pro',     'short': 'Karaoke Pro',     'group': 'Premium', 'params': ('fx_speed', 'fx_brightness', 'fx_softness')},
-    {'id': 'neon_glow',       'name': 'Neon Glow',       'short': 'Neon Glow',       'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_size', 'fx_softness', 'fx_opacity')},
-    {'id': 'shine_sweep',     'name': 'Shine Sweep',     'short': 'Shine Sweep',     'group': 'Premium', 'params': ('fx_speed', 'fx_size', 'fx_angle', 'fx_brightness', 'fx_softness', 'fx_pause')},
-    {'id': 'gradient_flow',   'name': 'Gradient Flow',   'short': 'Gradient Flow',   'group': 'Premium', 'params': ('fx_speed', 'fx_angle', 'fx_intensity', 'fx_softness')},
-    {'id': 'typewriter',      'name': 'Typewriter',      'short': 'Typewriter',      'group': 'Premium', 'params': ('fx_speed', 'fx_dur', 'fx_delay')},
-    {'id': 'smooth_pop',      'name': 'Smooth Pop',      'short': 'Smooth Pop',      'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_dur')},
-    {'id': 'wave_motion',     'name': 'Wave Motion',     'short': 'Wave Motion',     'group': 'Premium', 'params': ('fx_speed', 'fx_intensity', 'fx_angle')},
-    {'id': 'sparkle',         'name': 'Sparkle',         'short': 'Sparkle',         'group': 'Premium', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_brightness', 'fx_opacity')},
-    {'id': 'light_particles', 'name': 'Light Particles', 'short': 'Light Particles', 'group': 'Premium', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_opacity', 'fx_angle')},
-    {'id': 'cinematic_fade',  'name': 'Cinematic Fade',  'short': 'Cinematic Fade',  'group': 'Premium', 'params': ('fx_speed', 'fx_dur', 'fx_softness', 'fx_intensity')},
+    {'id': 'cinematic_reveal',   'name': 'Điện ảnh',             'short': 'Điện ảnh',        'group': 'Chuyển động', 'params': ('fx_speed', 'fx_dur', 'fx_intensity', 'fx_delay')},
+    {'id': 'digital_typewriter', 'name': 'Gõ chữ kỹ thuật số',   'short': 'Gõ chữ số',       'group': 'Chuyển động', 'params': ('fx_speed', 'fx_dur', 'fx_delay')},
+    {'id': 'karaoke_sync',       'name': 'Đồng bộ lời thoại',    'short': 'Karaoke Sync',    'group': 'Chuyển động', 'params': ('fx_speed', 'fx_brightness', 'fx_softness')},
+    {'id': 'dynamic_pop',        'name': 'Bật nổi từng từ',      'short': 'Bật nổi từ',      'group': 'Chuyển động', 'params': ('fx_speed', 'fx_intensity', 'fx_dur', 'fx_delay')},
+    {'id': 'smooth_slide',       'name': 'Trượt mượt',           'short': 'Trượt mượt',      'group': 'Chuyển động', 'params': ('fx_speed', 'fx_intensity', 'fx_dur', 'fx_angle')},
+    {'id': 'focus_blur',         'name': 'Lấy nét điện ảnh',     'short': 'Lấy nét',         'group': 'Chuyển động', 'params': ('fx_speed', 'fx_blur', 'fx_dur', 'fx_intensity')},
+    {'id': 'neon_pulse',         'name': 'Phát sáng công nghệ',  'short': 'Phát sáng',       'group': 'Chuyển động', 'params': ('fx_speed', 'fx_glow', 'fx_intensity', 'fx_opacity')},
+    {'id': 'digital_glitch',     'name': 'Nhiễu kỹ thuật số',    'short': 'Glitch số',       'group': 'Chuyển động', 'params': ('fx_speed', 'fx_intensity', 'fx_dur', 'fx_angle')},
+    {'id': 'light_sweep',        'name': 'Ánh sáng quét',        'short': 'Ánh sáng quét',   'group': 'Chuyển động', 'params': ('fx_speed', 'fx_angle', 'fx_size', 'fx_brightness', 'fx_softness', 'fx_pause')},
+    {'id': 'mask_reveal',        'name': 'Mở lớp mặt nạ',        'short': 'Mặt nạ',          'group': 'Chuyển động', 'params': ('fx_speed', 'fx_dur', 'fx_softness', 'fx_angle')},
+]
+
+_LEGACY_PREMIUM_COMPAT = [
+    {'id': 'karaoke_pro',     'name': 'Karaoke Pro',     'short': 'Karaoke Pro',     'group': 'Legacy', 'params': ('fx_speed', 'fx_brightness', 'fx_softness')},
+    {'id': 'neon_glow',       'name': 'Neon Glow',       'short': 'Neon Glow',       'group': 'Legacy', 'params': ('fx_speed', 'fx_intensity', 'fx_size', 'fx_softness', 'fx_opacity')},
+    {'id': 'shine_sweep',     'name': 'Shine Sweep',     'short': 'Shine Sweep',     'group': 'Legacy', 'params': ('fx_speed', 'fx_size', 'fx_angle', 'fx_brightness', 'fx_softness', 'fx_pause')},
+    {'id': 'gradient_flow',   'name': 'Gradient Flow',   'short': 'Gradient Flow',   'group': 'Legacy', 'params': ('fx_speed', 'fx_angle', 'fx_intensity', 'fx_softness')},
+    {'id': 'typewriter',      'name': 'Typewriter',      'short': 'Typewriter',      'group': 'Legacy', 'params': ('fx_speed', 'fx_dur', 'fx_delay')},
+    {'id': 'smooth_pop',      'name': 'Smooth Pop',      'short': 'Smooth Pop',      'group': 'Legacy', 'params': ('fx_speed', 'fx_intensity', 'fx_dur')},
+    {'id': 'wave_motion',     'name': 'Wave Motion',     'short': 'Wave Motion',     'group': 'Legacy', 'params': ('fx_speed', 'fx_intensity', 'fx_angle')},
+    {'id': 'sparkle',         'name': 'Sparkle',         'short': 'Sparkle',         'group': 'Legacy', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_brightness', 'fx_opacity')},
+    {'id': 'light_particles', 'name': 'Light Particles', 'short': 'Light Particles', 'group': 'Legacy', 'params': ('fx_speed', 'fx_density', 'fx_size', 'fx_opacity', 'fx_angle')},
+    {'id': 'cinematic_fade',  'name': 'Cinematic Fade',  'short': 'Cinematic Fade',  'group': 'Legacy', 'params': ('fx_speed', 'fx_dur', 'fx_softness', 'fx_intensity')},
 ]
 
 PREMIUM_IDS = [e['id'] for e in PREMIUM_EFFECT_CATALOG]
@@ -104,8 +145,7 @@ FX_PARAM_KEYS = (
     'fx_delay', 'fx_pause', 'fx_dur', 'fx_blur', 'fx_glow', 'fx_depth',
 )
 
-# Full catalog retains legacy IDs for backward-compatible project loading while UI displays ONLY PREMIUM_EFFECT_CATALOG
-EFFECT_CATALOG = list(PREMIUM_EFFECT_CATALOG) + [
+EFFECT_CATALOG = list(PREMIUM_EFFECT_CATALOG) + list(_LEGACY_PREMIUM_COMPAT) + [
     # --- A. XUẤT HIỆN (12) ---
     {'id': 'fade_in', 'name': 'Mờ dần (Fade In)', 'short': 'Fade In', 'group': 'Xuất hiện', 'params': ('fx_dur', 'fx_delay', 'fx_intensity')},
     {'id': 'pop_up', 'name': 'Bật nổi (Pop Up)', 'short': 'Pop Up', 'group': 'Xuất hiện', 'params': ('fx_intensity', 'fx_speed', 'fx_dur')},
@@ -312,8 +352,74 @@ def eval_effect_state(style, local_ms, clip_dur_ms):
         'intensity': intensity,
     }
 
-    # --- PREMIUM 10 EFFECTS (§03..§12) ---
-    if eid == 'karaoke_pro':
+    # --- PROFESSIONAL 10 MOTION TEXT EFFECTS (§03..§12) ---
+    if eid == 'cinematic_reveal':
+        eff_d = min(max(80.0, dur_ms / speed), float(clip_dur_ms or 2000) * 0.45)
+        e = 1.0 - pow(1.0 - clamp(float(local_ms) / max(1.0, eff_d), 0.0, 1.0), 3)
+        out['alpha'] = e
+        out['dy_pct'] = (1.0 - e) * (3.0 * max(0.3, intensity))
+        out['scale_x'] = out['scale_y'] = 0.97 + 0.03 * e
+    elif eid == 'digital_typewriter':
+        eff_d = max(120.0, float(clip_dur_ms or 2000) * 0.72 / speed)
+        prog = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
+        out['char_frac'] = max(0.02, prog)
+        out['cursor_on'] = (prog < 1.0) and ((int(float(local_ms) // 300) % 2) == 0)
+    elif eid == 'karaoke_sync':
+        out['visual_mode'] = 'karaoke'
+        out['word_frac'] = clamp(clip_frac * speed, 0.0, 1.0)
+    elif eid == 'dynamic_pop':
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 220.0 / speed))
+        p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
+        c1 = 1.70158 * max(0.5, intensity * 1.4)
+        c3 = c1 + 1.0
+        eb = 1.0 + c3 * pow(p - 1.0, 3) + c1 * pow(p - 1.0, 2) if p < 1.0 else 1.0
+        out['scale_x'] = out['scale_y'] = max(0.6, min(1.25, 0.80 + 0.20 * eb))
+        out['alpha'] = clamp(p * 3.0)
+        out['visual_mode'] = 'word_pop'
+    elif eid == 'smooth_slide':
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 300.0 / speed))
+        p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
+        e = 1.0 - pow(1.0 - p, 4)
+        rad = math.radians(fx_angle)
+        dist = 6.0 * max(0.3, intensity)
+        out['dx_pct'] = (1.0 - e) * dist * math.cos(rad)
+        out['dy_pct'] = (1.0 - e) * dist * math.sin(rad)
+        out['alpha'] = clamp(p * 2.2)
+    elif eid == 'focus_blur':
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.45, 350.0 / speed))
+        p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
+        e = 1.0 - pow(1.0 - p, 3)
+        out['blur_px'] = (1.0 - e) * (12.0 * max(0.25, blur_amt * 1.6))
+        out['alpha'] = e
+        out['scale_x'] = out['scale_y'] = 1.03 - 0.03 * e
+    elif eid == 'neon_pulse':
+        out['visual_mode'] = 'neon'
+        pulse = 0.65 + 0.35 * math.sin((float(local_ms) / 1000.0) * speed * (2.0 * math.pi / 1.2))
+        out['glow_px'] = max(3.0, 8.0 * max(0.3, glow_amt) * pulse)
+    elif eid == 'digital_glitch':
+        out['visual_mode'] = 'glitch'
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.35, 180.0 / speed))
+        in_burst = (float(local_ms) <= eff_d) or ((int(float(local_ms) * speed) % 2400) < 120)
+        if in_burst:
+            h_val = int(hashlib.md5(f'{int(local_ms // 35)}|{int(fx_angle)}'.encode()).hexdigest()[:6], 16)
+            out['dx_pct'] = ((h_val % 11) - 5) * 0.12 * max(0.3, intensity)
+            out['rgb_offset_px'] = max(1.0, 2.0 * max(0.4, intensity))
+        else:
+            out['rgb_offset_px'] = 0.0
+    elif eid == 'light_sweep':
+        out['visual_mode'] = 'shine_sweep'
+        pause_s = max(0.0, float(style.get('fx_pause', 0.6)))
+        sweep_s = max(0.2, 0.80 / max(0.1, speed))
+        cycle = sweep_s + pause_s
+        t_cyc = (float(local_ms) / 1000.0) % cycle
+        out['sweep_pos'] = clamp(t_cyc / sweep_s, 0.0, 1.0) if t_cyc <= sweep_s else -1.0
+    elif eid == 'mask_reveal':
+        eff_d = max(80.0, min(float(clip_dur_ms or 2000) * 0.5, 400.0 / speed))
+        p = clamp((float(local_ms) - delay_ms) / eff_d, 0.0, 1.0)
+        out['reveal_frac'] = 4 * p * p * p if p < 0.5 else 1 - pow(-2 * p + 2, 3) / 2.0
+
+    # --- LEGACY PREMIUM COMPAT ---
+    elif eid == 'karaoke_pro':
         out['visual_mode'] = 'karaoke'
         out['word_frac'] = clamp(clip_frac * speed, 0.0, 1.0)
     elif eid == 'shine_sweep':
@@ -650,7 +756,38 @@ def build_ass_effect_tags(style, x, y, dur_ms):
     pos = rf'\pos({x},{y})'
     word_mode = ''
 
-    if eid == 'karaoke_pro':
+    # --- PROFESSIONAL 10 MOTION TEXT EFFECTS (ASS 1:1 EXPORT §19) ---
+    if eid == 'cinematic_reveal':
+        f_d = min(max(80, int(350 / speed)), max(80, int(dur_ms * 0.42)))
+        pos = rf'\move({x},{y + 30},{x},{y},{d},{d + f_d})\fscx97\fscy97\t({d},{d + f_d},\fscx100\fscy100)\fad({f_d},0)'
+    elif eid == 'digital_typewriter':
+        word_mode = 'typewriter'
+    elif eid == 'karaoke_sync':
+        word_mode = 'karaoke'
+    elif eid == 'dynamic_pop':
+        p_d = min(max(60, int(220 / speed)), max(80, int(dur_ms * 0.45)))
+        pos += rf'\fscx80\fscy80\t({d},{d + p_d // 2},\fscx115\fscy115)\t({d + p_d // 2},{d + p_d},\fscx100\fscy100)\fad({min(120, p_d)},0)'
+    elif eid == 'smooth_slide':
+        s_d = min(max(80, int(300 / speed)), max(80, int(dur_ms * 0.45)))
+        rad = math.radians(float(style.get('fx_angle', 0)))
+        ox = int(round(60 * math.cos(rad)))
+        oy = int(round(60 * math.sin(rad)))
+        pos = rf'\move({x + ox},{y + oy},{x},{y},{d},{d + s_d})\fad({min(160, s_d)},0)'
+    elif eid == 'focus_blur':
+        b_d = min(max(80, int(350 / speed)), max(80, int(dur_ms * 0.45)))
+        pos += rf'\blur12\fscx103\fscy103\t({d},{d + b_d},\blur0\fscx100\fscy100)\fad({b_d},0)'
+    elif eid == 'neon_pulse':
+        pos += r'\blur6\3c&HBEE350&\bord4'
+    elif eid == 'digital_glitch':
+        g_d = min(max(60, int(180 / speed)), max(60, int(dur_ms * 0.35)))
+        pos = rf'\move({x + 3},{y},{x},{y},{d},{d + g_d})\3c&HFF5268&'
+    elif eid == 'light_sweep':
+        s_d = max(180, int(800 / speed))
+        pos += rf'\1c&HDCE6EE&\t({d},{d + s_d // 2},\1c&HFFFFFF&)\t({d + s_d // 2},{d + s_d},\1c&HDCE6EE&)'
+    elif eid == 'mask_reveal':
+        m_d = min(max(80, int(400 / speed)), max(80, int(dur_ms * 0.50)))
+        pos += rf'\fad({m_d},0)'
+    elif eid == 'karaoke_pro':
         word_mode = 'karaoke'
     elif eid == 'shine_sweep':
         pos += rf'\1c&HDCE6EE&\t({d},{d + max(180, t)},\1c&HFFFFFF&)\t({d + max(180, t)},{d + max(360, t * 2)},\1c&HDCE6EE&)'

@@ -2327,6 +2327,11 @@ class Studio:
                     f_sz=-9 if h<=18 else -10
                     tid=t.create_text(a+5,y+h/2,text=lbl_txt,anchor='w',fill=p['clip_label_fg'],font=('Segoe UI',f_sz))
                     self._tl_text_ids[c['id']]=tid
+                # Compact FX badge on Timeline clips with active motion text effect (§17, zero track height change)
+                fx_id=(c.get('style') or {}).get('effect','none')
+                if fx_id and fx_id!='none' and (b-a)>=34:
+                    t.create_rectangle(b-22,y+4,b-4,y+15,fill=p['accent'],outline='')
+                    t.create_text(b-13,y+9.5,text='FX',fill=p['active_button_text'],font=('Consolas',-8,'bold'))
             elif k=='V1':
                 t.create_rectangle(a,y+1,b-1,y+h-3,fill=p['clip_video'],outline=p['clip_video_edge'])
                 thumb_h=max(18,h-4)

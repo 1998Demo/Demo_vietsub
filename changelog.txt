@@ -149,3 +149,6 @@
 
 ## v5.12.0 (2026-12-28 22:10:15)
 - feat(system): upgrade Graphite Mint dashboard, AI resource manager and digital download center
+
+## v5.13.0 (2026-12-28 22:18:36)
+- feat(text): upgrade 10 professional motion text effects with real-time preview and timeline synchronization

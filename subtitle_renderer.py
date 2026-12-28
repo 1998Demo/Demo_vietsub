@@ -291,8 +291,9 @@ def render_subtitles_rgba(active_clips, disp_w, disp_h, cw, ch, t_ms=None):
         stroke_px = lay['stroke_px']
         wrapped_txt = lay['wrapped']
         if fx['char_frac'] < 0.999:
-            n_ch = max(1, int(round(len(wrapped_txt) * fx['char_frac'])))
-            wrapped_txt = wrapped_txt[:n_ch]
+            clusters = TE.split_graphemes(wrapped_txt)
+            n_ch = max(1, int(round(len(clusters) * fx['char_frac'])))
+            wrapped_txt = ''.join(clusters[:n_ch]) + ('|' if fx.get('cursor_on') else '')
 
         layer = Image.new('RGBA', (dw, dh), (0, 0, 0, 0))
         dr = ImageDraw.Draw(layer)
