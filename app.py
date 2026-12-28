@@ -110,9 +110,19 @@ def main():
                     import vieneu, vn_tts_normalizer  # noqa: F401
                 except Exception as vn_exc:
                     vn_ok = f'err:{vn_exc}'
+                mods_ok = 'ok'
+                try:
+                    for _mn in (
+                        'export_dialog', 'stt_studio', 'voice_studio', 'subtitle_style_panel',
+                        'subtitle_renderer', 'blur_panel', 'color_panel', 'gemini_settings_dialog',
+                        'chatgpt_account_dialog', 'translator_dialog_v2', 'ollama_manager', 'workspace_reset',
+                    ):
+                        __import__(_mn)
+                except Exception as m_exc:
+                    mods_ok = f'err:{m_exc}'
                 if out_f is not None:
                     out_f.write_text(
-                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|stt_fw={fw_ok}|tts_vn={vn_ok}|exe={sys.executable}\n",
+                        f"TUNVN_SMOKE_OK|version={meta.get('version')}|commit={meta.get('commit')}|stt_fw={fw_ok}|tts_vn={vn_ok}|mods={mods_ok}|exe={sys.executable}\n",
                         encoding='utf-8',
                     )
             finally:
