@@ -29,6 +29,7 @@ import header
 import media_library
 import playback_engine
 import playback_controller
+import smart_play_widget
 export_dialog = _LazyModule('export_dialog')
 import timeline
 import timeline_context
@@ -397,6 +398,7 @@ class Studio:
     self.preview_back_btn.pack(side='right')
     self.panel('Media')
     trans=box(self.center,'bottom',bg='toolbar_bg')
+    trans.configure(height=56);trans.pack_propagate(False)
     self.time=label(trans,'00:00 / 00:00','accent',9,True)
     self.view_mode_var=tk.StringVar(value='Vừa khung')
     self.view_mode_cb=ttk.Combobox(trans,textvariable=self.view_mode_var,values=['Vừa khung','Lấp đầy','Nền Blur','100%','Tùy chỉnh'],state='readonly',width=11)
@@ -411,17 +413,13 @@ class Studio:
     controls.place(relx=.5,rely=.5,anchor='center')
     btn(controls,'|‹',lambda:self.playback_ctrl.seek(0))
     btn(controls,'‹',lambda:self.playback_ctrl.step_frames(-1))
-    # Modern 36px circular Play/Pause Canvas button — driven 100% by PlaybackController (NEVER overwritten by hover!)
-    self.playbtn=tk.Canvas(controls,width=36,height=36,bg=self.tm.get('toolbar_bg'),highlightthickness=0,bd=0,cursor='hand2')
-    self.tm.register(self.playbtn,bg='toolbar_bg')
-    self._playbtn_hover=False
-    self._playbtn_pressed=False
-    self.playbtn.bind('<Button-1>',lambda _e:(setattr(self,'_playbtn_pressed',True),self._render_play_button(),self.playback_ctrl.toggle_play_pause()))
-    self.playbtn.bind('<ButtonRelease-1>',lambda _e:(setattr(self,'_playbtn_pressed',False),self._render_play_button()))
-    self.playbtn.bind('<Enter>',lambda _e:(setattr(self,'_playbtn_hover',True),self._render_play_button()))
-    self.playbtn.bind('<Leave>',lambda _e:(setattr(self,'_playbtn_hover',False),setattr(self,'_playbtn_pressed',False),self._render_play_button()))
-    icons.hint(self.playbtn,'Phát hoặc tạm dừng · Space / K')
+    # Circular Smart Play (38px core / 46px live progress ring, #50E3BE, 120ms hover, 80ms press, 140ms morph, 1.8s glow, 60 FPS)
+    self.playbtn=smart_play_widget.CircularSmartPlayButton(controls,self,self.playback_ctrl.toggle_play_pause)
+    icons.hint(self.playbtn,'Circular Smart Play · Phát hoặc tạm dừng (Space / K)')
     self.playbtn.pack(side='left',padx=5)
+    self.eq_widget=smart_play_widget.FiveBarEqualizer(controls,self)
+    icons.hint(self.eq_widget,'Equalizer 5 thanh (30 Hz · PCM thực tế)')
+    self.eq_widget.pack(side='left',padx=(0,4))
     self.playback_ctrl.add_listener(self._on_playback_state_changed)
     self.tm.subscribe(lambda _tm=None:self._render_play_button())
     self._render_play_button()
@@ -2255,7 +2253,7 @@ class Studio:
         except tk.TclError:
             pass
     t.delete('head')
-    self._head_line_id=t.create_line(x,7,x,550,fill=p['playhead'],width=1.5,tags='head')
+    self._head_line_id=t.create_line(x,7,x,550,fill=p['playhead'],width=2.0,tags='head')
     self._head_poly_id=t.create_polygon(x-5,1,x+5,1,x+5,7,x,12,x-5,7,fill=p['playhead_handle'],outline='',tags='head')
  def _render_multi_inspector(self,p,caption,sel_clips):
     """Multi-Clip Batch Inspector (§06, §09) — shows 'Đang chọn N clip', 'Nhiều giá trị',
@@ -3049,29 +3047,15 @@ class Studio:
                 self._draw_overlays(dragging_clip=args[0],drag_hud=args[1],snap_x=args[2],snap_y=args[3])
         self._ov_drag_timer=self.r.after(12,_flush_ov)
  def _render_play_button(self):
-    """Draw crisp 36px circular Play/Pause/Replay/Loading icon strictly from PlaybackController state.
-    100% immune to hover icon overwrite bugs (§09, §16)."""
-    cv=getattr(self,'playbtn',None)
-    if cv is None or not cv.winfo_exists():return
-    p=self.tm.colors
+    """Sync Circular Smart Play (38px/46px, #50E3BE) with PlaybackController & ThemeManager."""
+    pb=getattr(self,'playbtn',None)
+    if pb is None or not pb.winfo_exists():return
     st=self.playback_ctrl.state if hasattr(self,'playback_ctrl') else playback_controller.PlaybackState.EMPTY
-    cv.delete('all')
-    disabled=(st==playback_controller.PlaybackState.EMPTY)
-    bg_col=p['input_bg'] if disabled else (p['accent_hover'] if self._playbtn_hover else p['accent'])
-    fg_col=p['text_muted'] if disabled else p.get('active_button_text','#FFFFFF')
-    pad=3 if self._playbtn_pressed else 2
-    cv.create_oval(pad,pad,36-pad,36-pad,fill=bg_col,outline='')
-    if st in (playback_controller.PlaybackState.PLAYING,playback_controller.PlaybackState.BUFFERING):
-        # Balanced Pause bars
-        cv.create_rectangle(13,11,16.5,25,fill=fg_col,outline='')
-        cv.create_rectangle(19.5,11,23,25,fill=fg_col,outline='')
-    elif st==playback_controller.PlaybackState.ENDED:
-        # Replay arc + arrow
-        cv.create_arc(11,11,25,25,start=40,extent=280,style='arc',outline=fg_col,width=2.2)
-        cv.create_polygon(22,10,26,14,20,15,fill=fg_col,outline='')
-    else:
-        # Centered Play triangle (visually nudged +1px right for optical balance)
-        cv.create_polygon(14.5,11,14.5,25,25.5,18,fill=fg_col,outline='')
+    if hasattr(pb,'set_playback_state'):
+        pb.set_playback_state(st)
+        pb.refresh_progress()
+    if hasattr(self,'eq_widget') and self.eq_widget.winfo_exists():
+        self.eq_widget._draw()
 
  def _on_playback_state_changed(self,new_state,err_msg=''):
     self._render_play_button()
@@ -3083,6 +3067,8 @@ class Studio:
  def _update_live_timecode(self,ms):
     try:
         self.time.config(text=clock(int(ms))+' / '+clock(int(self.m.get('dur') or 0)))
+        if hasattr(self,'playbtn') and hasattr(self.playbtn,'refresh_progress') and not self.playing:
+            self.playbtn.refresh_progress()
     except Exception:
         pass
 

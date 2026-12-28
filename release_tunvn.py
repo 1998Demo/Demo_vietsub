@@ -221,6 +221,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'text_effects_engine',
         '--hidden-import', 'ai_upscale_manager',
         '--hidden-import', 'playback_controller',
+        '--hidden-import', 'smart_play_widget',
         '--hidden-import', 'sub_remover_panel',
         '--hidden-import', 'modules.subtitle_remover',
         '--hidden-import', 'modules.subtitle_remover.device_manager',

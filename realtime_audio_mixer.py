@@ -238,6 +238,7 @@ class RealtimeAudioMixerEngine:
         self._hold_t_r = 0.0
         self.clip_l = False
         self.clip_r = False
+        self.eq_bands = [0.0, 0.0, 0.0, 0.0, 0.0]
         self.underruns = 0
         self._played_samples = 0
         self._play_active = False
@@ -374,6 +375,22 @@ class RealtimeAudioMixerEngine:
 
         self.meter_peak = pk
         self.meter_rms = rms
+        # Real 5-band FFT Equalizer telemetry (Sub-Bass, Low-Mid, Mid, Presence, Treble)
+        if out.size and pk > 1e-4:
+            mono = (out[:256, 0] + out[:256, 1]) * 0.5
+            spec = np.abs(np.fft.rfft(mono)) / max(1.0, len(mono) * 0.5)
+            slices = ((1, 3), (3, 7), (7, 16), (16, 36), (36, 90))
+            new_b = []
+            for i0, i1 in slices:
+                mag = float(np.mean(spec[i0:i1])) if i1 > i0 else 0.0
+                v = 0.0 if mag <= 1e-4 else max(0.0, min(1.0, (20.0 * math.log10(mag) + 52.0) / 46.0))
+                new_b.append(v)
+            self.eq_bands = [
+                old + (nv - old) * (0.55 if nv > old else 0.25)
+                for old, nv in zip(self.eq_bands, new_b)
+            ]
+        else:
+            self.eq_bands = [b * 0.65 if b > 0.01 else 0.0 for b in self.eq_bands]
         self.clip_l = pk_db_l >= -1.0
         self.clip_r = pk_db_r >= -1.0
         self.meter_clip = self.clip_l or self.clip_r
@@ -452,6 +469,7 @@ class RealtimeAudioMixerEngine:
         self.peak_hold_r = -60.0
         self.clip_l = False
         self.clip_r = False
+        self.eq_bands = [0.0, 0.0, 0.0, 0.0, 0.0]
 
     def clear_session(self):
         """Stop playback & wipe all session PCM buffers on Workspace Reset (§18, TEST 10)."""
