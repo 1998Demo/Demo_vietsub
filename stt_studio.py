@@ -63,7 +63,7 @@ SCOPES = (
 )
 
 CONFLICT_MODES = (
-    'Quét và sửa toàn bộ phụ đề thông minh',
+    'Quét toàn bộ và tự động sửa lỗi',
     'Chỉ bổ sung các đoạn chưa có phụ đề',
     'Thay thế phụ đề trong phạm vi đã chọn',
     'Tạo Track mới để giữ bản cũ',
@@ -1101,6 +1101,8 @@ class STTJobRunner:
 
     def run_sync(self):
         try:
+            if not self.t_start:
+                self.t_start = time.monotonic()
             cfg = self.cfg
             src_file = cfg['source_file']
             self.state = AIR.JobState.RUNNING
@@ -1347,12 +1349,14 @@ class STTJobRunner:
             if self.cancel_ev.is_set():
                 return self._finish_cancelled()
 
-            # ── STAGE 06B: Đối chiếu OCR tự động (Auto-ROI) & Hợp nhất ASR + OCR (§06, §07) ──
+            # ── STAGE 06B: Đối chiếu OCR tự động (Auto-ROI) & Hợp nhất ASR + OCR (§06, §07, §09) ──
+            # Never slow down 'Nhanh' mode with full-video OCR unless user explicitly chose 'Kết hợp OCR và STT'!
             ocr_missing_targets = []
+            is_fast_mode = (cfg.get('speed_mode') == 'Nhanh')
             want_ocr_fusion = (
-                (source_mode == SOURCE_MODES[3] or bool(cfg.get('ocr_crosscheck', False)))
+                (source_mode == SOURCE_MODES[3] or (bool(cfg.get('ocr_crosscheck', False)) and not is_fast_mode))
                 and bool(meta.get('has_video', False))
-                and total_wav_ms <= 600_000  # Auto OCR fusion on videos <= 10 min unless explicit OCR mode
+                and total_wav_ms <= 600_000
             )
             if want_ocr_fusion and not self.cancel_ev.is_set():
                 try:
@@ -1382,7 +1386,8 @@ class STTJobRunner:
             # ── STAGE 07: Rà soát câu thiếu & bất thường (Pass 2/3) & Smart Clean STT ──
             rec_info = {'targets': 0, 'recovered': 0, 'abnormal_fixed': 0, 'pass3_used': 0, 'unresolved': 0, 'uncovered_list': []}
             want_pass3 = bool(cfg.get('pass3_high_acc', False)) or (cfg.get('speed_mode') in ('Chính xác cao', 'Chính xác'))
-            if cfg.get('missing_speech_recovery', True) and wm_loaded is not None and total_wav_ms >= 1200:
+            # In 'Nhanh' mode, keep recovery lean (skip Pass 3 and limit heavy re-scans so speed > 1.0x realtime!)
+            if cfg.get('missing_speech_recovery', True) and wm_loaded is not None and total_wav_ms >= 1200 and (not is_fast_mode or len(raw_cues) < 3):
                 raw_cues, rec_info = self._run_missing_speech_recovery(
                     wav_path, alt_wav_path, wm_loaded, raw_cues, vad_regions, total_wav_ms,
                     det_lang, cfg['device'], cfg['model_name'],
@@ -1641,6 +1646,12 @@ class STTJobRunner:
 
             if target_track in m.get('hidden', []):
                 m['hidden'].remove(target_track)
+            # Enforce zero same-speaker timestamp overlaps on Timeline S1 (§05)
+            import subtitle_recovery_engine as _SRE
+            trk_clips = [c for c in m['clips'] if c.get('k') == target_track]
+            oth_clips = [c for c in m['clips'] if c.get('k') != target_track]
+            res_trk, _ov_fix, _dup_rm = _SRE.resolve_same_speaker_overlaps(trk_clips, total_dur_ms=max(payload.get('tl_b', 0), int(m.get('dur', 0))))
+            m['clips'] = oth_clips + res_trk
             if hasattr(ui, 'commit_ai_batch'):
                 ui.commit_ai_batch(tracks_changed=[target_track], preserve_playhead=True, keep_player_running=True)
             else:

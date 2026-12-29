@@ -19,6 +19,7 @@ from tkinter import filedialog as fd, messagebox as mb, ttk
 import ai_runtime_core as AIR
 import smart_stt_engine as SSE
 import studio_core as C
+import subtitle_recovery_engine as SRE
 from studio_core import E
 
 
@@ -84,6 +85,8 @@ class ManualSTTDialog(tk.Toplevel):
         self._tv_insert_after = None
         self._last_sub_sig = None
         self._retranscribing = False
+        self._rec_gen = 0
+        self._rec_cancel_ev = threading.Event()
         self._filter_mode = 'all'  # all | review | missing | recovered
         self._mode_btns = {}
         self._filter_btns = {}
@@ -413,18 +416,21 @@ class ManualSTTDialog(tk.Toplevel):
         self._right = right
 
         r_rh = tk.Frame(right, bg=p['secondary_panel_bg']); r_rh.pack(fill='x', pady=(0, 4))
-        tk.Label(r_rh, text='🔊  Nghe, kiểm tra & rà soát phụ đề', bg=p['secondary_panel_bg'], fg=p['text_primary'],
+        tk.Label(r_rh, text='🔊  Nghe, kiểm tra & khôi phục phụ đề', bg=p['secondary_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -13)).pack(side='left')
-        self.btn_scan_missing = tk.Button(r_rh, text='↻ Quét lại câu thiếu', command=self._rerun_suspicious_regions, bg=p['card_bg'], fg=p['accent'],
+        self.btn_scan_missing = tk.Button(r_rh, text='↻ Khôi phục tất cả', command=self._rerun_suspicious_regions, bg=p['card_bg'], fg=p['accent'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
                   padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10))
         self.btn_scan_missing.pack(side='right', padx=(4, 0))
-        tk.Button(r_rh, text='Quét đoạn đang chọn', command=self._rerun_selected_cue, bg=p['card_bg'], fg=p['text_primary'],
+        tk.Button(r_rh, text='Khôi phục câu chọn', command=self._rerun_selected_cue, bg=p['card_bg'], fg=p['text_primary'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
                   padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right', padx=(4, 0))
+        tk.Button(r_rh, text='↶ Hoàn tác', command=self._undo_stt_action, bg=p['card_bg'], fg=p['text_secondary'],
+                  bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
+                  padx=7, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right', padx=(4, 0))
         tk.Button(r_rh, text='Kiểm tra toàn bộ', command=self._audit_all_subtitles, bg=p['card_bg'], fg=p['text_secondary'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
-                  padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
+                  padx=7, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
 
         # Waveform Canvas
         self.wave_cv = tk.Canvas(right, height=52, bg=p['app_bg'], highlightthickness=1, highlightbackground=p['border_secondary'])
@@ -932,80 +938,128 @@ class ManualSTTDialog(tk.Toplevel):
             return
         self._run_region_retranscribe(cues)
 
+    def _undo_stt_action(self):
+        if hasattr(self.ui, 'undo'):
+            self.ui.undo()
+            self._refresh_sub_list(force=True)
+            self._sync_live_summary_card()
+
+    def _sync_live_summary_card(self):
+        """Recompute ALL badges, stats bar, and summary card directly from live S1 so counts NEVER diverge (§07)."""
+        if not self.winfo_exists():
+            return
+        trk = (self.last_report or {}).get('track') or self.v_track.get()
+        usum = SRE.compute_live_track_summary(self.ui.m, trk, self.last_report)
+        if isinstance(self.last_report, dict):
+            self.last_report['unified_summary'] = usum
+            self.last_report['total'] = usum['total_cues']
+            self.last_report['review'] = usum['review_cues']
+            self.last_report['recovered_count'] = usum['recovered_count']
+            self.last_report['uncovered_regions'] = usum['uncovered_regions']
+            self.last_report['uncovered_vad_list'] = usum['remaining_uncovered_list']
+
+        tot = usum['total_cues']
+        rev = usum['review_cues']
+        unc = usum['uncovered_regions']
+        rec = usum['recovered_count']
+        sh1 = usum['short_under_1s']
+        sh05 = usum['short_under_05s']
+        vad_n = usum['vad_regions']
+        spk_n = usum['speaker_count']
+        el = usum['elapsed_s']
+        dur_ms = int((self.last_report or {}).get('total_dur_ms', self.ui.m.get('dur', 0)))
+        spd_x = float((self.last_report or {}).get('speed_x', 0.0))
+        mod_ran = usum['model_name'] or (self.last_report or {}).get('model', '')
+        dev_ran = usum['actual_device'] or self.v_device.get()
+        has_issues = usum['has_issues']
+
+        self.cnt_badge.configure(text=f'{tot} dòng' + (f' • ⚠ {rev} cần kiểm tra' if rev else ''))
+        self.stats_lbl.configure(
+            text=f"{_fmt_dur_short(dur_ms)} • {tot} câu • Ngắn: {sh1} • Khôi phục: {rec} • Kiểm tra: {rev} • Thiếu: {unc}"
+        )
+        self.done_title.configure(
+            text=usum['status_headline'],
+            fg=(self.tm.colors['status_ok'] if not has_issues else self.tm.colors['status_warn']),
+        )
+        self.done_body.configure(text=(
+            f"Thời lượng: {_fmt_dur_short(dur_ms)}  •  Tổng S1: {tot} câu (ban đầu: {usum['initial_total']})  •  Xử lý: {el:.1f}s ({spd_x:.1f}×)\n"
+            f"Câu <1s: {sh1} (dưới 0.5s: {sh05})  •  Vùng thoại VAD: {vad_n}  •  Đã khôi phục: {rec}/{usum['total_suspicious']} ({usum['recovery_pct']:.0f}%)\n"
+            f"Nhân vật: {spk_n}  •  Cần kiểm tra: {rev}  •  Vùng thiếu: {unc}  •  Model: {mod_ran} ({dev_ran})"
+        ))
+        if hasattr(self, 'btn_scan_missing') and self.btn_scan_missing.winfo_exists():
+            if has_issues:
+                self.btn_scan_missing.configure(text=f'↻ Khôi phục ({rev + unc} vùng)')
+            else:
+                self.btn_scan_missing.configure(text='✓ Đã xác minh hết')
+
     def _run_region_retranscribe(self, target_cues):
         wav_path = (self.last_report or {}).get('wav_path', '')
         mod = self._selected_model()
         if not mod or not mod['ready'] or self.v_engine.get() != 'Faster-Whisper (Local)':
-            mb.showwarning('Model chưa sẵn sàng', 'Chức năng chạy lại đoạn cần Faster-Whisper (Local) sẵn sàng.', parent=self)
+            mb.showwarning('Model chưa sẵn sàng', 'Chức năng khôi phục cần Faster-Whisper (Local) sẵn sàng.', parent=self)
             return
         if not wav_path or not Path(wav_path).is_file():
             mb.showwarning('Chưa có cache âm thanh', 'Hãy chạy bóc phụ đề ít nhất một lần để tạo âm thanh 16kHz.', parent=self)
             return
         self._retranscribing = True
+        self._rec_gen += 1
+        my_gen = self._rec_gen
+        self._rec_cancel_ev.clear()
+        session_file = self.ui.m.get('file', '')
+        video_id = SSE.compute_video_id(session_file)
         lang_code = dict(self._SS.LANGUAGES).get(self.v_lang.get(), 'auto')
         dev = self.v_device.get()
-        use_fb = (self.v_speed_mode.get() in ('Chính xác cao', 'Chính xác') or bool(self.v_pass3.get()))
-        fb = SSE.pick_high_accuracy_fallback_model(mod['name']) if use_fb else None
-        m_path = fb['path'] if fb else mod['path']
-        m_name = fb['name'] if fb else mod['name']
-        self.done_title.configure(text=f'↻ Đang nhận diện lại {len(target_cues)} đoạn bằng {m_name}…', fg=self.tm.colors['accent'])
+        allow_t3 = (self.v_speed_mode.get() in ('Chính xác cao', 'Chính xác') or bool(self.v_pass3.get()))
+        self.done_title.configure(text=f'↻ Đang khôi phục {len(target_cues)} vùng bằng {mod["name"]}…', fg=self.tm.colors['accent'])
 
         def _bg():
-            replacements = []  # (old_clip, new_cues_list)
+            results_batch = []  # (old_clip, tier_res)
             for idx_c, c in enumerate(target_cues, 1):
-                try:
-                    sa = int(c.get('source_start', c['a']))
-                    sb = int(c.get('source_end', c['b']))
-                    res = self._SS.retranscribe_region_sync(self.ui, m_path, dev, wav_path, sa, sb, lang_code=lang_code)
-                    if res:
-                        replacements.append((c, res))
-                    self.ui.q.put(lambda k=idx_c, tot=len(target_cues): self.btn_scan_missing.configure(text=f'Đang khôi phục {k}/{tot}') if (self.winfo_exists() and hasattr(self, 'btn_scan_missing')) else None)
-                except Exception:
-                    continue
+                if self._rec_cancel_ev.is_set() or my_gen != self._rec_gen:
+                    break
+                sa = int(c.get('source_start', c['a']))
+                sb = int(c.get('source_end', c['b']))
+                t_res = SRE.run_3tier_region_recovery(
+                    self.ui, mod['path'], mod['name'], dev, wav_path, sa, sb,
+                    lang_code=lang_code, allow_tier3=allow_t3, cancel_ev=self._rec_cancel_ev,
+                )
+                results_batch.append((c, t_res))
+                self.ui.q.put(lambda k=idx_c, tot=len(target_cues): self.btn_scan_missing.configure(text=f'Đang khôi phục {k}/{tot}') if (self.winfo_exists() and hasattr(self, 'btn_scan_missing')) else None)
 
             def _done_ui():
                 self._retranscribing = False
-                if not self.winfo_exists():
+                if not self.winfo_exists() or my_gen != self._rec_gen:
                     return
-                updated = 0
-                if replacements:
-                    self.ui.mark()  # Single atomic Undo step (§16)
-                    clips = self.ui.m.get('clips', [])
-                    trk = self.v_track.get()
-                    for old_c, new_list in replacements:
-                        if not old_c.get('_virtual_gap') and len(new_list) == 1:
-                            txt = (new_list[0].get('text') or '').strip()
-                            if txt:
-                                old_c['text'] = txt
-                                old_c['stt_status'] = 'ok'
-                                old_c['stt_reason'] = ''
-                                old_c['recovered'] = True
-                                old_c['confidence'] = new_list[0].get('confidence')
-                                updated += 1
-                        else:
-                            if not old_c.get('_virtual_gap') and old_c in clips:
-                                clips.remove(old_c)
-                            for seg in new_list:
-                                txt = (seg.get('text') or '').strip()
-                                if not txt:
-                                    continue
-                                nc = C.clip(
-                                    trk, int(seg['start_ms']), int(seg['end_ms']), txt,
-                                    role=(old_c.get('speaker_id') or old_c.get('role') or 'SPEAKER_01'),
-                                    speaker_id=(old_c.get('speaker_id') or old_c.get('role') or 'SPEAKER_01'),
-                                    source_start=int(seg['start_ms']), source_end=int(seg['end_ms']),
-                                    words=seg.get('words', []), confidence=seg.get('confidence'),
-                                    stt_status='ok', recovered=True, ai_generated=True, manual=False,
-                                )
-                                clips.append(nc)
-                            updated += 1
+                # Stale-video guard (§09)
+                if session_file and self.ui.m.get('file', '') != session_file:
+                    self._log('⚠ Video đã đổi trong lúc khôi phục — hủy ghi kết quả cũ.')
+                    return
+                verified_cnt = 0
+                failed_reasons = []
+                trk = self.v_track.get()
+                tot_dur = int(self.ui.m.get('dur', 0))
+                if any(r.get('segments') for _, r in results_batch):
+                    self.ui.mark()  # Single atomic Undo step!
+                    for old_c, t_res in results_batch:
+                        if t_res.get('segments'):
+                            tx = SRE.apply_verified_recovery_transaction(
+                                self.ui.m, trk, old_c, t_res['segments'],
+                                video_id=video_id, total_dur_ms=tot_dur,
+                            )
+                            if tx['status'] == SRE.RecoveryStatus.VERIFIED.value:
+                                verified_cnt += 1
+                            elif tx.get('failure_reason'):
+                                failed_reasons.append(tx['failure_reason'])
+                        elif t_res.get('failure_reason'):
+                            failed_reasons.append(t_res['failure_reason'])
+
                 self._refresh_sub_list(force=True)
                 if hasattr(self.ui, 'commit_ai_batch'):
-                    self.ui.commit_ai_batch(tracks_changed=[self.v_track.get()], preserve_playhead=True, keep_player_running=True)
-                if hasattr(self, 'btn_scan_missing'):
-                    self.btn_scan_missing.configure(text=f'✓ Đã khôi phục {updated} vùng' if updated else '↻ Quét lại câu thiếu')
-                self.done_title.configure(text=f'✓ Đã khôi phục {updated}/{len(target_cues)} vùng', fg=self.tm.colors['status_ok'])
-                self._log(f'✓ Khôi phục theo cửa sổ bằng {m_name}: cập nhật {updated}/{len(target_cues)} vùng.')
+                    self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+                # Unified live recompute from S1 so Table == Core Data == Timeline == Report (§07)!
+                self._sync_live_summary_card()
+                reason_tail = f' (Chưa phục hồi: {failed_reasons[0]})' if failed_reasons and verified_cnt < len(target_cues) else ''
+                self._log(f'✓ Khôi phục 3 cấp ({mod["name"]}): xác minh {verified_cnt}/{len(target_cues)} vùng trên S1.{reason_tail}')
 
             self.ui.q.put(_done_ui)
 

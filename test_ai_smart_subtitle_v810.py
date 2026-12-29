@@ -150,7 +150,7 @@ class AISmartSubtitleUnitTests(unittest.TestCase):
         self.assertEqual(len(SS.SOURCE_MODES), 5)
         self.assertEqual(SS.SOURCE_MODES[0], 'Tự động thông minh')
         self.assertEqual(SS.SPEED_MODES, ('Nhanh', 'Cân bằng', 'Chính xác cao'))
-        self.assertEqual(SS.CONFLICT_MODES[0], 'Quét và sửa toàn bộ phụ đề thông minh')
+        self.assertEqual(SS.CONFLICT_MODES[0], 'Quét toàn bộ và tự động sửa lỗi')
         self.assertEqual(len(SS.FUSION_MODES), 3)
 
     def test_08_zh_interjections_and_non_overlapping_repeats_preserved(self):

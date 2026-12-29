@@ -2003,11 +2003,15 @@ def fuse_asr_and_ocr_cues(
         asr_txt = (c.get('text') or '').strip()
         c['raw_asr_text'] = asr_txt
         matched_ocr = []
+        c_dur = max(1, cb - ca)
         for oi, oc in enumerate(ocr_cues):
             oa, ob = int(oc.get('start_ms', 0)), int(oc.get('end_ms', 0))
             ov = min(cb, ob) - max(ca, oa)
-            if ov >= 80 or (abs(ca - oa) <= 250 and abs(cb - ob) <= 450):
-                matched_ocr.append((oi, oc))
+            o_dur = max(1, ob - oa)
+            min_dur = min(c_dur, o_dur)
+            # Require significant temporal overlap (>=35% of shorter cue or >=250ms) so adjacent sentences NEVER bleed (§06)
+            if ov >= 250 or (ov >= 100 and (ov / float(min_dur)) >= 0.35):
+                matched_ocr.append((oi, oc, ov))
                 used_ocr.add(oi)
         if not matched_ocr:
             c['raw_ocr_text'] = ''
@@ -2015,7 +2019,8 @@ def fuse_asr_and_ocr_cues(
             c['ocr_match_status'] = 'asr_only'
             continue
 
-        ocr_txt = ' '.join((oc.get('text') or '').strip() for _, oc in matched_ocr).strip()
+        matched_ocr.sort(key=lambda x: int(x[1].get('start_ms', 0)))
+        ocr_txt = ' '.join((oc.get('text') or '').strip() for _, oc, _ in matched_ocr).strip()
         c['raw_ocr_text'] = ocr_txt
         asr_cjk = is_cjk_text(asr_txt)
         ocr_cjk = is_cjk_text(ocr_txt)

@@ -254,3 +254,6 @@
 
 ## v5.33.0 (2026-12-29 20:04:45)
 - perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.34.0 (2026-12-29 20:18:02)
+- fix: build 8-state 3-tier SubtitleRecoveryEngine, resolve same-speaker overlaps, unify live S1 counters and speed up Nhanh STT mode
