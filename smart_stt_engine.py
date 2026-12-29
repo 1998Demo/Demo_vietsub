@@ -56,15 +56,17 @@ DEFAULT_VAD_PARAMS = {
 }
 
 DEFAULT_SEG_PARAMS = {
-    'short_pause_ms': 180,
-    'medium_pause_ms': 340,
-    'long_pause_ms': 500,
+    'short_pause_ms': 150,
+    'medium_pause_ms': 240,
+    'long_pause_ms': 420,
     'max_lines': 2,
-    'max_chars_vi': 40,
-    'max_chars_cjk': 16,
-    'target_cps_vi': 19.0,
-    'pref_min_ms': 900,
-    'pref_max_ms': 4000,
+    'max_chars_vi': 38,
+    'max_chars_cjk': 14,
+    'target_cps_vi': 18.0,
+    'pref_min_ms': 700,
+    'pref_max_ms': 3200,
+    'max_dur_cjk_ms': 2800,
+    'max_dur_vi_ms': 3800,
 }
 
 SPEAKER_MODES = (
@@ -949,6 +951,8 @@ def segment_words_smart(
     max_chars_vi = int(cfg['max_chars_vi'])
     max_chars_cjk = int(cfg['max_chars_cjk'])
     pref_max_ms = int(cfg['pref_max_ms'])
+    max_dur_cjk_ms = int(cfg.get('max_dur_cjk_ms', 2800))
+    max_dur_vi_ms = int(cfg.get('max_dur_vi_ms', 3800))
     turns = sorted(turn_points_ms or [])
 
     def _has_turn_between(t1: int, t2: int) -> bool:
@@ -959,13 +963,43 @@ def segment_words_smart(
                 break
         return False
 
+    def _split_unworded_segment(seg_dict: dict) -> list[dict]:
+        """Fallback splitter for long segments without word timestamps (e.g. FunASR/Gemini/no-word fallback)."""
+        txt = (seg_dict.get('text') or '').strip()
+        a_ms, b_ms = int(seg_dict['start_ms']), int(seg_dict['end_ms'])
+        dur = max(1, b_ms - a_ms)
+        cjk = is_cjk_text(txt)
+        lim = max_chars_cjk if cjk else (max_chars_vi * max_lines)
+        max_d = max_dur_cjk_ms if cjk else max_dur_vi_ms
+        if len(txt) <= lim and dur <= max_d:
+            return [dict(seg_dict)]
+        parts = [p.strip() for p in re.split(r'(?<=[。！？!?，,;；…])\s*', txt) if p.strip()]
+        if len(parts) <= 1:
+            return [dict(seg_dict)]
+        tot_len = max(1, sum(len(p) for p in parts))
+        cur_a = a_ms
+        subs = []
+        for idx, pt in enumerate(parts):
+            share = max(120, int(round(dur * (len(pt) / float(tot_len)))))
+            cur_b = b_ms if idx == len(parts) - 1 else min(b_ms, cur_a + share)
+            if cur_b <= cur_a:
+                cur_b = min(b_ms, cur_a + 120)
+            row = dict(seg_dict)
+            row['start_ms'] = cur_a
+            row['end_ms'] = cur_b
+            row['text'] = pt
+            row['words'] = []
+            subs.append(row)
+            cur_a = cur_b
+        return subs
+
     result: list[dict] = []
     for seg in raw_segments:
         words = seg.get('words') or []
         if not words:
             txt = (seg.get('text') or '').strip()
             if txt:
-                result.append(dict(seg))
+                result.extend(_split_unworded_segment(seg))
             continue
 
         group: list[dict] = []
@@ -999,7 +1033,9 @@ def segment_words_smart(
             cur_dur = int(prev['end_ms']) - int(group[0]['start_ms'])
             prev_txt = str(prev.get('text') or '').rstrip()
             cjk = is_cjk_text(cur_text)
-            max_chars = (max_chars_cjk if cjk else max_chars_vi) * max_lines
+            # CJK expands 3-4x when translated to Vietnamese: keep each CJK cue to 1 crisp sentence (<= 14 chars, <= 2.8s)!
+            max_chars = max_chars_cjk if cjk else min(74, max_chars_vi * max_lines)
+            hard_max_dur = max_dur_cjk_ms if cjk else max_dur_vi_ms
 
             prev_spk = prev.get('speaker_id') or ''
             cur_spk = w.get('speaker_id') or ''
@@ -1008,20 +1044,26 @@ def segment_words_smart(
             # 1. Mandatory split on speaker change or Pyannote turn boundary
             if prev_spk and cur_spk and prev_spk != cur_spk:
                 should_split = True
-            elif gap_ms >= 100 and _has_turn_between(int(prev['end_ms']), int(w['start_ms'])):
+            elif gap_ms >= 90 and _has_turn_between(int(prev['end_ms']), int(w['start_ms'])):
                 should_split = True
-            # 2. Long pause (>= 500ms) -> separate utterance/rhythm
+            # 2. Long pause (>= 420ms) -> separate utterance/rhythm
             elif gap_ms >= long_p:
                 should_split = True
-            # 3. Strong sentence punctuation + pause (>= short_pause_ms) or interjection boundary
+            # 3. Strong sentence punctuation -> ALWAYS split for CJK (1 sentence = 1 subtitle matching mouth!)
             elif prev_txt.endswith(STRONG_PUNCT_END):
-                if gap_ms >= short_p or is_protected_interjection(cur_text) or len(cur_text) >= (12 if cjk else 24):
+                if cjk or gap_ms >= short_p or is_protected_interjection(cur_text) or len(cur_text) >= 18:
                     should_split = True
-            # 4. Medium pause (250-500ms) with soft punctuation or reasonable length
-            elif gap_ms >= med_p and (prev_txt.endswith(SOFT_PUNCT_END) or len(cur_text) >= (10 if cjk else 18) or cur_dur >= 1200):
+            # 4. Soft punctuation (comma/semicolon) -> split once clause is meaningful so we never merge 2-3 clauses
+            elif prev_txt.endswith(SOFT_PUNCT_END):
+                if (cjk and (len(cur_text) >= 4 or cur_dur >= 850)) or ((not cjk) and (len(cur_text) >= 20 or cur_dur >= 1400 or gap_ms >= short_p)):
+                    should_split = True
+            # 5. Medium pause (180-240ms+) with reasonable length
+            elif gap_ms >= (180 if cjk else med_p) and (len(cur_text) >= (4 if cjk else 16) or cur_dur >= 950):
                 should_split = True
-            # 5. Display length / duration guard (never drop words, only break cleanly!)
-            elif len(cur_text) >= max_chars or (cur_dur >= pref_max_ms and (prev_txt.endswith(SOFT_PUNCT_END) or gap_ms >= 80)):
+            # 6. Hard lip-sync length / duration cap (never create 6-second mega-cues!)
+            elif len(cur_text) >= max_chars or cur_dur >= hard_max_dur:
+                should_split = True
+            elif cur_dur >= (2000 if cjk else pref_max_ms) and gap_ms >= 60:
                 should_split = True
 
             if should_split:

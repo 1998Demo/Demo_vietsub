@@ -101,6 +101,27 @@ class SmartSTTUnitTests(unittest.TestCase):
         self.assertEqual(segs[2]['text'], 'Đợi tôi với!')
         self.assertEqual(segs[2]['speaker_id'], 'SPEAKER_01')
 
+    def test_04b_cjk_6s_merged_run_splits_into_short_lipsync_cues(self):
+        # Exact real-world failure from S01E013.mp4: 6.5s continuous Chinese segment must split into crisp 1-sentence cues!
+        tokens = [
+            ('骨头', 10000, 10400), ('没', 10410, 10600), ('断，', 10610, 10950),
+            ('只是', 11020, 11350), ('脱臼', 11360, 11750), ('了，', 11760, 12000),
+            ('休息', 12080, 12450), ('一下', 12460, 12800), ('还能', 12810, 13150), ('干，', 13160, 13450),
+            ('要是', 13520, 13850), ('腿断', 13860, 14200), ('了', 14210, 14450), ('我就', 14460, 14800), ('得忍着，', 14810, 15250),
+            ('明天', 15320, 15650), ('走不了，', 15660, 16050), ('后天', 16100, 16350), ('就废了。', 16360, 16600),
+        ]
+        raw = [{
+            'start_ms': 10000, 'end_ms': 16600,
+            'text': ''.join(t[0] for t in tokens), 'confidence': 0.9,
+            'words': [{'id': f'cw{i}', 'text': t[0], 'start_ms': t[1], 'end_ms': t[2], 'confidence': 0.9, 'speaker_id': 'SPEAKER_01'} for i, t in enumerate(tokens)],
+        }]
+        segs = SSE.segment_words_smart(raw)
+        self.assertGreaterEqual(len(segs), 5, f'Expected 6.5s Chinese run to split into >=5 short cues, got {segs}')
+        self.assertEqual(segs[0]['text'], '骨头没断，')
+        for s in segs:
+            self.assertLessEqual(len(s['text']), 15, f'CJK cue too long for lip-sync: {s}')
+            self.assertLessEqual(s['end_ms'] - s['start_ms'], 3000, f'CJK cue too long in duration: {s}')
+
     def test_05_missing_speech_recovery_detects_start_end_and_short_gaps(self):
         vad_regions = [
             {'start_ms': 0, 'end_ms': 420, 'max_prob': 0.88, 'mean_prob': 0.72, 'rms': 0.08},

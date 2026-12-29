@@ -146,9 +146,9 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_min_speech = tk.StringVar(value=str(pr.get('min_speech_ms', 80)))
         self.v_min_sil = tk.StringVar(value=str(pr.get('min_silence_ms', 180)))
         self.v_speech_pad = tk.StringVar(value=str(pr.get('speech_pad_ms', 150)))
-        self.v_max_chars_vi = tk.StringVar(value=str(pr.get('max_chars_vi', 40)))
-        self.v_max_chars_cjk = tk.StringVar(value=str(pr.get('max_chars_cjk', 16)))
-        self.v_target_cps = tk.StringVar(value=str(pr.get('target_cps_vi', 19)))
+        self.v_max_chars_vi = tk.StringVar(value=str(pr.get('max_chars_vi', 38)))
+        self.v_max_chars_cjk = tk.StringVar(value=str(pr.get('max_chars_cjk', 14)))
+        self.v_target_cps = tk.StringVar(value=str(pr.get('target_cps_vi', 18)))
 
         # Nhóm 04 — Hoàn thành
         self.v_auto_tl = tk.BooleanVar(value=bool(pr.get('auto_update_timeline', True)))

@@ -200,3 +200,6 @@
 
 ## v5.27.1 (2026-12-29 12:04:51)
 - fix: restore TunVN Windows taskbar icon and unify application branding across all windows
+
+## v5.27.2 (2026-12-29 12:13:26)
+- fix: split long CJK subtitles per sentence and enforce concise 1-to-1 lip-sync translation

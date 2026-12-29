@@ -20,7 +20,7 @@ import re
 import threading
 import time
 
-PROMPT_VERSION = 'v2026.3-pro-film'
+PROMPT_VERSION = 'v2026.4-lipsync-1to1'
 _CJK_RE = re.compile(r'[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 _FAST_MODEL_HINTS = ('flash-lite', 'flash', 'helium', 'lite')
 

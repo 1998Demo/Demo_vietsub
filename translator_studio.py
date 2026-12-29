@@ -303,12 +303,17 @@ class TranslationJobRunner:
             if not self.cancel_mgr.wait_if_paused():
                 return self._cancelled()
 
-            # STEP 02: Context & Character Analysis (Real 56+ Style Rules + Master Prompt §10)
+            # STEP 02: Context & Character Analysis (Real 56+ Style Rules + Master Prompt §10 + Strict Lip-Sync 1-to-1)
             ctx_win = {'Ít': 1, 'Cân bằng': 3, 'Chuyên sâu': 6}.get(cfg['context_level'], 3)
             style_rule = TS.get_style_prompt(cfg['style'])
-            cps_rule = f" Tối ưu độ dài lời thoại <= {cfg['max_cps']} ký tự/giây nhưng giữ nguyên ý nghĩa." if cfg['opt_cps'] else ''
+            lipsync_rule = (
+                " QUY TẮC KHỚP KHẨU HÌNH & PHỤ ĐỀ GỐC 1-1: Dịch CHÍNH XÁC từng câu theo đúng nội dung phụ đề gốc"
+                " (tuyệt đối không bịa thêm từ, không diễn giải dài dòng, không gộp ý từ câu khác)."
+                " Giữ số âm tiết tiếng Việt ngắn gọn tương đương nhịp nói & thời lượng durationMs (ưu tiên 1 dòng gọn <= 42 ký tự, tối đa 2 dòng ngắn)."
+            )
+            cps_rule = f" Giữ tốc độ đọc <= {cfg['max_cps']} ký tự/giây và khớp khẩu miệng nhân vật." if cfg['opt_cps'] else ''
             char_rule = ' Nhất quán tên riêng, vai nhân vật và cách xưng hô.' if cfg['detect_chars'] else ''
-            full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg.get('extra_prompt', '')}".strip()
+            full_ctx = f"{style_rule}{lipsync_rule}{cps_rule}{char_rule} {cfg.get('extra_prompt', '')}".strip()
             self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)', force=True)
 
             # STEP 03: High-Speed Parallel Batch Translation
