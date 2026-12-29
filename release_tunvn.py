@@ -30,7 +30,7 @@ SRC_DIR = Path(__file__).resolve().parent
 GIT_REPO_DIR = Path(r'C:\Users\Admin\Documents\GitHub\Demo_vietsub')
 TUNVN_DIR = SRC_DIR / 'TunVN'
 VENV_PY = SRC_DIR / '.venv' / 'Scripts' / 'python.exe'
-APP_ICON = SRC_DIR / 'assets' / 'branding' / 'icons' / 'TunVN.ico'
+APP_ICON = SRC_DIR / 'assets' / 'icons' / 'TunVN.ico'
 
 # Managed app entries replaced atomically on every release (user folders like models/, config/, outputs/ are NEVER touched!)
 MANAGED_APP_ENTRIES = ('TunVN.exe', '_internal', 'assets', 'version.json', 'changelog.txt', '.release_manifest.json')
@@ -38,7 +38,7 @@ USER_PRESERVED_DIRS = ('models', 'config', 'outputs', 'projects', 'runtime')
 
 SYNC_SOURCE_GLOBS = (
     '*.py', 'AGENTS.md', 'Giong_phim.md', 'STT_ACCURACY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
-    'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
+    'Build_Windows.cmd', 'Run.cmd', 'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
 )
 
 SECRET_PATTERNS = (
@@ -188,6 +188,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--distpath', str(dist_dir),
         '--workpath', str(work_dir),
         '--specpath', str(spec_dir),
+        '--add-data', f"{SRC_DIR / 'assets' / 'icons'};assets/icons",
         '--add-data', f"{SRC_DIR / 'assets' / 'branding'};assets/branding",
         '--add-data', f"{SRC_DIR / 'assets' / 'fonts'};assets/fonts",
         '--add-data', f"{SRC_DIR / 'assets' / 'icons_png'};assets/icons_png",
@@ -310,7 +311,7 @@ def _sync_commit_and_push(commit_msg):
             if p.is_file():
                 shutil.copy2(p, GIT_REPO_DIR / p.name)
     # Sync fonts/licenses/manifests/modules/tools (NEVER push >50MB binary AI weights to Git!)
-    for rel_dir in ('assets/fonts', 'example', 'modules/subtitle_remover', 'tools', 'resources/licenses', 'resources/manifests'):
+    for rel_dir in ('assets/icons', 'assets/branding/icons', 'assets/fonts', 'example', 'modules/subtitle_remover', 'tools', 'resources/licenses', 'resources/manifests'):
         sdir = SRC_DIR / rel_dir
         if not sdir.is_dir():
             continue

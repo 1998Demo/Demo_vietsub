@@ -201,23 +201,8 @@ class BrandingManager:
         return tk.Label(parent, text='TV', bg='#FF1717', fg='#FFFFFF', font=('Segoe UI Bold', -12), padx=6, pady=2)
 
     def apply_window_icon(self, win):
-        """Apply multi-size TunVN.ico + PhotoImage TV icon to main/child Windows windows (§05, §11)."""
-        ico = ICONS_DIR / 'TunVN.ico'
-        if os.name == 'nt' and ico.is_file():
-            try:
-                win.iconbitmap(default=str(ico))
-            except Exception:
-                try:
-                    win.iconbitmap(str(ico))
-                except Exception:
-                    pass
-        ph = self.symbol_icon(64)
-        if ph is not None:
-            try:
-                win.iconphoto(True, ph)
-                win._tv_icon_ref = ph
-            except Exception:
-                pass
+        """Apply unified multi-size TunVN.ico + TunVN.png + Win32 WM_SETICON to main/child windows (§05, §07)."""
+        version_info.apply_win32_window_icon(win, set_default=(win is self.root))
 
 
 # ── ABOUT DIALOG (§08, §12) ──────────────────────────────────────────────────

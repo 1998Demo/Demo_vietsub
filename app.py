@@ -13,7 +13,12 @@ def _install_crash_guards(root):
 
 
 def main():
+    # Set stable Windows AppUserModelID BEFORE creating the first Tk window (§03)
+    version_info.set_windows_app_user_model_id()
     root = tk.Tk()
+    root.title('TunVN')
+    # Apply multi-size TunVN.ico + TunVN.png immediately before Splash Screen (§05)
+    version_info.apply_win32_window_icon(root, set_default=True)
     _install_crash_guards(root)
     # Keep root hidden via alpha=0.0 so Win32 HWND stays mapped (prevents frameless deadlock & white flash!)
     try:
@@ -65,15 +70,18 @@ def main():
             )
             return
 
-        # Step 10: Reveal Editor FIRST, then fade-out Splash (zero white/black gap!)
+        # Step 10: Reveal Editor FIRST, re-apply Win32 Taskbar icon, then fade-out Splash (zero white/black gap!)
         try:
             root.attributes('-alpha', 1.0)
             root.deiconify()
+            version_info.apply_win32_window_icon(root, set_default=True)
             root.lift()
             root.focus_force()
         except Exception:
             pass
         splash.close_safe(fade_out=('--smoke-check' not in sys.argv))
+        # Re-affirm Win32 WM_SETICON after Splash closes so Taskbar never loses TunVN logo (§06)
+        root.after(120, lambda: version_info.apply_win32_window_icon(root, set_default=True))
 
         if '--smoke-check' in sys.argv:
             meta = version_info.load_version_meta()

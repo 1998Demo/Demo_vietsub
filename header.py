@@ -209,6 +209,9 @@ class Win32WindowController:
                 hwnd, 0, 0, 0, 0, 0,
                 self.SWP_NOMOVE | self.SWP_NOSIZE | self.SWP_NOZORDER | self.SWP_FRAMECHANGED,
             )
+            # Re-apply TunVN Win32 WM_SETICON on the newly recreated frameless HWND! (§05, §06)
+            import version_info as _vi
+            _vi.apply_win32_window_icon(self.root, set_default=True)
             self.frameless = True
             return True
         except Exception:
@@ -639,17 +642,14 @@ class HeaderBar(tk.Frame):
         self.bind('<Configure>', self._on_resize)
         self.tm.subscribe(self.refresh_theme, owner=self)
 
-        # Set window icon if available
-        ico = ASSETS_DIR / 'app.ico'
-        if ico.is_file() and sys.platform == 'win32':
-            try:
-                root.iconbitmap(default=str(ico))
-            except Exception:
-                pass
+        # Apply official unified TunVN TV icon (NEVER legacy assets/app.ico!)
+        import version_info as _vi
+        _vi.apply_win32_window_icon(root, set_default=True)
 
         if enable_frameless:
             self.win.enable_frameless()
             themes.apply_windows_titlebar(root, self.tm.colors['dark'], self.tm.colors.get('header_bg'))
+            _vi.apply_win32_window_icon(root, set_default=True)
 
     # ---------- LEFT ZONE ----------
     def _build_left(self):

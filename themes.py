@@ -682,6 +682,11 @@ class ThemeManager:
         if win not in self._windows:
             self._windows.append(win)
         apply_windows_titlebar(win, self.colors['dark'], self.colors.get('header_bg'))
+        try:
+            import version_info as _vi
+            _vi.apply_win32_window_icon(win, set_default=False)
+        except Exception:
+            pass
 
     def register(self, widget, **roles):
         """Bind a Tk widget's visual options to semantic role names and apply immediately."""
