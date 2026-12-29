@@ -496,14 +496,17 @@ class LiveSubtitleStylePanel(tk.Frame):
         else:
             self._render_text_tab(f, c, p)
 
-        try:
-            self._cv.update_idletasks()
-            bbox = self._cv.bbox('all')
-            if bbox:
-                self._cv.configure(scrollregion=bbox)
-            self._cv.yview_moveto(y_prev)
-        except Exception:
-            pass
+        def _restore_y(yp=y_prev):
+            try:
+                if self._cv.winfo_exists():
+                    bbox = self._cv.bbox('all')
+                    if bbox:
+                        self._cv.configure(scrollregion=bbox)
+                    if yp > 0.0:
+                        self._cv.yview_moveto(yp)
+            except Exception:
+                pass
+        self.after_idle(_restore_y)
 
     # =========================================================================
     # EMPTY STATE (§04)

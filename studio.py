@@ -1351,7 +1351,7 @@ class Studio:
  def fullscreen(self):
     self.r.attributes('-fullscreen',not self.r.attributes('-fullscreen'))
  def grid_toggle(self):
-    self.grid_on=not self.grid_on;self.refresh()
+    self.grid_on=not self.grid_on;self._draw_overlays()
  def draw_blur(self):
     if not self.m['file'] or not hasattr(self,'W') or 'V1' in self.m['hidden']:return self.status('Hãy mở video trước')
     if 'C1' in self.m['locked']:return self.status('Mở khóa lớp che')
@@ -1435,6 +1435,7 @@ class Studio:
             self.media_panel=page_w
         elif name=='Phụ đề':
             page_w=subtitle_style_panel.LiveSubtitleStylePanel(p,self)
+            page_w._last_sync_sig=(self.sel,len(self.m.get('clips',[])))
             self.sub_style_panel=page_w
         elif name=='Blur':
             page_w=blur_panel.SmartBlurPanel(p,self)
@@ -1592,7 +1593,8 @@ class Studio:
  def mark(self,group=None):
     now=time.monotonic()
     if not group or group!=self.change or now-self.last>.7:
-        self.undo=(self.undo+[deepcopy(self.m)])[-60:]
+        # Cap full project snapshots to 25 (Delta Undo keeps 100 lightweight entries, §15)
+        self.undo=(self.undo+[deepcopy(self.m)])[-25:]
     self.change=group;self.last=now;self.redo=[]
 
  def mark_delta(self,entries,group=None):
@@ -3773,6 +3775,25 @@ class Studio:
             ended.set()
             gate.set()
     task(work)
+ def request_preview_update(self,clip_obj=None):
+    """Decoupled overlay-only preview refresh (ZERO FFmpeg decoder restart, §03)."""
+    if hasattr(self,'_render_subtitle_overlay_live'):
+        self._render_subtitle_overlay_live(dragging_clip=clip_obj)
+    else:
+        self._draw_overlays(dragging_clip=clip_obj)
+
+ def update_text_overlay(self,clip_obj=None):
+    return self.request_preview_update(clip_obj)
+
+ def update_subtitle_overlay(self,clip_obj=None):
+    return self.request_preview_update(clip_obj)
+
+ def invalidate_effect_cache(self):
+    try:
+        subtitle_renderer.clear_cache()
+    except Exception:
+        pass
+
  def notify(self,kind,title,body,action=None):
     if hasattr(self,'bell'):
         try:self.bell.post(kind,title,body,action)
