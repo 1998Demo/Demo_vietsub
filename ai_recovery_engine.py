@@ -1249,7 +1249,11 @@ class AIJobManager:
             except Exception:
                 pass
 
-        should_open = self.settings.get('show_dialog_on_errors', True) if open_dialog is None else bool(open_dialog)
+        # Never auto-open AI Recovery dialog for translation (uses inline toast + Repair button badge §02)
+        if module == 'translate' and open_dialog is None:
+            should_open = False
+        else:
+            should_open = self.settings.get('show_dialog_on_errors', True) if open_dialog is None else bool(open_dialog)
         if ui is not None and should_open and (n_fail > 0):
             try:
                 import ai_recovery_dialog

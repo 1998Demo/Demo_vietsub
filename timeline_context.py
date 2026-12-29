@@ -1448,9 +1448,30 @@ class TimelineContextMenu:
              'Clipboard đang trống' if not has_cb else ('Track đang khóa' if locked else ''),
              eng.paste_at_playhead, False),
             None,
-            # Group 2: AI Subtitle Operations
+            # Group 2: AI Subtitle Operations (+ Smart Translation Repair §03, §04, §12)
             ('🌐', 'Dịch phụ đề...', '', not locked,
              'Track đang khóa' if locked else '', lambda: eng.open_translate_subtitle_dialog(c), False),
+            ('↻',
+             (f'Dịch lại {len([x for x in m.get("clips", []) if x.get("id") in (getattr(self.ui, "ids", []) or []) and x.get("k") in ("S1", "S2")])} câu đã chọn'
+              if len([x for x in m.get("clips", []) if x.get("id") in (getattr(self.ui, "ids", []) or []) and x.get("k") in ("S1", "S2")]) > 1
+              else 'Dịch lại câu này'),
+             '', not locked and hasattr(self.ui, 'trans_repair'),
+             'Track đang khóa' if locked else '',
+             lambda: self.ui.trans_repair.repair_selected(
+                 [x for x in m.get('clips', []) if x.get('id') in (getattr(self.ui, 'ids', []) or []) and x.get('k') in ('S1', 'S2')] or [c]
+             ), False),
+            ('↻',
+             f'Dịch lại câu lỗi ({len(self.ui.trans_repair.issues)})' if (hasattr(self.ui, 'trans_repair') and self.ui.trans_repair.issues) else 'Dịch lại câu lỗi',
+             '', not locked and hasattr(self.ui, 'trans_repair') and bool(self.ui.trans_repair.issues),
+             'Không có câu dịch lỗi' if (not hasattr(self.ui, 'trans_repair') or not self.ui.trans_repair.issues) else '',
+             lambda: self.ui.trans_repair.repair_errors(max_rounds=1), False),
+            ('✂', 'Rút gọn câu (khớp khẩu hình)', '', not locked and hasattr(self.ui, 'trans_repair'),
+             'Track đang khóa' if locked else '',
+             lambda: self.ui.trans_repair.repair_selected([c], shorten_only=True), False),
+            ('✓', 'Bỏ qua cảnh báo câu này', '',
+             hasattr(self.ui, 'trans_repair') and (self.ui.trans_repair.get_clip_issue(c['id'], c.get('pair', '')) is not None),
+             'Câu này không có cảnh báo',
+             lambda: self.ui.trans_repair.ignore_warning(c), False),
             ('🎙', 'Lồng tiếng phụ đề...', '', True, '', lambda: eng.open_tts_subtitle_dialog(c), False),
             ('👥', 'Phân tách Nam/Nữ...', '', has_aud,
              'Video không có âm thanh gốc để phân tách người nói' if not has_aud else '',

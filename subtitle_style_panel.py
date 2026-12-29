@@ -814,11 +814,22 @@ class LiveSubtitleStylePanel(tk.Frame):
                       activebackground=p['hover_bg'], bd=0, pady=5, cursor='hand2',
                       font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=2)
 
-        # Action row 2: [Dịch lại] [Tạo lại giọng]
+        # Action row 2: [↻ Dịch lại câu đang chọn] [Tạo lại giọng]
         r_act2 = tk.Frame(f, bg=p['main_panel_bg'])
         r_act2.pack(fill='x')
-        tk.Button(r_act2, text='Dịch lại câu này',
-                  command=lambda: self.ui.tl_actions.open_translate_subtitle_dialog(c),
+
+        def _repair_selected_now():
+            if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+                sel_ids = set(getattr(self.ui, 'ids', []) or [])
+                sel_clips = [x for x in self.ui.m.get('clips', []) if x.get('id') in sel_ids and x.get('k') in ('S1', 'S2')]
+                if not sel_clips:
+                    sel_clips = [c]
+                self.ui.trans_repair.repair_selected(sel_clips, allow_overwrite_manual=False)
+            else:
+                self.ui.tl_actions.open_translate_subtitle_dialog(c)
+
+        tk.Button(r_act2, text='↻ Dịch lại câu đang chọn',
+                  command=_repair_selected_now,
                   bg=p['card_bg'], fg=p['text_primary'], bd=0, pady=6, cursor='hand2',
                   font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(0, 3))
 
@@ -831,6 +842,13 @@ class LiveSubtitleStylePanel(tk.Frame):
         tk.Button(r_act2, text='Tạo lại giọng', command=_revoice_single,
                   bg=p['accent'], fg=p['active_button_text'], bd=0, pady=6, cursor='hand2',
                   font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(3, 0))
+
+        # Action row 3: Shared animated [↻ Dịch lại câu lỗi  NN] button (§03)
+        if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+            import translation_repair_engine as _TRE
+            r_act3 = tk.Frame(f, bg=p['main_panel_bg'])
+            r_act3.pack(fill='x', pady=(6, 0))
+            _TRE.SmartRepairButton(r_act3, self.ui, self.ui.trans_repair, compact=False).pack(anchor='w')
 
     # =========================================================================
     # 5 COMPACT CASE ICONS BLOCK (§03–§07: [AA] [aa] [Aa.] [Aa Aa] [aA])

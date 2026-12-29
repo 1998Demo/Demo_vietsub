@@ -1328,6 +1328,9 @@ class ManualTranslatorDialog(tk.Toplevel):
                            bg=p['title_bar_bg'], fg=p['text_secondary'], selectcolor=p['input_bg'],
                            activebackground=p['title_bar_bg'], font=('Segoe UI', -11)).pack(side='left')
             mk('Đóng', self._on_close)
+            if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+                import translation_repair_engine as _TRE
+                _TRE.SmartRepairButton(self.foot_right, self.ui, self.ui.trans_repair, compact=False).pack(side='left', padx=(8, 0))
             mk(f'Dịch toàn bộ {n_all} dòng', self._start_translation, accent=True)
         elif st == 'running':
             self.badge.configure(text='● Đang dịch…', fg=p['accent'])
@@ -1358,11 +1361,16 @@ class ManualTranslatorDialog(tk.Toplevel):
             if rep.get('failed', 0) > 0:
                 self.badge.configure(text=f"● Có {rep['failed']} lỗi cần xử lý", fg=p['status_warn'])
                 mk('Đóng', self._on_close)
-                mk('Chi tiết lỗi', self._show_timing_details, outline=True)
+                if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+                    import translation_repair_engine as _TRE
+                    _TRE.SmartRepairButton(self.foot_right, self.ui, self.ui.trans_repair, compact=False).pack(side='left', padx=(8, 0))
                 mk(f"Dịch lại {rep['failed']} câu lỗi", lambda: self._start_translation(retry_ids=set(rep.get('failed_ids', []))), accent=True)
             else:
                 self.badge.configure(text='● Đã cập nhật Timeline', fg=p['status_ok'])
                 mk('Đóng', self._on_close)
+                if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+                    import translation_repair_engine as _TRE
+                    _TRE.SmartRepairButton(self.foot_right, self.ui, self.ui.trans_repair, compact=False).pack(side='left', padx=(8, 0))
                 mk('Dịch lại toàn bộ', self._start_translation, outline=True)
                 mk('Mở Timeline  →', self._on_close, accent=True)
         elif st == 'error':
@@ -1398,7 +1406,14 @@ class ManualTranslatorDialog(tk.Toplevel):
                 self.ui.ai_recovery.audit_after_task(
                     'translate', total_items=int(rep.get('requested', 0) or len(subtitles(self.ui.m, self.v_src.get()))),
                     model=str(self.v_model.get()), elapsed_s=float(rep.get('elapsed', 0.0)), track_id='S2',
+                    open_dialog=False,
                 )
+            except Exception:
+                pass
+        # Smart Translation Repair: auto-detect errors, inline toast & badge update (NEVER auto-pops AI review modal §02, §06)
+        if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
+            try:
+                self.ui.trans_repair.on_translation_completed(rep)
             except Exception:
                 pass
         if rep.get('partial_error'):

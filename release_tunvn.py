@@ -218,6 +218,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--collect-binaries', 'onnxruntime',
         '--hidden-import', 'translator_dialog_v2',
         '--hidden-import', 'translator_studio',
+        '--hidden-import', 'translation_repair_engine',
         '--hidden-import', 'gemini_turbo_translator',
         '--hidden-import', 'gemini_settings_dialog',
         '--hidden-import', 'chatgpt_oauth_provider',

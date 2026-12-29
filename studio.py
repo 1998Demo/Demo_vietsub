@@ -226,6 +226,9 @@ class Studio:
     _gkey=self.keys.get('Gemini','')
     self.gemini=gemini_provider.GeminiProvider(api_key=_gkey,registry=self.gemini_registry)
     self.chatgpt=chatgpt_oauth_provider.ChatGPTAccountProvider()
+    import translation_repair_engine as _TRE
+    self.inline_toast=_TRE.InlineToastNotification(self)
+    self.trans_repair=_TRE.SmartTranslationRepairController(self)
     self.defaults.setdefault('Gemini',self.gemini_registry.task_models.get('translation','gemini-helium'))
     self.defaults.setdefault('OpenAI','gpt-4o-mini')
     if not self.defaults.get('provider'):
@@ -2628,6 +2631,26 @@ class Studio:
                 cy=(y0+y1)/2
                 t.create_polygon(mx,cy-6,mx+6,cy,mx,cy+6,mx-6,cy,fill=col,outline='#FFFFFF',tags='ai_err_mk')
         t.tag_bind('ai_err_mk','<Button-1>',lambda _e:self.open_ai_recovery())
+    # Smart Translation Repair Timeline Markers (Yellow=Too Long/CPS, Red=Missing, Orange=Semantic, Mint=Repaired §12)
+    if hasattr(self,'trans_repair') and self.trans_repair.cfg.get('show_timeline_error_marker',True):
+        tr_ctrl=self.trans_repair
+        for y0,y1,k in self.lanes:
+            if k not in ('S1','S2'):continue
+            for c in [x for x in self.m.get('clips',[]) if x.get('k')==k]:
+                cid=c.get('id','')
+                ca=X(c.get('a',0));cb=max(ca+6,X(c.get('b',0)))
+                if cb<vis_x0 or ca>vis_x1:continue
+                if tr_ctrl.is_recently_repaired(cid):
+                    t.create_rectangle(ca,y0+1,cb-1,y1-2,outline='#2DD4BF',width=2,tags='tr_rep_mk')
+                    continue
+                iss=tr_ctrl.get_clip_issue(cid,c.get('pair',''))
+                if iss is None or iss.track_id!=k:continue
+                if any(code in ('TRANS_001','TRANS_002','TRANS_017','TRANS_018','TRANS_019') for code in iss.codes):
+                    t.create_rectangle(ca,y0+1,cb-1,y0+4,fill='#FF5268',outline='',tags='tr_err_mk')
+                elif any(code in ('TRANS_004','TRANS_005','TRANS_015') for code in iss.codes):
+                    t.create_rectangle(ca,y0+1,cb-1,y0+4,fill='#FACC15',outline='',tags='tr_err_mk')
+                else:
+                    t.create_rectangle(ca,y0+1,cb-1,y0+4,fill='#FF9F43',outline='',tags='tr_err_mk')
     self.head()
     self.ui_diag.record_op('timeline_draw',(time.perf_counter()-_td0)*1000.0)
  def head(self):
