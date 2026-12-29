@@ -212,9 +212,11 @@ def resolve_case_targets(clips: list, current_clip: dict, scope: str, selected_i
 
 def apply_case_batch(ui, current_clip: dict, mode: str, scope: str = 'track',
                      protect_terms: bool = True, base_override: dict = None) -> tuple[int, int]:
-    """Apply text case mode to all resolved targets as ONE single Delta Undo step (§06, §07, §11).
+    """Apply text case mode (or None/'none' to restore original_text) to all resolved targets
+    as ONE single Delta Undo step (§07, §08, §11, §16).
+    Always computes from each clip's stored `original_text` so switching AA -> Aa. -> aa NEVER compounds!
     Preserves `dub` / `voice_text`, `A1` audio, timestamps `a`/`b`, and never locks editing!
-    Returns (updated_count, skipped_count)."""
+    Returns (target_count, skipped_count)."""
     clips = ui.m.get('clips', [])
     targets, skipped = resolve_case_targets(
         clips, current_clip, scope,
@@ -224,30 +226,38 @@ def apply_case_batch(ui, current_clip: dict, mode: str, scope: str = 'track',
     if not targets:
         return 0, skipped
 
+    m_norm = None if (not mode or str(mode).lower() == 'none') else str(mode).lower()
     delta_entries = []
-    updated = 0
     base_map = base_override or {}
     for x in targets:
         old_txt = x.get('text', '')
-        src_txt = base_map.get(x['id'], old_txt)
-        # Preserve original untransformed text once for safe non-destructive reference (§07)
-        if 'original_text' not in x:
-            x['original_text'] = src_txt
-        # Preserve voice/dub text untouched (§07)
+        # Always preserve original pre-case text once so subsequent case switches compute from original!
+        if x['id'] in base_map:
+            x['original_text'] = base_map[x['id']]
+        elif 'original_text' not in x:
+            x['original_text'] = old_txt
+        src_txt = x['original_text']
+        # Preserve voice/dub text untouched (§08, §14)
         if 'voice_text' not in x and x.get('dub'):
             x['voice_text'] = x['dub']
-        new_txt = transform_text_case(src_txt, mode, protect_terms=protect_terms)
+        new_txt = src_txt if m_norm is None else transform_text_case(src_txt, m_norm, protect_terms=protect_terms)
         if new_txt != old_txt:
             delta_entries.append((x['id'], False, 'text', old_txt, new_txt))
             x['text'] = new_txt
-            x['text_case_mode'] = mode
-            updated += 1
-        else:
-            x['text_case_mode'] = mode
+        x['text_case_mode'] = m_norm or 'none'
+
+    # Persist Track Global case_mode for automatic inheritance by new cues (§09, §10)
+    if scope in ('track', 'all_text_tracks') and current_clip:
+        ts_map = ui.m.setdefault('track_styles', {})
+        t_keys = ('S1', 'S2', 'T1') if scope == 'all_text_tracks' else (current_clip.get('k', 'S2'),)
+        for tk_id in t_keys:
+            rec = ts_map.setdefault(tk_id, {'track_id': tk_id, 'global_style': {}, 'case_mode': 'none', 'style_revision': 0})
+            rec['case_mode'] = m_norm or 'none'
+            rec['style_revision'] = int(rec.get('style_revision', 0)) + 1
 
     if delta_entries:
         if hasattr(ui, 'mark_delta'):
-            ui.mark_delta(delta_entries, group=('case_batch', mode, scope))
+            ui.mark_delta(delta_entries, group=('case_batch', m_norm or 'none', scope))
         elif hasattr(ui, 'mark'):
-            ui.mark(('case_batch', mode, scope))
+            ui.mark(('case_batch', m_norm or 'none', scope))
     return len(targets), skipped

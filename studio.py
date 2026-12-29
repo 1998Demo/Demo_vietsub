@@ -1752,6 +1752,8 @@ class Studio:
     self.mark();a=min(self.at,self.m['dur']-1)
     other=self.row('S1' if k=='S2' else 'S2') if k in ('S1','S2') else None
     c=clip(k,a,min(self.m['dur'],a+3000),text,pair=other['pair'] if other and not any(x['pair']==other['pair'] for x in subtitles(self.m,k)) else C.uid(),**kw)
+    if k in TEXT:
+        subtitle_style_panel.inherit_track_style(self.m,c)
     self.m['clips'].append(c)
     if k in self.m['hidden']:self.m['hidden'].remove(k)
     return c
@@ -1913,6 +1915,7 @@ class Studio:
     for c in rows:
         if c['k'] in self.m['locked']:raise ValueError('Track đã khóa')
         c['source_sub_file']=src_sub
+        subtitle_style_panel.inherit_track_style(self.m,c)
         if c['k']=='S2':
             peer=next((x for x in subtitles(self.m,'S1') if x['a']==c['a'] and x['b']==c['b']),None)
             if peer:c['pair']=peer['pair']

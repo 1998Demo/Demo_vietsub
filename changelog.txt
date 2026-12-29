@@ -188,3 +188,6 @@
 
 ## v5.24.0 (2026-12-29 08:17:00)
 - perf: optimize TunVN playback, timeline, subtitles, audio engine, AI scheduling and memory management
+
+## v5.25.0 (2026-12-29 08:30:46)
+- feat: implement global subtitle style synchronization and realtime batch text formatting
