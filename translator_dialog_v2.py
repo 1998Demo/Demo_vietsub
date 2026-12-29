@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 import ai_runtime_core as AIR
 import chatgpt_account_dialog
+import smart_one_line_engine as SOL
 import translation_styles as TS
 from studio_core import E, subtitles
 
@@ -107,6 +108,12 @@ class ManualTranslatorDialog(tk.Toplevel):
 
         self.v_opt_cps = tk.BooleanVar(value=bool(self.prefs.get('opt_cps', True)))
         self.v_max_cps = tk.IntVar(value=int(self.prefs.get('max_cps', 19)))
+        self.v_target_cps = tk.IntVar(value=int(self.prefs.get('target_cps', 17)))
+        self.v_single_line = tk.BooleanVar(value=bool(self.prefs.get('single_line_enabled', True)))
+        self.v_auto_condense = tk.BooleanVar(value=bool(self.prefs.get('auto_condense', True)))
+        self.v_auto_shrink = tk.BooleanVar(value=bool(self.prefs.get('auto_shrink_font', True)))
+        self.v_max_retries = tk.IntVar(value=int(self.prefs.get('max_rewrite_attempts', 2)))
+        self.v_apply_scope = tk.StringVar(value=str(self.prefs.get('apply_scope', SOL.APPLY_SCOPES[0])))
         self.v_detect_chars = tk.BooleanVar(value=bool(self.prefs.get('detect_chars', True)))
         self.v_post_clean = tk.BooleanVar(value=bool(self.prefs.get('post_clean', True)))
         self.v_protect_manual = tk.BooleanVar(value=bool(self.prefs.get('protect_manual', True)))
@@ -402,16 +409,31 @@ class ManualTranslatorDialog(tk.Toplevel):
                                    values=['Ghi đè Track hiện tại', 'Tạo track mới (Song ngữ)'])
         self.cb_out.pack(side='left', fill='x', expand=True)
 
-        # 09. Các tùy chọn thông minh (3 inline checkboxes matching reference!)
-        r_opt = tk.Frame(col, bg=p['main_panel_bg']); r_opt.pack(fill='x', pady=(0, 10))
+        # 09. Smart One Line — Các tùy chọn thông minh (§01, §12)
+        sol_card = tk.Frame(col, bg=p['secondary_panel_bg'], padx=8, pady=6,
+                            highlightthickness=1, highlightbackground=p['border_secondary'])
+        sol_card.pack(fill='x', pady=(0, 8))
+        tk.Checkbutton(
+            sol_card, text='Một dòng thông minh (Smart One Line)', variable=self.v_single_line,
+            bg=p['secondary_panel_bg'], fg=p['accent'], selectcolor=p['accent'],
+            activebackground=p['secondary_panel_bg'], font=('Segoe UI Semibold', -10), anchor='w',
+        ).pack(fill='x')
+        r_opt1 = tk.Frame(sol_card, bg=p['secondary_panel_bg']); r_opt1.pack(fill='x', pady=(2, 0))
         for var, txt in [
-            (self.v_opt_cps, 'Tối ưu CPS'),
-            (self.v_detect_chars, 'Nhận diện NV'),
-            (self.v_post_clean, 'Rà soát thiếu'),
+            (self.v_auto_condense, 'Rút gọn giữ nghĩa'),
+            (self.v_opt_cps, 'Khớp thời lượng'),
         ]:
-            tk.Checkbutton(r_opt, text=txt, variable=var, bg=p['main_panel_bg'], fg=p['text_primary'],
-                           selectcolor=p['accent'], activebackground=p['main_panel_bg'],
-                           font=('Segoe UI', -10)).pack(side='left', padx=(0, 6))
+            tk.Checkbutton(r_opt1, text=txt, variable=var, bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                           selectcolor=p['accent'], activebackground=p['secondary_panel_bg'],
+                           font=('Segoe UI', -10)).pack(side='left', padx=(0, 8))
+        r_opt2 = tk.Frame(sol_card, bg=p['secondary_panel_bg']); r_opt2.pack(fill='x', pady=(1, 0))
+        for var, txt in [
+            (self.v_detect_chars, 'Đồng bộ xưng hô'),
+            (self.v_post_clean, 'Kiểm tra câu dài'),
+        ]:
+            tk.Checkbutton(r_opt2, text=txt, variable=var, bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                           selectcolor=p['accent'], activebackground=p['secondary_panel_bg'],
+                           font=('Segoe UI', -10)).pack(side='left', padx=(0, 8))
 
         # 10. Chỉ dẫn bổ sung
         r_ih = tk.Frame(col, bg=p['main_panel_bg']); r_ih.pack(fill='x', pady=(0, 3))
@@ -454,10 +476,18 @@ class ManualTranslatorDialog(tk.Toplevel):
                        bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
                        activebackground=p['secondary_panel_bg'], font=('Segoe UI', -10)).pack(anchor='w')
         r_cw = tk.Frame(self.adv_box, bg=p['secondary_panel_bg']); r_cw.pack(fill='x', pady=(4, 0))
-        tk.Label(r_cw, text='CPS:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
-        tk.Spinbox(r_cw, from_=12, to=28, textvariable=self.v_max_cps, width=4, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=(3, 10))
-        tk.Label(r_cw, text='Luồng:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(r_cw, textvariable=self.v_workers, values=['16', '12', '8', '4', '2', '1', 'Auto'], state='readonly', width=5).pack(side='left', padx=3)
+        tk.Label(r_cw, text='CPS mục tiêu:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(side='left')
+        tk.Spinbox(r_cw, from_=12, to=24, textvariable=self.v_target_cps, width=3, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=(2, 6))
+        tk.Label(r_cw, text='Cảnh báo:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(side='left')
+        tk.Spinbox(r_cw, from_=14, to=28, textvariable=self.v_max_cps, width=3, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=(2, 6))
+        tk.Label(r_cw, text='Thử lại:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(side='left')
+        tk.Spinbox(r_cw, from_=1, to=3, textvariable=self.v_max_retries, width=2, bg=p['input_bg'], fg=p['text_primary'], bd=0).pack(side='left', padx=(2, 0))
+        tk.Checkbutton(self.adv_box, text='Giảm cỡ chữ tự động tối đa 10% khi vượt khung', variable=self.v_auto_shrink,
+                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -9)).pack(anchor='w', pady=(2, 0))
+        r_sc_ol = tk.Frame(self.adv_box, bg=p['secondary_panel_bg']); r_sc_ol.pack(fill='x', pady=(4, 0))
+        tk.Label(r_sc_ol, text='Phạm vi áp dụng:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -9)).pack(side='left')
+        ttk.Combobox(r_sc_ol, textvariable=self.v_apply_scope, values=list(SOL.APPLY_SCOPES), state='readonly', width=22).pack(side='right', fill='x', expand=True, padx=(4, 0))
 
         import translation_repair_engine as _TRE
         r_rm = tk.Frame(self.adv_box, bg=p['secondary_panel_bg']); r_rm.pack(fill='x', pady=(6, 0))
@@ -575,9 +605,19 @@ class ManualTranslatorDialog(tk.Toplevel):
         self.ent_dst.bind('<Return>', lambda _e: self._step_row(1))
         self.ent_dst.bind('<Escape>', self._cancel_direct_edit)
 
-        tk.Button(ed, text='↻ Dịch lại câu này', command=lambda: self._retranslate_single_cue(),
-                  bg=p['card_bg'], fg=p['accent'], bd=0, padx=9, pady=4, cursor='hand2',
-                  font=('Segoe UI Semibold', -10)).pack(side='right')
+        for bt_txt, bt_cmd, is_acc in (
+            ('Áp dụng toàn bộ', self._apply_one_line_scope, False),
+            ('Khôi phục', self._restore_selected_translation, False),
+            ('Tối ưu tất cả', self._condense_all_long_cues, False),
+            ('Rút gọn câu này', self._condense_selected_cue, False),
+            ('↻ Dịch lại câu này', lambda: self._retranslate_single_cue(), True),
+        ):
+            tk.Button(
+                ed, text=bt_txt, command=bt_cmd,
+                bg=p['card_bg'], fg=(p['accent'] if is_acc else p['text_primary']),
+                bd=0, highlightthickness=1, highlightbackground=p['border_secondary'],
+                padx=7, pady=4, cursor='hand2', font=('Segoe UI Semibold', -9),
+            ).pack(side='right', padx=(3, 0))
 
     # =========================================================================
     # PREVIEW RENDERING & TABLE SYNC (ZERO EXTRA DECODER!)
@@ -1161,7 +1201,13 @@ class ManualTranslatorDialog(tk.Toplevel):
             'style': self.v_style.get(), 'speed_mode': turbo_sp, 'context_level': ctx_lvl,
             'src_lang': self.v_src_lang.get(), 'dst_lang': self.v_dst_lang.get(),
             'detect_chars': bool(self.v_detect_chars.get()), 'opt_cps': bool(self.v_opt_cps.get()),
-            'max_cps': int(self.v_max_cps.get() or 19), 'post_clean': bool(self.v_post_clean.get()),
+            'max_cps': int(self.v_max_cps.get() or 19), 'target_cps': int(self.v_target_cps.get() or 17),
+            'single_line_enabled': bool(self.v_single_line.get()),
+            'auto_condense': bool(self.v_auto_condense.get()),
+            'auto_shrink_font': bool(self.v_auto_shrink.get()),
+            'max_rewrite_attempts': int(self.v_max_retries.get() or 2),
+            'apply_scope': self.v_apply_scope.get(),
+            'post_clean': bool(self.v_post_clean.get()),
             'ai_review': bool(self.v_ai_review.get()), 'protect_manual': bool(self.v_protect_manual.get()),
             'use_cache': bool(self.v_use_cache.get()), 'workers': self.v_workers.get(),
             'allow_fallback': bool(self.v_allow_fallback.get()),
@@ -1173,6 +1219,166 @@ class ManualTranslatorDialog(tk.Toplevel):
             '_video_file_snap': self.ui.m.get('file', ''),
             '_session_id': getattr(self.ui, 'session_id', ''),
         }
+
+    # =========================================================================
+    # SMART ONE LINE ACTIONS (§07, §10, §12)
+    # =========================================================================
+    def _one_line_cfg(self):
+        return dict(
+            SOL.DEFAULT_ONE_LINE_CONFIG,
+            single_line_enabled=bool(self.v_single_line.get()),
+            auto_condense=bool(self.v_auto_condense.get()),
+            auto_shrink_font=bool(self.v_auto_shrink.get()),
+            target_cps=int(self.v_target_cps.get() or 17),
+            warning_cps=int(self.v_max_cps.get() or 19),
+            max_rewrite_attempts=int(self.v_max_retries.get() or 2),
+            apply_scope=self.v_apply_scope.get(),
+        )
+
+    def _active_dest_track(self):
+        is_ovr = self.v_out_mode.get().startswith('Ghi đè')
+        src_trk = self.v_src.get()
+        return src_trk if is_ovr else ('S2' if src_trk != 'S2' else 'S1')
+
+    def _apply_one_line_scope(self):
+        """Apply Smart One Line formatting & width check across selected scope with single Undo (§10)."""
+        trk = self._active_dest_track()
+        scope = self.v_apply_scope.get() or SOL.APPLY_SCOPES[0]
+        self.ui.mark()
+        stats = SOL.apply_one_line_to_track(
+            self.ui.m, track=trk, scope=scope,
+            selected_ids=getattr(self.ui, 'ids', set()),
+            current_clip_id=self._selected_cue_id,
+            protect_manual=bool(self.v_protect_manual.get()),
+            cfg=self._one_line_cfg(),
+        )
+        if hasattr(self.ui, 'commit_ai_batch'):
+            self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+        self._refresh_table(force=True)
+        self._render_preview_frame()
+        self.ui.status(f"✓ Một dòng thông minh ({scope}): {stats['fits_one_line']}/{stats['total']} câu đạt • {stats['overflow_review']} vượt khung")
+
+    def _restore_selected_translation(self):
+        """Restore selected cue back to pre-condense / raw_translated text (§12)."""
+        if not self._selected_cue_id:
+            return
+        trk = self._active_dest_track()
+        c = next((x for x in subtitles(self.ui.m, trk) if x['id'] == self._selected_cue_id or x.get('pair') == self._selected_cue_id), None)
+        if not c:
+            return
+        orig = (self._orig_edit_backup.get(c['id']) or c.get('raw_translated') or '').strip()
+        if not orig:
+            return
+        self.ui.mark()
+        c['text'] = orig
+        c['tts_stale'] = True
+        self.v_edit_dst.set(orig)
+        self._refresh_table(force=True)
+        self._render_preview_frame()
+
+    def _condense_selected_cue(self):
+        """Run meaning-preserving single-line condensation on the currently selected cue off UI thread (§07, §12)."""
+        if self._single_busy or not self._selected_cue_id:
+            return
+        trk = self._active_dest_track()
+        c = next((x for x in subtitles(self.ui.m, trk) if x['id'] == self._selected_cue_id or x.get('pair') == self._selected_cue_id), None)
+        if not c or not (c.get('text') or '').strip():
+            return
+        self._single_busy = True
+        import studio_core as C
+        import translation_repair_engine as TRE
+        cw, ch = C.canvas_dims(self.ui.m)
+        src_txt = TRE.resolve_immutable_source_text(self.ui.m, c, c)
+        cur_txt = c.get('text', '')
+        self._orig_edit_backup.setdefault(c['id'], cur_txt)
+        glossary = TRE.get_video_glossary(self.ui.m)
+        ol_cfg = self._one_line_cfg()
+        dur_ms = int(c['b']) - int(c['a'])
+        st = dict(c.get('style') or {})
+        self.ui.status('↻ Đang rút gọn câu đang chọn thành 1 dòng…')
+
+        def _bg():
+            res = SOL.condense_single_line_via_local_ai(
+                src_txt, cur_txt, dur_ms, st, cw, ch, glossary=glossary, cfg=ol_cfg,
+            )
+            def _ui():
+                self._single_busy = False
+                if not self.winfo_exists():
+                    return
+                if res.get('changed') and res.get('text'):
+                    self.ui.mark()
+                    c['text'] = res['text']
+                    c['tts_stale'] = True
+                    c['one_line_status'] = res['fit']['status']
+                    self.v_edit_dst.set(res['text'])
+                    if hasattr(self.ui, 'commit_ai_batch'):
+                        self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+                    self._refresh_table(force=True)
+                    self._render_preview_frame()
+                    self.ui.status(f"✓ Đã rút gọn 1 dòng ({res['fit']['char_count']} ký tự, CPS {res['fit']['cps']})")
+                else:
+                    self.ui.status('Câu đã gọn hoặc không thể rút gọn thêm mà vẫn giữ nguyên nghĩa.')
+            self.ui.q.put(_ui)
+
+        threading.Thread(target=_bg, name='tunvn_condense_one', daemon=True).start()
+
+    def _condense_all_long_cues(self):
+        """Batch-condense ONLY overflowing / long cues in the destination track off UI thread (§07, §11, §12)."""
+        if self._single_busy:
+            return
+        trk = self._active_dest_track()
+        import studio_core as C
+        import translation_repair_engine as TRE
+        cw, ch = C.canvas_dims(self.ui.m)
+        ol_cfg = self._one_line_cfg()
+        cues = subtitles(self.ui.m, trk)
+        long_cues = []
+        for c in cues:
+            if self.v_protect_manual.get() and c.get('manual'):
+                continue
+            fit = SOL.measure_single_line_fit(c.get('text', ''), c.get('style'), cw, ch, int(c['b']) - int(c['a']), ol_cfg)
+            if fit['needs_condense']:
+                long_cues.append(c)
+        if not long_cues:
+            self._apply_one_line_scope()
+            return
+        self._single_busy = True
+        glossary = TRE.get_video_glossary(self.ui.m)
+        self.ui.status(f'↻ Đang tối ưu một dòng cho {len(long_cues)} câu quá dài…')
+
+        def _bg():
+            updates = []
+            for c in long_cues:
+                src_txt = TRE.resolve_immutable_source_text(self.ui.m, c, c)
+                res = SOL.condense_single_line_via_local_ai(
+                    src_txt, c.get('text', ''), int(c['b']) - int(c['a']),
+                    c.get('style'), cw, ch, glossary=glossary, cfg=ol_cfg,
+                )
+                if res.get('changed') and res.get('text'):
+                    updates.append((c, res['text'], res['fit']))
+            def _ui():
+                self._single_busy = False
+                if not self.winfo_exists():
+                    return
+                if updates:
+                    self.ui.mark()
+                    for c_obj, nt, ft in updates:
+                        self._orig_edit_backup.setdefault(c_obj['id'], c_obj.get('text', ''))
+                        c_obj['text'] = nt
+                        c_obj['tts_stale'] = True
+                        c_obj['one_line_status'] = ft['status']
+                stats = SOL.apply_one_line_to_track(
+                    self.ui.m, track=trk, scope=self.v_apply_scope.get(),
+                    protect_manual=bool(self.v_protect_manual.get()), cfg=ol_cfg,
+                )
+                if hasattr(self.ui, 'commit_ai_batch'):
+                    self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+                self._refresh_table(force=True)
+                self._render_preview_frame()
+                self.ui.status(f"✓ Tối ưu 1 dòng: rút gọn {len(updates)} câu • Đạt {stats['fits_one_line']}/{stats['total']} • Vượt khung {stats['overflow_review']}")
+            self.ui.q.put(_ui)
+
+        threading.Thread(target=_bg, name='tunvn_condense_all', daemon=True).start()
 
     def _update_model_badge(self):
         mid = self.v_model.get().strip()
@@ -1276,7 +1482,13 @@ class ManualTranslatorDialog(tk.Toplevel):
             self._TR.save_trans_prefs({
                 'provider': cfg['provider'], 'model': cfg['model'], 'style': cfg['style'],
                 'speed_mode': self.v_speed_mode.get(), 'src_lang': cfg['src_lang'], 'dst_lang': cfg['dst_lang'],
-                'opt_cps': cfg['opt_cps'], 'max_cps': cfg['max_cps'], 'detect_chars': cfg['detect_chars'],
+                'opt_cps': cfg['opt_cps'], 'max_cps': cfg['max_cps'], 'target_cps': int(self.v_target_cps.get()),
+                'single_line_enabled': bool(self.v_single_line.get()),
+                'auto_condense': bool(self.v_auto_condense.get()),
+                'auto_shrink_font': bool(self.v_auto_shrink.get()),
+                'max_rewrite_attempts': int(self.v_max_retries.get()),
+                'apply_scope': self.v_apply_scope.get(),
+                'detect_chars': cfg['detect_chars'],
                 'post_clean': cfg['post_clean'], 'protect_manual': cfg['protect_manual'],
                 'workers': cfg['workers'], 'save_default': True,
             })

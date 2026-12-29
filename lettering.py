@@ -25,7 +25,8 @@ def default(key):
                 x=50,y={'title':18,'source':72,'subtitle':82}[key],
                 bg_enabled=False,bg_color='#000000',bg_alpha=60,bg_radius=6,bg_pad_x=12,bg_pad_y=6,bg_mode='block',
                 angle=0,scale_x=100,scale_y=100,
-                box_w=90,max_rows=2 if key=='subtitle' else 0,wrap_mode='balanced',line_spacing=1.15,
+                box_w=90,max_rows=1 if key=='subtitle' else 0,wrap_mode='single_line' if key=='subtitle' else 'balanced',line_spacing=1.15,
+                single_line=(key=='subtitle'),
                 v_anchor='bottom' if key=='subtitle' else 'middle',
                 keep_ratio=True,scale_stroke=True,scale_shadow=True)
 
@@ -43,6 +44,14 @@ def wrap_text_for_box(text, max_rows=0, wrap_mode='balanced', box_w=84, font_siz
     chars_per_line = max(4, int(avail_px / char_px))
 
     mr = int(max_rows or 0)
+    if mr == 1 or wrap_mode == 'single_line':
+        import smart_one_line_engine as _SOL
+        line = _SOL.sanitize_single_line_text(raw)
+        warn = ''
+        if len(line) > int(chars_per_line * 1.15):
+            warn = f'Văn bản dài ({len(line)} ký tự) vượt chiều rộng khung — nên rút gọn câu hoặc giảm cỡ chữ.'
+        return line, 1, warn
+
     # Preserve manual newlines when max_rows == 0 (Auto)
     if mr <= 0:
         out_lines = []
@@ -156,12 +165,20 @@ def content(text):
 def script(project,shape):
     w,h=shape if shape and min(shape)>0 else (1080,1920)
     W,H=int(round(w)),int(round(h))
+    # §08 Single Line Rendering: emit WrapStyle: 2 (NO auto line wrapping in libass!) when single_line / max_rows==1
+    any_single = any(
+        resolve(project, k).get('enabled') and (
+            bool(resolve(project, k).get('single_line', False)) or int(resolve(project, k).get('max_rows', 0) or 0) == 1
+        )
+        for k in LABELS
+    )
+    wrap_style = 2 if any_single else 0
     head=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
 PlayResY: {H}
 ScaledBorderAndShadow: yes
-WrapStyle: 0
+WrapStyle: {wrap_style}
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 """
@@ -171,7 +188,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         if not s['enabled']:continue
         font=s['font'].strip()
         if not font or re.search(r'[,\r\n]',font):raise ValueError('Tên phông không hợp lệ')
-        size=number(s['size'],8,1200)
+        eff_sz=s.get('one_line_effective_size') if (s.get('single_line') or int(s.get('max_rows',0) or 0)==1) else None
+        size=number(eff_sz if eff_sz else s['size'],8,1200)
         is_bold=bool(s.get('bold')) or str(s.get('weight','')).lower() in ('semibold','bold','extrabold','black')
         is_italic=bool(s.get('italic')) or str(s.get('weight','')).lower()=='italic'
         try:

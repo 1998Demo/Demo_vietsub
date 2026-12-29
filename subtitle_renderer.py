@@ -135,7 +135,9 @@ def measure_subtitle_layout(c, disp_w, disp_h, ox, oy, cw, ch):
     INCLUDING stroke width and Vietnamese diacritics. Never double-scales."""
     s = c.get('style') or {}
     scale = compute_display_scale(disp_w, disp_h, cw, ch)
-    src_size = max(8.0, float(s.get('size', 48)))
+    is_single = bool(s.get('single_line', False)) or int(s.get('max_rows', 0) or 0) == 1
+    eff_sz = s.get('one_line_effective_size') if is_single else None
+    src_size = max(8.0, float(eff_sz if eff_sz else s.get('size', 48)))
     # PIL FreeType em-size matches libass/CSS pixel size at 1:1 on PlayRes=(cw, ch)
     disp_font_px = max(6.0, src_size * scale)
     outline_on = bool(s.get('outline_enabled', True))

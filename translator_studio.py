@@ -19,6 +19,7 @@ import gemini_provider as GP
 import gemini_turbo_translator as GTT
 import chatgpt_oauth_provider as CGPT
 import chatgpt_account_dialog
+import smart_one_line_engine as SOL
 import translation_styles as TS
 import studio_core as C
 from studio_core import E, TEXT, clip, subtitles
@@ -128,6 +129,12 @@ def load_trans_prefs():
         'detect_chars': True,
         'opt_cps': True,
         'max_cps': 19,
+        'target_cps': 17,
+        'single_line_enabled': True,
+        'auto_condense': True,
+        'auto_shrink_font': True,
+        'max_rewrite_attempts': 2,
+        'apply_scope': 'Toàn bộ Track',
         'post_clean': True,
         'ai_review': False,
         'protect_manual': True,
@@ -156,10 +163,12 @@ def compute_cps(text, dur_ms):
     return round(len((text or '').strip()) / dur_s, 1)
 
 
-def clean_translated_text(raw_text, dur_ms, max_cps=19, enabled=True):
-    """Non-destructive post-translation cleaner + CPS evaluator + strict Anti-JSON guard (§12, §15)."""
+def clean_translated_text(raw_text, dur_ms, max_cps=19, enabled=True, single_line=True):
+    """Non-destructive post-translation cleaner + Single-Line NFC sanitizer + CPS evaluator + Anti-JSON guard (§02, §08)."""
     orig = str(raw_text or '')
     txt = GP.sanitize_subtitle_text(orig) if enabled else orig.strip()
+    if single_line and txt:
+        txt = SOL.sanitize_single_line_text(txt)
     issues = []
     if enabled and txt:
         txt = re.sub(r'\s+([,.;:!?])', r'\1', txt)
@@ -549,6 +558,7 @@ class TranslationJobRunner:
                     item['translatedText'], c['b'] - c['a'],
                     max_cps=cfg['max_cps'] if cfg['opt_cps'] else 0,
                     enabled=bool(cfg['post_clean']),
+                    single_line=bool(cfg.get('single_line_enabled', True)),
                 )
                 needs_rev = bool(item.get('needsReview') or issues)
                 if needs_rev:
@@ -719,6 +729,19 @@ class TranslationJobRunner:
 
         if dest_trk in m.get('hidden', []):
             m['hidden'].remove(dest_trk)
+        one_line_stats = {}
+        if cfg.get('single_line_enabled', True):
+            ol_cfg = dict(SOL.DEFAULT_ONE_LINE_CONFIG)
+            ol_cfg.update({
+                'single_line_enabled': True,
+                'auto_shrink_font': bool(cfg.get('auto_shrink_font', True)),
+                'target_cps': int(cfg.get('target_cps', 17)),
+                'warning_cps': int(cfg.get('max_cps', 19)),
+            })
+            one_line_stats = SOL.apply_one_line_to_track(
+                m, track=dest_trk, scope='Toàn bộ Track',
+                protect_manual=bool(cfg.get('protect_manual', True)), cfg=ol_cfg,
+            )
         if out_mode == 'Tạo Track dịch mới' and src_trk != dest_trk and src_trk not in m.get('hidden', []):
             # Hide original track when creating a new translated track (unless user explicitly chose Bilingual!)
             pass
@@ -741,6 +764,7 @@ class TranslationJobRunner:
             'requested': len(cfg['targets']), 'written': written, 'failed': len(failed_ids),
             'failed_ids': failed_ids, 'review': review_cnt, 'skipped_manual': skipped_manual,
             'elapsed': elapsed, 'turbo_stats': getattr(self, 'last_turbo_stats', {}),
+            'one_line_stats': one_line_stats,
             'usage': dict(ui.gemini.usage_stats) if cfg['provider'] == 'Google Gemini' else {},
         }
 
