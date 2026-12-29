@@ -37,8 +37,8 @@ MANAGED_APP_ENTRIES = ('TunVN.exe', '_internal', 'assets', 'version.json', 'chan
 USER_PRESERVED_DIRS = ('models', 'config', 'outputs', 'projects', 'runtime')
 
 SYNC_SOURCE_GLOBS = (
-    '*.py', 'AGENTS.md', 'Giong_phim.md', 'STT_ACCURACY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
-    'Build_Windows.cmd', 'Run.cmd', 'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
+    '*.py', 'AGENTS.md', 'Giong_phim.md', 'SUA_DICH.md', 'STT_ACCURACY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
+    'Build_Windows.cmd', 'Run.cmd', 'Cai_TTS.cmd', 'Cai_SuaDich.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
 )
 
 SECRET_PATTERNS = (
@@ -283,6 +283,8 @@ def _build_temp_release(ver_str, tmp_root):
     shutil.copy2(SRC_DIR / 'changelog.txt', built_dir / 'changelog.txt')
     if (SRC_DIR / 'Cai_Qwen3.cmd').is_file():
         shutil.copy2(SRC_DIR / 'Cai_Qwen3.cmd', built_dir / 'Cai_Qwen3.cmd')
+    if (SRC_DIR / 'Cai_SuaDich.cmd').is_file():
+        shutil.copy2(SRC_DIR / 'Cai_SuaDich.cmd', built_dir / 'Cai_SuaDich.cmd')
     print(f'       ✓ Build thành công: {exe_p} ({exe_p.stat().st_size // 1024} KB)')
     return built_dir
 

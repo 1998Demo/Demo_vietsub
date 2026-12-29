@@ -645,6 +645,12 @@ class TranslationJobRunner:
 
         existing_dest = {x.get('pair'): x for x in subtitles(m, dest_trk) if x.get('pair')}
         src_snap = cfg.get('_src_text_snap') or {}
+        if is_replace_src:
+            try:
+                import translation_repair_engine as _TRE
+                _TRE.snapshot_immutable_sources(m, cfg['src_track'])
+            except Exception:
+                pass
         ui.mark()  # Single atomic Undo step!
         written = 0
         skipped_manual = 0

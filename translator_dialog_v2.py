@@ -459,6 +459,15 @@ class ManualTranslatorDialog(tk.Toplevel):
         tk.Label(r_cw, text='Luồng:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
         ttk.Combobox(r_cw, textvariable=self.v_workers, values=['16', '12', '8', '4', '2', '1', 'Auto'], state='readonly', width=5).pack(side='left', padx=3)
 
+        import translation_repair_engine as _TRE
+        r_rm = tk.Frame(self.adv_box, bg=p['secondary_panel_bg']); r_rm.pack(fill='x', pady=(6, 0))
+        tk.Label(r_rm, text='Model sửa:', bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
+        cur_rm = self.ui.trans_repair.cfg.get('repair_model_mode', 'Tự động') if hasattr(self.ui, 'trans_repair') else 'Tự động'
+        self.v_repair_mode = tk.StringVar(value=cur_rm)
+        cb_rm = ttk.Combobox(r_rm, textvariable=self.v_repair_mode, values=list(_TRE.REPAIR_MODEL_MODES), state='readonly', width=24)
+        cb_rm.pack(side='right', fill='x', expand=True, padx=(6, 0))
+        cb_rm.bind('<<ComboboxSelected>>', lambda _e: self.ui.trans_repair.cfg.__setitem__('repair_model_mode', self.v_repair_mode.get()) if hasattr(self.ui, 'trans_repair') else None)
+
     # =========================================================================
     # ZONE C: TOP-RIGHT VIDEO PREVIEW PLAYER (§14 — SHARED FRAME PROVIDER!)
     # =========================================================================

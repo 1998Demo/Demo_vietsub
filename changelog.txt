@@ -209,3 +209,6 @@
 
 ## v5.28.0 (2026-12-29 12:43:31)
 - feat: integrate smart subtitle translation retry, inline notifications and non-blocking error repair
+
+## v5.28.1 (2026-12-29 14:49:33)
+- feat: install translategemma:4b dual-model repair, immutable S1 snapshot and Cai_SuaDich

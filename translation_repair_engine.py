@@ -24,10 +24,18 @@ from typing import Any, Callable, Optional
 import ai_runtime_core as AIR
 from studio_core import E, clip, subtitles
 
+TRANSLATEGEMMA_MODEL = 'translategemma:4b'
+REPAIR_MODEL_MODES = (
+    'Tự động',
+    'TranslateGemma 4B + Qwen3',
+    'Chỉ Qwen3',
+)
+
 # ── DEFAULT CONFIGURATION (§17 — wired directly to runtime logic) ─────────────
 DEFAULT_REPAIR_CONFIG = {
     'auto_detect_translation_errors': True,
     'auto_repair_translation': True,
+    'repair_model_mode': 'Tự động',
     'max_auto_retries': 2,
     'repair_batch_size': 3,
     'repair_temperature': 0.1,
@@ -337,6 +345,48 @@ class TranslationQualityValidator:
         return issues
 
 
+def snapshot_immutable_sources(m: dict, src_track: str = 'S1') -> int:
+    """Save immutable original source text/timing/role before in-place overwrite (Ghi đè S1)
+    so repair ALWAYS reads the true original source (never reverse-translates Vietnamese)."""
+    if not isinstance(m, dict):
+        return 0
+    snap = m.setdefault('immutable_s1_snapshot', {})
+    saved = 0
+    for c in subtitles(m, src_track):
+        cid = c.get('id', '')
+        if not cid:
+            continue
+        if cid not in snap:
+            orig = (c.get('immutable_source_text') or c.get('raw_text') or c.get('text') or '').strip()
+            if orig:
+                snap[cid] = {
+                    'cue_id': cid,
+                    'source_text': orig,
+                    'a': int(c.get('a', 0)),
+                    'b': int(c.get('b', 0)),
+                    'role': c.get('speaker_id') or c.get('role') or 'SPEAKER_01',
+                    'lang': 'zh' if _CJK_RE.search(orig) else 'auto',
+                }
+                c['immutable_source_text'] = orig
+                saved += 1
+    return saved
+
+
+def resolve_immutable_source_text(m: dict, s1_clip: Optional[dict], s2_clip: Optional[dict]) -> str:
+    """Return the true immutable source text even if S1 was overwritten in-place."""
+    snap = (m or {}).get('immutable_s1_snapshot') or {}
+    for c in (s1_clip, s2_clip):
+        if c is None:
+            continue
+        imm = (c.get('immutable_source_text') or '').strip()
+        if imm:
+            return imm
+        rec = snap.get(c.get('id', ''))
+        if rec and rec.get('source_text'):
+            return str(rec['source_text']).strip()
+    return (s1_clip.get('text', '') if s1_clip else '').strip()
+
+
 def build_repair_payload(
     cue_id: str,
     source_text: str,
@@ -350,12 +400,13 @@ def build_repair_payload(
     warning_cps: float = 19.0,
     source_language: str = 'zh',
     target_language: str = 'vi',
+    reference_vi: str = '',
 ) -> dict:
-    """Build standardized JSON repair payload (§09)."""
+    """Build standardized JSON repair payload (§09 + optional TranslateGemma 4B reference_vi)."""
     dur_s = max(0.4, duration_ms / 1000.0)
     target_chars = max(8, min(58, int(round(dur_s * target_cps))))
     max_chars = max(12, min(76, int(round(dur_s * warning_cps))))
-    return {
+    payload = {
         'task': 'repair_translation',
         'source_language': source_language,
         'target_language': target_language,
@@ -372,6 +423,10 @@ def build_repair_payload(
         'context_before': list(context_before or []),
         'context_after': list(context_after or []),
     }
+    if reference_vi:
+        payload['reference_vi'] = str(reference_vi).strip()
+        payload['target']['reference_vi'] = str(reference_vi).strip()
+    return payload
 
 
 def parse_repair_response(raw_text: str, expected_id: str) -> Optional[dict]:
@@ -736,6 +791,41 @@ class SmartTranslationRepairController:
         ).start()
         return True
 
+    def _has_translategemma(self) -> bool:
+        try:
+            import urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=2.5) as resp:
+                models = [str(m.get('name', '')).lower() for m in json.loads(resp.read().decode()).get('models', [])]
+            return any(m.startswith('translategemma:4b') or m == 'translategemma:latest' for m in models)
+        except Exception:
+            return False
+
+    def _call_translategemma(self, source_text: str) -> str:
+        """Stage-1 plain-text Chinese -> Vietnamese reference via local Ollama translategemma:4b (NO JSON format)."""
+        if getattr(self, '_custom_gemma_fn', None) is not None:
+            return str(self._custom_gemma_fn(source_text) or '').strip()
+        import urllib.request
+        url = 'http://127.0.0.1:11434/api/chat'
+        prompt = (
+            'Translate the following Chinese movie dialogue into natural, concise Vietnamese. '
+            'Output ONLY the Vietnamese translation, no explanation:\n\n' + str(source_text).strip()
+        )
+        body = {
+            'model': TRANSLATEGEMMA_MODEL,
+            'stream': False,
+            'options': {'temperature': 0.0, 'num_predict': 96},
+            'messages': [{'role': 'user', 'content': prompt}],
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=45.0) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return ((data.get('message') or {}).get('content') or '').strip()
+
     def _run_repair_worker(self, initial_targets: list[TranslationCueIssue], max_rounds: int, is_manual_sel: bool, allow_overwrite_manual: bool):
         model_name = self._pick_local_ollama_model()
         m_snap = getattr(self.ui, 'm', {}) or {}
@@ -744,8 +834,37 @@ class SmartTranslationRepairController:
         ctx_b_n = int(self.cfg.get('repair_context_before', 3))
         ctx_a_n = int(self.cfg.get('repair_context_after', 3))
 
+        # Grouped Stage-1 TranslateGemma 4B reference pass (runs ALL CJK cues first to avoid model thrashing!)
+        repair_mode = str(self.cfg.get('repair_model_mode', 'Tự động'))
+        ref_vi_map: dict[str, str] = {}
+        cjk_targets = [t for t in initial_targets if _CJK_RE.search(t.source_text or '')]
+        use_gemma = False
+        if cjk_targets and repair_mode != 'Chỉ Qwen3' and self._custom_repair_fn is None:
+            has_gm = (getattr(self, '_custom_gemma_fn', None) is not None) or self._has_translategemma()
+            if repair_mode == 'TranslateGemma 4B + Qwen3' and not has_gm:
+                self.ui.q.put(lambda: (
+                    self._commit_repairs_on_ui({}, True, 'Chưa tải translategemma:4b — hãy chạy Cai_SuaDich.cmd', allow_overwrite_manual),
+                    setattr(self, '_running', False),
+                    self._broadcast(),
+                ))
+                return
+            use_gemma = has_gm
+        elif cjk_targets and getattr(self, '_custom_gemma_fn', None) is not None and repair_mode != 'Chỉ Qwen3':
+            use_gemma = True
+
+        if use_gemma:
+            for t in cjk_targets:
+                if self._cancel_mgr and self._cancel_mgr.is_cancelled:
+                    break
+                try:
+                    rv = self._call_translategemma(t.source_text)
+                    if rv:
+                        ref_vi_map[t.cue_id] = rv
+                except Exception:
+                    break
+
         pending = list(initial_targets)
-        updates: dict[str, dict] = {}  # target_key -> {s1_id, s2_id, pair_id, start_ms, end_ms, speaker_id, new_text, needs_review}
+        updates: dict[str, dict] = {}
         model_failed = False
         err_msg = ''
         last_emit = 0.0
@@ -757,14 +876,12 @@ class SmartTranslationRepairController:
             for idx, iss in enumerate(pending):
                 if self._cancel_mgr and self._cancel_mgr.is_cancelled:
                     break
-                # Stale video check before inference (§15)
                 if self._session_file and (getattr(self.ui, 'm', {}) or {}).get('file', '') != self._session_file:
                     break
 
-                # Build ±3 context from S1
                 pos = s1_idx.get(iss.s1_id, -1)
-                ctx_before = [s1_all[j].get('text', '') for j in range(max(0, pos - ctx_b_n), pos)] if pos >= 0 else []
-                ctx_after = [s1_all[j].get('text', '') for j in range(pos + 1, min(len(s1_all), pos + 1 + ctx_a_n))] if pos >= 0 else []
+                ctx_before = [resolve_immutable_source_text(m_snap, s1_all[j], None) for j in range(max(0, pos - ctx_b_n), pos)] if pos >= 0 else []
+                ctx_after = [resolve_immutable_source_text(m_snap, s1_all[j], None) for j in range(pos + 1, min(len(s1_all), pos + 1 + ctx_a_n))] if pos >= 0 else []
 
                 payload = build_repair_payload(
                     cue_id=iss.cue_id,
@@ -777,6 +894,7 @@ class SmartTranslationRepairController:
                     context_after=ctx_after,
                     target_cps=float(self.cfg.get('target_cps', 15)),
                     warning_cps=float(self.cfg.get('warning_cps', 19)),
+                    reference_vi=ref_vi_map.get(iss.cue_id, ''),
                 )
 
                 try:
