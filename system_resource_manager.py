@@ -22,8 +22,11 @@ import random
 import re
 import shutil
 import sqlite3
+import ssl
+import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -37,10 +40,82 @@ import version_info
 CONFIG_DIR = Path.home() / '.dm_editor'
 CENTER_SETTINGS_PATH = CONFIG_DIR / 'system_center_settings.json'
 DOWNLOAD_QUEUE_DB = CONFIG_DIR / 'download_queue.db'
+TUNVN_LOCAL_DATA = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'TunVN'
+RESOURCE_LOGS_DIR = TUNVN_LOCAL_DATA / 'logs'
+
+
+def log_resource_event(channel: str, event_code: str, resource_id: str = '', detail: str = ''):
+    """Write structured step-by-step lifecycle log to %LOCALAPPDATA%/TunVN/logs/<channel>.log (§01, §16)."""
+    try:
+        RESOURCE_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        fname = {
+            'resource': 'resource_manager.log',
+            'download': 'download_manager.log',
+            'install': 'resource_install.log',
+            'validation': 'resource_validation.log',
+        }.get(channel, 'resource_manager.log')
+        ts = datetime.now().isoformat(timespec='seconds')
+        safe_detail = str(detail or '').replace('\r', ' ').replace('\n', ' ')[:360]
+        with open(RESOURCE_LOGS_DIR / fname, 'a', encoding='utf-8') as fh:
+            fh.write(f'{ts} | {event_code} | res={resource_id} | {safe_detail}\n')
+    except Exception:
+        pass
+
+
+def find_external_python() -> str:
+    """Resolve a real python.exe for pip / venv creation — NEVER TunVN.exe when frozen (§09)."""
+    if not getattr(sys, 'frozen', False) and Path(sys.executable).name.lower().startswith('python'):
+        return sys.executable
+    app_r = version_info.get_app_root()
+    cands = [
+        app_r / '.venv' / 'Scripts' / 'python.exe',
+        app_r.parent / '.venv' / 'Scripts' / 'python.exe',
+        app_r / 'runtime' / 'subremover' / 'Scripts' / 'python.exe',
+        app_r.parent / 'runtime' / 'subremover' / 'Scripts' / 'python.exe',
+        TUNVN_LOCAL_DATA / 'runtime' / 'python' / 'python.exe',
+    ]
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    for nm in ('python', 'python3'):
+        w = shutil.which(nm)
+        if w and not Path(w).name.lower().startswith('tunvn'):
+            return w
+    return ''
+
+
+def _isolated_runtime_dir(name: str) -> Path:
+    app_r = version_info.get_app_root()
+    local_d = TUNVN_LOCAL_DATA / 'runtime' / name
+    for d in (app_r / '.runtime' / name, app_r.parent / '.runtime' / name, local_d):
+        if (d / 'Scripts' / 'python.exe').is_file():
+            return d
+    return local_d if getattr(sys, 'frozen', False) else (app_r / '.runtime' / name)
+
+
+def _safe_extract_tar(tar_path: Path, dest_dir: Path) -> list[Path]:
+    """Extract .tar archive with strict path-traversal guard (§04)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    root_res = dest_dir.resolve()
+    extracted = []
+    with tarfile.open(str(tar_path), 'r:*') as tf:
+        for m in tf.getmembers():
+            if not m.isfile():
+                continue
+            target = (dest_dir / m.name).resolve()
+            if not str(target).startswith(str(root_res)):
+                raise ValueError(f'Đường dẫn giải nén không an toàn: {m.name}')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tf.extractfile(m) as src_f, open(target, 'wb') as out_f:
+                shutil.copyfileobj(src_f, out_f)
+            extracted.append(target)
+    return extracted
 
 
 class ResourceStatus(str, Enum):
     NOT_INSTALLED = 'NOT_INSTALLED'
+    PREPARING = 'PREPARING'
+    CONNECTING = 'CONNECTING'
     QUEUED = 'QUEUED'
     DOWNLOADING = 'DOWNLOADING'
     WAITING_NETWORK = 'WAITING_NETWORK'
@@ -59,6 +134,8 @@ class ResourceStatus(str, Enum):
 
 STATUS_LABELS_VI = {
     ResourceStatus.NOT_INSTALLED.value: 'Chưa cài đặt',
+    ResourceStatus.PREPARING.value: 'Đang chuẩn bị…',
+    ResourceStatus.CONNECTING.value: 'Đang kết nối…',
     ResourceStatus.QUEUED.value: 'Đang chờ',
     ResourceStatus.DOWNLOADING.value: 'Đang tải xuống…',
     ResourceStatus.WAITING_NETWORK.value: 'Đang chờ kết nối mạng…',
@@ -320,25 +397,37 @@ RESOURCE_MANIFEST: list[ResourceSpec] = [
         desc='Máy chủ chạy model dịch thuật Local Offline', icon_kind='runtime',
         version='local', license='MIT',
         official_url='https://ollama.com/download',
-        install_mode='cmd_guide', est_size_mb=450.0, device='CPU / NVIDIA GPU',
+        download_url='https://ollama.com/download/OllamaSetup.exe',
+        install_mode='ollama_setup', install_arg='downloads/OllamaSetup.exe',
+        est_size_mb=450.0, device='CPU / NVIDIA GPU',
         languages='N/A', test_label='Kiểm tra cổng 11434',
     ),
     ResourceSpec(
         id='demucs_audio', name='Demucs Audio Separator', group='Xử lý âm thanh',
-        desc='Tách nhạc nền và lời thoại gốc tự động', icon_kind='audio',
+        desc='Tách nhạc nền và lời thoại gốc tự động (.runtime/demucs)', icon_kind='audio',
         version='4.0', license='MIT',
         official_url='https://github.com/facebookresearch/demucs',
-        install_mode='pip', install_arg='demucs',
+        install_mode='isolated_pip', install_arg='demucs',
         est_size_mb=320.0, device='CPU / NVIDIA GPU', languages='Mọi ngôn ngữ',
         test_label='Kiểm tra hoạt động',
     ),
     ResourceSpec(
-        id='onnx_pytorch_rt', name='ONNX & PyTorch Runtime', group='Runtime',
-        desc='Môi trường suy luận CPU & CUDA RTX 5060', icon_kind='runtime',
-        version='2.11+cu128', license='BSD / MIT',
+        id='onnx_runtime', name='ONNX Runtime', group='Runtime',
+        desc='Môi trường suy luận ONNX (CPU / DirectML / CUDA)', icon_kind='runtime',
+        version='1.20+', license='MIT',
+        official_url='https://onnxruntime.ai/',
+        install_mode='pip', install_arg='onnxruntime',
+        est_size_mb=45.0, device='CPU / GPU',
+        languages='N/A', test_label='Kiểm tra ONNX',
+    ),
+    ResourceSpec(
+        id='pytorch_runtime', name='PyTorch Runtime', group='Runtime',
+        desc='Môi trường suy luận PyTorch (CPU / CUDA RTX 5060)', icon_kind='runtime',
+        version='2.7+', license='BSD-3-Clause',
         official_url='https://pytorch.org/',
-        install_mode='verify', est_size_mb=0.0, device='CPU / CUDA',
-        languages='N/A', test_label='Kiểm tra GPU/CPU',
+        install_mode='isolated_pip', install_arg='torch',
+        est_size_mb=650.0, device='CPU / CUDA',
+        languages='N/A', test_label='Kiểm tra PyTorch',
     ),
     ResourceSpec(
         id='vi_fonts_pack', name='Bộ Font Tiếng Việt TunVN', group='Font chữ',
@@ -560,7 +649,7 @@ class ResourceVerifier:
                 if _ch.is_installed('kokoro'):
                     st.status = ResourceStatus.READY.value
                     st.local_path = str(_ch.interpreter('kokoro'))
-                    st.detail = f'Kokoro Vietnamese sẵn sàng ({_ch.env_size_mb("kokoro")} MB)'
+                    st.detail = 'Kokoro Vietnamese sẵn sàng (.tts/kokoro)'
                     return st
             except Exception:
                 pass
@@ -580,18 +669,36 @@ class ResourceVerifier:
                 st.detail = 'Dùng bộ scaler tích hợp; chưa tải trọng số Real-ESRGAN .pth'
             return st
 
-        if rid == 'onnx_pytorch_rt':
-            has_ort = importlib.util.find_spec('onnxruntime') is not None
+        if rid == 'onnx_runtime':
+            if importlib.util.find_spec('onnxruntime') is not None:
+                st.status = ResourceStatus.READY.value
+                st.local_path = sys.executable
+                st.detail = 'ONNX Runtime đã sẵn sàng'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.detail = 'Chưa cài đặt gói onnxruntime'
+            return st
+
+        if rid == 'pytorch_runtime':
             gpu_py = self.app_root / 'runtime' / 'subremover' / 'Scripts' / 'python.exe'
             if not gpu_py.is_file():
                 gpu_py = self.app_root.parent / 'runtime' / 'subremover' / 'Scripts' / 'python.exe'
-            if has_ort or gpu_py.is_file():
+            iso_py = _isolated_runtime_dir('torch') / 'Scripts' / 'python.exe'
+            if importlib.util.find_spec('torch') is not None:
                 st.status = ResourceStatus.READY.value
-                st.local_path = str(gpu_py if gpu_py.is_file() else sys.executable)
-                st.detail = 'ONNX Runtime + PyTorch CUDA Worker sẵn sàng' if gpu_py.is_file() else 'ONNX Runtime CPU sẵn sàng'
+                st.local_path = sys.executable
+                st.detail = 'PyTorch Runtime sẵn sàng trong môi trường hiện tại'
+            elif gpu_py.is_file():
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(gpu_py)
+                st.detail = 'PyTorch CUDA Worker sẵn sàng (runtime/subremover)'
+            elif iso_py.is_file():
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(iso_py)
+                st.detail = 'PyTorch Runtime sẵn sàng (.runtime/torch)'
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
-                st.detail = 'Thiếu onnxruntime / runtime AI'
+                st.detail = 'Chưa cài đặt PyTorch Runtime'
             return st
 
         if rid == 'vi_fonts_pack':
@@ -614,12 +721,23 @@ class ResourceVerifier:
             return st
 
         if rid == 'demucs_audio':
+            iso_py = _isolated_runtime_dir('demucs') / 'Scripts' / 'python.exe'
+            ext_py = find_external_python()
             if importlib.util.find_spec('demucs') is not None:
                 st.status = ResourceStatus.READY.value
-                st.detail = 'Demucs đã cài trong môi trường Python'
+                st.local_path = sys.executable
+                st.detail = 'Demucs đã sẵn sàng trong môi trường Python'
+            elif iso_py.is_file():
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(iso_py)
+                st.detail = 'Demucs đã sẵn sàng (.runtime/demucs)'
+            elif shutil.which('demucs') or (ext_py and (Path(ext_py).parent / 'demucs.exe').is_file()):
+                st.status = ResourceStatus.READY.value
+                st.local_path = shutil.which('demucs') or str(Path(ext_py).parent / 'demucs.exe')
+                st.detail = 'Demucs đã sẵn sàng trong môi trường ngoài'
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
-                st.detail = 'Chưa cài gói demucs (tùy chọn tách nhạc nền)'
+                st.detail = 'Chưa cài đặt Demucs Audio Separator'
             return st
 
         st.status = ResourceStatus.NOT_INSTALLED.value
@@ -822,6 +940,7 @@ class SystemDownloadManager:
         ready = sum(1 for v in vals if v.status == ResourceStatus.READY.value)
         not_inst = sum(1 for v in vals if v.status == ResourceStatus.NOT_INSTALLED.value)
         downloading = sum(1 for v in vals if v.status in (
+            ResourceStatus.PREPARING.value, ResourceStatus.CONNECTING.value,
             ResourceStatus.DOWNLOADING.value, ResourceStatus.QUEUED.value,
             ResourceStatus.VERIFYING.value, ResourceStatus.INSTALLING.value,
             ResourceStatus.WAITING_NETWORK.value, ResourceStatus.RETRY_WAIT.value,
@@ -891,6 +1010,7 @@ class SystemDownloadManager:
         return {'queued': queued, 'ollama': ollama_res}
 
     def start_download(self, res_id: str) -> tuple[bool, str]:
+        log_resource_event('resource', 'RESOURCE_ID_RESOLVED', res_id, 'start_download called')
         with self._lock:
             st = self.states.get(res_id)
             if st is None:
@@ -905,7 +1025,8 @@ class SystemDownloadManager:
         if spec.est_size_mb > 0 and free_mb < spec.est_size_mb * 1.2:
             with self._lock:
                 st.status = ResourceStatus.FAILED.value
-                st.error_msg = f'Không đủ dung lượng ổ đĩa (cần {spec.est_size_mb:.0f} MB, còn {free_mb:.0f} MB)'
+                st.error_msg = f'DISK FULL: Không đủ dung lượng ổ đĩa (cần {spec.est_size_mb:.0f} MB, còn {free_mb:.0f} MB)'
+            log_resource_event('download', 'DISK_FULL', res_id, st.error_msg)
             self._emit_change(res_id)
             return False, st.error_msg
 
@@ -915,13 +1036,15 @@ class SystemDownloadManager:
             self._pause_flags[res_id] = pause_ev
             self._cancel_flags[res_id] = cancel_ev
             self._active_ids.add(res_id)
-            st.status = ResourceStatus.QUEUED.value
+            st.status = ResourceStatus.PREPARING.value
             st.error_msg = ''
             st.progress_pct = 0.0
             st.speed_mbps = 0.0
+        log_resource_event('download', 'DOWNLOAD_REQUEST_CREATED', res_id, f'mode={spec.install_mode}')
         self._emit_change(res_id)
 
         self._executor.submit(self._run_download_worker, res_id, pause_ev, cancel_ev)
+        log_resource_event('download', 'TASK_ENQUEUED', res_id, f'url={spec.download_url or spec.install_arg}')
         return True, 'Đã thêm vào hàng đợi tải xuống'
 
     def pause_download(self, res_id: str):
@@ -964,13 +1087,18 @@ class SystemDownloadManager:
     def _run_download_worker(self, res_id: str, pause_ev: threading.Event, cancel_ev: threading.Event):
         st = self.states[res_id]
         spec = st.spec
+        log_resource_event('download', 'WORKER_STARTED', res_id, f'mode={spec.install_mode}')
         try:
             if spec.install_mode == 'http_file' and spec.download_url:
                 self._download_http_file(st, pause_ev, cancel_ev)
             elif spec.install_mode == 'channel_venv' and spec.install_arg:
                 self._install_channel_venv(st, cancel_ev)
+            elif spec.install_mode == 'ollama_setup':
+                self._install_ollama_setup(st, pause_ev, cancel_ev)
             elif spec.install_mode == 'ollama' and spec.install_arg:
                 self._download_ollama_model(st, cancel_ev)
+            elif spec.install_mode == 'isolated_pip' and spec.install_arg:
+                self._install_isolated_pip(st, cancel_ev)
             elif spec.install_mode == 'pip' and spec.install_arg:
                 self._install_pip_package(st, cancel_ev)
             else:
@@ -982,8 +1110,9 @@ class SystemDownloadManager:
                     st.error_msg = 'Đã hủy tải xuống'
                 else:
                     st.status = ResourceStatus.FAILED.value
-                    st.error_msg = str(exc)[:220]
+                    st.error_msg = str(exc)[:240]
                 st.speed_mbps = 0.0
+            log_resource_event('download', 'WORKER_FAILED', res_id, st.error_msg)
             self._notify_bell('Lỗi', f'Tải {spec.name} thất bại', st.error_msg)
         finally:
             with self._lock:
@@ -1108,11 +1237,20 @@ class SystemDownloadManager:
                     st.downloaded_mb = round(got / (1024 * 1024), 2)
                     st.status = ResourceStatus.VERIFYING.value
                 self._emit_change(spec.id)
+                log_resource_event('download', 'DOWNLOAD_COMPLETED', spec.id, f'bytes={got} dest={dest}')
                 if not part.is_file() or part.stat().st_size == 0:
                     raise RuntimeError('Tệp tải về bị rỗng (0 byte)')
                 part.replace(dest)
                 meta_p.unlink(missing_ok=True)
                 self.queue_store.remove(spec.id)
+                log_resource_event('validation', 'VERIFY_COMPLETED', spec.id, f'size={dest.stat().st_size}')
+                if dest.suffix.lower() == '.tar':
+                    with self._lock:
+                        st.status = ResourceStatus.INSTALLING.value
+                    self._emit_change(spec.id)
+                    _safe_extract_tar(dest, dest.parent)
+                    log_resource_event('install', 'INSTALL_COMPLETED', spec.id, f'extracted tar -> {dest.parent}')
+                self.verifier.models_root = Path(self.settings.get('resource_dir') or version_info.get_models_root())
                 checked = self.verifier.check_one(spec, force_net=False)
                 with self._lock:
                     st.status = checked.status
@@ -1120,6 +1258,7 @@ class SystemDownloadManager:
                     st.local_path = str(dest)
                     st.progress_pct = 100.0
                     st.speed_mbps = 0.0
+                log_resource_event('validation', 'HEALTH_CHECK_COMPLETED', spec.id, f'status={checked.status}')
                 self._notify_bell('Xong', f'Tải {spec.name} thành công', st.detail)
                 return
             except urllib.error.HTTPError as he:
@@ -1198,21 +1337,86 @@ class SystemDownloadManager:
             st.progress_pct = 100.0
         self._notify_bell('Xong', f'Tải {spec.name} thành công', st.detail)
 
+    def _install_ollama_setup(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event):
+        spec = st.spec
+        # If already installed on Windows, start service silently instead of re-downloading (§06)
+        ok_svc, msg_svc = auto_recover_ollama_service()
+        if ok_svc:
+            checked = self.verifier.check_one(spec, force_net=True)
+            with self._lock:
+                st.status = checked.status
+                st.detail = checked.detail
+                st.local_path = checked.local_path
+                st.progress_pct = 100.0
+            log_resource_event('install', 'HEALTH_CHECK_COMPLETED', spec.id, msg_svc)
+            return
+        # Download official OllamaSetup.exe via resumable HTTP downloader
+        self._download_http_file(st, pause_ev, cancel_ev)
+        if cancel_ev.is_set():
+            return
+        res_dir = Path(self.settings.get('resource_dir') or version_info.get_models_root())
+        setup_exe = res_dir / spec.install_arg
+        if setup_exe.is_file() and setup_exe.stat().st_size > 1_000_000:
+            with self._lock:
+                st.status = ResourceStatus.INSTALLING.value
+            self._emit_change(spec.id)
+            subprocess.Popen([str(setup_exe), '/SILENT'], creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            log_resource_event('install', 'INSTALL_COMPLETED', spec.id, f'launched {setup_exe}')
+
+    def _install_isolated_pip(self, st: ResourceRuntimeState, cancel_ev: threading.Event):
+        """Install Python package into isolated .runtime/<pkg> venv using real external Python (works in EXE! §07, §08, §09)."""
+        spec = st.spec
+        host_py = find_external_python()
+        if not host_py:
+            raise RuntimeError('DEPENDENCY ERROR: Không tìm thấy Python 3.11 trên máy để cài đặt ' + spec.name)
+        env_dir = _isolated_runtime_dir(spec.install_arg)
+        py = env_dir / 'Scripts' / 'python.exe'
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        with self._lock:
+            st.status = ResourceStatus.INSTALLING.value
+            st.progress_pct = 20.0
+        self._emit_change(spec.id)
+        if not py.is_file():
+            env_dir.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([host_py, '-m', 'venv', str(env_dir)], check=True, creationflags=flags, timeout=180)
+        if cancel_ev.is_set():
+            return
+        with self._lock:
+            st.progress_pct = 45.0
+        self._emit_change(spec.id)
+        proc = subprocess.run(
+            [str(py), '-m', 'pip', 'install', spec.install_arg],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            creationflags=flags, timeout=900,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f'DEPENDENCY ERROR ({spec.install_arg}): {proc.stderr[-200:]}')
+        log_resource_event('install', 'INSTALL_COMPLETED', spec.id, f'venv={env_dir}')
+        checked = self.verifier.check_one(spec, force_net=False)
+        with self._lock:
+            st.status = checked.status
+            st.detail = checked.detail
+            st.local_path = checked.local_path
+            st.progress_pct = 100.0
+        self._notify_bell('Xong', f'Cài đặt {spec.name} thành công', st.detail)
+
     def _install_pip_package(self, st: ResourceRuntimeState, cancel_ev: threading.Event):
         spec = st.spec
-        if getattr(sys, 'frozen', False):
-            raise RuntimeError(f'Bản EXE đóng gói không tự chạy pip cho {spec.name}. Dùng gói cài đặt TunVN tương ứng.')
+        py = find_external_python()
+        if not py:
+            raise RuntimeError(f'DEPENDENCY ERROR: Không tìm thấy Python 3.11 hợp lệ để cài {spec.name}.')
         with self._lock:
             st.status = ResourceStatus.INSTALLING.value
             st.progress_pct = 35.0
         self._emit_change(spec.id)
         proc = subprocess.run(
-            [sys.executable, '-m', 'pip', 'install', spec.install_arg],
+            [py, '-m', 'pip', 'install', spec.install_arg],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=600,
         )
         if proc.returncode != 0:
             raise RuntimeError(f'Cài đặt {spec.install_arg} lỗi: {proc.stderr[-180:]}')
+        log_resource_event('install', 'INSTALL_COMPLETED', spec.id, f'pip={spec.install_arg} py={py}')
         checked = self.verifier.check_one(spec, force_net=False)
         with self._lock:
             st.status = checked.status

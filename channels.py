@@ -55,10 +55,39 @@ BACKEND_LABELS = {
 }
 
 
+def _find_host_python() -> str:
+    """Resolve a real python.exe for creating isolated .tts/<k> venvs (NEVER TunVN.exe when frozen!)."""
+    if not getattr(sys, 'frozen', False) and Path(sys.executable).name.lower().startswith('python'):
+        return sys.executable
+    cands = [
+        ROOT / '.venv' / 'Scripts' / 'python.exe',
+        ROOT.parent / '.venv' / 'Scripts' / 'python.exe',
+        ROOT / 'runtime' / 'subremover' / 'Scripts' / 'python.exe',
+        ROOT.parent / 'runtime' / 'subremover' / 'Scripts' / 'python.exe',
+    ]
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    w = shutil.which('python') or shutil.which('python3')
+    if w and not Path(w).name.lower().startswith('tunvn'):
+        return w
+    raise RuntimeError('Không tìm thấy Python 3.11 hợp lệ để tạo môi trường giọng đọc độc lập.')
+
+
+def _tts_env_dir(k) -> Path:
+    """Locate existing .tts/<k> across app root, parent workspace, or %LOCALAPPDATA%/TunVN/tts."""
+    local_base = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'TunVN' / 'tts' / k
+    for base in (ROOT / '.tts' / k, ROOT.parent / '.tts' / k, local_base):
+        py = base / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        if py.is_file():
+            return base
+    return local_base if getattr(sys, 'frozen', False) else (ROOT / '.tts' / k)
+
+
 def interpreter(k):
     if k not in VOICES:
         raise ValueError(f'Backend không hỗ trợ: {k}')
-    return ROOT / '.tts' / k / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    return _tts_env_dir(k) / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
 
 def is_installed(k):
@@ -68,7 +97,7 @@ def is_installed(k):
 
 
 def env_size_mb(k):
-    d = ROOT / '.tts' / k
+    d = _tts_env_dir(k)
     if not d.is_dir():
         return 0.0
     total = 0
@@ -92,16 +121,19 @@ def backend_status(k):
 
 
 def install(k, on_log=None):
-    """Install backend into isolated .tts/<k>/ venv (no CMD required when called from UI)."""
+    """Install backend into isolated .tts/<k>/ venv (works identically in Python AND frozen TunVN.exe!)."""
     py = interpreter(k)
-    env_dir = ROOT / '.tts' / k
+    env_dir = _tts_env_dir(k)
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     if not py.is_file():
         if on_log:
             on_log(f'Đang tạo môi trường độc lập cho {k}…')
-        venv.create(env_dir, with_pip=True)
+        env_dir.parent.mkdir(parents=True, exist_ok=True)
+        host_py = _find_host_python()
+        subprocess.run([host_py, '-m', 'venv', str(env_dir)], check=True, creationflags=flags, timeout=180)
+        py = env_dir / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     if on_log:
         on_log(f'Đang cài đặt gói {", ".join(PACKAGES[k])}…')
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     proc = subprocess.Popen(
         [str(py), '-m', 'pip', 'install', *PACKAGES[k]],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',

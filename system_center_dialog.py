@@ -699,14 +699,17 @@ class SystemCenterDialog(tk.Toplevel):
             # 3. Center Status LED OR Digital Segmented LED Progress Bar (§10, §12, §16)
             mid = tk.Frame(row, bg=t['surface'])
             mid.pack(side='right', padx=14)
-            if st.status in (SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.PAUSED.value,
+            if st.status in (SRM.ResourceStatus.PREPARING.value, SRM.ResourceStatus.CONNECTING.value,
+                             SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.PAUSED.value,
                              SRM.ResourceStatus.VERIFYING.value, SRM.ResourceStatus.INSTALLING.value,
                              SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value,
                              SRM.ResourceStatus.RESUMING.value):
                 led = DigitalLedProgress(mid, t, width=152, height=10)
                 led.set_progress(st.progress_pct)
                 led.pack(side='left', padx=(0, 10))
-                if st.status in (SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value, SRM.ResourceStatus.RESUMING.value):
+                if st.status in (SRM.ResourceStatus.PREPARING.value, SRM.ResourceStatus.CONNECTING.value,
+                                 SRM.ResourceStatus.WAITING_NETWORK.value, SRM.ResourceStatus.RETRY_WAIT.value,
+                                 SRM.ResourceStatus.RESUMING.value):
                     txt_p = f'{int(round(st.progress_pct))}% • {SRM.STATUS_LABELS_VI.get(st.status, st.status)}'
                 else:
                     spd_s = f' • {st.speed_mbps:.1f} MB/s' if st.speed_mbps > 0 else ''
@@ -740,21 +743,25 @@ class SystemCenterDialog(tk.Toplevel):
         sid = st.spec.id
         if st.status == SRM.ResourceStatus.READY.value:
             return ('Kiểm tra', lambda: self._test_single(st.spec), t['text_primary'], t['border'])
-        if st.status in (SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.WAITING_NETWORK.value,
+        if st.status in (SRM.ResourceStatus.PREPARING.value, SRM.ResourceStatus.CONNECTING.value,
+                         SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.WAITING_NETWORK.value,
                          SRM.ResourceStatus.RETRY_WAIT.value, SRM.ResourceStatus.RESUMING.value):
-            return ('II  Tạm dừng', lambda: self.mgr.pause_download(sid), t['text_primary'], t['border_active'])
+            return ('II  Tạm dừng', lambda r=sid: self.mgr.pause_download(r), t['text_primary'], t['border_active'])
         if st.status == SRM.ResourceStatus.PAUSED.value:
-            return ('▶  Tiếp tục', lambda: self.mgr.resume_download(sid), t['accent'], t['accent'])
+            return ('▶  Tiếp tục', lambda r=sid: self.mgr.resume_download(r), t['accent'], t['accent'])
         if st.status == SRM.ResourceStatus.QUEUED.value:
-            return ('Hủy chờ', lambda: self.mgr.cancel_download(sid), t['warning'], t['warning'])
+            return ('Hủy chờ', lambda r=sid: self.mgr.cancel_download(r), t['warning'], t['warning'])
         if st.status == SRM.ResourceStatus.FAILED.value:
-            return ('↻  Thử lại', lambda: self.mgr.start_download(sid), t['error'], t['error'])
+            return ('↻  Thử lại', lambda sp=st.spec: self._trigger_download(sp), t['error'], t['error'])
         if st.status == SRM.ResourceStatus.CORRUPTED.value:
-            return ('Sửa chữa', lambda: self.mgr.start_download(sid), t['warning'], t['warning'])
-        return ('↓  Tải xuống', lambda: self._trigger_download(st.spec), t['accent'], t['accent'])
+            return ('Sửa chữa', lambda sp=st.spec: self._trigger_download(sp), t['warning'], t['warning'])
+        return ('↓  Tải xuống', lambda sp=st.spec: self._trigger_download(sp), t['accent'], t['accent'])
 
     def _trigger_download(self, spec: SRM.ResourceSpec):
+        SRM.log_resource_event('resource', 'BUTTON_CLICKED', spec.id, f'user clicked download for {spec.name}')
         ok, msg = self.mgr.start_download(spec.id)
+        # Immediate synchronous UI refresh so row switches to "Đang chuẩn bị…" & counter jumps 0 -> 1 (§01, §13)
+        self._refresh_all_views()
         if not ok:
             mb.showwarning('Không thể tải xuống', msg, parent=self)
 
@@ -822,6 +829,7 @@ class SystemCenterDialog(tk.Toplevel):
             w.destroy()
         t = self.tok
         active = [st for st in self.mgr.states.values() if st.status in (
+            SRM.ResourceStatus.PREPARING.value, SRM.ResourceStatus.CONNECTING.value,
             SRM.ResourceStatus.DOWNLOADING.value, SRM.ResourceStatus.QUEUED.value,
             SRM.ResourceStatus.PAUSED.value, SRM.ResourceStatus.VERIFYING.value,
             SRM.ResourceStatus.INSTALLING.value, SRM.ResourceStatus.FAILED.value,
@@ -868,7 +876,13 @@ class SystemCenterDialog(tk.Toplevel):
             tk.Label(prog_r, text=f'{int(round(st.progress_pct))}% • {mb_txt}{spd_txt}',
                      bg=t['card_bg'], fg=t['text_secondary'], font=('Consolas', -11)).pack(side='left')
             if st.error_msg:
-                tk.Label(row, text=st.error_msg, bg=t['card_bg'], fg=t['error'], font=('Segoe UI', -11)).pack(anchor='w', pady=(4, 0))
+                tk.Label(row, text=st.error_msg, bg=t['card_bg'], fg=t['error'], font=('Segoe UI', -11), wraplength=760, justify='left').pack(anchor='w', pady=(4, 0))
+                er_r = tk.Frame(row, bg=t['card_bg'])
+                er_r.pack(anchor='w', pady=(4, 0))
+                tk.Button(er_r, text='Sao chép lỗi', command=lambda m=st.error_msg: (self.clipboard_clear(), self.clipboard_append(m)),
+                          bg=t['surface_elevated'], fg=t['text_secondary'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left', padx=(0, 6))
+                tk.Button(er_r, text='Mở thư mục log', command=lambda: os.startfile(str(SRM.RESOURCE_LOGS_DIR)) if (sys.platform == 'win32' and SRM.RESOURCE_LOGS_DIR.exists()) else None,
+                          bg=t['surface_elevated'], fg=t['text_secondary'], bd=0, padx=8, pady=2, cursor='hand2', font=('Segoe UI', -10)).pack(side='left')
 
     def _open_recommended_packs(self):
         """Smart 3-Pack Recommended Installer Dialog (§15)."""
