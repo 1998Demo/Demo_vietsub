@@ -63,9 +63,16 @@ SCOPES = (
 )
 
 CONFLICT_MODES = (
+    'Quét và sửa toàn bộ phụ đề thông minh',
     'Chỉ bổ sung các đoạn chưa có phụ đề',
     'Thay thế phụ đề trong phạm vi đã chọn',
     'Tạo Track mới để giữ bản cũ',
+)
+
+FUSION_MODES = (
+    'Kết hợp thông minh (ASR + OCR)',
+    'Bám sát lời thoại (ASR)',
+    'Bám sát phụ đề gốc trên hình (OCR)',
 )
 
 HALLUCINATION_RE = re.compile(
@@ -97,11 +104,12 @@ def load_stt_prefs():
         'speaker_mode': SSE.SPEAKER_MODES[0],
         'audio_optimize': True,
         'ocr_crosscheck': True,
+        'fusion_mode': FUSION_MODES[0],
         'pass3_high_acc': False,
         'vad_threshold': 0.35,
-        'min_speech_ms': 100,
-        'min_silence_ms': 200,
-        'speech_pad_ms': 250,
+        'min_speech_ms': 80,
+        'min_silence_ms': 180,
+        'speech_pad_ms': 200,
         'max_chars_vi': 38,
         'max_chars_cjk': 14,
         'target_cps_vi': 18,
@@ -784,16 +792,30 @@ class STTJobRunner:
         frame_ms=32.0,
         source_file='',
         ocr_crosscheck=False,
+        extra_ocr_targets=None,
     ):
-        """Pass 2 (windowed padded no-VAD re-scan on abnormal 1-char/long cues, uncovered VAD regions & low-conf cues)
-        & optional Pass 3 (Large-v3 high-accuracy fallback on remaining unresolved regions ONLY) (§09, §10)."""
+        """Pass 2 (windowed 1.5s-padded no-VAD re-scan on abnormal 1-char/long cues, uncovered VAD regions,
+        OCR-only missing-ASR regions & low-conf cues) & optional Pass 3 (Large-v3 high-accuracy fallback) (§05, §09, §10)."""
         targets = SSE.find_missing_speech_regions(
             vad_regions, cues, total_dur_ms,
             min_uncovered_ms=110, low_conf_thresh=0.45,
             frame_probs=frame_probs, frame_ms=frame_ms,
         )
+        # Add OCR-only regions where on-screen subtitle existed but ASR missed it (§05, §07)
+        for ot in (extra_ocr_targets or []):
+            oa, ob = int(ot.get('start_ms', 0)), int(ot.get('end_ms', 0))
+            if ob > oa:
+                targets.append({
+                    'start_ms': max(0, oa - 1500),
+                    'end_ms': min(total_dur_ms, ob + 1500),
+                    'raw_a': oa, 'raw_b': ob,
+                    'kind': 'ocr_missing_asr',
+                    'ocr_text': ot.get('ocr_text', ''),
+                    'vad_max_prob': 0.65,
+                    'windows': SSE.split_recovery_windows(oa, ob, total_dur_ms, pad_ms=1500),
+                })
         if not targets or wm is None:
-            return cues, {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0, 'abnormal_fixed': 0}
+            return cues, {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0, 'abnormal_fixed': 0, 'uncovered_list': []}
 
         # Cap automatic retries so long noisy videos never stall (§10)
         targets = targets[:24]
@@ -830,7 +852,8 @@ class STTJobRunner:
                 return []
 
         def _transcribe_windowed(model_obj, audio_src, target_dict, gdir, tag):
-            wins = target_dict.get('windows') or SSE.split_recovery_windows(target_dict['raw_a'], target_dict['raw_b'], total_dur_ms)
+            # 1.5s context padding around suspicious regions so short words are decoded in context (§05)
+            wins = target_dict.get('windows') or SSE.split_recovery_windows(target_dict['raw_a'], target_dict['raw_b'], total_dur_ms, pad_ms=1500)
             collected = []
             for wi, w in enumerate(wins):
                 if not self.cancel_mgr.wait_if_paused():
@@ -1078,8 +1101,6 @@ class STTJobRunner:
 
     def run_sync(self):
         try:
-            if not getattr(self, 't_start', 0.0):
-                self.t_start = time.monotonic()
             cfg = self.cfg
             src_file = cfg['source_file']
             self.state = AIR.JobState.RUNNING
@@ -1087,6 +1108,7 @@ class STTJobRunner:
 
             # ── STAGE 01: Đọc & kiểm tra video + Tự động xác định nguồn phụ đề (§05) ──
             source_mode = cfg.get('source_mode', SOURCE_MODES[0])
+            video_id = SSE.compute_video_id(src_file)
             self._emit(1, 4, '01. Đọc & kiểm tra nguồn Video/Audio…', f'Kiểm tra nguồn: {Path(src_file).name} ({source_mode})', force=True)
 
             # Check embedded subtitle track first when Tự động thông minh or Đọc Track phụ đề có sẵn (§05)
@@ -1258,16 +1280,20 @@ class STTJobRunner:
                 'speech_pad_ms': speech_pad_ms,
             }
             wm_loaded = None
+            actual_device = cfg.get('device', 'Auto')
             word_ts_on = bool(cfg.get('word_timestamps', True))
             if cfg['engine'] == 'Faster-Whisper (Local)':
                 raw_cues, det_lang, wm_loaded, _dev, _ct = self._run_faster_whisper(
                     wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'],
                     total_wav_ms / 1000.0, vad_params=vad_fw_params, word_ts=word_ts_on,
                 )
+                actual_device = f'{_dev.upper()} ({_ct})'
             elif cfg['engine'] == 'Qwen3-ASR (Local)':
                 raw_cues, det_lang = self._run_qwen3_asr(wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'])
+                actual_device = 'GPU/CPU (Qwen3-ASR)'
             elif cfg['engine'] == 'FunASR / SenseVoice (Local)':
                 raw_cues, det_lang = self._run_funasr(wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'])
+                actual_device = cfg.get('device', 'CPU')
             elif cfg['engine'] == 'Google Gemini Transcribe (Cloud)':
                 g_cues = self.ui.gemini.transcribe(wav_path, model_id=cfg['model_name'], lang=cfg['lang_code'], verbatim=True)
                 raw_cues = [
@@ -1321,6 +1347,38 @@ class STTJobRunner:
             if self.cancel_ev.is_set():
                 return self._finish_cancelled()
 
+            # ── STAGE 06B: Đối chiếu OCR tự động (Auto-ROI) & Hợp nhất ASR + OCR (§06, §07) ──
+            ocr_missing_targets = []
+            want_ocr_fusion = (
+                (source_mode == SOURCE_MODES[3] or bool(cfg.get('ocr_crosscheck', False)))
+                and bool(meta.get('has_video', False))
+                and total_wav_ms <= 600_000  # Auto OCR fusion on videos <= 10 min unless explicit OCR mode
+            )
+            if want_ocr_fusion and not self.cancel_ev.is_set():
+                try:
+                    self._emit(6, 74, '06. Đối chiếu phụ đề cứng bằng Smart Auto-ROI OCR…',
+                               'Đang tự động tìm vùng phụ đề & đối chiếu ASR + OCR…', len(raw_cues), force=True)
+                    ocr_fps = 5.0 if cfg.get('speed_mode') in ('Chính xác cao', 'Chính xác') else 3.0
+                    ocr_cues = SSE.extract_hardsub_ocr_cues(
+                        src_file,
+                        start_ms=int(cfg['src_in_ms']),
+                        end_ms=int(cfg['src_in_ms']) + int(cfg['src_dur_ms']),
+                        sample_fps=ocr_fps,
+                        refine_boundaries=(cfg.get('speed_mode') in ('Chính xác cao', 'Chính xác')),
+                        cancel_ev=self.cancel_ev,
+                    )
+                    if ocr_cues:
+                        # Convert absolute OCR timestamps to segment-relative ms for fusion
+                        sin = int(cfg['src_in_ms'])
+                        rel_ocr = [dict(o, start_ms=max(0, o['start_ms'] - sin), end_ms=max(0, o['end_ms'] - sin)) for o in ocr_cues]
+                        fm_label = cfg.get('fusion_mode', FUSION_MODES[0])
+                        fm_key = 'asr_first' if 'ASR)' in fm_label and 'OCR' not in fm_label else ('ocr_first' if '(OCR)' in fm_label else 'hybrid')
+                        raw_cues, ocr_missing_targets = SSE.fuse_asr_and_ocr_cues(raw_cues, rel_ocr, fusion_mode=fm_key)
+                        self._emit(6, 76, f'06. Đã đối chiếu {len(rel_ocr)} câu OCR',
+                                   f'✓ Đối chiếu OCR: {len(rel_ocr)} câu (vùng OCR thiếu ASR: {len(ocr_missing_targets)}).', len(raw_cues), force=True)
+                except Exception:
+                    pass
+
             # ── STAGE 07: Rà soát câu thiếu & bất thường (Pass 2/3) & Smart Clean STT ──
             rec_info = {'targets': 0, 'recovered': 0, 'abnormal_fixed': 0, 'pass3_used': 0, 'unresolved': 0, 'uncovered_list': []}
             want_pass3 = bool(cfg.get('pass3_high_acc', False)) or (cfg.get('speed_mode') in ('Chính xác cao', 'Chính xác'))
@@ -1334,6 +1392,7 @@ class STTJobRunner:
                     frame_ms=frame_ms,
                     source_file=src_file,
                     ocr_crosscheck=bool(cfg.get('ocr_crosscheck', False)),
+                    extra_ocr_targets=ocr_missing_targets,
                 )
                 if rec_info['recovered'] > 0:
                     if cfg.get('smart_segmentation', True):
@@ -1397,20 +1456,32 @@ class STTJobRunner:
                         'confidence': w.get('confidence'),
                         'speaker_id': w.get('speaker_id') or item.get('speaker_id', ''),
                     })
-                aligned.append({
-                    'tl_a': tl_a, 'tl_b': tl_b,
-                    'src_a': max(0, abs_src_a), 'src_b': max(0, abs_src_b),
-                    'text': item['text'], 'raw_text': item.get('raw_text', item['text']),
-                    'confidence': item.get('confidence'), 'status': item.get('status', 'ok'),
-                    'reason': item.get('reason', ''),
-                    'speaker_id': item.get('speaker_id', ''),
-                    'speaker_conf': item.get('speaker_conf'),
-                    'words': mapped_words,
-                    'is_short': bool(item.get('is_short', (tl_b - tl_a) < 1000)),
-                    'recovered': bool(item.get('recovered', False)),
-                    'overlap': bool(item.get('overlap', False)),
-                    'source_kind': item.get('source_kind', 'stt'),
-                })
+                seg_row = SSE.normalize_stt_segment_schema(
+                    {
+                        'tl_a': tl_a, 'tl_b': tl_b,
+                        'src_a': max(0, abs_src_a), 'src_b': max(0, abs_src_b),
+                        'text': item['text'], 'raw_text': item.get('raw_text', item['text']),
+                        'raw_asr_text': item.get('raw_asr_text', item.get('raw_text', item['text'])),
+                        'raw_ocr_text': item.get('raw_ocr_text', ''),
+                        'verified_source_text': item.get('verified_source_text', item['text']),
+                        'ocr_match_status': item.get('ocr_match_status', 'asr_only'),
+                        'confidence': item.get('confidence'), 'status': item.get('status', 'ok'),
+                        'reason': item.get('reason', ''),
+                        'speaker_id': item.get('speaker_id', ''),
+                        'speaker_conf': item.get('speaker_conf'),
+                        'words': mapped_words,
+                        'is_short': bool(item.get('is_short', (tl_b - tl_a) < 1000)),
+                        'recovered': bool(item.get('recovered', False)),
+                        'overlap': bool(item.get('overlap', False)),
+                        'source_kind': item.get('source_kind', 'stt'),
+                    },
+                    video_id=video_id,
+                    index_no=len(aligned) + 1,
+                    source_language=det_lang,
+                    model_used=cfg['model_name'],
+                    revision=self.session_rev + 1,
+                )
+                aligned.append(seg_row)
 
             elapsed = time.monotonic() - self.t_start
             unc_list = rec_info.get('uncovered_list', [])
@@ -1425,8 +1496,9 @@ class STTJobRunner:
             )
             payload = {
                 'aligned': aligned, 'detected_lang': det_lang, 'elapsed': elapsed,
-                'source_name': Path(src_file).name, 'model_name': cfg['model_name'],
-                'requested_model': cfg['model_name'], 'source_mode': source_mode,
+                'source_name': Path(src_file).name, 'video_id': video_id,
+                'model_name': cfg['model_name'], 'requested_model': cfg['model_name'],
+                'actual_device': actual_device, 'source_mode': source_mode,
                 'target_track': cfg['target_track'], 'tl_a': clip_tl_a, 'tl_b': clip_tl_b,
                 'source_clip_id': cfg.get('source_clip_id', ''), 'conflict_mode': cfg.get('conflict_mode', CONFLICT_MODES[0]),
                 'protect_manual': bool(cfg.get('protect_manual', True)),
@@ -1492,7 +1564,7 @@ class STTJobRunner:
             raise ValueError('Clip nguồn đã bị xóa khỏi Timeline — đã hủy ghi kết quả cũ.')
 
         target_track = payload['target_track']
-        if payload['conflict_mode'] == CONFLICT_MODES[2]:
+        if payload['conflict_mode'] == CONFLICT_MODES[3]:
             used = {c['k'] for c in m.get('clips', [])}
             for cand in ('S1', 'S2', 'T1'):
                 if cand not in used and cand not in m.get('locked', []):
@@ -1505,7 +1577,8 @@ class STTJobRunner:
         aligned = payload['aligned']
         tl_a, tl_b = payload['tl_a'], payload['tl_b']
         protect_manual = payload['protect_manual']
-        replace_mode = (payload['conflict_mode'] == CONFLICT_MODES[1])
+        # Both 'Quét và sửa toàn bộ phụ đề thông minh' (0) and 'Thay thế phụ đề...' (2) replace AI clips while preserving manual edits!
+        replace_mode = (payload['conflict_mode'] in (CONFLICT_MODES[0], CONFLICT_MODES[2]))
 
         added = 0
         review_cnt = 0
@@ -1535,6 +1608,14 @@ class STTJobRunner:
                 nc = clip(
                     target_track, row['tl_a'], row['tl_b'], row['text'],
                     raw_text=row['raw_text'],
+                    segment_id=row.get('segment_id', ''),
+                    video_id=row.get('video_id', payload.get('video_id', '')),
+                    source_language=row.get('source_language', payload.get('detected_lang', 'auto')),
+                    raw_asr_text=row.get('raw_asr_text', row['raw_text']),
+                    raw_ocr_text=row.get('raw_ocr_text', ''),
+                    verified_source_text=row.get('verified_source_text', row['text']),
+                    ocr_match_status=row.get('ocr_match_status', 'asr_only'),
+                    model_used=row.get('model_used', payload.get('model_name', '')),
                     role=spk_id,
                     speaker_id=spk_id,
                     speaker_conf=row.get('speaker_conf'),
@@ -1574,9 +1655,11 @@ class STTJobRunner:
         el_s = max(0.01, float(payload['elapsed']))
         return {
             'source': payload['source_name'],
+            'video_id': payload.get('video_id', ''),
             'source_mode': payload.get('source_mode', SOURCE_MODES[0]),
             'model': payload['model_name'],
             'requested_model': payload.get('requested_model', payload['model_name']),
+            'actual_device': payload.get('actual_device', ''),
             'language': payload['detected_lang'],
             'track': target_track,
             'total_dur_ms': payload.get('total_dur_ms', 0),

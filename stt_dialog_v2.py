@@ -147,13 +147,14 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_speaker_mode = tk.StringVar(value=pr.get('speaker_mode', SSE.SPEAKER_MODES[0]))
         self.v_audio_opt = tk.BooleanVar(value=bool(pr.get('audio_optimize', True)))
         self.v_ocr_check = tk.BooleanVar(value=bool(pr.get('ocr_crosscheck', True)))
+        self.v_fusion_mode = tk.StringVar(value=pr.get('fusion_mode', SS.FUSION_MODES[0]))
 
         # Nâng cao (collapsible)
         self.v_pass3 = tk.BooleanVar(value=bool(pr.get('pass3_high_acc', False)))
         self.v_vad_thresh = tk.StringVar(value=str(pr.get('vad_threshold', 0.35)))
-        self.v_min_speech = tk.StringVar(value=str(pr.get('min_speech_ms', 100)))
-        self.v_min_sil = tk.StringVar(value=str(pr.get('min_silence_ms', 200)))
-        self.v_speech_pad = tk.StringVar(value=str(pr.get('speech_pad_ms', 250)))
+        self.v_min_speech = tk.StringVar(value=str(pr.get('min_speech_ms', 80)))
+        self.v_min_sil = tk.StringVar(value=str(pr.get('min_silence_ms', 180)))
+        self.v_speech_pad = tk.StringVar(value=str(pr.get('speech_pad_ms', 200)))
         self.v_max_chars_vi = tk.StringVar(value=str(pr.get('max_chars_vi', 38)))
         self.v_max_chars_cjk = tk.StringVar(value=str(pr.get('max_chars_cjk', 14)))
         self.v_target_cps = tk.StringVar(value=str(pr.get('target_cps_vi', 18)))
@@ -377,6 +378,11 @@ class ManualSTTDialog(tk.Toplevel):
         ttk.Combobox(r_spk, textvariable=self.v_speaker_mode, state='readonly', width=18,
                      values=list(SSE.SPEAKER_MODES)).pack(side='right')
 
+        r_fus = tk.Frame(self.adv_frame, bg=p['secondary_panel_bg']); r_fus.pack(fill='x', pady=(1, 3))
+        tk.Label(r_fus, text='Chế độ ASR/OCR:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -9)).pack(side='left')
+        ttk.Combobox(r_fus, textvariable=self.v_fusion_mode, state='readonly', width=22,
+                     values=list(SS.FUSION_MODES)).pack(side='right')
+
         def _adv_row(label, var):
             rf = tk.Frame(self.adv_frame, bg=p['secondary_panel_bg']); rf.pack(fill='x', pady=1)
             tk.Label(rf, text=label, bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -9)).pack(side='left')
@@ -460,21 +466,19 @@ class ManualSTTDialog(tk.Toplevel):
         self._apply_tv_style()
         tv_f = tk.Frame(right, bg=p['secondary_panel_bg'])
         tv_f.pack(fill='both', expand=True, pady=(0, 4))
-        self.tv = ttk.Treeview(tv_f, columns=('idx', 'a', 'b', 'spk', 'txt', 'src', 'st'), show='headings', selectmode='browse', style='DMStt.Treeview', height=8)
+        self.tv = ttk.Treeview(tv_f, columns=('idx', 'tc', 'spk', 'txt', 'ocr', 'st'), show='headings', selectmode='browse', style='DMStt.Treeview', height=8)
         self.tv.heading('idx', text='STT')
-        self.tv.heading('a', text='Bắt đầu')
-        self.tv.heading('b', text='Kết thúc')
-        self.tv.heading('spk', text='Nhân vật')
-        self.tv.heading('txt', text='Nội dung nhận diện')
-        self.tv.heading('src', text='Nguồn')
+        self.tv.heading('tc', text='Thời gian')
+        self.tv.heading('spk', text='Người nói')
+        self.tv.heading('txt', text='Lời thoại gốc')
+        self.tv.heading('ocr', text='OCR đối chiếu')
         self.tv.heading('st', text='Trạng thái')
-        self.tv.column('idx', width=36, minwidth=32, stretch=False, anchor='center')
-        self.tv.column('a', width=76, minwidth=68, stretch=False, anchor='center')
-        self.tv.column('b', width=76, minwidth=68, stretch=False, anchor='center')
-        self.tv.column('spk', width=72, minwidth=62, stretch=False, anchor='center')
-        self.tv.column('txt', width=240, minwidth=140, stretch=True)
-        self.tv.column('src', width=54, minwidth=46, stretch=False, anchor='center')
-        self.tv.column('st', width=82, minwidth=70, stretch=False, anchor='center')
+        self.tv.column('idx', width=34, minwidth=30, stretch=False, anchor='center')
+        self.tv.column('tc', width=118, minwidth=100, stretch=False, anchor='center')
+        self.tv.column('spk', width=72, minwidth=60, stretch=False, anchor='center')
+        self.tv.column('txt', width=205, minwidth=130, stretch=True)
+        self.tv.column('ocr', width=140, minwidth=90, stretch=True)
+        self.tv.column('st', width=78, minwidth=68, stretch=False, anchor='center')
         sb_tv = ttk.Scrollbar(tv_f, orient='vertical', command=self.tv.yview)
         self.tv.configure(yscrollcommand=sb_tv.set)
         sb_tv.pack(side='right', fill='y')
@@ -496,8 +500,14 @@ class ManualSTTDialog(tk.Toplevel):
         tk.Label(r_ed, text='Sửa:', bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(side='left')
         ent_ed = tk.Entry(r_ed, textvariable=self.v_edit_cue, bg=p['input_bg'], fg=p['text_primary'],
                           insertbackground=p['text_primary'], bd=0, font=('Segoe UI', -11))
-        ent_ed.pack(side='left', fill='x', expand=True, padx=(4, 0), ipady=3)
+        ent_ed.pack(side='left', fill='x', expand=True, padx=(4, 4), ipady=3)
         ent_ed.bind('<KeyRelease>', self._on_edit_cue_live)
+        for bt_txt, bt_cmd in (('✂ Tách', self._split_selected_cue), ('⊕ Gộp', self._merge_selected_with_next), ('↺ Gốc', self._restore_selected_cue)):
+            tk.Button(
+                r_ed, text=bt_txt, command=bt_cmd, bg=p['card_bg'], fg=p['text_secondary'],
+                bd=0, highlightthickness=1, highlightbackground=p['border_secondary'],
+                padx=5, pady=2, cursor='hand2', font=('Segoe UI Semibold', -9),
+            ).pack(side='left', padx=(2, 0))
 
         # Progress & Post-STT Summary Card (§15, §16)
         self.done_card = tk.Frame(right, bg=p['accent_bg'], padx=10, pady=6,
@@ -726,7 +736,11 @@ class ManualSTTDialog(tk.Toplevel):
             txt = (c.get('text') or '').replace('\n', ' ')[:90]
             if not txt and c.get('stt_status') == 'review':
                 txt = '[Vùng có tiếng nói — nhấn để nghe & nhập]'
-            return (str(idx0), _fmt_tc(c['a']), _fmt_tc(c['b']), spk, txt, self._cue_source_badge(c), self._cue_status_badge(c))
+            ocr_t = (c.get('raw_ocr_text') or '').replace('\n', ' ')[:60]
+            if not ocr_t:
+                ocr_t = '—' if self._cue_source_badge(c) == 'STT' else self._cue_source_badge(c)
+            tc_s = f'{_fmt_tc(c["a"])[:-2]}–{_fmt_tc(c["b"])[:-2]}'
+            return (str(idx0), tc_s, spk, txt, ocr_t, self._cue_status_badge(c))
 
         for idx0, c in shown[:80]:
             self.tv.insert('', 'end', iid=c['id'], values=_row_vals(idx0, c))
@@ -779,7 +793,9 @@ class ManualSTTDialog(tk.Toplevel):
                 spk = c.get('speaker_id') or c.get('role') or 'SPEAKER_01'
                 cur_v = self.tv.item(c['id'], 'values')
                 idx_s = cur_v[0] if cur_v else ''
-                self.tv.item(c['id'], values=(idx_s, _fmt_tc(c['a']), _fmt_tc(c['b']), spk, nt[:90], self._cue_source_badge(c), self._cue_status_badge(c)))
+                ocr_s = cur_v[4] if len(cur_v) > 4 else '—'
+                tc_s = f'{_fmt_tc(c["a"])[:-2]}–{_fmt_tc(c["b"])[:-2]}'
+                self.tv.item(c['id'], values=(idx_s, tc_s, spk, nt[:90], ocr_s, self._cue_status_badge(c)))
             if hasattr(self.ui, '_update_tl_clip_label_inplace'):
                 self.ui._update_tl_clip_label_inplace(c)
 
@@ -795,7 +811,82 @@ class ManualSTTDialog(tk.Toplevel):
             if self.tv.exists(c['id']):
                 cur_v = self.tv.item(c['id'], 'values')
                 idx_s = cur_v[0] if cur_v else ''
-                self.tv.item(c['id'], values=(idx_s, _fmt_tc(c['a']), _fmt_tc(c['b']), nsp, (c.get('text') or '')[:90], self._cue_source_badge(c), self._cue_status_badge(c)))
+                ocr_s = cur_v[4] if len(cur_v) > 4 else '—'
+                tc_s = f'{_fmt_tc(c["a"])[:-2]}–{_fmt_tc(c["b"])[:-2]}'
+                self.tv.item(c['id'], values=(idx_s, tc_s, nsp, (c.get('text') or '')[:90], ocr_s, self._cue_status_badge(c)))
+
+    def _split_selected_cue(self):
+        """Split selected subtitle clip into two at midpoint (atomic Undo, §16)."""
+        if not self._sel_cue_id:
+            return
+        trk = self.v_track.get()
+        c = next((x for x in C.subtitles(self.ui.m, trk) if x['id'] == self._sel_cue_id), None)
+        if not c or (int(c['b']) - int(c['a'])) < 240:
+            return
+        txt = (c.get('text') or '').strip()
+        mid_t = (int(c['a']) + int(c['b'])) // 2
+        if ' ' in txt:
+            toks = txt.split(' ')
+            h = max(1, len(toks) // 2)
+            t1, t2 = ' '.join(toks[:h]), ' '.join(toks[h:])
+        else:
+            h = max(1, len(txt) // 2)
+            t1, t2 = txt[:h], txt[h:]
+        self.ui.mark()
+        old_b = int(c['b'])
+        c['b'] = mid_t
+        c['text'] = t1
+        c['manual'] = True
+        nc = C.clip(
+            trk, mid_t, old_b, t2 or t1,
+            role=c.get('role', 'SPEAKER_01'), speaker_id=c.get('speaker_id', 'SPEAKER_01'),
+            raw_text=t2 or t1, raw_asr_text=t2 or t1, raw_ocr_text=c.get('raw_ocr_text', ''),
+            stt_status='ok', manual=True,
+        )
+        self.ui.m['clips'].append(nc)
+        self._refresh_sub_list(force=True)
+        if hasattr(self.ui, 'commit_ai_batch'):
+            self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+
+    def _merge_selected_with_next(self):
+        """Merge selected subtitle clip with the immediate next clip on the same track (atomic Undo, §16)."""
+        if not self._sel_cue_id:
+            return
+        trk = self.v_track.get()
+        cues = C.subtitles(self.ui.m, trk)
+        idx = next((i for i, x in enumerate(cues) if x['id'] == self._sel_cue_id), -1)
+        if idx < 0 or idx + 1 >= len(cues):
+            return
+        c1, c2 = cues[idx], cues[idx + 1]
+        self.ui.mark()
+        sep = '' if SSE.is_cjk_text(c1.get('text', '')) else ' '
+        c1['b'] = max(int(c1['b']), int(c2['b']))
+        c1['text'] = ((c1.get('text') or '').strip() + sep + (c2.get('text') or '').strip()).strip()
+        c1['manual'] = True
+        if c2 in self.ui.m['clips']:
+            self.ui.m['clips'].remove(c2)
+        self._refresh_sub_list(force=True)
+        if hasattr(self.ui, 'commit_ai_batch'):
+            self.ui.commit_ai_batch(tracks_changed=[trk], preserve_playhead=True, keep_player_running=True)
+
+    def _restore_selected_cue(self):
+        """Restore selected cue back to its original raw_asr_text / raw_text before manual edits (§16)."""
+        if not self._sel_cue_id:
+            return
+        trk = self.v_track.get()
+        c = next((x for x in C.subtitles(self.ui.m, trk) if x['id'] == self._sel_cue_id), None)
+        if not c:
+            return
+        orig = (c.get('raw_asr_text') or c.get('raw_text') or '').strip()
+        if not orig:
+            return
+        self.ui.mark()
+        c['text'] = orig
+        c['manual'] = False
+        self.v_edit_cue.set(orig)
+        self._refresh_sub_list(force=True)
+        if hasattr(self.ui, '_update_tl_clip_label_inplace'):
+            self.ui._update_tl_clip_label_inplace(c)
 
     # =========================================================================
     # SINGLE-CUE & SUSPICIOUS-REGION RE-TRANSCRIBE (§09, §15, §16)
@@ -1213,7 +1304,7 @@ class ManualSTTDialog(tk.Toplevel):
 
         lang_code = dict(self._SS.LANGUAGES).get(self.v_lang.get(), 'auto')
         cfg = {
-            'source_file': src, 'source_mode': src_mode, 'stream_idx': 0,
+            'source_file': src, 'source_mode': src_mode, 'fusion_mode': self.v_fusion_mode.get(), 'stream_idx': 0,
             'tl_start_ms': tl_a, 'tl_end_ms': tl_b,
             'src_in_ms': src_in, 'src_dur_ms': src_dur, 'speed': spd,
             'source_clip_id': cid, 'lang_code': lang_code, 'engine': self.v_engine.get(),
@@ -1301,6 +1392,7 @@ class ManualSTTDialog(tk.Toplevel):
         el = float(report.get('elapsed', 0.0))
         spd_x = float(report.get('speed_x', 0.0))
         mod_ran = usum.get('model_name') or report.get('model', '')
+        dev_ran = report.get('actual_device') or self.v_device.get()
 
         self.stats_lbl.configure(
             text=f"{_fmt_dur_short(report.get('total_dur_ms', 0))} • {added}/{tot} câu • Ngắn: {sh1} • NV: {spk_n} • Kiểm tra: {rev} • {spd_x:.1f}x"
@@ -1315,7 +1407,7 @@ class ManualSTTDialog(tk.Toplevel):
         self.done_body.configure(text=(
             f"Thời lượng: {_fmt_dur_short(report.get('total_dur_ms', 0))}  •  Tổng: {tot} câu (đã ghi {added} vào {trk})  •  Xử lý: {el:.1f}s ({spd_x:.1f}×)\n"
             f"Câu <1s: {sh1} (dưới 0.5s: {sh05})  •  Vùng thoại VAD: {vad_n}  •  Khôi phục: {rec_n}  •  Trùng đã lọc: {dup_n}\n"
-            f"Nhân vật: {spk_n}  •  Cần kiểm tra: {rev}  •  Vùng chưa có chữ: {unc_n}  •  Model: {mod_ran}"
+            f"Nhân vật: {spk_n}  •  Cần kiểm tra: {rev}  •  Vùng thiếu: {unc_n}  •  Model: {mod_ran} ({dev_ran})"
         ))
         self._refresh_sub_list(force=True)
         self._log(f"✓ Hoàn tất trong {el:.1f}s ({spd_x:.1f}×) — Track {trk} (+{added}/{tot} câu, ngắn<1s: {sh1}, kiểm tra: {rev}, thiếu: {unc_n}, model: {mod_ran}).")

@@ -52,7 +52,7 @@ DEFAULT_VAD_PARAMS = {
     'threshold': 0.35,
     'min_speech_duration_ms': 80,
     'min_silence_duration_ms': 180,
-    'speech_pad_ms': 150,
+    'speech_pad_ms': 200,
 }
 
 DEFAULT_SEG_PARAMS = {
@@ -95,6 +95,7 @@ ZH_INTERJECTIONS = frozenset({
     '哈', '嘿', '妈', '爸', '哥', '姐', '弟', '妹', '停', '救命', '让开',
     '别动', '小心', '快', '来', '去', '对', '错', '行', '别', '滚', '闭嘴',
     '听着', '看', '这', '那', '真的', '没有', '好了', '够了', '放手', '放开',
+    '太好了', '放炮', '好的', '行了', '对啊', '是的', '没错', '走吧', '快走',
 })
 
 EN_INTERJECTIONS = frozenset({
@@ -1720,22 +1721,123 @@ def _get_rapidocr():
     return _RAPIDOCR_INST
 
 
+def compute_video_id(video_path: str) -> str:
+    """Stable unique video_id derived from canonical path + size + mtime so stale cache/workers
+    from a previous video can NEVER bleed into a newly opened video (§01 #5, #19, §04)."""
+    p = Path(video_path or '')
+    try:
+        st = p.stat()
+        raw = f'{p.resolve()}|{st.st_size}|{st.st_mtime_ns}'
+    except Exception:
+        raw = str(p)
+    return hashlib.sha256(raw.encode('utf-8', errors='replace')).hexdigest()[:16]
+
+
+def detect_subtitle_roi_band(video_path: str, start_ms: int = 0, end_ms: int = 0) -> tuple[float, float, float, float]:
+    """Auto-detect the real subtitle ROI band (x0, x1, y0, y1) in normalized [0..1] coords (§06).
+    Supports 9:16 vertical (prioritizing X 4%–96%, Y 58%–76% like S01E117_DM.mp4), 16:9 horizontal,
+    1:1 square, letterboxed, and mid-screen subtitles while ignoring static watermarks."""
+    import cv2
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return (0.04, 0.96, 0.72, 0.96)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    dur_ms = int(round((total_frames / max(1.0, fps)) * 1000.0)) if total_frames > 0 else 0
+    is_vertical = (h > w and w > 0)
+
+    # Candidate bands (x0, x1, y0, y1): vertical videos prioritize Y 58%-76% (covers 60%-74%)
+    if is_vertical:
+        candidates = [
+            (0.04, 0.96, 0.58, 0.76),  # Primary vertical subtitle band (§06: X 4-96%, Y 60-74%)
+            (0.04, 0.96, 0.74, 0.94),  # Lower vertical band
+            (0.04, 0.96, 0.42, 0.60),  # Mid-screen vertical band
+        ]
+    else:
+        candidates = [
+            (0.05, 0.95, 0.72, 0.96),  # Primary horizontal bottom band
+            (0.05, 0.95, 0.55, 0.76),  # Raised / letterboxed horizontal band
+            (0.05, 0.95, 0.35, 0.56),  # Mid-screen horizontal band
+        ]
+
+    a_lim = max(0, int(start_ms))
+    b_lim = int(end_ms) if end_ms > a_lim else dur_ms
+    if b_lim <= a_lim:
+        cap.release()
+        return candidates[0]
+
+    try:
+        ocr = _get_rapidocr()
+    except Exception:
+        cap.release()
+        return candidates[0]
+
+    n_probes = 6
+    step = max(300, (b_lim - a_lim) // (n_probes + 1))
+    scores = {idx: {'hits': 0, 'unique_texts': set()} for idx in range(len(candidates))}
+    for k in range(1, n_probes + 1):
+        t = min(b_lim - 100, a_lim + k * step)
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(t))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+        fh, fw = frame.shape[:2]
+        for idx, (x0, x1, y0, y1) in enumerate(candidates):
+            crop = frame[int(fh * y0):int(fh * y1), int(fw * x0):int(fw * x1)]
+            if crop.size == 0:
+                continue
+            try:
+                res, _ = ocr(crop)
+            except Exception:
+                res = None
+            lines = [str(r[1]).strip() for r in (res or []) if len(r) >= 3 and float(r[2]) >= 0.65 and str(r[1]).strip()]
+            txt = ' '.join(lines).strip()
+            if txt:
+                scores[idx]['hits'] += 1
+                scores[idx]['unique_texts'].add(re.sub(r'\s+', '', txt))
+    cap.release()
+
+    # Best band = highest number of CHANGING text states (static watermark has <=1 unique text!)
+    best_idx = 0
+    best_score = -1
+    for idx, sc in scores.items():
+        uniq_n = len(sc['unique_texts'])
+        # Strongly reward changing text states (real subtitles change over time; watermarks stay static)
+        val = (uniq_n * 3) + sc['hits'] if uniq_n >= 2 else (sc['hits'] if uniq_n == 1 else 0)
+        if val > best_score:
+            best_score = val
+            best_idx = idx
+    return candidates[best_idx]
+
+
 def extract_hardsub_ocr_cues(
     video_path: str,
     start_ms: int = 0,
     end_ms: int = 0,
-    sample_fps: float = 4.0,
+    sample_fps: float = 5.0,
+    roi_band: Optional[tuple[float, float, float, float]] = None,
+    refine_boundaries: bool = True,
     cancel_ev: Optional[threading.Event] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> list[dict]:
-    """Extract hardcoded bottom-band subtitles via offline RapidOCR ONNX with frame-diff skipping
-    so watermarks/logos in top corners are ignored and identical frames are not re-OCR'd (§09)."""
+    """Smart Auto-ROI hardsub OCR extractor (§06):
+    - Auto-detects subtitle band (9:16 vertical X 4-96% Y 58-76%, 16:9 bottom/mid, 1:1 square).
+    - Skips OCR inference on unchanged frames (fast!).
+    - Selects sharpest frame (Laplacian variance) per subtitle state.
+    - Filters static watermarks/logos (text repeated unchanged across >65% of duration).
+    - Optionally refines state transitions down to frame grid (~40ms at 25 FPS)."""
     import cv2
     ocr = _get_rapidocr()
+    band_coords = roi_band or detect_subtitle_roi_band(video_path, start_ms=start_ms, end_ms=end_ms)
+    x0, x1, y0, y1 = band_coords
+
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return []
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    frame_step_ms = max(25, int(round(1000.0 / max(10.0, fps))))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     dur_ms = int(round((total_frames / max(1.0, fps)) * 1000.0)) if total_frames > 0 else 0
     a_lim = max(0, int(start_ms))
@@ -1744,45 +1846,97 @@ def extract_hardsub_ocr_cues(
         cap.release()
         return []
 
-    step_ms = max(150, int(round(1000.0 / max(1.0, sample_fps))))
+    step_ms = max(80, int(round(1000.0 / max(1.0, sample_fps))))
     prev_small = None
     last_text = ''
+    last_conf = 0.0
     cues: list[dict] = []
     cur_cue = None
+    cur_best_sharp = -1.0
+    text_sample_counts: dict[str, int] = {}
+    total_samples = 0
+
+    def _read_crop(ts_ms: float):
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(ts_ms))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return None, None, 0.0
+        fh, fw = frame.shape[:2]
+        crop = frame[int(fh * y0):int(fh * y1), int(fw * x0):int(fw * x1)]
+        if crop.size == 0:
+            return None, None, 0.0
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        _, mask = cv2.threshold(gray, 190, 255, cv2.THRESH_BINARY)
+        small = cv2.resize(mask, (128, 32), interpolation=cv2.INTER_AREA)
+        return crop, small, sharp
+
+    def _ocr_crop(crop):
+        res, _ = ocr(crop)
+        valid = [(str(r[1]).strip(), float(r[2])) for r in (res or []) if len(r) >= 3 and float(r[2]) >= 0.60 and str(r[1]).strip()]
+        if not valid:
+            return '', 0.0
+        txt = ' '.join(v[0] for v in valid).strip()
+        avg_c = sum(v[1] for v in valid) / len(valid)
+        return txt, round(avg_c, 3)
+
     t = a_lim
     while t < b_lim:
         if cancel_ev is not None and cancel_ev.is_set():
             break
-        cap.set(cv2.CAP_PROP_POS_MSEC, float(t))
-        ok, frame = cap.read()
-        if not ok or frame is None:
+        crop, small, sharp = _read_crop(t)
+        if crop is None:
             break
-        fh, fw = frame.shape[:2]
-        band = frame[int(fh * 0.72):int(fh * 0.96), int(fw * 0.06):int(fw * 0.94)]
-        gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
-        _, mask = cv2.threshold(gray, 195, 255, cv2.THRESH_BINARY)
-        small = cv2.resize(mask, (128, 32), interpolation=cv2.INTER_AREA)
-
-        changed = (prev_small is None) or (float(np.mean(np.abs(small.astype(np.float32) - prev_small.astype(np.float32)))) >= 8.0)
+        total_samples += 1
+        changed = (prev_small is None) or (float(np.mean(np.abs(small.astype(np.float32) - prev_small.astype(np.float32)))) >= 6.5)
         if changed:
             prev_small = small
-            res, _ = ocr(band)
-            lines = [str(r[1]).strip() for r in (res or []) if len(r) >= 3 and float(r[2]) >= 0.65 and str(r[1]).strip()]
-            txt = ' '.join(lines).strip()
-            last_text = txt
+            txt, conf = _ocr_crop(crop)
+            last_text, last_conf = txt, conf
+            cur_best_sharp = sharp
         else:
-            txt = last_text
+            txt, conf = last_text, last_conf
+            # If this frame is significantly sharper for an uncertain OCR cue, re-OCR once for sharper text (§06)
+            if cur_cue is not None and last_conf < 0.85 and sharp > cur_best_sharp * 1.35:
+                nt, nc = _ocr_crop(crop)
+                if nt and nc > last_conf:
+                    txt, conf = nt, nc
+                    last_text, last_conf = nt, nc
+                    cur_best_sharp = sharp
+                    cur_cue['text'] = nt
+                    cur_cue['raw_text'] = nt
+                    cur_cue['raw_ocr_text'] = nt
+                    cur_cue['confidence'] = nc
 
-        if txt:
-            if cur_cue is not None and re.sub(r'\s+', '', cur_cue['text']) == re.sub(r'\s+', '', txt):
-                cur_cue['end_ms'] = t + step_ms
+        norm_t = re.sub(r'\s+', '', txt)
+        if norm_t:
+            text_sample_counts[norm_t] = text_sample_counts.get(norm_t, 0) + 1
+            if cur_cue is not None and re.sub(r'\s+', '', cur_cue['text']) == norm_t:
+                cur_cue['end_ms'] = min(b_lim, t + step_ms)
             else:
                 if cur_cue is not None:
                     cues.append(cur_cue)
+                # Fine boundary refinement on transition (40ms grid at 25 FPS) (§06)
+                exact_start = t
+                if refine_boundaries and t > a_lim and step_ms > frame_step_ms * 2:
+                    lo, hi = max(a_lim, t - step_ms), t
+                    while hi - lo > frame_step_ms:
+                        mid = (lo + hi) // 2
+                        mc, _, _ = _read_crop(mid)
+                        if mc is None:
+                            break
+                        mt, _ = _ocr_crop(mc)
+                        if re.sub(r'\s+', '', mt) == norm_t:
+                            hi = mid
+                        else:
+                            lo = mid
+                    exact_start = hi
                 cur_cue = {
-                    'start_ms': t, 'end_ms': t + step_ms, 'text': txt, 'raw_text': txt,
-                    'confidence': 0.9, 'status': 'ok', 'reason': '',
+                    'start_ms': exact_start, 'end_ms': min(b_lim, t + step_ms),
+                    'text': txt, 'raw_text': txt, 'raw_ocr_text': txt,
+                    'confidence': conf or 0.88, 'status': 'ok', 'reason': '',
                     'speaker_id': 'SPEAKER_01', 'source_kind': 'ocr', 'words': [],
+                    'roi_band': list(band_coords),
                 }
         else:
             if cur_cue is not None:
@@ -1796,7 +1950,158 @@ def extract_hardsub_ocr_cues(
     if cur_cue is not None:
         cues.append(cur_cue)
     cap.release()
+
+    # Filter out static watermarks / channel logos appearing unchanged > 65% of all samples (§06)
+    if total_samples >= 8 and cues:
+        watermarks = {k for k, cnt in text_sample_counts.items() if (cnt / float(total_samples)) > 0.65}
+        if watermarks:
+            cues = [c for c in cues if re.sub(r'\s+', '', c['text']) not in watermarks]
+
     return cues
+
+
+# ── INTELLIGENT ASR + OCR CROSS-VERIFICATION & FUSION (§04, §07) ─────────────
+_ZH_NEG_CHARS = frozenset({'不', '没', '别', '无', '非', '未', '莫'})
+_DIGIT_OR_ZH_NUM_RE = re.compile(r'[\d一二两三四五六七八九十百千万]+')
+
+
+def _text_similarity_ratio(a: str, b: str) -> float:
+    sa = re.sub(r'[\s\W_]+', '', (a or '').lower())
+    sb = re.sub(r'[\s\W_]+', '', (b or '').lower())
+    if not sa or not sb:
+        return 0.0
+    if sa == sb:
+        return 1.0
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, sa, sb).ratio()
+
+
+def fuse_asr_and_ocr_cues(
+    asr_cues: list[dict],
+    ocr_cues: list[dict],
+    fusion_mode: str = 'hybrid',
+) -> tuple[list[dict], list[dict]]:
+    """Cross-verify ASR & OCR cues supporting 1-to-many and many-to-1 matching (§07).
+    Modes:
+      - 'hybrid' (default): agree -> confirm; conflict on numbers/negations/meaning -> flag review;
+                            OCR-only region -> return in ocr_missing_asr_regions for 1.5s padded re-scan.
+      - 'asr_first': prioritize spoken ASR dialogue, attach OCR reference.
+      - 'ocr_first': prioritize on-screen OCR text when OCR is high-confidence.
+    Returns (fused_cues, ocr_missing_asr_regions)."""
+    fused = [dict(c) for c in (asr_cues or [])]
+    if not ocr_cues:
+        for c in fused:
+            c.setdefault('raw_asr_text', c.get('text', ''))
+            c.setdefault('raw_ocr_text', '')
+            c.setdefault('verified_source_text', c.get('text', ''))
+            c.setdefault('ocr_match_status', 'asr_only')
+        return fused, []
+
+    used_ocr = set()
+    for c in fused:
+        ca, cb = int(c.get('start_ms', 0)), int(c.get('end_ms', 0))
+        asr_txt = (c.get('text') or '').strip()
+        c['raw_asr_text'] = asr_txt
+        matched_ocr = []
+        for oi, oc in enumerate(ocr_cues):
+            oa, ob = int(oc.get('start_ms', 0)), int(oc.get('end_ms', 0))
+            ov = min(cb, ob) - max(ca, oa)
+            if ov >= 80 or (abs(ca - oa) <= 250 and abs(cb - ob) <= 450):
+                matched_ocr.append((oi, oc))
+                used_ocr.add(oi)
+        if not matched_ocr:
+            c['raw_ocr_text'] = ''
+            c['verified_source_text'] = asr_txt
+            c['ocr_match_status'] = 'asr_only'
+            continue
+
+        ocr_txt = ' '.join((oc.get('text') or '').strip() for _, oc in matched_ocr).strip()
+        c['raw_ocr_text'] = ocr_txt
+        asr_cjk = is_cjk_text(asr_txt)
+        ocr_cjk = is_cjk_text(ocr_txt)
+        if asr_txt and ocr_txt and (asr_cjk != ocr_cjk):
+            # Language mismatch between audio and on-screen subtitle (§04) — NEVER mix them!
+            c['ocr_match_status'] = 'lang_mismatch'
+            c['verified_source_text'] = ocr_txt if fusion_mode == 'ocr_first' else asr_txt
+            c['status'] = 'review'
+            c['reason'] = 'Lệch ngôn ngữ giữa âm thanh (STT) và phụ đề cứng (OCR)'
+            continue
+
+        sim = _text_similarity_ratio(asr_txt, ocr_txt)
+        asr_neg = any(ch in asr_txt for ch in _ZH_NEG_CHARS)
+        ocr_neg = any(ch in ocr_txt for ch in _ZH_NEG_CHARS)
+        asr_nums = set(_DIGIT_OR_ZH_NUM_RE.findall(asr_txt))
+        ocr_nums = set(_DIGIT_OR_ZH_NUM_RE.findall(ocr_txt))
+        critical_conflict = (asr_neg != ocr_neg) or (bool(asr_nums or ocr_nums) and asr_nums != ocr_nums)
+
+        if sim >= 0.72 and not critical_conflict:
+            c['ocr_match_status'] = 'agreed'
+            c['verified_source_text'] = ocr_txt if fusion_mode == 'ocr_first' else asr_txt
+            if fusion_mode == 'ocr_first' and ocr_txt:
+                c['text'] = ocr_txt
+                c['source_kind'] = 'hybrid'
+        elif fusion_mode == 'ocr_first' and ocr_txt:
+            c['ocr_match_status'] = 'ocr_preferred'
+            c['verified_source_text'] = ocr_txt
+            c['text'] = ocr_txt
+            c['source_kind'] = 'hybrid'
+        elif fusion_mode == 'asr_first':
+            c['ocr_match_status'] = 'asr_preferred'
+            c['verified_source_text'] = asr_txt
+        else:
+            c['ocr_match_status'] = 'conflict'
+            c['verified_source_text'] = asr_txt
+            if critical_conflict or sim < 0.35:
+                c['status'] = 'review'
+                c['reason'] = 'ASR và OCR khác biệt (tên riêng / số lượng / phủ định) — cần đối chiếu'
+
+    # Regions where OCR clearly detected on-screen subtitle text but ASR missed it (§05, §07)
+    ocr_missing_asr = []
+    for oi, oc in enumerate(ocr_cues):
+        if oi not in used_ocr and (oc.get('text') or '').strip():
+            ocr_missing_asr.append({
+                'start_ms': int(oc['start_ms']),
+                'end_ms': int(oc['end_ms']),
+                'ocr_text': oc['text'].strip(),
+                'kind': 'ocr_missing_asr',
+            })
+    return fused, ocr_missing_asr
+
+
+def normalize_stt_segment_schema(
+    cue: dict,
+    *,
+    video_id: str = '',
+    index_no: int = 1,
+    source_language: str = 'auto',
+    model_used: str = '',
+    revision: int = 1,
+) -> dict:
+    """Ensure every STT segment carries the full §04 structured data contract."""
+    a_ms = int(cue.get('tl_a', cue.get('start_ms', cue.get('a', 0))))
+    b_ms = int(cue.get('tl_b', cue.get('end_ms', cue.get('b', a_ms))))
+    raw_asr = str(cue.get('raw_asr_text', cue.get('raw_text', cue.get('text', ''))))
+    raw_ocr = str(cue.get('raw_ocr_text', ''))
+    ver_src = str(cue.get('verified_source_text', cue.get('text', raw_asr)))
+    out = dict(cue)
+    out.update({
+        'segment_id': cue.get('segment_id') or f'{video_id or "vid"}_{index_no:04d}_{a_ms}',
+        'video_id': video_id,
+        'start_time': a_ms,
+        'end_time': b_ms,
+        'source_language': source_language,
+        'raw_asr_text': raw_asr,
+        'raw_ocr_text': raw_ocr,
+        'verified_source_text': ver_src,
+        'translated_text': str(cue.get('translated_text', '')),
+        'speaker_id': cue.get('speaker_id') or 'SPEAKER_01',
+        'confidence': cue.get('confidence'),
+        'model_used': model_used or cue.get('model_used', ''),
+        'review_status': cue.get('status', cue.get('stt_status', 'ok')),
+        'manual_edited': bool(cue.get('manual', cue.get('manual_edited', False))),
+        'revision': int(revision),
+    })
+    return out
 
 
 # ── REAL QWEN3-ASR LOCAL BACKEND ADAPTER (§02) ────────────────────────────────

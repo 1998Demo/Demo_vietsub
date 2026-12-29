@@ -227,3 +227,6 @@
 
 ## v5.30.0 (2026-12-29 15:48:08)
 - feat: upgrade Smart STT engine with embedded sub/OCR routing, Qwen3-ASR resource manager, model fidelity and unified UI
+
+## v5.31.0 (2026-12-29 16:11:45)
+- feat: add Auto-ROI Smart OCR, ASR+OCR fusion, 15-field segment schema, 1.5s recovery, glossary/title-case checks and inline split/merge/restore

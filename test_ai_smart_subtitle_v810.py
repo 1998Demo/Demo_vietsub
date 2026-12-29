@@ -150,6 +150,90 @@ class AISmartSubtitleUnitTests(unittest.TestCase):
         self.assertEqual(len(SS.SOURCE_MODES), 5)
         self.assertEqual(SS.SOURCE_MODES[0], 'Tự động thông minh')
         self.assertEqual(SS.SPEED_MODES, ('Nhanh', 'Cân bằng', 'Chính xác cao'))
+        self.assertEqual(SS.CONFLICT_MODES[0], 'Quét và sửa toàn bộ phụ đề thông minh')
+        self.assertEqual(len(SS.FUSION_MODES), 3)
+
+    def test_08_zh_interjections_and_non_overlapping_repeats_preserved(self):
+        """All §05 short ZH interjections & two valid non-overlapping repeats must be preserved."""
+        for tok in ('好', '嗯', '啊', '对', '不', '喂', '走', '快', '什么', '太好了', '放炮'):
+            self.assertTrue(SSE.is_protected_interjection(tok), f'Not protected: {tok}')
+        cues = [
+            {'start_ms': 36000, 'end_ms': 36300, 'text': '好', 'confidence': 0.55, 'speaker_id': 'SPEAKER_01', 'words': []},
+            {'start_ms': 36400, 'end_ms': 37200, 'text': '快准备鞭炮', 'confidence': 0.85, 'speaker_id': 'SPEAKER_02', 'words': []},
+            {'start_ms': 37500, 'end_ms': 38400, 'text': '快准备鞭炮', 'confidence': 0.88, 'speaker_id': 'SPEAKER_01', 'words': []},
+            {'start_ms': 42200, 'end_ms': 42650, 'text': '放炮', 'confidence': 0.60, 'speaker_id': 'SPEAKER_01', 'words': []},
+        ]
+        cleaned, _ = SSE.smart_clean_stt_cues(cues, enabled=True, protect_short=True, protect_interjections=True)
+        self.assertEqual(len(cleaned), 4)
+        self.assertEqual([c['text'] for c in cleaned], ['好', '快准备鞭炮', '快准备鞭炮', '放炮'])
+
+    def test_09_asr_ocr_fusion_and_segment_schema(self):
+        asr = [
+            {'start_ms': 3000, 'end_ms': 5000, 'text': '峰哥来了', 'confidence': 0.9},
+            {'start_ms': 6000, 'end_ms': 8500, 'text': '钓场来了三辆车', 'confidence': 0.8},
+            {'start_ms': 11500, 'end_ms': 13500, 'text': 'Anh Phong đến rồi', 'confidence': 0.8},
+        ]
+        ocr = [
+            {'start_ms': 3050, 'end_ms': 4950, 'text': '峰哥来了', 'confidence': 0.95},
+            {'start_ms': 6050, 'end_ms': 8400, 'text': '钓场来了两辆车', 'confidence': 0.92},
+            {'start_ms': 11600, 'end_ms': 13400, 'text': '太好了不用等了', 'confidence': 0.93},
+            {'start_ms': 42200, 'end_ms': 42700, 'text': '放炮', 'confidence': 0.91},
+        ]
+        fused, missing = SSE.fuse_asr_and_ocr_cues(asr, ocr, fusion_mode='hybrid')
+        self.assertEqual(fused[0]['ocr_match_status'], 'agreed')
+        self.assertEqual(fused[1]['ocr_match_status'], 'conflict')  # 三辆车 vs 两辆车 -> flagged!
+        self.assertEqual(fused[1]['status'], 'review')
+        self.assertEqual(fused[2]['ocr_match_status'], 'lang_mismatch')  # VI audio vs ZH OCR -> flagged!
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0]['ocr_text'], '放炮')
+
+        seg = SSE.normalize_stt_segment_schema(fused[0], video_id='vid123', index_no=1, source_language='zh', model_used='whisper-large-v3-turbo')
+        for req_k in ('segment_id', 'video_id', 'start_time', 'end_time', 'source_language',
+                      'raw_asr_text', 'raw_ocr_text', 'verified_source_text', 'translated_text',
+                      'speaker_id', 'confidence', 'model_used', 'review_status', 'manual_edited', 'revision'):
+            self.assertIn(req_k, seg)
+
+    def test_10_translation_title_case_glossary_and_negation(self):
+        import translation_repair_engine as TRE
+        v = TRE.TranslationQualityValidator()
+        m = {
+            'video_glossary': {'峰哥': 'Anh Phong', '钓场': 'Khu câu cá'},
+            'clips': [
+                {'id': 's1_1', 'k': 'S1', 'a': 0, 'b': 2000, 'text': '峰哥去钓场了', 'pair': 'p1'},
+                {'id': 's2_1', 'k': 'S2', 'a': 0, 'b': 2000, 'text': 'Ông Phong đi ra ao rồi', 'pair': 'p1'},
+                {'id': 's1_2', 'k': 'S1', 'a': 2500, 'b': 4500, 'text': '终于不用等了', 'pair': 'p2'},
+                {'id': 's2_2', 'k': 'S2', 'a': 2500, 'b': 4500, 'text': 'Cuối cùng vẫn phải đợi', 'pair': 'p2'},
+                {'id': 's1_3', 'k': 'S1', 'a': 5000, 'b': 7500, 'text': '大家快过来看看', 'pair': 'p3'},
+                {'id': 's2_3', 'k': 'S2', 'a': 5000, 'b': 7500, 'text': 'Mọi Người Mau Qua Đây Xem Đi', 'pair': 'p3'},
+            ],
+        }
+        issues = v.validate_project(m, 'S1', 'S2')
+        by_id = {iss.s2_id: iss.codes for iss in issues}
+        self.assertIn('TRANS_011', by_id.get('s2_1', []))  # Glossary violation
+        self.assertIn('TRANS_013', by_id.get('s2_2', []))  # Negation loss
+        self.assertIn('TRANS_010', by_id.get('s2_3', []))  # Title-Case-Every-Word
+
+    def test_11_vertical_9_16_auto_roi_detection(self):
+        """Synthetic 1080x1920 25FPS vertical video with subtitle in Y 60-74% -> Auto-ROI selects vertical band."""
+        import cv2
+        import numpy as np
+        with tempfile.TemporaryDirectory(prefix='tunvn_vert_') as td:
+            mp4 = Path(td) / 'vert_9_16.mp4'
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            vw = cv2.VideoWriter(str(mp4), fourcc, 25.0, (540, 960))
+            for i in range(50):  # 2.0s at 25 FPS
+                img = np.zeros((960, 540, 3), dtype=np.uint8)
+                # Static top watermark
+                cv2.putText(img, 'CHANNEL_LOGO', (20, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (220, 220, 220), 2)
+                # Changing subtitle in Y 60%-74% (y=620..660)
+                txt = 'HELLO ONE' if i < 25 else 'HELLO TWO'
+                cv2.putText(img, txt, (90, 640), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3)
+                vw.write(img)
+            vw.release()
+            roi = SSE.detect_subtitle_roi_band(str(mp4))
+            # Vertical primary band should cover Y 60%-74% (y0 <= 0.60 and y1 >= 0.74)
+            self.assertLessEqual(roi[2], 0.60)
+            self.assertGreaterEqual(roi[3], 0.74)
 
 
 if __name__ == '__main__':

@@ -192,6 +192,7 @@ class TranslationQualityValidator:
         next_s2_text: str = '',
         prev_s1_text: str = '',
         protected_terms: Optional[set[str]] = None,
+        video_glossary: Optional[dict[str, str]] = None,
     ) -> Optional[TranslationCueIssue]:
         if s2_clip is not None and s2_clip.get('trans_warn_ignored'):
             return None
@@ -264,6 +265,21 @@ class TranslationQualityValidator:
                 if ('伤马' in src or '傷馬' in src) and re.search(r'\bthương\s+mã\b', tr, re.I):
                     codes.append('TRANS_010')
 
+                # TRANS_010: Abnormal Title-Case-Every-Word output (e.g. "Anh Phong Đang Đi Ra Khu Câu Cá") (§12)
+                vi_words = [w for w in re.findall(r'[A-Za-zÀ-ỹ]+', tr) if len(w) >= 2]
+                if len(vi_words) >= 5:
+                    cap_ratio = sum(1 for w in vi_words if w[0].isupper() and not w.isupper()) / float(len(vi_words))
+                    if cap_ratio >= 0.80:
+                        codes.append('TRANS_010')
+
+                # TRANS_011: Per-video proper-noun / terminology glossary consistency (§12)
+                if video_glossary:
+                    tr_low = tr.lower()
+                    for g_src, g_dst in video_glossary.items():
+                        if g_src and g_dst and (g_src in src) and (g_dst.lower() not in tr_low):
+                            codes.append('TRANS_011')
+                            break
+
                 # TRANS_013: Negation loss
                 if _SRC_NEG_RE.search(src) and not _VI_NEG_RE.search(tr):
                     codes.append('TRANS_013')
@@ -326,6 +342,7 @@ class TranslationQualityValidator:
 
         s2_by_pair = {c.get('pair'): c for c in s2_list if c.get('pair')}
         issues: list[TranslationCueIssue] = []
+        v_gloss = m.get('video_glossary') if isinstance(m.get('video_glossary'), dict) else None
 
         # Ghi đè S1 mode: S2 is empty, S1 holds translated text and immutable_s1_snapshot holds original source!
         has_imm_snap = bool((m.get('immutable_s1_snapshot') or {})) or any(c.get('immutable_source_text') for c in s1_list)
@@ -336,7 +353,7 @@ class TranslationQualityValidator:
                 prev_s2 = s1_list[i - 1].get('text', '') if i > 0 else ''
                 next_s2 = s1_list[i + 1].get('text', '') if i + 1 < len(s1_list) else ''
                 prev_s1 = resolve_immutable_source_text(m, s1_list[i - 1], None) if i > 0 else ''
-                iss = self.validate_single(fake_s1, c1, index_no=i + 1, prev_s2_text=prev_s2, next_s2_text=next_s2, prev_s1_text=prev_s1)
+                iss = self.validate_single(fake_s1, c1, index_no=i + 1, prev_s2_text=prev_s2, next_s2_text=next_s2, prev_s1_text=prev_s1, video_glossary=v_gloss)
                 if iss is not None:
                     iss.track_id = 'S1'
                     iss.s1_id = c1['id']
@@ -351,7 +368,7 @@ class TranslationQualityValidator:
                 prev_s2 = matched[i - 1].get('text', '') if (i > 0 and matched[i - 1]) else ''
                 next_s2 = matched[i + 1].get('text', '') if (i + 1 < len(matched) and matched[i + 1]) else ''
                 prev_s1 = s1_list[i - 1].get('text', '') if i > 0 else ''
-                iss = self.validate_single(c1, c2, index_no=i + 1, prev_s2_text=prev_s2, next_s2_text=next_s2, prev_s1_text=prev_s1)
+                iss = self.validate_single(c1, c2, index_no=i + 1, prev_s2_text=prev_s2, next_s2_text=next_s2, prev_s1_text=prev_s1, video_glossary=v_gloss)
                 if iss is not None:
                     issues.append(iss)
         else:
@@ -392,18 +409,35 @@ def snapshot_immutable_sources(m: dict, src_track: str = 'S1') -> int:
 
 
 def resolve_immutable_source_text(m: dict, s1_clip: Optional[dict], s2_clip: Optional[dict]) -> str:
-    """Return the true immutable source text even if S1 was overwritten in-place."""
+    """Return the true immutable source text even if S1 was overwritten in-place (§04)."""
     snap = (m or {}).get('immutable_s1_snapshot') or {}
     for c in (s1_clip, s2_clip):
         if c is None:
             continue
-        imm = (c.get('immutable_source_text') or '').strip()
-        if imm:
-            return imm
+        for key in ('immutable_source_text', 'verified_source_text', 'raw_asr_text'):
+            val = (c.get(key) or '').strip()
+            if val:
+                return val
         rec = snap.get(c.get('id', ''))
         if rec and rec.get('source_text'):
             return str(rec['source_text']).strip()
     return (s1_clip.get('text', '') if s1_clip else '').strip()
+
+
+def get_video_glossary(m: dict) -> dict[str, str]:
+    """Return per-video proper-noun & term glossary dictionary (§12)."""
+    g = (m or {}).get('video_glossary')
+    return dict(g) if isinstance(g, dict) else {}
+
+
+def set_video_glossary_term(m: dict, src_term: str, dst_term: str) -> dict[str, str]:
+    """Persist a proper-noun / term mapping into project memory without hardcoding (§12)."""
+    if not isinstance(m, dict):
+        return {}
+    g = m.setdefault('video_glossary', {})
+    if src_term and dst_term:
+        g[str(src_term).strip()] = str(dst_term).strip()
+    return dict(g)
 
 
 def build_repair_payload(
