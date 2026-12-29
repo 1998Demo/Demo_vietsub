@@ -909,18 +909,22 @@ class TimelineActionEngine:
     def open_ai_audio_sep_dialog(self, target_clip):
         if not target_clip:
             return
+        import bgm_stem_manager as BSM
+        local_onnx = BSM.find_local_onnx_sep_models()
+        demucs_py = BSM.find_demucs_python()
+        has_demucs_w = BSM.has_demucs_weights_cached('htdemucs')
         models = _discover_audio_sep_models()
         p = self.ui.tm.colors
         win = tk.Toplevel(self.ui.r, bg=p['modal_bg'])
         win.title('Tách Audio AI theo Segment — TunVN')
         win.transient(self.ui.r)
-        win.geometry('480x360')
+        win.geometry('500x380')
         self.ui.tm.register(win, bg='modal_bg')
         self.ui.tm.track_window(win)
 
         f = tk.Frame(win, bg=p['modal_bg'], padx=16, pady=12)
         f.pack(fill='both', expand=True)
-        tk.Label(f, text='Tách nguồn âm thanh AI (Vocals / Instrumental)', bg=p['modal_bg'], fg=p['text_primary'],
+        tk.Label(f, text='Tách nguồn âm thanh AI (Vocals / Nhạc nền BGM)', bg=p['modal_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -13)).pack(anchor='w')
         tk.Label(f, text=f"Segment: {E.stamp(target_clip['a'])} → {E.stamp(target_clip['b'])}",
                  bg=p['modal_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(anchor='w', pady=(2, 10))
@@ -934,35 +938,40 @@ class TimelineActionEngine:
         v_mode = tk.StringVar(value='Vocals + Instrumental')
         ttk.Combobox(row('Chế độ tách'), textvariable=v_mode,
                      values=['Tách giọng nói (Vocals)', 'Tách nhạc nền (Instrumental)', 'Vocals + Instrumental'],
-                     state='readonly', width=24).pack(side='left', fill='x', expand=True)
+                     state='readonly', width=26).pack(side='left', fill='x', expand=True)
 
-        mnames = [x[0] for x in models] if models else ['(Chưa cài model Demucs / MDX-Net)']
+        engine_choices = []
+        if 'mdx_inst_hq5' in local_onnx:
+            engine_choices.append(('UVR-MDX-NET Inst HQ5 (ONNX GPU DirectML)', 'mdx_inst_hq5'))
+        if 'mdx_inst_hq3' in local_onnx:
+            engine_choices.append(('UVR-MDX-NET Inst HQ3 (ONNX GPU DirectML)', 'mdx_inst_hq3'))
+        if 'mdx_kim_vocal2' in local_onnx:
+            engine_choices.append(('Kim Vocal 2 (ONNX GPU DirectML)', 'mdx_kim_vocal2'))
+        if 'htdemucs_onnx' in local_onnx:
+            engine_choices.append(('HTDemucs v4 (ONNX 4-stem Offline)', 'htdemucs_onnx'))
+        if demucs_py and has_demucs_w:
+            engine_choices.append(('Demucs v4 PyTorch (htdemucs)', 'htdemucs'))
+        engine_choices.append(('DSP Phổ Giọng Offline (Siêu nhanh)', 'dsp'))
+
+        mnames = [x[0] for x in engine_choices]
+        eng_by_label = dict(engine_choices)
         v_model = tk.StringVar(value=mnames[0])
-        ttk.Combobox(row('Model khả dụng'), textvariable=v_model, values=mnames, state='readonly', width=24).pack(side='left', fill='x', expand=True)
+        ttk.Combobox(row('Engine / Model'), textvariable=v_model, values=mnames, state='readonly', width=26).pack(side='left', fill='x', expand=True)
 
-        v_dev = tk.StringVar(value='CUDA (GPU)' if getattr(self.ui.hw_accel, 'has_nvidia', False) else 'CPU')
-        ttk.Combobox(row('Thiết bị'), textvariable=v_dev, values=['CPU', 'CUDA (GPU)'], state='readonly', width=24).pack(side='left', fill='x', expand=True)
+        v_dev = tk.StringVar(value='GPU DirectML / Tự động' if getattr(self.ui.hw_accel, 'has_nvidia', False) else 'CPU')
+        ttk.Combobox(row('Thiết bị'), textvariable=v_dev, values=['GPU DirectML / Tự động', 'CPU'], state='readonly', width=26).pack(side='left', fill='x', expand=True)
 
-        has_demucs_cli = bool(shutil.which('demucs'))
         msg = (
-            f"Đã phát hiện {len(models)} tệp model tách âm cục bộ."
-            if (models and has_demucs_cli)
-            else f"Tìm thấy {len(models)} tệp model trong models/, nhưng chưa cài gói chạy CLI `demucs` hoặc `audio-separator` trong .venv. Hệ thống sẽ không giả lập kết quả tách âm."
+            f"Sẵn sàng {len(local_onnx)} model AI tách nhạc nền ONNX cục bộ (tổng {len(models)} tệp trong models/). "
+            f"Kết quả lưu vào A3 (Nhạc nền) và A4 (Giọng gốc), không xóa âm thanh gốc."
         )
-        status_lbl = tk.Label(f, text=msg, bg=p['modal_bg'], fg=p['text_secondary'], wraplength=440, justify='left')
+        status_lbl = tk.Label(f, text=msg, bg=p['modal_bg'], fg=p['text_secondary'], wraplength=460, justify='left')
         status_lbl.pack(anchor='w', pady=12)
 
         def start():
-            if not has_demucs_cli:
-                mb.showinfo(
-                    'Thiếu thành phần tách Audio AI',
-                    'Chưa tìm thấy engine `demucs` khả dụng để chạy tách stem.\n'
-                    'Bạn có thể cài `pip install demucs` hoặc dùng "Tách Audio ra Track riêng" để trích xuất âm thanh chuẩn.',
-                    parent=win,
-                )
-                return
             btn_go.config(state='disabled')
-            status_lbl.config(text='Đang tách nguồn âm thanh AI cho segment…')
+            status_lbl.config(text='Đang tách nguồn âm thanh AI cho segment…', fg=p['accent'])
+            eng_key = eng_by_label.get(v_model.get(), 'auto')
 
             def work():
                 src = target_clip.get('file') or self.ui.m['file']
@@ -974,36 +983,50 @@ class TimelineActionEngine:
                     seg_wav = Path(td, 'seg.wav')
                     L.run(C.base() + ['-ss', f'{off_s:.3f}', '-t', f'{src_dur_s:.3f}', '-i', src,
                                       '-vn', '-ar', '44100', '-ac', '2', '-y', str(seg_wav)])
-                    out_dir = Path(td, 'sep')
-                    L.run(['demucs', '--two-stems=vocals', '-o', str(out_dir), str(seg_wav)], timeout=300)
-                    voc = next(out_dir.rglob('vocals.wav'), None)
-                    ins = next(out_dir.rglob('no_vocals.wav'), None)
+                    sep = BSM.separate_video_stems(seg_wav, engine=eng_key, force_reseparate=True)
+                    if not sep.ok:
+                        raise RuntimeError(sep.message)
                     saved = []
-                    if voc and 'Instrumental' not in v_mode.get():
+                    if sep.vocals_wav and Path(sep.vocals_wav).is_file() and 'Instrumental' not in v_mode.get():
                         dst = DETACH_DIR / f'vocals_{C.uid()}.wav'
-                        shutil.copyfile(voc, dst)
-                        saved.append(('A1', 'Vocals AI', str(dst)))
-                    if ins and 'Vocals)' not in v_mode.get():
+                        shutil.copyfile(sep.vocals_wav, dst)
+                        saved.append(('A4', 'Giọng gốc AI (Vocals)', str(dst)))
+                    if sep.bgm_wav and Path(sep.bgm_wav).is_file() and 'Vocals)' not in v_mode.get():
                         dst = DETACH_DIR / f'bgm_{C.uid()}.wav'
-                        shutil.copyfile(ins, dst)
-                        saved.append(('A3', 'Instrumental AI', str(dst)))
-                    return saved
+                        shutil.copyfile(sep.bgm_wav, dst)
+                        saved.append(('A3', 'Nhạc nền AI (BGM)', str(dst)))
+                    return saved, sep.message
 
-            def done(saved):
+            def done(res):
                 btn_go.config(state='normal')
+                if isinstance(res, Exception):
+                    status_lbl.config(text=f'Lỗi tách âm: {res}', fg=p['status_err'])
+                    return
+                saved, note = res
                 if not saved:
                     status_lbl.config(text='Không xuất được stem nào.', fg=p['status_err'])
                     return
                 self.ui.mark()
-                target_clip['muted'] = True
                 for trk, lbl, fp in saved:
                     nc = clip(trk, target_clip['a'], target_clip['b'], lbl, file=fp, speed=target_clip.get('speed', 1.0))
                     self.ui.m['clips'].append(nc)
                     self.ui.peaks(fp)
+                if hasattr(self.ui, 'audio_mixer_bar'):
+                    try:
+                        self.ui.audio_mixer_bar.sync_from_project(self.ui.m)
+                    except Exception:
+                        pass
                 self.ui.update()
-                status_lbl.config(text=f'Hoàn tất tách {len(saved)} stem âm thanh AI!', fg=p['status_ok'])
+                status_lbl.config(text=f'Hoàn tất tách {len(saved)} stem âm thanh! {note}', fg=p['status_ok'])
 
-            threading.Thread(target=lambda: self.ui.q.put(lambda r=work(): done(r)), daemon=True).start()
+            def _bg():
+                try:
+                    out = work()
+                except Exception as exc:
+                    out = exc
+                self.ui.q.put(lambda r=out: done(r))
+
+            threading.Thread(target=_bg, daemon=True).start()
 
         foot = tk.Frame(f, bg=p['modal_bg'])
         foot.pack(fill='x', side='bottom')

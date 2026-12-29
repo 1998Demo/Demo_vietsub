@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 import lettering as L, engine as E, channels, dialogue
 from copy import deepcopy
 
-TRACKS={'T1':'Text','S1':'Chữ gốc','S2':'Bản dịch','V2':'Lớp phủ','C1':'Che sub','F1':'Bộ lọc','V1':'Video','A1':'Giọng AI','A2':'Âm gốc','A3':'Nhạc nền'}
+TRACKS={'T1':'Text','S1':'Chữ gốc','S2':'Bản dịch','V2':'Lớp phủ','C1':'Che sub','F1':'Bộ lọc','V1':'Video','A1':'Giọng AI','A2':'Âm gốc','A3':'Nhạc nền','A4':'Thoại gốc','A5':'Nhạc thêm'}
 TEXT={'T1':'title','S1':'source','S2':'subtitle'}
 def uid():return uuid.uuid4().hex[:12]
 def clip(k,a,b,text='',**kw):
@@ -221,16 +221,32 @@ def video(m,d,start=0,size=None,fps=None,hwaccel_args=None,source_override=None,
     g+=',setpts=PTS-STARTPTS[v]'
     return args,g,W,H
 def mix_command(m,d,start=0,end=None):
+    import bgm_stem_manager as BSM
     end=m['dur'] if end is None else min(end,m['dur'])
+    if end<=start:return None
     hidden=set(m.get('hidden',[]))
-    # Independent audio clips (A1, A2, A3) overlapping [start, end)
-    aud_clips=[c for c in m['clips'] if c['k'].startswith('A') and c['k'] not in hidden and not c.get('muted') and c['b']>start and c['a']<end and c.get('vol',100)]
-    # Embedded original audio on V1 clips overlapping [start, end)
+    mx=BSM.ensure_mixer_schema(m.get('audio_mixer'))
+    gains=BSM.resolve_effective_mixer_gains(m)
+    # Independent audio clips (A1..A5) overlapping [start, end)
+    aud_clips=[
+        c for c in m.get('clips',[])
+        if c['k'].startswith('A') and c['k'] not in hidden and not c.get('muted')
+        and c['b']>start and c['a']<end and c.get('vol',100)>0
+    ]
+    # Virtual separated stems fallback if `audio_mixer` holds separated files without explicit A3/A4 clips yet
+    if gains['separated']:
+        bgm_f=mx.get('bgm_file','')
+        if bgm_f and gains['bgm']>0.0005 and 'A3' not in hidden and not any(c['k']=='A3' for c in aud_clips) and Path(bgm_f).is_file():
+            aud_clips.append({'k':'A3','a':0,'b':m['dur'],'file':bgm_f,'vol':100,'speed':1.0,'offset':0})
+        voc_f=mx.get('vocals_file','')
+        if voc_f and gains['vocals']>0.0005 and 'A4' not in hidden and not any(c['k']=='A4' for c in aud_clips) and Path(voc_f).is_file():
+            aud_clips.append({'k':'A4','a':0,'b':m['dur'],'file':voc_f,'vol':100,'speed':1.0,'offset':0})
+    # Embedded original audio on V1 clips overlapping [start, end) — ONLY when `orig` routing gain > 0
     emb_clips=[]
-    if m.get('audio') and 'V1' not in hidden and 'V1_AUDIO' not in hidden:
+    if m.get('audio') and 'V1' not in hidden and 'V1_AUDIO' not in hidden and gains['orig']>0.0005:
         a2_ranges=[(c['a'],c['b']) for c in aud_clips if c['k']=='A2']
-        for c in m['clips']:
-            if c['k']!='V1' or c.get('freeze') or c.get('muted') or c.get('audio_detached') or not c.get('vol',100):
+        for c in m.get('clips',[]):
+            if c['k']!='V1' or c.get('freeze') or c.get('muted') or c.get('audio_detached') or c.get('vol',100)<=0:
                 continue
             if c['b']<=start or c['a']>=end:continue
             if any(a0<=c['a']+5 and b0>=c['b']-5 for a0,b0 in a2_ranges):
@@ -238,21 +254,26 @@ def mix_command(m,d,start=0,end=None):
             emb_clips.append(c)
     active=aud_clips+emb_clips
     if not active:return None
-    mx=m.get('audio_mixer') or {}
-    g_bgm=0.0 if mx.get('bgm_mute') else max(0.0,min(2.0,float(mx.get('bgm',100))/100.0))
-    g_orig=0.0 if mx.get('orig_mute') else max(0.0,min(2.0,float(mx.get('orig',100))/100.0))
-    g_dub=0.0 if mx.get('dub_mute') else max(0.0,min(2.0,float(mx.get('dub',100))/100.0))
-    args=base(); graph=[]; dub_labels=[]; bed_labels=[]; in_idx=0
+    ch_gain_map={
+        'A1':gains['dub'],
+        'A2':gains['orig'],
+        'V1':gains['orig'],
+        'A3':gains['bgm'],
+        'A4':gains['vocals'],
+        'A5':gains['extra_bgm'],
+    }
+    args=base(); graph=[]; dub_labels=[]; bed_labels=[]; fg_labels=[]; in_idx=0
     for c in active:
-        ch_mult=g_dub if c['k']=='A1' else (g_bgm if c['k']=='A3' else g_orig)
-        eff_vol=(c.get('vol',100)/100.0)*ch_mult
+        ch_mult=ch_gain_map.get(c['k'],gains['orig'])
+        eff_vol=(float(c.get('vol',100))/100.0)*ch_mult
         if eff_vol<=0.0005:continue
+        src_path=c.get('file') or m.get('file','')
+        if not src_path or not Path(src_path).is_file():continue
         speed=max(0.5,min(2.0,float(c.get('speed',1.0))))
         aud_off=int(c.get('audio_offset',0)) if c['k']=='V1' else 0
         offset=max(0.0,(int(c.get('offset',0))+aud_off+max(0,start-c['a'])*speed)/1000.0)
         length=(min(c['b'],end)-max(start,c['a']))/1000.0
         if length<=0:continue
-        src_path=c.get('file') or m['file']
         args+=['-ss',f'{offset:.3f}','-i',src_path]
         total=(c['b']-c['a'])/1000.0
         elapsed=max(0,start-c['a'])/1000.0
@@ -264,19 +285,36 @@ def mix_command(m,d,start=0,end=None):
             if fi:fx+=f',afade=t=in:st=0:d={fi}'
             if fo:fx+=f',afade=t=out:st={max(0,total-fo)}:d={fo}'
             fx+=',asetpts=PTS-STARTPTS'
+        pan_val=max(-100.0,min(100.0,float(c.get('pan',0.0) or 0.0)))
+        pan_flt=''
+        if abs(pan_val)>=1.0:
+            lg=min(1.0,1.0-max(0.0,pan_val)/100.0)
+            rg=min(1.0,1.0+min(0.0,pan_val)/100.0)
+            pan_flt=f',pan=stereo|c0={lg:.3f}*c0|c1={rg:.3f}*c1'
         spd_flt=f',atempo={speed:.4f}' if abs(speed-1.0)>=0.01 else ''
         lbl=f'[a{in_idx}]'
-        graph.append(f"[{in_idx}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1{lbl}")
+        graph.append(
+            f"[{in_idx}:a:0]aresample=48000,aformat=channel_layouts=stereo,"
+            f"asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},"
+            f"volume={eff_vol:.4f}{pan_flt}{fx},adelay={max(0,c['a']-start)}:all=1{lbl}"
+        )
         if c['k']=='A1':
             dub_labels.append(lbl)
+        elif c['k']=='A4':
+            fg_labels.append(lbl)
         else:
             bed_labels.append(lbl)
         in_idx+=1
     if in_idx==0:return None
     dur_s=(end-start)/1000.0
+    lim_flt=',alimiter=limit=0.95:latency=1' if mx.get('anti_clip',True) else ''
     use_duck=bool(mx.get('ducking',True)) and bool(dub_labels) and bool(bed_labels)
     if use_duck:
-        # Smooth Audio Ducking shared 1:1 between Preview & Export (Attack 60ms, Release 250ms, §10, §20)
+        # Smart Audio Ducking (-6 dB default, Attack 60ms, Release 450ms — NEVER mutes BGM completely, §08!)
+        duck_db=abs(float(mx.get('duck_db',-6.0) or 6.0))
+        ratio=max(1.2,min(8.0,1.0+duck_db/5.0))
+        atk=max(10,min(500,int(mx.get('duck_attack_ms',60) or 60)))
+        rel=max(50,min(2000,int(mx.get('duck_release_ms',450) or 450)))
         if len(dub_labels)==1:
             graph.append(f"{dub_labels[0]}asplit=2[dub_sc][dub_mix]")
         else:
@@ -286,24 +324,28 @@ def mix_command(m,d,start=0,end=None):
         else:
             graph.append(''.join(bed_labels)+f"amix=inputs={len(bed_labels)}:normalize=0[bed_raw]")
             bed_tag='[bed_raw]'
-        graph.append(f"{bed_tag}[dub_sc]sidechaincompress=threshold=0.02:ratio=6:attack=60:release=250:makeup=1[bed_duck]")
-        graph.append(f"[dub_mix][bed_duck]amix=inputs=2:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={dur_s:.3f}[out]")
+        graph.append(f"{bed_tag}[dub_sc]sidechaincompress=threshold=0.035:ratio={ratio:.2f}:attack={atk}:release={rel}:makeup=1[bed_duck]")
+        mix_ins=['[dub_mix]','[bed_duck]']+fg_labels
+        graph.append(''.join(mix_ins)+f"amix=inputs={len(mix_ins)}:normalize=0{lim_flt},apad,atrim=duration={dur_s:.3f}[out]")
     else:
-        all_lbls=dub_labels+bed_labels
-        graph.append(''.join(all_lbls)+f"amix=inputs={len(all_lbls)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={dur_s:.3f}[out]")
+        all_lbls=dub_labels+bed_labels+fg_labels
+        if len(all_lbls)==1:
+            graph.append(f"{all_lbls[0]}anull{lim_flt},apad,atrim=duration={dur_s:.3f}[out]")
+        else:
+            graph.append(''.join(all_lbls)+f"amix=inputs={len(all_lbls)}:normalize=0{lim_flt},apad,atrim=duration={dur_s:.3f}[out]")
     Path(d,'mix.txt').write_text(';'.join(graph),encoding='utf8')
-    return args+['-/filter_complex','mix.txt','-map','[out]','-ac','2']
+    return args+['-/filter_complex','mix.txt','-map','[out]','-ar','48000','-ac','2']
 
 def audio_blocks(m,d,start,spawn,current):
-    """Stream exact-length stereo 44.1kHz s16le PCM blocks (1s startup block, then 5s chunks; 0 FFmpeg calls for silent gaps)."""
+    """Stream exact-length stereo 48kHz s16le PCM blocks (1s startup block, then 5s chunks; 0 FFmpeg calls for silent gaps)."""
     first=True
     while current() and start<m['dur']:
         end=min(m['dur'],start+1000 if first else start+5000)
-        size=(end*44100//1000-start*44100//1000)*4
+        size=(end*48000//1000-start*48000//1000)*4
         args=mix_command(m,d,start,end)
         pcm=b''
         if args:
-            with spawn(args+['-ar','44100','-f','s16le','pipe:1'],cwd=d,
+            with spawn(args+['-ar','48000','-f','s16le','pipe:1'],cwd=d,
                        stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
                 try:pcm,err=child.communicate(timeout=15)
                 except subprocess.TimeoutExpired:
@@ -329,11 +371,12 @@ def export(m,dest,res=0,fps=None,crf=19):
     if 'A1' not in m['hidden'] and any(c.get('obsolete') or c['b']>m['dur'] for c in subtitles(m,'A1')):raise ValueError('Kiểm tra giọng cũ hoặc vượt thời lượng')
     with tempfile.TemporaryDirectory() as d:
         args,g,*_=video(m,d,size=(res,res*10) if res and m['w']<m['h'] else (res*10,res) if res else None,fps=fps)
+        Path(d,'vgraph.txt').write_text(g,encoding='utf8')
         sound=mix(m,d)
         if sound:
             index=args.count('-i');args+=['-i',str(sound)]
-        args+=['-filter_complex',g,'-map','[v]']
-        if sound:args+=['-map',f'{index}:a','-c:a','aac']
+        args+=['-/filter_complex','vgraph.txt','-map','[v]']
+        if sound:args+=['-map',f'{index}:a','-c:a','aac','-b:a','256k','-ar','48000','-ac','2']
         out=Path(d,'output.mp4')
         L.run(args+['-c:v','libx264','-crf',str(crf),'-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart',str(out)],d)
         checked=probe(out)
@@ -435,16 +478,32 @@ def tts(targets,k,voice,out,log):
         result.append(clip('A1',c['a'],c['a']+round(len(a)/E.N),j['text'],file=str(p.resolve()),pair=c['pair'],role=c['role']))
     return result
 
+def find_tesseract_exe():
+    exe=shutil.which('tesseract')
+    if exe:return exe
+    base_dir=Path(__file__).resolve().parent
+    local_prog=Path(os.environ.get('LOCALAPPDATA') or Path.home())/'Programs'/'Tesseract-OCR'/'tesseract.exe'
+    for cand in (
+        base_dir/'bin'/'tesseract'/'tesseract.exe',
+        base_dir.parent/'bin'/'tesseract'/'tesseract.exe',
+        local_prog,
+        Path(r'C:\Program Files\Tesseract-OCR\tesseract.exe'),
+        Path(r'C:\Program Files (x86)\Tesseract-OCR\tesseract.exe'),
+    ):
+        if cand.is_file():return str(cand)
+    return ''
+
 def ocr(m,lang,cancel,log):
     if not re.fullmatch('[A-Za-z_+0-9]+',lang):raise ValueError('Mã ngôn ngữ Tesseract không hợp lệ')
-    if not shutil.which('tesseract'):raise ValueError('Cài Tesseract và gói ngôn ngữ trước khi dùng OCR')
+    tess_exe=find_tesseract_exe()
+    if not tess_exe:raise ValueError('Cài Tesseract và gói ngôn ngữ trước khi dùng OCR')
     result=[]
     with tempfile.TemporaryDirectory() as d:
         L.run(base()+['-i',m['file'],'-vf','fps=3,crop=iw:ih*0.36:0:ih*0.64,scale=960:-2','%07d.png'],d)
         for i,p in enumerate(sorted(Path(d).glob('*.png'))):
             if cancel.is_set():break
             if i%10==0:log('OCR • '+E.stamp(round(i*1000/3)))
-            text=L.run(['tesseract',str(p),'stdout','-l',lang,'--psm','6'],timeout=15).decode('utf8').strip()
+            text=L.run([tess_exe,str(p),'stdout','-l',lang,'--psm','6'],timeout=15).decode('utf8').strip()
             if not text:continue
             a=round(i*1000/3);b=min(round((i+1)*1000/3),m['dur'])
             if result and result[-1]['source']==text and result[-1]['end']==a:result[-1]['end']=b

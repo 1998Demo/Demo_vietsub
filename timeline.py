@@ -19,6 +19,8 @@ TRACK_HEIGHT_CM = {
     'A1': 1.5,
     'A2': 1.5,
     'A3': 1.5,
+    'A4': 1.5,
+    'A5': 1.5,
     'T1': 1.0,
     'V2': 1.0,
     'F1': 1.0,
@@ -33,6 +35,8 @@ TRACK_ACCENTS = {
     'A1': '#50E3A4',
     'A2': '#53B7EF',
     'A3': '#E683C0',
+    'A4': '#F59E0B',
+    'A5': '#38BDF8',
     'T1': '#FFB45A',
     'V2': '#66C9FA',
     'F1': '#C084FC',
@@ -46,6 +50,8 @@ TRACK_FILLS = {
     'A1': '#12362B',
     'A2': '#142C3D',
     'A3': '#361E31',
+    'A4': '#3B2A14',
+    'A5': '#132F42',
     'T1': '#3A2B18',
 }
 
@@ -65,15 +71,17 @@ DEFAULT_TRACK_HEIGHTS = {
     'A1': 22,
     'A2': 22,
     'A3': 22,
+    'A4': 22,
+    'A5': 22,
     'V2': 22,
     'C1': 20,
     'F1': 20,
 }
 TIMELINE_HEIGHT_MODES = {
-    'Siêu gọn': {'S1': 16, 'S2': 16, 'T1': 16, 'V1': 24, 'A1': 16, 'A2': 16, 'A3': 16, 'V2': 16, 'C1': 16, 'F1': 16},
-    'Thu gọn':  {'S1': 22, 'S2': 22, 'T1': 22, 'V1': 36, 'A1': 22, 'A2': 22, 'A3': 22, 'V2': 22, 'C1': 20, 'F1': 20},
+    'Siêu gọn': {'S1': 16, 'S2': 16, 'T1': 16, 'V1': 24, 'A1': 16, 'A2': 16, 'A3': 16, 'A4': 16, 'A5': 16, 'V2': 16, 'C1': 16, 'F1': 16},
+    'Thu gọn':  {'S1': 22, 'S2': 22, 'T1': 22, 'V1': 36, 'A1': 22, 'A2': 22, 'A3': 22, 'A4': 22, 'A5': 22, 'V2': 22, 'C1': 20, 'F1': 20},
     'Chuẩn cm': cm_track_heights(96.0 / 2.54),
-    'Chi tiết': {'S1': 38, 'S2': 38, 'T1': 38, 'V1': 113, 'A1': 57, 'A2': 57, 'A3': 57, 'V2': 38, 'C1': 38, 'F1': 38},
+    'Chi tiết': {'S1': 38, 'S2': 38, 'T1': 38, 'V1': 113, 'A1': 57, 'A2': 57, 'A3': 57, 'A4': 57, 'A5': 57, 'V2': 38, 'C1': 38, 'F1': 38},
 }
 V1_HEIGHT_PRESETS = {
     'Compact': 36,
@@ -216,14 +224,21 @@ def track_height(k, custom_heights=None, collapsed=False):
 def layout(m, compact=True, selected=None):
     """Dynamic Auto-Appearing Tracks (§08):
     - On newly imported video (only V1 clips): shows ONLY ['V1'] (no empty S1/S2/C1/A1 rows!).
-    - S1, S2, C1, A1, T1, etc. appear automatically as soon as they contain real clips
-      and hide automatically when emptied."""
-    used = {c['k'] for c in m.get('clips', [])}
-    order = ('T1', 'S1', 'S2', 'C1', 'F1', 'V2', 'V1', 'A1', 'A2', 'A3')
+    - S1, S2, C1, A1, A3, A4, A5, T1, etc. appear automatically as soon as they contain real clips
+      and hide automatically when emptied (A4 auto_stem stays collapsed unless unmuted or in Custom mode)."""
+    clips = m.get('clips', [])
+    used = {c['k'] for c in clips}
+    mx = m.get('audio_mixer') or {}
+    if 'A4' in used and selected != 'A4':
+        a4_only_auto = all(bool(c.get('auto_stem')) for c in clips if c.get('k') == 'A4')
+        voc_active = (not mx.get('vocals_mute', True) and int(mx.get('vocals', 0)) > 0) or mx.get('mode') == 'custom'
+        if a4_only_auto and not voc_active:
+            used.discard('A4')
+    order = ('T1', 'S1', 'S2', 'C1', 'F1', 'V2', 'V1', 'A1', 'A3', 'A2', 'A4', 'A5')
     if not used:
         return ['V1']
     lanes = [k for k in order if k in used or k == 'V1']
-    if selected and selected in order and selected not in lanes and selected in used:
+    if selected and selected in order and selected not in lanes and any(c['k'] == selected for c in clips):
         lanes.append(selected)
     return lanes
 

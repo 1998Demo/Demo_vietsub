@@ -84,10 +84,34 @@ def _tts_env_dir(k) -> Path:
     return local_base if getattr(sys, 'frozen', False) else (ROOT / '.tts' / k)
 
 
+def _venv_has_module(k) -> Path | None:
+    """Return host `.venv` python if `piper` / `vieneu` / `v3turbo` is installed directly in TunVN's main `.venv`."""
+    pkg_map = {'piper': 'piper', 'vieneu': 'vieneu', 'v3turbo': 'vieneu'}
+    mod = pkg_map.get(k)
+    if not mod:
+        return None
+    for base in (ROOT, ROOT.parent):
+        py = base / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        sp = base / '.venv' / ('Lib/site-packages' if os.name == 'nt' else 'lib')
+        if py.is_file() and (sp / mod).is_dir():
+            return py
+    if not getattr(sys, 'frozen', False):
+        import importlib.util
+        if importlib.util.find_spec(mod) is not None:
+            return Path(sys.executable)
+    return None
+
+
 def interpreter(k):
     if k not in VOICES:
         raise ValueError(f'Backend không hỗ trợ: {k}')
-    return _tts_env_dir(k) / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    iso = _tts_env_dir(k) / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    if iso.is_file():
+        return iso
+    host_py = _venv_has_module(k)
+    if host_py is not None:
+        return host_py
+    return iso
 
 
 def is_installed(k):
@@ -99,6 +123,14 @@ def is_installed(k):
 def env_size_mb(k):
     d = _tts_env_dir(k)
     if not d.is_dir():
+        if k == 'piper':
+            pdir = MODELS / 'piper'
+            if pdir.is_dir():
+                return round(sum(p.stat().st_size for p in pdir.glob('*.onnx') if p.is_file()) / (1024 * 1024), 1)
+        if k in ('vieneu', 'v3turbo'):
+            vdir = MODELS / 'vieneu_v3'
+            if vdir.is_dir():
+                return round(sum(p.stat().st_size for p in vdir.rglob('*') if p.is_file()) / (1024 * 1024), 1)
         return 0.0
     total = 0
     for p in d.rglob('*'):
@@ -183,7 +215,11 @@ def build(k, v):
         return say
     if k == 'piper':
         from piper import PiperVoice
-        model = PiperVoice.load(str(MODELS / (v + '.onnx')))
+        onnx_p = next(
+            (cand for cand in (MODELS / 'piper' / (v + '.onnx'), MODELS / 'tts' / 'piper' / (v + '.onnx'), MODELS / (v + '.onnx')) if cand.is_file()),
+            MODELS / (v + '.onnx'),
+        )
+        model = PiperVoice.load(str(onnx_p))
 
         def say(text, path):
             with wave.open(str(path), 'wb') as f:

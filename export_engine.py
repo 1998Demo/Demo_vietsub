@@ -207,7 +207,7 @@ class ExportConfig:
     faststart: bool = True
     audio_mode: str = 'Video kèm âm thanh'
     acodec: str = 'AAC'
-    abitrate: str = '192'
+    abitrate: str = '256'
     arate: str = '48000'
     achannels: str = 'Stereo'
     normalize_audio: bool = False
@@ -232,7 +232,7 @@ class ExportConfig:
     upscale_tile: int = 512
     preserve_face: bool = True
     preserve_color: bool = True
-    layers: dict = field(default_factory=lambda: {'V1': True, 'V2': True, 'C1': True, 'F1': True, 'T1': True, 'S1': False, 'S2': True, 'A1': True, 'A2': True, 'A3': True})
+    layers: dict = field(default_factory=lambda: {'V1': True, 'V2': True, 'C1': True, 'F1': True, 'T1': True, 'S1': False, 'S2': True, 'A1': True, 'A2': True, 'A3': True, 'A4': True, 'A5': True})
 
 
 @dataclass
@@ -674,6 +674,7 @@ class ExportJobRunner:
 
         t_prep_done = time.perf_counter()
         self._emit(12, '03. Khởi tạo Encoder & chuẩn bị âm thanh…', {'engine': f'{plan.tier_name} ({plan.encoder})'})
+        had_mixed_audio = [False]
 
         try:
             with tempfile.TemporaryDirectory() as d:
@@ -683,14 +684,18 @@ class ExportJobRunner:
                         sound = C.mix(self.m, d, start_ms)
                         if not sound:
                             raise ValueError('Không có luồng âm thanh để xuất.')
+                        had_mixed_audio[0] = True
                         cmd += ['-i', str(sound), '-t', f'{dur_ms / 1000:.3f}'] + _build_audio_enc_args(self.cfg)
                     elif tier_num == 1:
+                        had_mixed_audio[0] = bool(self.m.get('audio'))
                         cmd += ['-i', self.m['file'], '-c', 'copy']
                     elif tier_num == 2:
                         sound = C.mix(self.m, d, start_ms)
                         if sound:
+                            had_mixed_audio[0] = True
                             cmd += ['-i', self.m['file'], '-i', str(sound), '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy'] + _build_audio_enc_args(self.cfg)
                         else:
+                            had_mixed_audio[0] = False
                             cmd += ['-i', self.m['file'], '-c:v', 'copy', '-an']
                     else:
                         # Tier 4 / Tier 5 Full Render (uses ORIGINAL full-resolution source, NEVER Proxy or Preview Quality!)
@@ -736,6 +741,7 @@ class ExportJobRunner:
                         )
                         Path(d, 'graph.txt').write_text(g, encoding='utf8')
                         sound = None if self.cfg.audio_mode == 'Chỉ xuất video' else C.mix(self.m, d, start_ms)
+                        had_mixed_audio[0] = bool(sound)
                         cmd = args + (['-i', str(sound)] if sound else [])
                         cmd += ['-/filter_complex', 'graph.txt', '-map', '[v]']
                         if sound:
@@ -817,15 +823,22 @@ class ExportJobRunner:
 
             t_render_done = time.perf_counter()
             self._emit(96, '08. Kiểm tra chất lượng video đầu ra (FFprobe + giải mã)…')
+            expect_aud = (self.cfg.audio_mode != 'Chỉ xuất video') and bool(had_mixed_audio[0])
             ver = verify_output(
                 tmp_dest,
                 expected_dur_ms=dur_ms,
                 has_video=(self.cfg.audio_mode != 'Chỉ xuất âm thanh'),
-                has_audio=(self.cfg.audio_mode != 'Chỉ xuất video' and bool(self.m.get('audio'))),
+                has_audio=expect_aud,
             )
             if not ver['ok']:
                 tmp_dest.unlink(missing_ok=True)
                 raise RuntimeError('Kiểm định đầu ra thất bại: ' + '; '.join(ver['errors']))
+            if expect_aud and self.cfg.audio_mode != 'Chỉ xuất âm thanh':
+                import audio_health as _AH
+                a_rep = _AH.check_exported_mp4_audio(tmp_dest, require_signal=False)
+                if not a_rep.ok:
+                    tmp_dest.unlink(missing_ok=True)
+                    raise RuntimeError(f'Luồng âm thanh xuất không hợp lệ ({a_rep.error_code}): {a_rep.error_msg}')
 
             tmp_dest.replace(final_dest)
             t_end = time.perf_counter()

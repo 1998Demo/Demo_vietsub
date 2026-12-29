@@ -99,7 +99,7 @@ class AudioResult:
     error_message: str = ''
 
 
-def check_wav_health(wav_path, min_dur_ms: int = 40, min_peak: float = 0.004, min_rms: float = 0.0008) -> AudioHealthReport:
+def check_wav_health(wav_path, min_dur_ms: int = 40, min_peak: float = 0.004, min_rms: float = 0.0008, require_signal: bool = True) -> AudioHealthReport:
     """Comprehensive WAV Health Check (§03):
     Verifies existence, RIFF header, SR/channels/frames, duration, NaN/Inf, silence (RMS + Peak), and severe clipping.
     Thresholds are tuned gently so short/quiet Vietnamese words are never falsely rejected."""
@@ -169,7 +169,7 @@ def check_wav_health(wav_path, min_dur_ms: int = 40, min_peak: float = 0.004, mi
     else:
         speech_ratio = 1.0 if rms > min_rms else 0.0
 
-    if peak < min_peak and rms < min_rms:
+    if require_signal and peak < min_peak and rms < min_rms:
         return AudioHealthReport(
             False, str(p), sample_rate=sr, channels=ch, sample_width=sw, frames=nf, duration_ms=dur_ms,
             peak=peak, rms=rms, speech_ratio=speech_ratio, clipped_ratio=clipped_ratio,
@@ -218,7 +218,7 @@ def compute_wav_peaks_fast(wav_path, target_rate: int = 400) -> list | None:
         return None
 
 
-def check_exported_mp4_audio(mp4_path) -> AudioHealthReport:
+def check_exported_mp4_audio(mp4_path, require_signal: bool = True) -> AudioHealthReport:
     """Post-Export Audio Stream Verification (§20):
     Uses ffprobe + ffmpeg PCM probe to verify exported MP4 actually contains non-silent audio."""
     p = Path(mp4_path)
@@ -251,7 +251,7 @@ def check_exported_mp4_audio(mp4_path) -> AudioHealthReport:
         arr = np.frombuffer(raw[:len(raw) - (len(raw) % 2)], dtype='<i2').astype(np.float32) / 32768.0
         peak = float(np.max(np.abs(arr)))
         rms = float(np.sqrt(np.mean(arr * arr)))
-        if peak < 0.004 and rms < 0.0008:
+        if require_signal and peak < 0.004 and rms < 0.0008:
             return AudioHealthReport(False, str(p), sample_rate=sr, channels=ch, duration_ms=dur_ms,
                                      peak=peak, rms=rms, error_code='EMPTY_AUDIO',
                                      error_msg='Luồng âm thanh trong MP4 xuất bị im lặng hoàn toàn')

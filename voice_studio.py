@@ -46,6 +46,7 @@ except Exception:
     _requests = None
 
 import branding_manager as BM
+import bgm_stem_manager as BSM
 import channels
 import local_tts_hub as LTH
 import studio_core as C
@@ -104,10 +105,10 @@ SYNC_MODES = (
 )
 
 ORIG_AUDIO_MODES = (
-    'Giảm âm thanh gốc (10%)',
-    'Giữ nguyên âm thanh gốc',
-    'Tắt âm thanh gốc',
-    'Giữ nhạc nền / Giảm thoại gốc',
+    'Giữ nhạc nền — Loại giọng gốc',
+    'Giữ toàn bộ âm thanh gốc',
+    'Chỉ giọng lồng tiếng',
+    'Tùy chỉnh chuyên nghiệp',
 )
 
 THREAD_CHOICES = ('Auto', '1', '2', '4', '8', '12', '16')
@@ -425,7 +426,7 @@ def load_voice_prefs() -> dict:
         'threads': 'Auto',
         'speed': 1.00,
         'pitch': 0.0,
-        'vol_orig': 10,
+        'vol_orig': 65,
         'vol_dub': 100,
         'merge_track': True,
         'sync_video': False,
@@ -441,6 +442,10 @@ def load_voice_prefs() -> dict:
                 for k in defaults:
                     if k in raw:
                         defaults[k] = raw[k]
+                old_mode = str(raw.get('orig_audio_mode', ''))
+                defaults['orig_audio_mode'] = BSM.routing_mode_label(defaults['orig_audio_mode'])
+                if old_mode == 'Giảm âm thanh gốc (10%)' and int(defaults.get('vol_orig', 65)) == 10:
+                    defaults['vol_orig'] = 65
         except Exception:
             pass
     return defaults
@@ -1094,12 +1099,33 @@ class VoiceStudioRunner:
             else:
                 clear_checkpoint()
 
+            # Step 2.5/3: Preserve Original BGM via cached/streaming stem separation when Mode 01/04 is active (§03–§05)
+            sep_res = None
+            if results and not self.cancel_ev.is_set():
+                mode_code = BSM.normalize_routing_mode(cfg.get('orig_audio_mode', ORIG_AUDIO_MODES[0]))
+                src_file = self.ui.m.get('file', '')
+                if not self.ui.m.get('audio'):
+                    sep_res = BSM.SeparationResult(
+                        ok=False, no_audio_stream=True, fallback_mode=BSM.MODE_DUB_ONLY,
+                        message='Video gốc không có luồng âm thanh / nhạc nền — chỉ phát giọng lồng tiếng AI.',
+                    )
+                elif mode_code in (BSM.MODE_KEEP_BGM, BSM.MODE_CUSTOM) and src_file and Path(src_file).is_file():
+                    self._emit(7, _refresh_timing_and_pct(), 'Giai đoạn 3/3: Tách & giữ nhạc nền gốc…', stats)
+                    all_wins = [(int(c['a']), int(c['b'])) for c in subtitles(self.ui.m, cfg['src_track'])]
+                    mx_snap = self.ui.m.get('audio_mixer') or {}
+                    sep_res = BSM.separate_video_stems(
+                        src_file, engine='auto',
+                        quality_mode=mx_snap.get('sep_quality', BSM.SEP_QUALITY_MODES[0]),
+                        speech_windows_ms=all_wins or None,
+                        keep_ambience=bool(mx_snap.get('keep_ambience', True)),
+                    )
+
             # Step 3/3: Commit to Timeline on UI thread (single Undo step!)
             self._emit(8, _refresh_timing_and_pct(), 'Giai đoạn 3/3: Cập nhật Timeline & đồng bộ Player…', stats)
 
             def _commit():
                 try:
-                    rep = self._commit_to_timeline(results, errors, stats)
+                    rep = self._commit_to_timeline(results, errors, stats, sep_res=sep_res)
                     self.running = False
                     if self.on_done:
                         self.on_done(rep)
@@ -1114,49 +1140,56 @@ class VoiceStudioRunner:
             if self.on_error:
                 self.ui.q.put(lambda e=str(exc): self.on_error(e))
 
-    def _commit_to_timeline(self, results: dict, errors: list, stats: dict) -> dict:
+    def _commit_to_timeline(self, results: dict, errors: list, stats: dict, sep_res=None) -> dict:
         ui = self.ui
         cfg = self.cfg
         ui.mark()
-        # Apply original video audio volume & sync Audio Mixer + Ducking (§10, §11)
-        vol_orig = max(0, min(200, int(round(cfg.get('vol_orig', 10)))))
+        # Non-destructive original audio routing (§01–§07): NEVER set V1/A2 clip vol=10 AND mx['orig']=10 (10%*10%=1% bug!)
+        vol_orig = max(0, min(200, int(round(cfg.get('vol_orig', 65)))))
         vol_dub = max(0, min(200, int(round(cfg.get('vol_dub', 100)))))
-        omode = cfg.get('orig_audio_mode', ORIG_AUDIO_MODES[0])
-        mute_orig = (omode == 'Tắt âm thanh gốc')
+        mode_code = BSM.normalize_routing_mode(cfg.get('orig_audio_mode', ORIG_AUDIO_MODES[0]))
+
         for vc in ui.m['clips']:
             if vc['k'] in ('V1', 'A2'):
-                if mute_orig:
-                    vc['muted'] = True
-                elif omode == 'Giữ nguyên âm thanh gốc':
-                    vc['muted'] = False
-                else:
-                    vc['muted'] = False
-                    vc['vol'] = vol_orig
+                vc['muted'] = False
+                if int(vc.get('vol', 100)) == 10:
+                    vc['vol'] = 100
 
-        # Ensure Track A1 is visible (never silently hidden!) and Audio Mixer reflects new dubbing (§10, §11)
+        # Ensure Track A1 is visible (never silently hidden!)
         hidden = ui.m.setdefault('hidden', [])
         if 'A1' in hidden:
             hidden.remove('A1')
-        mx = ui.m.setdefault('audio_mixer', {})
-        if not mx.get('user_customized'):
-            mx['dub'] = vol_dub
-            mx['dub_mute'] = False
-            mx['orig_mute'] = mute_orig
-            if omode != 'Giữ nguyên âm thanh gốc':
-                mx['orig'] = vol_orig
-            mx.setdefault('bgm', 20)
-            mx['ducking'] = True
-        if hasattr(ui, 'audio_mixer_bar') and hasattr(ui.audio_mixer_bar, 'sync_from_project'):
-            try:
-                ui.audio_mixer_bar.sync_from_project(ui.m)
-            except Exception:
-                pass
 
-        # Remove old dubbing clips matching the newly generated pair IDs (no duplicate IDs!)
+        mx = BSM.ensure_mixer_schema(ui.m.setdefault('audio_mixer', {}), has_dub=True)
+        user_cust = bool(mx.get('user_customized'))
+        if sep_res is not None:
+            BSM.attach_stems_to_project(
+                ui.m, sep_res, clip,
+                desired_mode=mode_code,
+                vol_dub=vol_dub,
+                preserve_user_custom=user_cust,
+            )
+            if not user_cust and sep_res.ok and mode_code == BSM.MODE_KEEP_BGM:
+                mx['bgm'] = vol_orig if vol_orig > 0 else 65
+                mx['bgm_prev_vol'] = mx['bgm']
+            if sep_res.ok and sep_res.bgm_wav:
+                ui.peaks(sep_res.bgm_wav, redraw=False)
+        else:
+            if not user_cust:
+                mx['dub'] = vol_dub
+                mx['dub_prev_vol'] = vol_dub or 100
+                BSM.apply_routing_mode(mx, mode_code, preserve_custom_vols=False)
+                if mode_code == BSM.MODE_KEEP_ALL_ORIG:
+                    orig_pct = vol_orig if (0 < vol_orig <= 50) else 20
+                    mx['orig'] = orig_pct
+                    mx['orig_prev_vol'] = orig_pct
+                mx['ducking'] = True
+
+        # Remove old dubbing clips on A1/A2 matching the newly generated pair IDs (NEVER touch A3/A4/A5 BGM tracks!)
         new_pairs = {(r['cue'].get('pair') or r['cue']['id']) for r in results.values()}
         ui.m['clips'] = [
             x for x in ui.m['clips']
-            if not (x['k'].startswith('A') and x.get('pair') in new_pairs)
+            if not (x['k'] in ('A1', 'A2') and x.get('pair') in new_pairs)
         ]
 
         merge = bool(cfg.get('merge_track', True))
@@ -1179,7 +1212,7 @@ class VoiceStudioRunner:
             a_clip = clip(
                 dest_k, c['a'], end_ms,
                 f"{c.get('role', 'NV1')} • {r['voice_id']}",
-                file=r['wav'], vol=vol_dub, speed=1.0, offset=0,
+                file=r['wav'], vol=100, speed=1.0, offset=0,
                 role=c.get('role', 'NV1'), pair=pair_id,
                 voice_id=r['voice_id'], model_id=cfg['model'],
                 emotion=r['emotion'], gender=r['gender'],
@@ -1188,6 +1221,22 @@ class VoiceStudioRunner:
             ui.m['clips'].append(a_clip)
             ui.peaks(r['wav'], redraw=False)
             written += 1
+
+        if hasattr(ui, 'audio_mixer_engine'):
+            try:
+                ui.audio_mixer_engine.invalidate_dub_cache()
+            except Exception:
+                pass
+        if hasattr(ui, 'audio_mixer_bar') and hasattr(ui.audio_mixer_bar, 'sync_from_project'):
+            try:
+                ui.audio_mixer_bar.sync_from_project(ui.m)
+            except Exception:
+                pass
+        if sep_res is not None and (sep_res.no_audio_stream or not sep_res.ok):
+            if hasattr(ui, 'status'):
+                ui.status(sep_res.message)
+            if hasattr(ui, 'notify'):
+                ui.notify('info' if sep_res.no_audio_stream else 'warn', 'Âm thanh & Nhạc nền', sep_res.message)
 
         ui.m['dur'] = max([ui.m['dur']] + [x['b'] for x in ui.m['clips']])
         # Position Playhead at first newly dubbed cue so user can press Play immediately (§11)
@@ -1442,7 +1491,15 @@ class AdvancedVoiceStudioDialog(tk.Toplevel):
             tk.Label(cell, text=lb, bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10)).pack(anchor='w')
             wfn(cell).pack(anchor='w', fill='x', pady=(2, 0))
 
-        # Row 10: Gộp audio thành 1 track | Đồng bộ tốc độ video
+        # Row 10: Xử lý âm thanh gốc (4 chế độ §03, §07) | Gộp audio | Đồng bộ video
+        r_bgm = mkrow('Âm thanh gốc', pady=4)
+        ttk.Combobox(r_bgm, textvariable=self.v_orig_mode, values=list(ORIG_AUDIO_MODES), state='readonly', width=28).pack(side='left', fill='x', expand=True)
+        if hasattr(self.ui, 'audio_mixer_bar'):
+            tk.Button(
+                r_bgm, text='🎛 Audio Mixer', command=self.ui.audio_mixer_bar.open_mixer_dialog,
+                bg=p['card_bg'], fg=p['accent'], bd=0, padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='left', padx=(8, 0))
+
         r10 = tk.Frame(card, bg=p['secondary_panel_bg'])
         r10.pack(fill='x', pady=2)
         tk.Checkbutton(r10, text='Gộp audio thành 1 track', variable=self.v_merge, bg=p['secondary_panel_bg'],

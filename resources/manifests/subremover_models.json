@@ -1,7 +1,7 @@
 {
   "app": "TunVN Smart Sub Remover",
   "version": "5.3.0",
-  "updated_at": "2026-12-28 15:55:56",
+  "updated_at": "2026-12-29 10:01:43",
   "models": [
     {
       "id": "ppocr_v4_onnx",
@@ -27,8 +27,8 @@
       "id": "ppocr_v5_mobile",
       "name": "PP-OCRv5 Mobile Det",
       "version": "v5.0-mobile",
-      "installed": false,
-      "size_mb": 0.0,
+      "installed": true,
+      "size_mb": 4.7,
       "rel_path": "resources/models/ocr/ppocr_v5_mobile/PP-OCRv5_mobile_det_infer",
       "license": "Apache-2.0 (PaddleOCR)",
       "sha256": ""

@@ -284,10 +284,10 @@ RESOURCE_MANIFEST: list[ResourceSpec] = [
         id='tesseract_ocr', name='Tesseract OCR', group='OCR',
         desc='Nhận diện phụ đề cứng (VI/ZH/EN)', icon_kind='ocr',
         version='5.5.0', license='Apache-2.0',
-        official_url='https://github.com/UB-Mannheim/tesseract/releases',
-        download_url='https://github.com/tesseract-ocr/tessdata_fast/raw/main/vie.traineddata',
-        install_mode='http_file', install_arg='ocr/tessdata/vie.traineddata',
-        est_size_mb=4.2, device='CPU', languages='VI / ZH / EN / JA / KO',
+        official_url='https://github.com/tesseract-ocr/tesseract/releases',
+        download_url='https://github.com/tesseract-ocr/tesseract/releases/download/5.5.0/tesseract-ocr-w64-setup-5.5.0.20241111.exe',
+        install_mode='tesseract_setup', install_arg='downloads/tesseract-ocr-w64-setup-5.5.0.20241111.exe',
+        est_size_mb=22.5, device='CPU', languages='VI / ZH / EN / JA / KO',
         test_label='Quét ảnh thử',
     ),
     ResourceSpec(
@@ -508,8 +508,11 @@ class ResourceVerifier:
 
         if rid == 'tesseract_ocr':
             exe = shutil.which('tesseract')
+            local_prog = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'Programs' / 'Tesseract-OCR' / 'tesseract.exe'
             for cand in (
                 self.app_root / 'bin' / 'tesseract' / 'tesseract.exe',
+                self.app_root.parent / 'bin' / 'tesseract' / 'tesseract.exe',
+                local_prog,
                 Path(r'C:\Program Files\Tesseract-OCR\tesseract.exe'),
                 Path(r'C:\Program Files (x86)\Tesseract-OCR\tesseract.exe'),
             ):
@@ -659,11 +662,15 @@ class ResourceVerifier:
 
         if rid == 'realesrgan_upscale':
             up_dir = self.models_root / 'upscale'
-            files = list(up_dir.glob('*.pth')) + list(up_dir.glob('*.onnx')) if up_dir.is_dir() else []
+            alt_dir = Path.home() / '.dm_editor' / 'ai_upscale_models'
+            files = []
+            for d in (up_dir, alt_dir):
+                if d.is_dir():
+                    files.extend(list(d.glob('*.pth')) + list(d.glob('*.onnx')))
             if files:
                 st.status = ResourceStatus.READY.value
-                st.local_path = str(up_dir)
-                st.detail = f'Có {len(files)} model nâng cấp hình ảnh'
+                st.local_path = str(files[0].parent)
+                st.detail = f'Có {len(files)} model nâng cấp hình ảnh Real-ESRGAN'
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
                 st.detail = 'Dùng bộ scaler tích hợp; chưa tải trọng số Real-ESRGAN .pth'
@@ -1091,6 +1098,8 @@ class SystemDownloadManager:
         try:
             if spec.install_mode == 'http_file' and spec.download_url:
                 self._download_http_file(st, pause_ev, cancel_ev)
+            elif spec.install_mode == 'tesseract_setup':
+                self._install_tesseract_setup(st, pause_ev, cancel_ev)
             elif spec.install_mode == 'channel_venv' and spec.install_arg:
                 self._install_channel_venv(st, cancel_ev)
             elif spec.install_mode == 'ollama_setup':
@@ -1336,6 +1345,52 @@ class SystemDownloadManager:
             st.detail = checked.detail
             st.progress_pct = 100.0
         self._notify_bell('Xong', f'Tải {spec.name} thành công', st.detail)
+
+    def _install_tesseract_setup(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event):
+        """Download official Tesseract 5.5.0 Windows installer, install silently per-user, and fetch vie/chi_sim tessdata."""
+        spec = st.spec
+        checked0 = self.verifier.check_one(spec, force_net=False)
+        if checked0.status != ResourceStatus.READY.value:
+            self._download_http_file(st, pause_ev, cancel_ev)
+            if cancel_ev.is_set():
+                return
+            res_dir = Path(self.settings.get('resource_dir') or version_info.get_models_root())
+            setup_exe = res_dir / spec.install_arg
+            if setup_exe.is_file() and setup_exe.stat().st_size > 1_000_000:
+                with self._lock:
+                    st.status = ResourceStatus.INSTALLING.value
+                    st.progress_pct = 75.0
+                self._emit_change(spec.id)
+                env = dict(os.environ, __COMPAT_LAYER='RunAsInvoker')
+                subprocess.run(
+                    [str(setup_exe), '/CURRENTUSER', '/S'],
+                    env=env, timeout=180,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                )
+        checked = self.verifier.check_one(spec, force_net=False)
+        if checked.status == ResourceStatus.READY.value and checked.local_path:
+            td_dir = Path(checked.local_path).parent / 'tessdata'
+            td_dir.mkdir(parents=True, exist_ok=True)
+            for lang in ('vie', 'chi_sim'):
+                dst_td = td_dir / f'{lang}.traineddata'
+                if dst_td.is_file() and dst_td.stat().st_size > 100_000:
+                    continue
+                url = f'https://github.com/tesseract-ocr/tessdata_fast/raw/main/{lang}.traineddata'
+                try:
+                    req = urllib.request.Request(url, headers={'User-Agent': 'TunVN-ResourceCenter/6.1'})
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        dst_td.write_bytes(resp.read())
+                except Exception:
+                    pass
+        with self._lock:
+            st.status = checked.status
+            st.detail = checked.detail
+            st.local_path = checked.local_path
+            st.progress_pct = 100.0 if checked.status == ResourceStatus.READY.value else 0.0
+        log_resource_event('install', 'HEALTH_CHECK_COMPLETED', spec.id, f'status={checked.status} path={checked.local_path}')
+        if checked.status != ResourceStatus.READY.value:
+            raise RuntimeError('Cài đặt Tesseract tự động chưa hoàn tất — vui lòng kiểm tra quyền ghi hoặc cài từ trang chính thức.')
+        self._notify_bell('Xong', f'Cài đặt {spec.name} thành công', st.detail)
 
     def _install_ollama_setup(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event):
         spec = st.spec

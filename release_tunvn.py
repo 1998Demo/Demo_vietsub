@@ -145,7 +145,14 @@ def _run_tests(skip_tests=False):
         print('[03/11] Bỏ qua unit test theo cờ --skip-tests')
         return 'Bỏ qua (--skip-tests)'
     print('[03/11] Chạy bộ kiểm thử tự động…')
-    suites = ['test_subtitle_text_redesign_2026.py', 'test_smart_blur_2026.py', 'test_translator_v2_2026.py', 'test_pro_ai_translation_2026.py', 'test_qwen.py']
+    suites = [
+        'test_subtitle_text_redesign_2026.py',
+        'test_smart_blur_2026.py',
+        'test_translator_v2_2026.py',
+        'test_pro_ai_translation_2026.py',
+        'test_qwen.py',
+        'test_bgm_smart_mixer_v740.py',
+    ]
     existing = [s for s in suites if (SRC_DIR / s).is_file()]
     _run([str(VENV_PY), '-m', 'unittest'] + existing + ['-v'], cwd=SRC_DIR, timeout=300)
     print(f'       ✓ Toàn bộ {len(existing)} bộ kiểm thử ĐẠT')
@@ -220,6 +227,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'subtitle_renderer',
         '--hidden-import', 'scroll_manager',
         '--hidden-import', 'audio_health',
+        '--hidden-import', 'bgm_stem_manager',
         '--hidden-import', 'text_case_engine',
         '--hidden-import', 'perf_guard',
         '--hidden-import', 'text_effects_engine',

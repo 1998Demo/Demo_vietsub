@@ -559,9 +559,12 @@ class Studio:
     self.tl.pack(fill='both',expand=True)
     self.tl_hdr.place(x=0,y=0,width=120,relheight=1.0)
     self.tl_hdr.bind('<Button-1>',self.down)
+    self.tl_hdr.bind('<Button-3>',self._tl_hdr_right_click)
+    self.tl_hdr.bind('<Double-Button-1>',self._tl_hdr_double_click)
     self.tl_hdr.bind('<B1-Motion>',self.move)
     self.tl_hdr.bind('<ButtonRelease-1>',self.release)
     self.tl_hdr.bind('<Motion>',self._tl_hover)
+    self.tl_hdr.bind('<Control-MouseWheel>',self._tl_hdr_ctrl_wheel)
     self.tl_hdr.bind('<MouseWheel>',lambda e:(_sync_yview('scroll',-1 if e.delta>0 else 1,'units'),'break')[1])
     self.tl.bind('<MouseWheel>',lambda e:(_sync_yview('scroll',-1 if e.delta>0 else 1,'units'),'break')[1])
     def _on_tl_configure(e):
@@ -1415,7 +1418,7 @@ class Studio:
     else:self.open(self.pick)
  def panel(self,name):
     if name=='Hàng đợi':return self.queue_view()
-    if name=='Tách âm':return self.audio_out()
+    if name=='Tách âm':return self.audio_mixer_bar.open_mixer_dialog() if hasattr(self,'audio_mixer_bar') else self.audio_out()
     if name=='OCR':return self.dialog('Tách phụ đề',True)
     if name=='Sticker':return self.add('V2')
     if name=='Text':return self.add('T1')
@@ -1639,7 +1642,14 @@ class Studio:
         if not self.playing:self.refresh(False)
         else:self._draw_overlays()
         return
-    dst.append(self.m);self.m=item;self.change=None;self.ids.clear();self.sel=None;self.update()
+    dst.append(self.m);self.m=item;self.change=None;self.ids.clear();self.sel=None
+    if hasattr(self,'audio_mixer_bar'):
+        try:self.audio_mixer_bar.sync_from_project(self.m)
+        except Exception:pass
+    if hasattr(self,'audio_mixer_engine'):
+        try:self.audio_mixer_engine.invalidate_dub_cache()
+        except Exception:pass
+    self.update()
  def clear_selection(self):
     self.ids.clear();self.sel=None
     self.tl.delete('marquee');self.tl.delete('marquee_sel')
@@ -1840,6 +1850,11 @@ class Studio:
     self.details.config(text=f"{m['w']} × {m['h']}  •  {m['fps']:.2f} fps")
     if hasattr(self,'resource_mgr'):self.resource_mgr.trim_idle_caches(keep_file=p)
     if hasattr(self,'playback_ctrl'):self.playback_ctrl.notify_media_loaded(bool(p))
+    if hasattr(self,'audio_mixer_bar'):
+        try:
+            if 'audio_mixer' in m:self.audio_mixer_bar.sync_from_project(m)
+            else:self.audio_mixer_bar.reset_for_new_session(has_video=bool(p))
+        except Exception:pass
     if hasattr(self,'audio_mixer_engine') and m.get('audio'):self.audio_mixer_engine.preload_async(m)
     self.register(p)
     self.update();self.status('Đã nạp '+name)
@@ -2364,7 +2379,7 @@ class Studio:
         t.create_line(3,y+3,3,y+h-5,fill=trk_acc if k not in self.m['hidden'] else p['border_primary'],width=3)
         title=TRACKS[k]
         if self.compact:
-            title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Audio rời','A3':'Nhạc'}.get(k,title)
+            title={'S2':'Phụ đề','S1':'Chữ gốc','A1':'Giọng','A2':'Âm gốc','A3':'Nhạc nền','A4':'Thoại gốc','A5':'Nhạc thêm'}.get(k,title)
         t.create_text(9,y+h/2,text=k+' '+title,anchor='w',fill=p['text_muted'] if k in self.m['hidden'] else (p['accent'] if is_active else p['text_primary']),font=('Segoe UI',-10,'bold' if is_active else 'normal'))
         # Track header icons: Speaker (x~78) for V1/A*, Lock (x~94), Eye (x~109)
         if k=='V1' or k.startswith('A'):
@@ -2500,8 +2515,17 @@ class Studio:
             cy=y0+hh/2
             hc.create_rectangle(6,cy-8,28,cy+8,fill=trk_acc if k not in self.m['hidden'] else p['border_primary'],outline='')
             hc.create_text(17,cy,text=k,fill='#0B1412',font=('Segoe UI',-9,'bold'))
-            t_lbl={'S1':'Phụ đề gốc','S2':'Bản dịch','C1':'Che sub','V1':'Video','A1':'Lồng tiếng','A2':'Âm gốc','A3':'Nhạc nền','T1':'Văn bản'}.get(k,TRACKS.get(k,k))
-            hc.create_text(33,cy,text=t_lbl,anchor='w',fill=p['text_muted'] if k in self.m['hidden'] else p['text_primary'],font=('Segoe UI Semibold',-9))
+            t_lbl={'S1':'Phụ đề gốc','S2':'Bản dịch','C1':'Che sub','V1':'Video','A1':'Giọng AI','A2':'Âm gốc','A3':'Nhạc nền','A4':'Thoại gốc','A5':'Nhạc thêm','T1':'Văn bản'}.get(k,TRACKS.get(k,k))
+            hc.create_text(31,cy,text=t_lbl,anchor='w',fill=p['text_muted'] if k in self.m['hidden'] else p['text_primary'],font=('Segoe UI Semibold',-9))
+            if k.startswith('A'):
+                mx_d=self.m.get('audio_mixer') or {}
+                ch_k={'A1':'dub','A2':'orig','A3':'bgm','A4':'vocals','A5':'extra_bgm'}.get(k,'orig')
+                ch_mut=bool(mx_d.get(f'{ch_k}_mute',False)) or (k in self.m['hidden'])
+                ch_sol=bool(mx_d.get(f'{ch_k}_solo',False))
+                ch_v=int(mx_d.get(ch_k,100))
+                tag_t='S' if ch_sol else ('🔇' if ch_mut else f'{ch_v}%')
+                tag_fg='#F59E0B' if ch_sol else (p['text_muted'] if ch_mut else trk_acc)
+                hc.create_text(86,cy,text=tag_t,anchor='e',fill=tag_fg,font=('Consolas',-8,'bold'))
             hc.create_text(97,cy,text='🔒' if k in self.m['locked'] else '🔓',fill=trk_acc if k in self.m['locked'] else p['text_muted'],font=('Segoe UI Emoji',-8))
             hc.create_text(111,cy,text='○' if k in self.m['hidden'] else '●',fill=p['text_muted'] if k in self.m['hidden'] else trk_acc,font=('Arial',-10))
         hc.create_line(119,0,119,max(y,300),fill=p['track_divider'])
@@ -2729,8 +2753,11 @@ class Studio:
                 return
     for a,b,k in self.lanes:
         if a<=y<b and x<120:
-            if x>=102:self.flag(k,'hidden')
-            elif x>=88:self.flag(k,'locked')
+            if x>=104:self.flag(k,'hidden')
+            elif x>=90:self.flag(k,'locked')
+            elif x>=64 and k.startswith('A') and hasattr(self,'audio_mixer_bar'):
+                ch_k={'A1':'dub','A2':'orig','A3':'bgm','A4':'vocals','A5':'extra_bgm'}.get(k)
+                if ch_k:self.audio_mixer_bar._toggle_mute(ch_k)
             elif x>=70 and (k=='V1' or k.startswith('A')):
                 self.flag('V1_AUDIO' if k=='V1' else k,'hidden')
             return
@@ -2783,6 +2810,30 @@ class Studio:
         }
         return
     self.seek(self.x_to_ms(x));self.drag='seek'
+ def _tl_hdr_right_click(self,e):
+    y=self.tl.canvasy(e.y)
+    for a,b,k in self.lanes:
+        if a<=y<b and k.startswith('A') and hasattr(self,'audio_mixer_bar'):
+            ch_k={'A1':'dub','A2':'orig','A3':'bgm','A4':'vocals','A5':'extra_bgm'}.get(k)
+            if ch_k:
+                self.audio_mixer_bar._toggle_solo(ch_k)
+                return 'break'
+    return None
+ def _tl_hdr_double_click(self,e):
+    y=self.tl.canvasy(e.y)
+    for a,b,k in self.lanes:
+        if a<=y<b and (k.startswith('A') or k=='V1') and hasattr(self,'audio_mixer_bar'):
+            self.audio_mixer_bar.open_mixer_dialog()
+            return 'break'
+    return None
+ def _tl_hdr_ctrl_wheel(self,e):
+    y=self.tl.canvasy(e.y)
+    for a,b,k in self.lanes:
+        if a<=y<b and (k.startswith('A') or k=='V1') and hasattr(self,'audio_mixer_bar'):
+            step=5 if (int(getattr(e,'state',0) or 0)&1) else 1
+            self.audio_mixer_bar.adjust_track_volume_delta(k,step if e.delta>0 else -step)
+            return 'break'
+    return self._tl_ctrl_wheel(e)
  def timeline_context_click(self,e):
     """Right-click on Timeline: identify exact (trackId, clipId, in_wave), preserve Playhead & playback, show context menu."""
     t=self.tl;x,y=t.canvasx(e.x),t.canvasy(e.y)
@@ -3595,7 +3646,7 @@ class Studio:
                 first=next(blocks,None)
                 if not first or not current() or ended.is_set():return
                 with tempfile.TemporaryFile() as a_err:
-                    with spawn(['ffplay','-v','error','-nodisp','-autoexit','-f','s16le','-ar','44100',
+                    with spawn(['ffplay','-v','error','-nodisp','-autoexit','-f','s16le','-ar','48000',
                                 '-ch_layout','stereo','-probesize','32','-analyzeduration','1','-i','pipe:0'],
                                stdin=subprocess.PIPE,stderr=a_err) as sound_proc:
                         ready.set()
@@ -3604,7 +3655,7 @@ class Studio:
                         if not current() or ended.is_set():return
                         from itertools import chain
                         # A slow initial mix must not play previously elapsed dialogue.
-                        skip=int(max(0.0,time.monotonic()-start_clock[0])*44100)*4 if start_clock else 0
+                        skip=int(max(0.0,time.monotonic()-start_clock[0])*48000)*4 if start_clock else 0
                         for block in chain((first,),blocks):
                             if not current() or ended.is_set():break
                             if skip>=len(block):
@@ -3641,12 +3692,17 @@ class Studio:
 
     def work():
         try:
+            mx_d=m.get('audio_mixer') or {}
             has_audio=bool(play and (
                 any(c['k'].startswith('A') and c.get('vol',100) and c['b']>start and c['k'] not in m.get('hidden',[]) for c in m['clips'])
                 or (m.get('audio') and 'V1' not in m.get('hidden',[]) and 'V1_AUDIO' not in m.get('hidden',[]))
+                or (mx_d.get('separated') and mx_d.get('bgm_file') and 'A3' not in m.get('hidden',[]))
             ))
-            direct_audio=bool(has_audio and playback_engine.can_fast_direct_audio(m))
-            use_rt_mixer=bool(direct_audio and hasattr(self,'audio_mixer_engine'))
+            use_rt_mixer=bool(
+                has_audio and hasattr(self,'audio_mixer_engine')
+                and self.audio_mixer_engine.can_use_for_project(m)
+                and abs(float(rate)-1.0)<0.02
+            )
             if has_audio and not use_rt_mixer:
                 if shutil.which('ffplay'):
                     task(stream_windowed_audio)
@@ -3722,7 +3778,7 @@ class Studio:
                                     gate.set()
                                     if use_rt_mixer:
                                         try:
-                                            self.audio_mixer_engine.load_session_stems(m,dub_wav_path='')
+                                            self.audio_mixer_engine.load_session_stems(m,dub_wav_path='',start_ms=start)
                                             self.audio_mixer_engine.start(start)
                                         except Exception:
                                             if shutil.which('ffplay'):

@@ -172,18 +172,29 @@ class AIUpscaleManager:
                 return str(cand)
         return ''
 
-    def model_path(self, model_id):
+    def _find_model_file(self, model_id):
+        import version_info as _vi
+        cands = (
+            MODELS_DIR / f'{model_id}.pth',
+            _vi.get_models_root() / 'upscale' / f'{model_id}.pth',
+        )
+        for p in cands:
+            if p.is_file() and p.stat().st_size > 100_000:
+                return p
         return MODELS_DIR / f'{model_id}.pth'
 
+    def model_path(self, model_id):
+        return self._find_model_file(model_id)
+
     def is_model_installed(self, model_id):
-        p = self.model_path(model_id)
+        p = self._find_model_file(model_id)
         return p.is_file() and p.stat().st_size > 100_000
 
     def list_status(self):
         out = []
         has_ncnn = bool(self.find_ncnn_exe())
         for m in AI_UPSCALE_MODELS:
-            p = self.model_path(m['id'])
+            p = self._find_model_file(m['id'])
             inst = p.is_file() and p.stat().st_size > 100_000
             sz = round(p.stat().st_size / (1024 * 1024), 1) if inst else m['size_mb']
             out.append({

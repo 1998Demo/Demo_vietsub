@@ -13,11 +13,14 @@ import themes
 import icons
 
 def checks(model,cloud):
+    import studio_core as _sc
     rows=[]
     for exe,help in [('ffmpeg','Dựng và xuất video'),('ffprobe','Đọc thông số video'),
-                     ('ffplay','Nghe âm thanh khi xem trước'),('tesseract','OCR phụ đề cứng')]:
+                     ('ffplay','Nghe âm thanh khi xem trước')]:
         if not shutil.which(exe):
             rows.append((exe,help+' · Cài '+exe+' và thêm vào PATH. Khởi động lại TunVN.', 'folder'))
+    if not _sc.find_tesseract_exe():
+        rows.append(('tesseract','OCR phụ đề cứng · Cài Tesseract trong Trung tâm hệ thống.', 'folder'))
     if find_spec('faster_whisper') is None:
         rows.append(('Whisper','Bóc giọng nói · Cài faster-whisper trong môi trường Python của TunVN.','folder'))
     try:
@@ -31,7 +34,7 @@ def checks(model,cloud):
         if not channels.interpreter(k).is_file():
             rows.append((k,'Lồng tiếng · Chạy Cai_TTS.cmd và chọn '+k+'.','folder'))
         elif k=='piper':
-            missing=[v for v in channels.VOICES[k] if not all((channels.MODELS/(v+s)).is_file() for s in ('.onnx','.onnx.json'))]
+            missing=[v for v in channels.VOICES[k] if not any(all((d/(v+s)).is_file() for s in ('.onnx','.onnx.json')) for d in (channels.MODELS/'piper', channels.MODELS/'tts'/'piper', channels.MODELS))]
             if missing:rows.append((k,'Thiếu tệp giọng '+', '.join(missing)+'. Chạy Cai_TTS.cmd.','folder'))
     if not cloud:rows.append(('AI đám mây','Tùy chọn · Thiếu API key hoặc ID model cho trợ lý. Qwen3 offline vẫn dùng được nếu đã cài.','api'))
     return rows
