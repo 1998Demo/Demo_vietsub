@@ -72,14 +72,36 @@ def rows(data):
     return result
 def subtitles(m,k):
     return sorted([x for x in m['clips'] if x['k']==k],key=lambda x:x['a'])
+
+def show_translation(m):
+    """Switch ONLY the two subtitle layers (hide S1, show S2), leaving all other tracks untouched."""
+    if not any(c.get('k')=='S2' and (c.get('text') or '').strip() for c in m.get('clips',[])):
+        return False
+    m['hidden']=[k for k in m.get('hidden',[]) if k not in ('S1','S2')]+['S1']
+    return True
+
+def duplicate_sources(m):
+    """For projects showing both S1 and S2, suppress ONLY S1 cues matching an S2 cue
+    with identical (start, end) and normalized text (NFC, casefold, whitespace & trailing punct stripped)."""
+    hid=m.get('hidden',[])
+    if 'S1' in hid or 'S2' in hid:
+        return set()
+    import unicodedata
+    def _sig(c):
+        txt=unicodedata.normalize('NFC',str(c.get('text') or '')).casefold()
+        return int(c.get('a',0)),int(c.get('b',0)),''.join(txt.split()).rstrip('.!?…。！？')
+    translated={_sig(c) for c in m.get('clips',[]) if c.get('k')=='S2' and (c.get('text') or '').strip()}
+    return {c['id'] for c in m.get('clips',[]) if c.get('k')=='S1' and _sig(c) in translated}
+
 def ass(m,target_dims=None):
+    suppressed=duplicate_sources(m)
     headers={}; events=[];template=''
     base_w,base_h=canvas_dims(m)
     out_w,out_h=target_dims if (target_dims and min(target_dims)>0) else (base_w,base_h)
     res_scale=min(float(out_w)/max(1.0,float(base_w)),float(out_h)/max(1.0,float(base_h)))
     for c in sorted(m['clips'],key=lambda x: {'S1':0,'S2':1,'T1':2}.get(x['k'],3)):
         k=c['k']
-        if k not in TEXT or k in m['hidden'] or not c['text'].strip():continue
+        if k not in TEXT or k in m['hidden'] or c.get('id') in suppressed or not c['text'].strip():continue
         key=TEXT[k];s=dict(c['style'],enabled=True)
         # Render subtitles & vector text directly at output resolution (e.g. 8K 4320x7680 §12!)
         if abs(res_scale-1.0)>0.02:

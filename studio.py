@@ -3271,9 +3271,10 @@ class Studio:
     accent=p.get('accent','#00E5FF')
 
     # 1. Render ALL active visible editable text/subtitle clips crisply at display resolution (ZERO double scaling!)
+    suppressed_src=C.duplicate_sources(self.m)
     active_txt_clips=[
         c for c in sorted(self.m['clips'],key=lambda cc:{'S1':0,'S2':1,'T1':2}.get(cc['k'],3))
-        if c['k'] in TEXT and c['k'] not in self.m['hidden'] and c['a']<=t<c['b'] and (c.get('text') or '').strip()
+        if c['k'] in TEXT and c['k'] not in self.m['hidden'] and not (c['k']=='S1' and c.get('id') in suppressed_src) and c['a']<=t<c['b'] and (c.get('text') or '').strip()
     ]
     if active_txt_clips and _PILImageTk is not None:
         sub_rgba=subtitle_renderer.render_subtitles_rgba(active_txt_clips,w,h,cw,ch,t_ms=t)
@@ -3284,7 +3285,7 @@ class Studio:
     # 2. Compute hit bounds and draw selection box + handles
     for c in self.m['clips']:
         k=c['k']
-        if k in self.m['hidden'] or not c['a']<=t<c['b']:continue
+        if k in self.m['hidden'] or (k=='S1' and c.get('id') in suppressed_src) or not c['a']<=t<c['b']:continue
         if k in TEXT:
             rect,wrapped,n_rows,_lh=self._text_box_metrics(c)
         elif k in ('C1','V2'):
@@ -3932,6 +3933,18 @@ class Studio:
             ended.set()
             gate.set()
     task(work)
+ def only_translation(self):
+    """Switch subtitle display to S2 translation only (hides S1 cleanly without deleting S1 data)."""
+    if not any((c.get('text') or '').strip() for c in subtitles(self.m,'S2')):
+        return self.status('Chưa có bản dịch S2. Giữ nguyên phụ đề gốc.')
+    if 'S1' not in self.m.get('hidden',[]) or 'S2' in self.m.get('hidden',[]):
+        self.mark()
+        C.show_translation(self.m)
+        if hasattr(self,'commit_ai_batch'):
+            self.commit_ai_batch(tracks_changed=['S1','S2'],preserve_playhead=True,keep_player_running=True)
+        else:
+            self.update()
+    self.status('Đang hiện bản dịch S2 • S1 vẫn được giữ trên Timeline')
  def request_preview_update(self,clip_obj=None):
     """Decoupled overlay-only preview refresh (ZERO FFmpeg decoder restart, §03)."""
     if hasattr(self,'_render_subtitle_overlay_live'):

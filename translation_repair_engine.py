@@ -260,6 +260,10 @@ class TranslationQualityValidator:
                 if src_sents <= 1 and tr_sents >= 3 and len(tr) > 55:
                     codes.append('TRANS_007')
 
+                # TRANS_010: Mechanical Sino-Vietnamese calque check (e.g. 伤马 -> thương mã instead of ngựa bị thương)
+                if ('伤马' in src or '傷馬' in src) and re.search(r'\bthương\s+mã\b', tr, re.I):
+                    codes.append('TRANS_010')
+
                 # TRANS_013: Negation loss
                 if _SRC_NEG_RE.search(src) and not _VI_NEG_RE.search(tr):
                     codes.append('TRANS_013')

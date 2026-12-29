@@ -843,12 +843,16 @@ class LiveSubtitleStylePanel(tk.Frame):
                   bg=p['accent'], fg=p['active_button_text'], bd=0, pady=6, cursor='hand2',
                   font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(3, 0))
 
-        # Action row 3: Shared animated [↻ Dịch lại câu lỗi  NN] button (§03)
+        # Action row 3: Shared animated [↻ Dịch lại câu lỗi  NN] + [Chỉ hiện S2] (§03, ChongTrungSub)
         if hasattr(self.ui, 'trans_repair') and self.ui.trans_repair is not None:
             import translation_repair_engine as _TRE
             r_act3 = tk.Frame(f, bg=p['main_panel_bg'])
             r_act3.pack(fill='x', pady=(6, 0))
-            _TRE.SmartRepairButton(r_act3, self.ui, self.ui.trans_repair, compact=False).pack(anchor='w')
+            _TRE.SmartRepairButton(r_act3, self.ui, self.ui.trans_repair, compact=True).pack(side='left')
+            if hasattr(self.ui, 'only_translation'):
+                tk.Button(r_act3, text='Chỉ hiện S2', command=self.ui.only_translation,
+                          bg=p['card_bg'], fg=p['text_primary'], bd=0, padx=8, pady=6, cursor='hand2',
+                          font=('Segoe UI Semibold', -10)).pack(side='right', fill='x', expand=True, padx=(6, 0))
 
     # =========================================================================
     # 5 COMPACT CASE ICONS BLOCK (§03–§07: [AA] [aa] [Aa.] [Aa Aa] [aA])

@@ -212,3 +212,6 @@
 
 ## v5.28.1 (2026-12-29 14:49:33)
 - feat: install translategemma:4b dual-model repair, immutable S1 snapshot and Cai_SuaDich
+
+## v5.28.2 (2026-12-29 14:56:33)
+- fix: suppress duplicate S1/S2 subtitle layers in preview and export, add S2-only toggle and anti-calque check

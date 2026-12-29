@@ -131,6 +131,7 @@ Yêu cầu bắt buộc:
 - Đảm bảo độ dài vừa khung max_chars / <= 18 ký tự/giây (ưu tiên 1 dòng gọn <= 42 ký tự, tối đa 2 dòng ngắn); không chuyển ý giữa các ID, không gộp hay xóa câu.
 - Đồng bộ xưng hô từ đầu đến cuối; nếu chưa rõ quan hệ, dùng cách nói trung tính tự nhiên.
 - Giữ chính xác tên riêng, bộ phận cơ thể, hành động, số tiền, con số, thời gian và phủ định.
+- Phân biệt danh từ thường với tên riêng, KHÔNG viết hoa từng từ (Title Case) và KHÔNG phiên âm Hán Việt máy móc (VD: 伤马 = ngựa bị thương, 多是 = phần lớn là).
 - speaker là tên hoặc mã nhân vật nếu xác định được, để trống nếu chưa rõ.
 - text chỉ là lời Việt sạch (không kèm tên vai, không giải thích, không Markdown, không <think>).
 Trả JSON đúng dạng {"items":[{"id":1,"text":"Xương không gãy.","speaker":"Lan"}]}."""

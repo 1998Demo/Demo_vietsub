@@ -712,9 +712,8 @@ class TranslationJobRunner:
 
         if dest_trk in m.get('hidden', []):
             m['hidden'].remove(dest_trk)
-        if out_mode == 'Tạo Track dịch mới' and src_trk != dest_trk and src_trk not in m.get('hidden', []):
-            # Hide original track when creating a new translated track (unless user explicitly chose Bilingual!)
-            pass
+        if written > 0 and dest_trk == 'S2' and src_trk == 'S1' and ('Song ngữ' not in out_mode):
+            C.show_translation(m)
         if cfg['extra_prompt']:
             m['context'] = cfg['extra_prompt']
         if hasattr(ui, 'tl_actions'):
