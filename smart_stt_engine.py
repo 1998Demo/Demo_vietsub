@@ -1075,25 +1075,216 @@ def segment_words_smart(
     return result
 
 
-# ── STEP 09 & 10: SMART MISSING SPEECH RECOVERY (§09) ────────────────────────
+# ── STEP 09: SUBTITLE QUALITY VALIDATOR & ABNORMAL CUE DETECTION (§09) ───────
+STT_ANOMALY_CATALOG = {
+    'STT_ABNORMAL_DURATION': 'Thời lượng phụ đề kéo dài bất thường',
+    'STT_LOW_TEXT_DENSITY': 'Mật độ chữ quá thấp so với thời lượng (nghi 1-2 ký tự kéo dài)',
+    'STT_POSSIBLE_MISSING_SPEECH': 'Nghi bỏ sót lời thoại trong khoảng thời gian phụ đề',
+    'STT_INTERNAL_SILENCE': 'Có khoảng im lặng dài nằm giữa clip phụ đề',
+    'STT_INVALID_TIMESTAMP': 'Timestamp không hợp lệ (âm hoặc đảo ngược)',
+    'STT_OVERLAP_TIMESTAMP': 'Timestamp chồng lấn bất thường với câu kế tiếp',
+}
+
+
+class SubtitleQualityValidator:
+    """Detects abnormal STT cues (e.g., 1 char stretching 25 seconds, internal silence >1.2s,
+    low text density, invalid/overlapping timestamps) WITHOUT deleting short valid utterances (§09)."""
+
+    @staticmethod
+    def _clean_len(text: str) -> int:
+        return len(re.sub(r'[\s\W_]+', '', str(text or '')))
+
+    @classmethod
+    def check_cue(
+        cls,
+        cue: dict,
+        index: int = 0,
+        frame_probs: Optional[np.ndarray] = None,
+        frame_ms: float = 32.0,
+        next_cue: Optional[dict] = None,
+    ) -> Optional[dict]:
+        a_ms = int(cue.get('start_ms', cue.get('a', 0)))
+        b_ms = int(cue.get('end_ms', cue.get('b', a_ms)))
+        dur_ms = b_ms - a_ms
+        dur_s = dur_ms / 1000.0
+        txt = str(cue.get('text') or '').strip()
+        n_ch = cls._clean_len(txt)
+        codes: list[str] = []
+
+        if a_ms < 0 or dur_ms <= 0:
+            codes.append('STT_INVALID_TIMESTAMP')
+        if next_cue is not None:
+            na = int(next_cue.get('start_ms', next_cue.get('a', b_ms)))
+            if b_ms > na + 120:
+                codes.append('STT_OVERLAP_TIMESTAMP')
+
+        # §09 exact abnormal duration & low text density rules
+        if n_ch == 1 and dur_s > 2.5:
+            codes.extend(['STT_ABNORMAL_DURATION', 'STT_LOW_TEXT_DENSITY', 'STT_POSSIBLE_MISSING_SPEECH'])
+        elif n_ch == 2 and dur_s > 3.0:
+            codes.extend(['STT_ABNORMAL_DURATION', 'STT_LOW_TEXT_DENSITY', 'STT_POSSIBLE_MISSING_SPEECH'])
+        elif 0 < n_ch < 5 and dur_s > 5.0:
+            codes.extend(['STT_ABNORMAL_DURATION', 'STT_LOW_TEXT_DENSITY', 'STT_POSSIBLE_MISSING_SPEECH'])
+        elif dur_s > 15.0:
+            codes.extend(['STT_ABNORMAL_DURATION', 'STT_POSSIBLE_MISSING_SPEECH'])
+        elif dur_s > 8.0:
+            codes.append('STT_ABNORMAL_DURATION')
+
+        if dur_s >= 3.0 and n_ch > 0:
+            cjk = is_cjk_text(txt)
+            density = n_ch / max(0.1, dur_s)
+            if (cjk and density < 0.55) or ((not cjk) and density < 1.2):
+                codes.append('STT_LOW_TEXT_DENSITY')
+                if dur_s >= 5.0:
+                    codes.append('STT_POSSIBLE_MISSING_SPEECH')
+
+        # Check for internal Silero VAD silence gap >= 1200ms inside a long cue (>= 3.0s)
+        if frame_probs is not None and len(frame_probs) > 0 and dur_s >= 3.0 and frame_ms > 0:
+            i0 = max(0, int(a_ms // frame_ms))
+            i1 = min(len(frame_probs), int(math.ceil(b_ms / frame_ms)))
+            if i1 - i0 >= int(1200 / frame_ms):
+                sl = frame_probs[i0:i1]
+                # Find longest contiguous run of frames with prob < 0.15
+                run = 0
+                max_run = 0
+                has_speech_before = False
+                has_speech_after = False
+                for p_val in sl:
+                    if p_val >= 0.35:
+                        if max_run >= int(1200 / frame_ms):
+                            has_speech_after = True
+                        has_speech_before = True
+                        run = 0
+                    elif p_val < 0.15 and has_speech_before:
+                        run += 1
+                        if run > max_run:
+                            max_run = run
+                if max_run >= int(1200 / frame_ms) and has_speech_after:
+                    codes.append('STT_INTERNAL_SILENCE')
+                    codes.append('STT_POSSIBLE_MISSING_SPEECH')
+
+        if not codes:
+            return None
+        uniq = list(dict.fromkeys(codes))
+        severe = any(c in ('STT_ABNORMAL_DURATION', 'STT_LOW_TEXT_DENSITY', 'STT_POSSIBLE_MISSING_SPEECH') for c in uniq)
+        return {
+            'cue_index': index,
+            'start_ms': a_ms,
+            'end_ms': b_ms,
+            'dur_ms': dur_ms,
+            'text': txt,
+            'char_count': n_ch,
+            'codes': uniq,
+            'severe': severe,
+            'reason': '; '.join(STT_ANOMALY_CATALOG.get(c, c) for c in uniq[:3]),
+        }
+
+    @classmethod
+    def validate_cues(
+        cls,
+        cues: list[dict],
+        frame_probs: Optional[np.ndarray] = None,
+        frame_ms: float = 32.0,
+    ) -> list[dict]:
+        anomalies = []
+        for i, c in enumerate(cues or []):
+            nxt = cues[i + 1] if (i + 1 < len(cues)) else None
+            a = cls.check_cue(c, index=i, frame_probs=frame_probs, frame_ms=frame_ms, next_cue=nxt)
+            if a is not None:
+                anomalies.append(a)
+        return anomalies
+
+
+def split_recovery_windows(
+    start_ms: int,
+    end_ms: int,
+    total_dur_ms: int,
+    max_window_ms: int = 9000,
+    step_ms: int = 7500,
+    pad_ms: int = 500,
+) -> list[dict]:
+    """Split a long recovery region (e.g. 25s abnormal clip) into overlapping 5-10s windows
+    preserving exact absolute/decode timestamps (§10, §11)."""
+    a = max(0, int(start_ms))
+    b = min(total_dur_ms, int(end_ms))
+    if b <= a:
+        return []
+    if (b - a) <= max_window_ms:
+        dec_a = max(0, a - pad_ms)
+        dec_b = min(total_dur_ms, b + pad_ms)
+        return [{
+            'absolute_start_ms': a,
+            'absolute_end_ms': b,
+            'decode_start_ms': dec_a,
+            'decode_end_ms': dec_b,
+            'overlap_before_ms': a - dec_a,
+            'overlap_after_ms': dec_b - b,
+        }]
+    wins = []
+    cur = a
+    while cur < b:
+        w_end = min(b, cur + max_window_ms)
+        dec_a = max(0, cur - pad_ms)
+        dec_b = min(total_dur_ms, w_end + pad_ms)
+        wins.append({
+            'absolute_start_ms': cur,
+            'absolute_end_ms': w_end,
+            'decode_start_ms': dec_a,
+            'decode_end_ms': dec_b,
+            'overlap_before_ms': cur - dec_a,
+            'overlap_after_ms': dec_b - w_end,
+        })
+        if w_end >= b:
+            break
+        cur += step_ms
+    return wins
+
+
+# ── STEP 09 & 10: SMART MISSING SPEECH & ABNORMAL CUE RECOVERY (§08, §09, §10)
 def find_missing_speech_regions(
     vad_regions: list[dict],
     cues: list[dict],
     total_dur_ms: int,
-    min_uncovered_ms: int = 120,
+    min_uncovered_ms: int = 110,
     low_conf_thresh: float = 0.45,
+    frame_probs: Optional[np.ndarray] = None,
+    frame_ms: float = 32.0,
 ) -> list[dict]:
     """Compare Silero VAD speech map against Pass-1 cues to identify:
-    - Uncovered speech regions (including frame-0 start, video-end, and <1s short utterances)
-    - Low-confidence cues
-    - Clipped leading/trailing speech edges."""
+    - Abnormal/degenerate cues (e.g., 1 char stretching 25s -> NEVER allowed to mask VAD speech!)
+    - Uncovered speech regions (including frame-0, video-end, and <650ms short utterances)
+    - Low-confidence cues."""
     targets: list[dict] = []
+
+    # 0. Detect abnormal cues FIRST so corrupt long clips NEVER mask real VAD speech (§08, §09!)
+    anomalies = SubtitleQualityValidator.validate_cues(cues, frame_probs=frame_probs, frame_ms=frame_ms)
+    abnormal_indices = {a['cue_index'] for a in anomalies if a.get('severe')}
+
+    for a in anomalies:
+        if a.get('severe'):
+            targets.append({
+                'start_ms': max(0, int(a['start_ms']) - 500),
+                'end_ms': min(total_dur_ms, int(a['end_ms']) + 500),
+                'raw_a': int(a['start_ms']),
+                'raw_b': int(a['end_ms']),
+                'kind': 'abnormal_cue',
+                'cue_index': a['cue_index'],
+                'codes': a['codes'],
+                'reason': a['reason'],
+                'windows': split_recovery_windows(a['start_ms'], a['end_ms'], total_dur_ms),
+            })
+
+    # Build covered intervals ONLY from healthy (non-abnormal) cues!
     covered = sorted(
-        [(max(0, int(c['start_ms'])), min(total_dur_ms, int(c['end_ms']))) for c in cues if c['end_ms'] > c['start_ms']],
+        [
+            (max(0, int(c['start_ms'])), min(total_dur_ms, int(c['end_ms'])))
+            for idx, c in enumerate(cues)
+            if c['end_ms'] > c['start_ms'] and idx not in abnormal_indices
+        ],
         key=lambda x: x[0],
     )
 
-    # 1. Subtract covered intervals from each VAD speech region
+    # 1. Subtract healthy covered intervals from each VAD speech region
     for reg in vad_regions:
         ra, rb = int(reg['start_ms']), int(reg['end_ms'])
         if rb - ra < min_uncovered_ms:
@@ -1116,23 +1307,29 @@ def find_missing_speech_regions(
                 break
         for xa, xb in rem:
             if xb - xa >= min_uncovered_ms:
+                # Avoid duplicating a region already covered by an abnormal_cue target
+                if any(t['kind'] == 'abnormal_cue' and t['raw_a'] <= xa and t['raw_b'] >= xb for t in targets):
+                    continue
                 targets.append({
-                    'start_ms': max(0, xa - 220),
-                    'end_ms': min(total_dur_ms, xb + 220),
+                    'start_ms': max(0, xa - 300),
+                    'end_ms': min(total_dur_ms, xb + 300),
                     'raw_a': xa,
                     'raw_b': xb,
                     'kind': 'uncovered_speech',
                     'vad_max_prob': reg.get('max_prob', 0.5),
                     'rms': reg.get('rms', 0.0),
+                    'windows': split_recovery_windows(xa, xb, total_dur_ms),
                 })
 
-    # 2. Low-confidence existing cues
+    # 2. Low-confidence existing healthy cues
     for idx, c in enumerate(cues):
+        if idx in abnormal_indices:
+            continue
         conf = c.get('confidence')
         if conf is not None and conf < low_conf_thresh:
             targets.append({
-                'start_ms': max(0, int(c['start_ms']) - 250),
-                'end_ms': min(total_dur_ms, int(c['end_ms']) + 250),
+                'start_ms': max(0, int(c['start_ms']) - 300),
+                'end_ms': min(total_dur_ms, int(c['end_ms']) + 300),
                 'raw_a': int(c['start_ms']),
                 'raw_b': int(c['end_ms']),
                 'kind': 'low_confidence',
@@ -1148,9 +1345,119 @@ def find_missing_speech_regions(
             merged[-1]['end_ms'] = max(merged[-1]['end_ms'], t['end_ms'])
             merged[-1]['raw_b'] = max(merged[-1]['raw_b'], t['raw_b'])
             merged[-1]['vad_max_prob'] = max(merged[-1].get('vad_max_prob', 0), t.get('vad_max_prob', 0))
+            merged[-1]['windows'] = split_recovery_windows(merged[-1]['raw_a'], merged[-1]['raw_b'], total_dur_ms)
         else:
             merged.append(t)
     return merged
+
+
+# ── VERSIONED STT RESULT CACHE WITH ANOMALY GUARD (§17) ──────────────────────
+STT_CACHE_VERSION = 'v8.0-smart-recovery'
+
+
+class STTResultCache:
+    """Stores verified STT results keyed by video fingerprint + stream + range + model + VAD config.
+    NEVER caches results containing severe abnormal cues (e.g. 1-char over 25s) and supports bypass on re-scan."""
+
+    def __init__(self, cache_dir: Optional[Path] = None):
+        self.dir = Path(cache_dir) if cache_dir else (Path.home() / '.dm_editor' / 'stt_cache' / 'results')
+
+    @staticmethod
+    def make_key(src_file: str, stream_idx: int, start_ms: int, end_ms: int,
+                 model_name: str, lang_code: str, vad_cfg: dict) -> str:
+        try:
+            st = Path(src_file).stat()
+            fp = f'{Path(src_file).name}|{st.st_size}|{st.st_mtime_ns}'
+        except Exception:
+            fp = str(src_file)
+        raw = json.dumps([
+            STT_CACHE_VERSION, fp, int(stream_idx), int(start_ms), int(end_ms),
+            str(model_name), str(lang_code),
+            round(float(vad_cfg.get('threshold', 0.35)), 2),
+            int(vad_cfg.get('min_speech_duration_ms', 80)),
+            int(vad_cfg.get('min_silence_duration_ms', 180)),
+        ], sort_keys=True)
+        return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:20]
+
+    def get(self, key: str, bypass: bool = False) -> Optional[dict]:
+        if bypass:
+            return None
+        p = self.dir / f'res_{key}.json'
+        if not p.is_file():
+            return None
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            cues = data.get('cues') or []
+            # Refuse to return stale corrupt results with severe anomalies!
+            if SubtitleQualityValidator.validate_cues(cues):
+                if any(a.get('severe') for a in SubtitleQualityValidator.validate_cues(cues)):
+                    return None
+            return data
+        except Exception:
+            return None
+
+    def put(self, key: str, cues: list[dict], detected_lang: str) -> bool:
+        if not cues:
+            return False
+        # NEVER cache degenerate 1-char-over-25s results (§17)
+        anoms = SubtitleQualityValidator.validate_cues(cues)
+        if any(a.get('severe') for a in anoms):
+            return False
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            p = self.dir / f'res_{key}.json'
+            tmp = p.with_suffix('.tmp')
+            tmp.write_text(json.dumps({'version': STT_CACHE_VERSION, 'lang': detected_lang, 'cues': cues}, ensure_ascii=False), encoding='utf-8')
+            tmp.replace(p)
+            return True
+        except Exception:
+            return False
+
+    def invalidate(self, key: str) -> None:
+        try:
+            (self.dir / f'res_{key}.json').unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+# ── HYBRID STT + OCR BOTTOM-BAND CHANGE DETECTOR (§14) ───────────────────────
+def probe_hardsub_changes_in_region(video_path: str, start_ms: int, end_ms: int, sample_fps: float = 1.5) -> dict:
+    """Lightweight offline hardsub change probe on bottom subtitle band (y: 72%..96%, ignoring top watermarks)
+    ONLY on suspicious/abnormal STT regions. Returns estimated subtitle change count for cross-verification (§14)."""
+    if not video_path or not Path(video_path).is_file() or end_ms <= start_ms + 500:
+        return {'available': False, 'changes': 0}
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return {'available': False, 'changes': 0}
+        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        step_ms = max(250, int(round(1000.0 / max(0.5, sample_fps))))
+        prev_band = None
+        changes = 0
+        t = int(start_ms)
+        while t < int(end_ms):
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(t))
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            fh, fw = frame.shape[:2]
+            # Strictly bottom subtitle band (excludes top-corner watermarks/logos!)
+            band = frame[int(fh * 0.74):int(fh * 0.96), int(fw * 0.08):int(fw * 0.92)]
+            gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+            # High-contrast bright subtitle edge mask
+            _, mask = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY)
+            small = cv2.resize(mask, (128, 32), interpolation=cv2.INTER_AREA)
+            if prev_band is not None:
+                diff = float(np.mean(np.abs(small.astype(np.float32) - prev_band.astype(np.float32))))
+                if diff >= 14.0:
+                    changes += 1
+            prev_band = small
+            t += step_ms
+        cap.release()
+        return {'available': True, 'changes': changes, 'multi_subtitle_detected': changes >= 2}
+    except Exception:
+        return {'available': False, 'changes': 0}
 
 
 # ── STEP 11: SMART CLEAN STT & SHORT DIALOGUE PROTECTION (§05, §11) ──────────

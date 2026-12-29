@@ -139,6 +139,7 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_speaker_diar = tk.BooleanVar(value=bool(pr.get('speaker_diarization', True)))
         self.v_speaker_mode = tk.StringVar(value=pr.get('speaker_mode', SSE.SPEAKER_MODES[0]))
         self.v_audio_opt = tk.BooleanVar(value=bool(pr.get('audio_optimize', True)))
+        self.v_ocr_check = tk.BooleanVar(value=bool(pr.get('ocr_crosscheck', True)))
 
         # Nâng cao (collapsible)
         self.v_pass3 = tk.BooleanVar(value=bool(pr.get('pass3_high_acc', True)))
@@ -325,6 +326,7 @@ class ManualSTTDialog(tk.Toplevel):
             ('Bảo vệ câu đã sửa thủ công', self.v_protect_manual),
             ('Tự động nhận diện người nói khi khả dụng', self.v_speaker_diar),
             ('Tối ưu âm thanh khi nhạc nền lớn', self.v_audio_opt),
+            ('Đối chiếu OCR phụ đề gốc khi khả dụng', self.v_ocr_check),
         ]
         for lbl, var in smart_checks:
             tk.Checkbutton(
@@ -380,10 +382,14 @@ class ManualSTTDialog(tk.Toplevel):
         r_rh = tk.Frame(right, bg=p['secondary_panel_bg']); r_rh.pack(fill='x', pady=(0, 4))
         tk.Label(r_rh, text='🔊  Nghe, kiểm tra & rà soát phụ đề', bg=p['secondary_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -13)).pack(side='left')
-        tk.Button(r_rh, text='↻ Quét lại vùng nghi ngờ', command=self._rerun_suspicious_regions, bg=p['card_bg'], fg=p['accent'],
+        self.btn_scan_missing = tk.Button(r_rh, text='↻ Quét lại câu thiếu', command=self._rerun_suspicious_regions, bg=p['card_bg'], fg=p['accent'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
-                  padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right', padx=(6, 0))
-        tk.Button(r_rh, text='↻ Chạy lại câu chọn', command=self._rerun_selected_cue, bg=p['card_bg'], fg=p['text_primary'],
+                  padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10))
+        self.btn_scan_missing.pack(side='right', padx=(4, 0))
+        tk.Button(r_rh, text='Quét đoạn đang chọn', command=self._rerun_selected_cue, bg=p['card_bg'], fg=p['text_primary'],
+                  bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
+                  padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right', padx=(4, 0))
+        tk.Button(r_rh, text='Kiểm tra toàn bộ', command=self._audit_all_subtitles, bg=p['card_bg'], fg=p['text_secondary'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
                   padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -10)).pack(side='right')
 
@@ -668,8 +674,22 @@ class ManualSTTDialog(tk.Toplevel):
                 self.tv.item(c['id'], values=(_fmt_tc(c['a']), nsp, (c.get('text') or '')[:90], self._cue_status_badge(c)))
 
     # =========================================================================
-    # SINGLE-CUE & SUSPICIOUS-REGION RE-TRANSCRIBE (§09, §16)
+    # SINGLE-CUE & SUSPICIOUS-REGION RE-TRANSCRIBE (§09, §15, §16)
     # =========================================================================
+    def _audit_all_subtitles(self):
+        """Instant SubtitleQualityValidator scan on target track (detects 25s 1-char clips, gaps, overlaps)."""
+        anoms = self._SS.scan_track_anomalies(self.ui.m, track=self.v_track.get())
+        self._refresh_sub_list(force=True)
+        if anoms:
+            if hasattr(self, 'btn_scan_missing'):
+                self.btn_scan_missing.configure(text=f'↻ Quét lại {len(anoms)} vùng')
+            self.done_title.configure(text=f'⚠ Phát hiện {len(anoms)} vùng phụ đề bất thường cần quét lại', fg=self.tm.colors['status_warn'])
+            self._log(f'⚠ Kiểm tra toàn bộ: phát hiện {len(anoms)} vùng bất thường (VD: {anoms[0]["reason"]}).')
+        else:
+            if hasattr(self, 'btn_scan_missing'):
+                self.btn_scan_missing.configure(text='✓ Không có lỗi')
+            self.done_title.configure(text='✓ Kiểm tra toàn bộ: Không phát hiện câu bất thường', fg=self.tm.colors['status_ok'])
+
     def _rerun_selected_cue(self):
         if self._retranscribing or (self.runner and self.runner.running):
             return
@@ -708,20 +728,15 @@ class ManualSTTDialog(tk.Toplevel):
         self.done_title.configure(text=f'↻ Đang nhận diện lại {len(target_cues)} đoạn bằng {m_name}…', fg=self.tm.colors['accent'])
 
         def _bg():
-            updated = 0
-            for c in target_cues:
+            replacements = []  # (old_clip, new_cues_list)
+            for idx_c, c in enumerate(target_cues, 1):
                 try:
                     sa = int(c.get('source_start', c['a']))
                     sb = int(c.get('source_end', c['b']))
                     res = self._SS.retranscribe_region_sync(self.ui, m_path, dev, wav_path, sa, sb, lang_code=lang_code)
                     if res:
-                        txt = ' '.join(x['text'] for x in res if x.get('text')).strip()
-                        if txt:
-                            c['text'] = txt
-                            c['stt_status'] = 'ok'
-                            c['recovered'] = True
-                            c['confidence'] = max((x.get('confidence') or 0.0) for x in res)
-                            updated += 1
+                        replacements.append((c, res))
+                    self.ui.q.put(lambda k=idx_c, tot=len(target_cues): self.btn_scan_missing.configure(text=f'Đang khôi phục {k}/{tot}') if (self.winfo_exists() and hasattr(self, 'btn_scan_missing')) else None)
                 except Exception:
                     continue
 
@@ -729,11 +744,47 @@ class ManualSTTDialog(tk.Toplevel):
                 self._retranscribing = False
                 if not self.winfo_exists():
                     return
+                updated = 0
+                if replacements:
+                    self.ui.mark()  # Single atomic Undo step (§16)
+                    clips = self.ui.m.get('clips', [])
+                    trk = self.v_track.get()
+                    for old_c, new_list in replacements:
+                        if len(new_list) == 1:
+                            # Simple 1-to-1 in-place update preserving ID, style, speaker!
+                            txt = (new_list[0].get('text') or '').strip()
+                            if txt:
+                                old_c['text'] = txt
+                                old_c['stt_status'] = 'ok'
+                                old_c['stt_reason'] = ''
+                                old_c['recovered'] = True
+                                old_c['confidence'] = new_list[0].get('confidence')
+                                updated += 1
+                        else:
+                            # Multi-sentence recovery (e.g. replacing a 25s 1-char clip with 8 real sentences!)
+                            if old_c in clips:
+                                clips.remove(old_c)
+                            for seg in new_list:
+                                txt = (seg.get('text') or '').strip()
+                                if not txt:
+                                    continue
+                                nc = C.clip(
+                                    trk, int(seg['start_ms']), int(seg['end_ms']), txt,
+                                    role=(old_c.get('speaker_id') or old_c.get('role') or 'SPEAKER_01'),
+                                    speaker_id=(old_c.get('speaker_id') or old_c.get('role') or 'SPEAKER_01'),
+                                    source_start=int(seg['start_ms']), source_end=int(seg['end_ms']),
+                                    words=seg.get('words', []), confidence=seg.get('confidence'),
+                                    stt_status='ok', recovered=True, ai_generated=True, manual=False,
+                                )
+                                clips.append(nc)
+                            updated += 1
                 self._refresh_sub_list(force=True)
                 if hasattr(self.ui, 'commit_ai_batch'):
                     self.ui.commit_ai_batch(tracks_changed=[self.v_track.get()], preserve_playhead=True, keep_player_running=True)
-                self.done_title.configure(text=f'✓ Đã nhận diện lại {updated}/{len(target_cues)} đoạn', fg=self.tm.colors['status_ok'])
-                self._log(f'✓ Nhận diện lại bằng {m_name}: cập nhật {updated}/{len(target_cues)} đoạn.')
+                if hasattr(self, 'btn_scan_missing'):
+                    self.btn_scan_missing.configure(text=f'✓ Đã khôi phục {updated} vùng' if updated else '↻ Quét lại câu thiếu')
+                self.done_title.configure(text=f'✓ Đã khôi phục {updated}/{len(target_cues)} vùng', fg=self.tm.colors['status_ok'])
+                self._log(f'✓ Khôi phục theo cửa sổ bằng {m_name}: cập nhật {updated}/{len(target_cues)} vùng.')
 
             self.ui.q.put(_done_ui)
 
@@ -1037,6 +1088,7 @@ class ManualSTTDialog(tk.Toplevel):
             'speaker_diarization': bool(self.v_speaker_diar.get()),
             'speaker_mode': self.v_speaker_mode.get(),
             'audio_optimize': bool(self.v_audio_opt.get()),
+            'ocr_crosscheck': bool(self.v_ocr_check.get()),
             'pass3_high_acc': bool(self.v_pass3.get()),
             'vad_threshold': vad_th, 'min_speech_ms': min_sp, 'min_silence_ms': min_sil,
             'speech_pad_ms': sp_pad, 'max_chars_vi': mc_vi, 'max_chars_cjk': mc_cjk,

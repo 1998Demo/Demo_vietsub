@@ -38,7 +38,7 @@ USER_PRESERVED_DIRS = ('models', 'config', 'outputs', 'projects', 'runtime')
 
 SYNC_SOURCE_GLOBS = (
     '*.py', 'AGENTS.md', 'Giong_phim.md', 'SUA_DICH.md', 'DOC_TRUOC_CHONG_SUB.md',
-    'STT_ACCURACY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
+    'STT_ACCURACY_PERFORMANCE_REPORT.md', 'STT_RECOVERY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
     'Build_Windows.cmd', 'Run.cmd', 'Cai_TTS.cmd', 'Cai_SuaDich.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
 )
 

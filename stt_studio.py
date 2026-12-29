@@ -767,19 +767,36 @@ class STTJobRunner:
         current_model_name,
         enable_pass3=True,
         word_ts=True,
+        frame_probs=None,
+        frame_ms=32.0,
+        source_file='',
+        ocr_crosscheck=False,
     ):
-        """Pass 2 (padded no-VAD re-scan on suspicious/uncovered regions + BGM copy comparison)
-        & optional Pass 3 (Large-v3 high-accuracy fallback on remaining unresolved regions ONLY) (§09)."""
-        targets = SSE.find_missing_speech_regions(vad_regions, cues, total_dur_ms, min_uncovered_ms=110, low_conf_thresh=0.45)
+        """Pass 2 (windowed padded no-VAD re-scan on abnormal 1-char/long cues, uncovered VAD regions & low-conf cues)
+        & optional Pass 3 (Large-v3 high-accuracy fallback on remaining unresolved regions ONLY) (§09, §10)."""
+        targets = SSE.find_missing_speech_regions(
+            vad_regions, cues, total_dur_ms,
+            min_uncovered_ms=110, low_conf_thresh=0.45,
+            frame_probs=frame_probs, frame_ms=frame_ms,
+        )
         if not targets or wm is None:
-            return cues, {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0}
+            return cues, {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0, 'abnormal_fixed': 0}
 
-        # Cap automatic retries so long noisy videos never stall (§09)
+        # Cap automatic retries so long noisy videos never stall (§10)
         targets = targets[:24]
         lang = None if (not lang_code or lang_code == 'auto') else lang_code
         recovered = 0
+        abnormal_fixed = 0
         unresolved_targets = []
-        self._emit(7, 78, f'07. Rà soát {len(targets)} vùng nghi sót / tin cậy thấp…', f'Rà soát Pass 2 trên {len(targets)} vùng nghi ngờ…', len(cues), force=True)
+        replaced_indices = set()
+        extra_cues = []
+        abn_cnt = sum(1 for t in targets if t['kind'] == 'abnormal_cue')
+        self._emit(
+            7, 78,
+            f'07. Rà soát {len(targets)} vùng nghi sót / bất thường…',
+            f'Pass 2: {len(targets)} vùng (bất thường: {abn_cnt}, thiếu/tin cậy thấp: {len(targets) - abn_cnt})…',
+            len(cues), force=True,
+        )
 
         def _transcribe_slice(model_obj, slice_file, ga_ms):
             try:
@@ -799,27 +816,57 @@ class STTJobRunner:
             except Exception:
                 return []
 
+        def _transcribe_windowed(model_obj, audio_src, target_dict, gdir, tag):
+            wins = target_dict.get('windows') or SSE.split_recovery_windows(target_dict['raw_a'], target_dict['raw_b'], total_dur_ms)
+            collected = []
+            for wi, w in enumerate(wins):
+                if not self.cancel_mgr.wait_if_paused():
+                    break
+                dec_a, dec_b = int(w['decode_start_ms']), int(w['decode_end_ms'])
+                abs_a, abs_b = int(w['absolute_start_ms']), int(w['absolute_end_ms'])
+                sl_p = Path(gdir) / f'{tag}_w{wi}.wav'
+                if not SSE.write_wav_slice(audio_src, sl_p, dec_a, dec_b):
+                    continue
+                seg_list = _transcribe_slice(model_obj, sl_p, dec_a)
+                # Keep only segments whose midpoint falls inside this window's owned [abs_a, abs_b] range (§11)
+                for seg in seg_list:
+                    mid = 0.5 * (seg['start_ms'] + seg['end_ms'])
+                    if (abs_a - 120) <= mid <= (abs_b + 120):
+                        if not any(_overlap(seg['start_ms'], seg['end_ms'], ex['start_ms'], ex['end_ms']) and seg['text'].strip() == ex['text'].strip() for ex in collected):
+                            collected.append(seg)
+            return collected
+
         with tempfile.TemporaryDirectory(prefix='tunvn_stt_rec_') as gdir:
             for idx, t in enumerate(targets):
                 if not self.cancel_mgr.wait_if_paused():
                     break
-                ga, gb = int(t['start_ms']), int(t['end_ms'])
-                sl_orig = Path(gdir) / f'p2_orig_{idx}.wav'
-                if not SSE.write_wav_slice(wav_path, sl_orig, ga, gb):
-                    continue
-                cand = _transcribe_slice(wm, sl_orig, ga)
+                cand = _transcribe_windowed(wm, wav_path, t, gdir, f'p2o_{idx}')
 
-                # If heavy BGM copy exists, compare and take higher-confidence result (§10)
+                # If heavy BGM copy exists, compare and take cleaner/higher-confidence result (§10)
                 if alt_wav_path is not None and Path(alt_wav_path).is_file():
-                    sl_alt = Path(gdir) / f'p2_alt_{idx}.wav'
-                    if SSE.write_wav_slice(alt_wav_path, sl_alt, ga, gb):
-                        cand_alt = _transcribe_slice(wm, sl_alt, ga)
-                        avg_o = sum((x.get('confidence') or 0.0) for x in cand) / max(1, len(cand))
-                        avg_a = sum((x.get('confidence') or 0.0) for x in cand_alt) / max(1, len(cand_alt))
-                        if cand_alt and (not cand or avg_a > avg_o + 0.06):
-                            cand = cand_alt
+                    cand_alt = _transcribe_windowed(wm, alt_wav_path, t, gdir, f'p2a_{idx}')
+                    avg_o = sum((x.get('confidence') or 0.0) for x in cand) / max(1, len(cand))
+                    avg_a = sum((x.get('confidence') or 0.0) for x in cand_alt) / max(1, len(cand_alt))
+                    if cand_alt and (not cand or avg_a > avg_o + 0.06):
+                        cand = cand_alt
 
-                if t['kind'] == 'low_confidence' and 'cue_index' in t:
+                if t['kind'] == 'abnormal_cue' and 'cue_index' in t:
+                    ci = t['cue_index']
+                    healthy_cand = [g for g in cand if not (SSE.SubtitleQualityValidator.check_cue(g) or {}).get('severe')]
+                    if healthy_cand and ci < len(cues):
+                        replaced_indices.add(ci)
+                        for g in healthy_cand:
+                            g['recovered'] = True
+                            extra_cues.append(g)
+                        recovered += len(healthy_cand)
+                        abnormal_fixed += 1
+                    else:
+                        if ocr_crosscheck and source_file:
+                            ocr_info = SSE.probe_hardsub_changes_in_region(source_file, t['raw_a'], t['raw_b'])
+                            if ocr_info.get('multi_subtitle_detected'):
+                                t['reason'] = f"{t.get('reason', '')}; OCR phát hiện {ocr_info['changes']} lần đổi phụ đề gốc"
+                        unresolved_targets.append(t)
+                elif t['kind'] == 'low_confidence' and 'cue_index' in t:
                     ci = t['cue_index']
                     if cand and ci < len(cues):
                         best = max(cand, key=lambda x: x.get('confidence') or 0.0)
@@ -832,9 +879,9 @@ class STTJobRunner:
                 else:
                     added_here = 0
                     for g in cand:
-                        if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for r in cues):
+                        if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for ri, r in enumerate(cues) if ri not in replaced_indices):
                             g['recovered'] = True
-                            cues.append(g)
+                            extra_cues.append(g)
                             recovered += 1
                             added_here += 1
                     if added_here == 0 and t.get('vad_max_prob', 0.0) >= 0.50:
@@ -856,14 +903,21 @@ class STTJobRunner:
                         for idx, t in enumerate(unresolved_targets[:8]):
                             if not self.cancel_mgr.wait_if_paused():
                                 break
-                            ga, gb = int(t['start_ms']), int(t['end_ms'])
-                            sl3 = Path(gdir) / f'p3_{idx}.wav'
-                            if not SSE.write_wav_slice(alt_wav_path or wav_path, sl3, ga, gb):
-                                still_unresolved.append(t)
-                                continue
-                            cand3 = _transcribe_slice(wm3, sl3, ga)
+                            cand3 = _transcribe_windowed(wm3, alt_wav_path or wav_path, t, gdir, f'p3_{idx}')
                             pass3_used += 1
-                            if t['kind'] == 'low_confidence' and 'cue_index' in t:
+                            if t['kind'] == 'abnormal_cue' and 'cue_index' in t:
+                                ci = t['cue_index']
+                                healthy3 = [g for g in cand3 if not (SSE.SubtitleQualityValidator.check_cue(g) or {}).get('severe')]
+                                if healthy3 and ci < len(cues):
+                                    replaced_indices.add(ci)
+                                    for g in healthy3:
+                                        g['recovered'] = True
+                                        extra_cues.append(g)
+                                    recovered += len(healthy3)
+                                    abnormal_fixed += 1
+                                    continue
+                                still_unresolved.append(t)
+                            elif t['kind'] == 'low_confidence' and 'cue_index' in t:
                                 ci = t['cue_index']
                                 if cand3 and ci < len(cues):
                                     best = max(cand3, key=lambda x: x.get('confidence') or 0.0)
@@ -876,9 +930,9 @@ class STTJobRunner:
                             else:
                                 added3 = 0
                                 for g in cand3:
-                                    if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for r in cues):
+                                    if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for ri, r in enumerate(cues) if ri not in replaced_indices):
                                         g['recovered'] = True
-                                        cues.append(g)
+                                        extra_cues.append(g)
                                         recovered += 1
                                         added3 += 1
                                 if added3 == 0:
@@ -890,6 +944,18 @@ class STTJobRunner:
                     still_unresolved = unresolved_targets
             else:
                 still_unresolved = unresolved_targets
+
+        # Apply replacements atomically: drop replaced degenerate cues, merge newly recovered cues
+        if replaced_indices or extra_cues:
+            cues = [c for i, c in enumerate(cues) if i not in replaced_indices] + extra_cues
+
+        # Flag still-unresolved abnormal cues clearly as 'review' (NEVER hide abnormal 1-char 25s cues!)
+        for t in still_unresolved:
+            if t['kind'] == 'abnormal_cue':
+                for c in cues:
+                    if int(c.get('start_ms', -1)) == int(t['raw_a']) and int(c.get('end_ms', -1)) == int(t['raw_b']):
+                        c['status'] = 'review'
+                        c['reason'] = t.get('reason') or 'Phụ đề bất thường — cần quét lại hoặc kiểm tra'
 
         # Keep genuinely unresolved strong-VAD speech regions as review markers (NEVER hallucinate text!)
         unresolved_marked = 0
@@ -910,10 +976,11 @@ class STTJobRunner:
 
         cues.sort(key=lambda x: x['start_ms'])
         if recovered > 0:
-            self._emit(7, 88, f'07. Đã khôi phục thêm {recovered} đoạn thoại', f'✓ Khôi phục {recovered} đoạn thoại (Pass 2/3).', len(cues), recovered_count=recovered, force=True)
+            self._emit(7, 88, f'07. Đã khôi phục thêm {recovered} đoạn thoại', f'✓ Khôi phục {recovered} đoạn thoại (sửa bất thường: {abnormal_fixed}).', len(cues), recovered_count=recovered, force=True)
         return cues, {
             'targets': len(targets),
             'recovered': recovered,
+            'abnormal_fixed': abnormal_fixed,
             'pass3_used': pass3_used,
             'unresolved': unresolved_marked,
         }
@@ -1082,14 +1149,18 @@ class STTJobRunner:
             if self.cancel_ev.is_set():
                 return self._finish_cancelled()
 
-            # ── STAGE 07: Rà soát câu thiếu (Pass 2/3) & Smart Clean STT ──
-            rec_info = {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0}
+            # ── STAGE 07: Rà soát câu thiếu & bất thường (Pass 2/3) & Smart Clean STT ──
+            rec_info = {'targets': 0, 'recovered': 0, 'abnormal_fixed': 0, 'pass3_used': 0, 'unresolved': 0}
             if cfg.get('missing_speech_recovery', True) and wm_loaded is not None and total_wav_ms >= 1200:
                 raw_cues, rec_info = self._run_missing_speech_recovery(
                     wav_path, alt_wav_path, wm_loaded, raw_cues, vad_regions, total_wav_ms,
                     det_lang, cfg['device'], cfg['model_name'],
                     enable_pass3=bool(cfg.get('pass3_high_acc', True)),
                     word_ts=word_ts_on,
+                    frame_probs=frame_probs,
+                    frame_ms=frame_ms,
+                    source_file=src_file,
+                    ocr_crosscheck=bool(cfg.get('ocr_crosscheck', False)),
                 )
                 if rec_info['recovered'] > 0:
                     if cfg.get('smart_segmentation', True):
@@ -1337,8 +1408,24 @@ class STTJobRunner:
         }
 
 
-def retranscribe_region_sync(ui, model_path, device, wav_path, start_ms, end_ms, lang_code='auto', pad_ms=220):
-    """Re-transcribe ONLY a single suspicious/selected region [start_ms, end_ms] without re-running the whole video (§09, §16)."""
+def scan_track_anomalies(m, track='S1'):
+    """Run SubtitleQualityValidator on existing Timeline subtitle clips (e.g. S1) to detect
+    abnormal 1-char 25s clips, low text density, invalid/overlapping timestamps (§09, §15)."""
+    cues = C.subtitles(m, track)
+    norm = [{'start_ms': int(c['a']), 'end_ms': int(c['b']), 'text': c.get('text', ''), 'clip_id': c['id']} for c in cues]
+    anoms = SSE.SubtitleQualityValidator.validate_cues(norm)
+    for a in anoms:
+        ci = a['cue_index']
+        if 0 <= ci < len(cues):
+            a['clip'] = cues[ci]
+            cues[ci]['stt_status'] = 'review'
+            cues[ci]['stt_reason'] = a['reason']
+    return anoms
+
+
+def retranscribe_region_sync(ui, model_path, device, wav_path, start_ms, end_ms, lang_code='auto', pad_ms=450):
+    """Re-transcribe ONLY a single suspicious/selected region [start_ms, end_ms] without re-running the whole video.
+    Automatically splits long abnormal regions (> 9s, e.g. 25s 1-char clip) into overlapping 8s windows (§10, §11, §15)."""
     if not wav_path or not Path(wav_path).is_file():
         raise ValueError('Không tìm thấy tệp âm thanh 16kHz để nhận diện lại đoạn này.')
     rt = AIR.get_runtime(ui)
@@ -1353,25 +1440,39 @@ def retranscribe_region_sync(ui, model_path, device, wav_path, start_ms, end_ms,
         AIR.GLOBAL_MODELS.put(cache_key, wm, domain='stt', vram_mb=(1800 if dev == 'cuda' else 0))
         _MODEL_CACHE[cache_key] = wm
 
-    ga = max(0, int(start_ms) - int(pad_ms))
-    gb = max(ga + 150, int(end_ms) + int(pad_ms))
+    aud, sr = SSE.read_wav_mono_f32(wav_path)
+    tot_ms = int(round((len(aud) / float(max(1, sr))) * 1000.0))
+    wins = SSE.split_recovery_windows(int(start_ms), int(end_ms), tot_ms, max_window_ms=9000, step_ms=7500, pad_ms=int(pad_ms))
     lang = None if (not lang_code or lang_code == 'auto') else lang_code
+    collected = []
     with tempfile.TemporaryDirectory(prefix='tunvn_stt_single_') as td:
-        sl = Path(td) / 'region.wav'
-        if not SSE.write_wav_slice(wav_path, sl, ga, gb):
-            return []
-        segs, _ = wm.transcribe(
-            str(sl),
-            language=lang,
-            task='transcribe',
-            beam_size=5,
-            temperature=0.0,
-            word_timestamps=True,
-            vad_filter=False,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.72,
-        )
-        return STTJobRunner._extract_segments_with_words(segs, offset_ms=ga)
+        for wi, w in enumerate(wins):
+            dec_a, dec_b = int(w['decode_start_ms']), int(w['decode_end_ms'])
+            abs_a, abs_b = int(w['absolute_start_ms']), int(w['absolute_end_ms'])
+            sl = Path(td) / f'region_w{wi}.wav'
+            if not SSE.write_wav_slice(wav_path, sl, dec_a, dec_b):
+                continue
+            segs, _ = wm.transcribe(
+                str(sl),
+                language=lang,
+                task='transcribe',
+                beam_size=5,
+                temperature=0.0,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.72,
+            )
+            extracted = STTJobRunner._extract_segments_with_words(segs, offset_ms=dec_a)
+            for seg in extracted:
+                mid = 0.5 * (seg['start_ms'] + seg['end_ms'])
+                if (abs_a - 150) <= mid <= (abs_b + 150):
+                    if not any(_overlap(seg['start_ms'], seg['end_ms'], ex['start_ms'], ex['end_ms']) and seg['text'].strip() == ex['text'].strip() for ex in collected):
+                        collected.append(seg)
+    if collected:
+        collected = SSE.segment_words_smart(collected)
+        collected = SSE.refine_word_and_cue_timestamps(collected, aud, sr, tot_ms)
+    return collected
 
 
 class ManualSTTDialog(tk.Toplevel):
