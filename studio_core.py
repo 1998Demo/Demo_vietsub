@@ -242,7 +242,7 @@ def mix_command(m,d,start=0,end=None):
     g_bgm=0.0 if mx.get('bgm_mute') else max(0.0,min(2.0,float(mx.get('bgm',100))/100.0))
     g_orig=0.0 if mx.get('orig_mute') else max(0.0,min(2.0,float(mx.get('orig',100))/100.0))
     g_dub=0.0 if mx.get('dub_mute') else max(0.0,min(2.0,float(mx.get('dub',100))/100.0))
-    args=base(); graph=[]; labels=[]
+    args=base(); graph=[]; dub_labels=[]; bed_labels=[]; in_idx=0
     for c in active:
         ch_mult=g_dub if c['k']=='A1' else (g_bgm if c['k']=='A3' else g_orig)
         eff_vol=(c.get('vol',100)/100.0)*ch_mult
@@ -265,10 +265,32 @@ def mix_command(m,d,start=0,end=None):
             if fo:fx+=f',afade=t=out:st={max(0,total-fo)}:d={fo}'
             fx+=',asetpts=PTS-STARTPTS'
         spd_flt=f',atempo={speed:.4f}' if abs(speed-1.0)>=0.01 else ''
-        graph.append(f"[{len(labels)}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1[a{len(labels)}]")
-        labels.append(f'[a{len(labels)}]')
-    if not labels:return None
-    graph.append(''.join(labels)+f"amix=inputs={len(labels)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={(end-start)/1000:.3f}[out]")
+        lbl=f'[a{in_idx}]'
+        graph.append(f"[{in_idx}:a:0]aresample=44100,asetpts=PTS-STARTPTS{spd_flt},atrim=duration={length:.3f},volume={eff_vol:.3f}{fx},adelay={max(0,c['a']-start)}:all=1{lbl}")
+        if c['k']=='A1':
+            dub_labels.append(lbl)
+        else:
+            bed_labels.append(lbl)
+        in_idx+=1
+    if in_idx==0:return None
+    dur_s=(end-start)/1000.0
+    use_duck=bool(mx.get('ducking',True)) and bool(dub_labels) and bool(bed_labels)
+    if use_duck:
+        # Smooth Audio Ducking shared 1:1 between Preview & Export (Attack 60ms, Release 250ms, §10, §20)
+        if len(dub_labels)==1:
+            graph.append(f"{dub_labels[0]}asplit=2[dub_sc][dub_mix]")
+        else:
+            graph.append(''.join(dub_labels)+f"amix=inputs={len(dub_labels)}:normalize=0,asplit=2[dub_sc][dub_mix]")
+        if len(bed_labels)==1:
+            bed_tag=bed_labels[0]
+        else:
+            graph.append(''.join(bed_labels)+f"amix=inputs={len(bed_labels)}:normalize=0[bed_raw]")
+            bed_tag='[bed_raw]'
+        graph.append(f"{bed_tag}[dub_sc]sidechaincompress=threshold=0.02:ratio=6:attack=60:release=250:makeup=1[bed_duck]")
+        graph.append(f"[dub_mix][bed_duck]amix=inputs=2:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={dur_s:.3f}[out]")
+    else:
+        all_lbls=dub_labels+bed_labels
+        graph.append(''.join(all_lbls)+f"amix=inputs={len(all_lbls)}:normalize=0,alimiter=limit=0.96:latency=1,apad,atrim=duration={dur_s:.3f}[out]")
     Path(d,'mix.txt').write_text(';'.join(graph),encoding='utf8')
     return args+['-/filter_complex','mix.txt','-map','[out]','-ac','2']
 
@@ -316,6 +338,11 @@ def export(m,dest,res=0,fps=None,crf=19):
         L.run(args+['-c:v','libx264','-crf',str(crf),'-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart',str(out)],d)
         checked=probe(out)
         if not checked['w'] or (sound and not checked['audio']):raise ValueError('Kiểm tra MP4 thất bại')
+        if sound:
+            import audio_health as _AH
+            a_rep=_AH.check_exported_mp4_audio(out)
+            if not a_rep.ok:
+                raise ValueError(f'Âm thanh video xuất lỗi ({a_rep.error_code}): {a_rep.error_msg}')
         with open(dest,'xb') as f, out.open('rb') as src:shutil.copyfileobj(src,f)
     return checked
 def bad(s):

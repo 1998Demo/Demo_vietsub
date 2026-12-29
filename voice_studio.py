@@ -799,12 +799,14 @@ class VoiceStudioRunner:
                 raise RuntimeError(f"MODEL_NOT_FOUND: Nguồn giọng chưa sẵn sàng: {st_msg}")
             self._emit(2, 0.0, f"Giai đoạn 1/3: {cfg['provider']} ({st_msg})", stats)
 
-            # Prepare sanitized job descriptors (separate subtitle_text vs dubbing_text §08)
+            # Prepare sanitized job descriptors with persistent SpeakerVoiceRegistry & non-overlap window (§05, §08)
+            import audio_health as _AH
+            spk_reg = _AH.SpeakerVoiceRegistry(self.ui.m)
             jobs = []
             for idx, c in enumerate(self.cues, 1):
                 raw = pick_cue_tts_text(c)
                 ok, clean, reason = validate_tts_text(raw)
-                gender = infer_cue_gender(c, role_map)
+                inferred_g = infer_cue_gender(c, role_map)
                 if not ok:
                     code, r_msg = TD.classify_tts_error(reason)
                     errors.append({'idx': idx, 'cue': c, 'code': code, 'reason': r_msg, 'state': 'FAILED'})
@@ -823,12 +825,25 @@ class VoiceStudioRunner:
                     stats['failed'] += 1
                     stats['done'] += 1
                     continue
-                vid = (cfg['voice_male'] if gender == 'male' else cfg['voice_female']) if cfg['dual_voice'] else cfg['voice_main']
+                vid, gender = spk_reg.resolve_voice_for_cue(
+                    c,
+                    default_voice=cfg['voice_main'],
+                    dual_voice=bool(cfg['dual_voice']),
+                    voice_male=cfg['voice_male'],
+                    voice_female=cfg['voice_female'],
+                    inferred_gender=inferred_g,
+                )
                 emo = analyze_cue_emotion(dub_clean, cfg['emotion']) if cfg['auto_emotion'] else cfg['emotion']
-                target_ms = max(200, c['b'] - c['a'])
-                raw_ck = TD.build_raw_cache_key(dub_clean, cfg['provider'], cfg['model'], 'v1', vid, 'vi-VN', cfg['speed'], cfg['pitch'], emo, cfg['genre'])
-                timed_ck = TD.build_timed_cache_key(raw_ck, target_ms, cfg.get('sync_mode', ''))
-                jobs.append((idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, target_ms))
+                target_ms, avail_ms = _AH.compute_non_overlapping_window(self.cues, idx - 1, safety_gap_ms=40)
+                fit_ms = max(200, min(avail_ms, max(target_ms, min(avail_ms, target_ms + 250))))
+                spk_id = str(c.get('speaker_id') or c.get('role') or 'NV1')
+                raw_ck = TD.build_raw_cache_key(
+                    dub_clean, cfg['provider'], cfg['model'], 'v1', vid, 'vi-VN',
+                    cfg['speed'], cfg['pitch'], emo, cfg['genre'],
+                    speaker_id=spk_id, preset=str(cfg.get('preset', '')),
+                )
+                timed_ck = TD.build_timed_cache_key(raw_ck, fit_ms, cfg.get('sync_mode', ''))
+                jobs.append((idx, c, dub_clean, gender, vid, emo, raw_ck, timed_ck, fit_ms))
 
             pct_now = _refresh_timing_and_pct()
             self._emit(4, pct_now, f'Giai đoạn 2/3: Đang tạo giọng ({stats["done"]}/{total} • {pct_now:.1f}%)…', stats)
@@ -841,29 +856,39 @@ class VoiceStudioRunner:
                 dst = out_dir / f'{idx:04d}_{c["id"]}.wav'
                 timed_cache_p = TD.TIMED_CACHE_DIR / f'{timed_ck}.wav'
                 TD.TIMED_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                # Fast in-memory edge-silence trim + optional 0.90x-1.15x time-stretch (§09)
+                # Fast in-memory edge-silence trim + optional 0.90x-1.15x time-stretch (§08, §09)
                 trim_tmp = dst.with_suffix('.trim.wav')
+                fit_tmp = dst.with_suffix('.fit.wav')
                 trim_dur, trim_sr = TD.trim_wav_edges_in_memory(raw_wav_p, trim_tmp)
                 if trim_dur > 0:
                     ratio = TD.compute_safe_atempo(trim_dur, target_ms, 0.90, 1.15)
                     if abs(ratio - 1.0) <= 0.02 and abs(float(cfg['pitch'])) < 0.05:
-                        shutil.copyfile(trim_tmp, timed_cache_p)
+                        _AH.atomic_copy_to_cache(trim_tmp, timed_cache_p, key=timed_ck)
                         dur_ms = trim_dur
                     else:
                         dur_ms = _ffmpeg_convert_and_fit(
-                            trim_tmp, timed_cache_p, target_ms=target_ms, speed=1.0,
+                            trim_tmp, fit_tmp, target_ms=target_ms, speed=1.0,
                             pitch_st=cfg['pitch'], sync_mode=cfg.get('sync_mode', ''), out_sr=trim_sr,
                         )
+                        _AH.atomic_copy_to_cache(fit_tmp, timed_cache_p, key=timed_ck)
+                        fit_tmp.unlink(missing_ok=True)
                     trim_tmp.unlink(missing_ok=True)
                 else:
                     dur_ms = _ffmpeg_convert_and_fit(
-                        raw_wav_p, timed_cache_p, target_ms=target_ms, speed=cfg['speed'],
+                        raw_wav_p, fit_tmp, target_ms=target_ms, speed=cfg['speed'],
                         pitch_st=cfg['pitch'], sync_mode=cfg.get('sync_mode', ''),
                     )
+                    _AH.atomic_copy_to_cache(fit_tmp, timed_cache_p, key=timed_ck)
+                    fit_tmp.unlink(missing_ok=True)
                 ffmpeg_ms = (time.perf_counter() - t_ff0) * 1000.0
-                ok_w, real_dur, w_err = TD.validate_wav_integrity(timed_cache_p)
-                if not ok_w:
-                    raise RuntimeError(f'{w_err}: File âm thanh đầu ra không hợp lệ.')
+                health = _AH.check_wav_health(timed_cache_p)
+                if not health.ok:
+                    try:
+                        timed_cache_p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise RuntimeError(f'{health.error_code}: {health.error_msg}')
+                real_dur = health.duration_ms
                 shutil.copyfile(timed_cache_p, dst)
                 needs_rev = real_dur > target_ms * 1.25
                 st_label = 'CACHED' if was_cached else ('WARNING' if needs_rev else 'SUCCESS')
@@ -1093,18 +1118,39 @@ class VoiceStudioRunner:
         ui = self.ui
         cfg = self.cfg
         ui.mark()
-        # Apply original video audio volume (§10, §15)
+        # Apply original video audio volume & sync Audio Mixer + Ducking (§10, §11)
         vol_orig = max(0, min(200, int(round(cfg.get('vol_orig', 10)))))
+        vol_dub = max(0, min(200, int(round(cfg.get('vol_dub', 100)))))
         omode = cfg.get('orig_audio_mode', ORIG_AUDIO_MODES[0])
+        mute_orig = (omode == 'Tắt âm thanh gốc')
         for vc in ui.m['clips']:
-            if vc['k'] == 'V1':
-                if omode == 'Tắt âm thanh gốc':
+            if vc['k'] in ('V1', 'A2'):
+                if mute_orig:
                     vc['muted'] = True
                 elif omode == 'Giữ nguyên âm thanh gốc':
                     vc['muted'] = False
                 else:
                     vc['muted'] = False
                     vc['vol'] = vol_orig
+
+        # Ensure Track A1 is visible (never silently hidden!) and Audio Mixer reflects new dubbing (§10, §11)
+        hidden = ui.m.setdefault('hidden', [])
+        if 'A1' in hidden:
+            hidden.remove('A1')
+        mx = ui.m.setdefault('audio_mixer', {})
+        if not mx.get('user_customized'):
+            mx['dub'] = vol_dub
+            mx['dub_mute'] = False
+            mx['orig_mute'] = mute_orig
+            if omode != 'Giữ nguyên âm thanh gốc':
+                mx['orig'] = vol_orig
+            mx.setdefault('bgm', 20)
+            mx['ducking'] = True
+        if hasattr(ui, 'audio_mixer_bar') and hasattr(ui.audio_mixer_bar, 'sync_from_project'):
+            try:
+                ui.audio_mixer_bar.sync_from_project(ui.m)
+            except Exception:
+                pass
 
         # Remove old dubbing clips matching the newly generated pair IDs (no duplicate IDs!)
         new_pairs = {(r['cue'].get('pair') or r['cue']['id']) for r in results.values()}
@@ -1114,9 +1160,9 @@ class VoiceStudioRunner:
         ]
 
         merge = bool(cfg.get('merge_track', True))
-        vol_dub = max(0, min(200, int(round(cfg.get('vol_dub', 100)))))
+        ordered_res = sorted(results.values(), key=lambda x: x['cue']['a'])
         written = 0
-        for r in sorted(results.values(), key=lambda x: x['cue']['a']):
+        for idx_r, r in enumerate(ordered_res):
             c = r['cue']
             pair_id = c.get('pair') or c['id']
             c['pair'] = pair_id
@@ -1124,19 +1170,31 @@ class VoiceStudioRunner:
                 dest_k = 'A1'
             else:
                 dest_k = 'A1' if r['gender'] == 'male' else 'A2'
+            # Clamp end time safely before next cue if non-overlapping subtitles (§08)
+            end_ms = c['a'] + max(80, r['dur_ms'])
+            if idx_r + 1 < len(ordered_res):
+                nxt_a = int(ordered_res[idx_r + 1]['cue']['a'])
+                if nxt_a > c['a'] + 120 and end_ms > nxt_a - 30:
+                    end_ms = max(c['a'] + 80, nxt_a - 30)
             a_clip = clip(
-                dest_k, c['a'], c['a'] + max(80, r['dur_ms']),
+                dest_k, c['a'], end_ms,
                 f"{c.get('role', 'NV1')} • {r['voice_id']}",
                 file=r['wav'], vol=vol_dub, speed=1.0, offset=0,
                 role=c.get('role', 'NV1'), pair=pair_id,
                 voice_id=r['voice_id'], model_id=cfg['model'],
                 emotion=r['emotion'], gender=r['gender'],
+                needs_review=bool(r.get('needs_review', False)),
             )
             ui.m['clips'].append(a_clip)
-            ui.peaks(r['wav'])
+            ui.peaks(r['wav'], redraw=False)
             written += 1
 
         ui.m['dur'] = max([ui.m['dur']] + [x['b'] for x in ui.m['clips']])
+        # Position Playhead at first newly dubbed cue so user can press Play immediately (§11)
+        if ordered_res:
+            first_a = int(ordered_res[0]['cue']['a'])
+            if ui.at < first_a or ui.at >= int(ordered_res[-1]['cue']['b']):
+                ui.at = max(0, first_a)
         ui.draw()
         ui.inspector()
         ui.refresh(False)

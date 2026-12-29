@@ -1856,11 +1856,44 @@ class Studio:
     if m.get('audio'):self.peaks(p)
     for c in m['clips']:
         if c['k'].startswith('A') and c.get('file'):self.peaks(c['file'])
- def peaks(self,p):
-    if p in self.wave:return
+ def peaks(self,p,redraw=True):
+    if not p or p in self.wave:return
+    # Fast in-memory NumPy WAV peaks (<0.5ms, ZERO FFmpeg subprocess storm for 50-500 dubbed cues! §17)
+    import audio_health as _AH
+    fast=_AH.compute_wav_peaks_fast(p)
+    if fast is not None:
+        self.wave[p]=fast
+        if redraw:self.schedule_draw()
+        return
     self.wave[p]=[]
-    def done(raw):self.wave[p]=[abs(i-128) for i in raw];self.draw()
+    def done(raw):
+        self.wave[p]=[abs(i-128) for i in raw]
+        if redraw:self.schedule_draw()
     self.job(lambda:L.run(['ffmpeg','-v','error','-i',p,'-af','aformat=channel_layouts=mono,aresample=8000,aeval=abs(val(0)),aresample=400,volume=4','-ac','1','-ar','400','-f','u8','-']),done)
+
+ def audition_wav_clip(self,c):
+    """Solo audition a single A1 WAV clip cleanly (§19): pauses main playback, stops prior audition, never overlaps."""
+    wav_p=str((c or {}).get('file') or '')
+    if not wav_p or not Path(wav_p).is_file():
+        self.status('Không tìm thấy tệp WAV cho câu lồng tiếng này.')
+        return
+    import audio_health as _AH
+    rep=_AH.check_wav_health(wav_p)
+    if not rep.ok:
+        self.status(f'Tệp WAV lỗi ({rep.error_code}): {rep.error_msg}')
+        return
+    # Pause main playback so audio never overlaps
+    if self.playing:
+        self.stop()
+    old_p=getattr(self,'_audition_proc',None)
+    if old_p is not None and old_p.poll() is None:
+        try:old_p.terminate()
+        except Exception:pass
+    if not shutil.which('ffplay'):
+        self.status('Thiếu FFplay để nghe thử.')
+        return
+    self._audition_proc=proc(['ffplay','-v','error','-nodisp','-autoexit',wav_p],stderr=subprocess.DEVNULL)
+    self.status(f'▶ Đang nghe riêng: {Path(wav_p).name} ({rep.duration_ms} ms • {rep.sample_rate} Hz)')
  def import_sub(self,p=None):
     p=p or fd.askopenfilename(filetypes=[('SRT','*.srt')])
     if not p:return
@@ -3556,24 +3589,38 @@ class Studio:
                 blocks=C.audio_blocks(m,ad,start,spawn,lambda:current() and not ended.is_set())
                 first=next(blocks,None)
                 if not first or not current() or ended.is_set():return
-                with spawn(['ffplay','-v','error','-nodisp','-autoexit','-f','s16le','-ar','44100',
-                            '-ch_layout','stereo','-probesize','32','-analyzeduration','1','-i','pipe:0'],
-                           stdin=subprocess.PIPE,stderr=subprocess.DEVNULL) as sound_proc:
-                    ready.set()
-                    while not gate.wait(.05):
+                with tempfile.TemporaryFile() as a_err:
+                    with spawn(['ffplay','-v','error','-nodisp','-autoexit','-f','s16le','-ar','44100',
+                                '-ch_layout','stereo','-probesize','32','-analyzeduration','1','-i','pipe:0'],
+                               stdin=subprocess.PIPE,stderr=a_err) as sound_proc:
+                        ready.set()
+                        while not gate.wait(.05):
+                            if not current() or ended.is_set():return
                         if not current() or ended.is_set():return
-                    if not current() or ended.is_set():return
-                    from itertools import chain
-                    # A slow initial mix must not play previously elapsed dialogue.
-                    skip=int(max(0.0,time.monotonic()-start_clock[0])*44100)*4 if start_clock else 0
-                    for block in chain((first,),blocks):
-                        if not current() or ended.is_set():break
-                        if skip>=len(block):
-                            skip-=len(block)
-                            continue
-                        sound_proc.stdin.write(block[skip:])
-                        skip=0
-                        processes[:]=[child for child in processes if child.poll() is None]
+                        from itertools import chain
+                        # A slow initial mix must not play previously elapsed dialogue.
+                        skip=int(max(0.0,time.monotonic()-start_clock[0])*44100)*4 if start_clock else 0
+                        for block in chain((first,),blocks):
+                            if not current() or ended.is_set():break
+                            if skip>=len(block):
+                                skip-=len(block)
+                                continue
+                            try:
+                                sound_proc.stdin.write(block[skip:])
+                            except BrokenPipeError:
+                                break
+                            skip=0
+                            processes[:]=[child for child in processes if child.poll() is None]
+                        try:
+                            if sound_proc.stdin:sound_proc.stdin.close()
+                        except Exception:
+                            pass
+                        if current() and not ended.is_set():
+                            rc=sound_proc.poll()
+                            if rc and rc!=0:
+                                a_err.seek(0)
+                                msg=a_err.read().decode(errors='replace').strip()[-200:]
+                                if msg:warn(msg)
         except Exception as exc:
             if current() and not ended.is_set():warn(str(exc))
         finally:

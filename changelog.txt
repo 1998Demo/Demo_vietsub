@@ -176,3 +176,6 @@
 
 ## v5.20.0 (2026-12-29 00:03:55)
 - feat(ui): universal pointer-aware smooth mouse-wheel/touchpad scrolling, slim 7px scrollbars and slider Ctrl-wheel protection
+
+## v5.21.0 (2026-12-29 07:08:30)
+- fix(audio): resolve silent dubbing, voice mismatches, overlapping speech and playback latency

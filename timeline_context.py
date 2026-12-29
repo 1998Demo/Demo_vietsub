@@ -1651,6 +1651,38 @@ class TimelineContextMenu:
             items = self._build_waveform_audio_items(target_clip, track_k)
         else:
             items = self._build_items(target_clip, track_k)
+            if target_clip and str(target_clip.get('k', '')).startswith('A'):
+                c_a = target_clip
+                wav_path = str(c_a.get('file') or '')
+                has_wav = bool(wav_path and Path(wav_path).is_file())
+
+                def _play_from_here():
+                    self.ui.seek(int(c_a.get('a', 0)))
+                    if not self.ui.playing:
+                        self.ui.toggle()
+
+                def _check_audio_health():
+                    import audio_health as _AH
+                    rep = _AH.check_wav_health(wav_path)
+                    mb.showinfo('Kiểm tra âm thanh A1', f"{Path(wav_path).name}\n\n{rep.summary_vi()}", parent=self.ui.r)
+
+                def _open_wav_dir():
+                    if has_wav and os.name == 'nt':
+                        os.startfile(str(Path(wav_path).parent))
+
+                a1_items = [
+                    ('▶', 'Nghe riêng câu này', '', has_wav, 'Không tìm thấy file WAV',
+                     lambda: self.ui.audition_wav_clip(c_a), False),
+                    ('⏩', 'Phát từ câu này', '', True, '', _play_from_here, False),
+                    ('🎙', 'Tạo lại / Đổi giọng', '', True, '',
+                     lambda: self.engine.open_dubbing_dialog(c_a), False),
+                    ('🩺', 'Kiểm tra âm thanh (RMS / Peak)', '', has_wav, 'Không tìm thấy file WAV',
+                     _check_audio_health, False),
+                    ('📁', 'Mở thư mục tệp WAV', '', has_wav, 'Không tìm thấy file WAV',
+                     _open_wav_dir, False),
+                    None,
+                ]
+                items = a1_items + items
 
         win = tk.Toplevel(self.ui.r, bg=m_bd)
         win.overrideredirect(True)

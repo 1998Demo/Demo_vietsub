@@ -93,40 +93,23 @@ def log_cue_telemetry(record: dict):
 
 
 def validate_wav_integrity(wav_path: Path) -> tuple:
-    """Verify WAV file exists, has valid RIFF header, >40ms duration, and non-silent signal.
+    """Delegate WAV validation to unified Audio Health Check (§03).
     Returns (ok, dur_ms, error_code_or_empty)."""
-    p = Path(wav_path)
-    if not p.is_file():
-        return False, 0, 'EMPTY_AUDIO'
-    try:
-        if p.stat().st_size < 100:
-            return False, 0, 'CACHE_CORRUPTED'
-        with wave.open(str(p), 'rb') as wf:
-            n_frames = wf.getnframes()
-            sr = wf.getframerate()
-            sw = wf.getsampwidth()
-            if sr <= 0 or n_frames <= 0:
-                return False, 0, 'EMPTY_AUDIO'
-            dur_ms = int(round(n_frames * 1000.0 / sr))
-            if dur_ms < 40:
-                return False, dur_ms, 'EMPTY_AUDIO'
-            raw = wf.readframes(min(n_frames, sr * 10))
-            if sw == 2 and len(raw) >= 2:
-                samples = array('h')
-                samples.frombytes(raw[:len(raw) - (len(raw) % 2)])
-                if max((abs(x) for x in samples), default=0) < 60:
-                    return False, dur_ms, 'EMPTY_AUDIO'
-            return True, dur_ms, ''
-    except Exception:
-        return False, 0, 'CACHE_CORRUPTED'
+    import audio_health as AH
+    rep = AH.check_wav_health(wav_path)
+    return rep.ok, rep.duration_ms, rep.error_code
 
 
-def build_raw_cache_key(dubbing_text, provider, model, model_ver, voice_id, lang, speed, pitch, emotion, genre) -> str:
+def build_raw_cache_key(dubbing_text, provider, model, model_ver, voice_id, lang, speed, pitch, emotion, genre,
+                        speaker_id: str = '', preset: str = '', ref_hash: str = '', algo_ver: str = 'v2') -> str:
     payload = json.dumps(
-        [dubbing_text, provider, model, model_ver, voice_id, lang, round(float(speed), 3), round(float(pitch), 2), emotion, genre],
+        [
+            dubbing_text, provider, model, model_ver, voice_id, speaker_id, preset,
+            lang, round(float(speed), 3), round(float(pitch), 2), emotion, genre, ref_hash, algo_ver,
+        ],
         ensure_ascii=False,
     )
-    return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:28]
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:32]
 
 
 def build_timed_cache_key(raw_key: str, target_ms: int, sync_mode: str) -> str:

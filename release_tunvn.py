@@ -219,6 +219,7 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'ollama_manager',
         '--hidden-import', 'subtitle_renderer',
         '--hidden-import', 'scroll_manager',
+        '--hidden-import', 'audio_health',
         '--hidden-import', 'text_effects_engine',
         '--hidden-import', 'ai_upscale_manager',
         '--hidden-import', 'playback_controller',
