@@ -1566,9 +1566,9 @@ def smart_clean_stt_cues(
                     status = 'review'
                     reason = 'Nghi lặp câu liền kề'
 
-        if conf is not None and conf < 0.45 and status == 'ok':
-            # Short interjections with strong VAD speech evidence stay 'ok' if conf >= 0.30
-            if not (is_interj and vad_max >= 0.45 and conf >= 0.30):
+        if conf is not None and conf < 0.28 and status == 'ok':
+            # Short interjections with strong VAD speech evidence stay 'ok' if conf >= 0.20
+            if not (is_interj and vad_max >= 0.45 and conf >= 0.20):
                 status = 'review'
                 reason = f'Độ tin cậy thấp ({int(conf * 100)}%)'
 
@@ -1614,3 +1614,266 @@ def pick_high_accuracy_fallback_model(current_model_name: str) -> Optional[dict]
         if (d / 'model.bin').is_file():
             return {'name': cand, 'path': str(d)}
     return None
+
+
+# ── EMBEDDED SUBTITLE STREAM PROBE & EXTRACTION (§05) ────────────────────────
+_TEXT_SUB_CODECS = frozenset({'subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'tx3g'})
+_BITMAP_SUB_CODECS = frozenset({'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'})
+
+
+def probe_embedded_subtitles(video_path: str) -> dict:
+    """Detect embedded subtitle streams in a video via ffprobe (text vs bitmap) (§05)."""
+    p = Path(video_path)
+    if not p.is_file():
+        return {'has_text': False, 'has_bitmap': False, 'streams': []}
+    try:
+        import subprocess
+        proc = subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', 's', '-show_entries',
+             'stream=index,codec_name:stream_tags=language,title', '-of', 'json', str(p)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+            errors='replace', timeout=12, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        if proc.returncode != 0:
+            return {'has_text': False, 'has_bitmap': False, 'streams': []}
+        data = json.loads(proc.stdout or '{}')
+        streams = []
+        for idx, s in enumerate(data.get('streams') or []):
+            codec = str(s.get('codec_name') or '').lower()
+            tags = s.get('tags') or {}
+            kind = 'text' if codec in _TEXT_SUB_CODECS else ('bitmap' if codec in _BITMAP_SUB_CODECS else 'other')
+            streams.append({
+                'sub_idx': idx,
+                'stream_idx': s.get('index', idx),
+                'codec': codec,
+                'kind': kind,
+                'lang': str(tags.get('language') or ''),
+                'title': str(tags.get('title') or ''),
+            })
+        text_streams = [x for x in streams if x['kind'] == 'text']
+        return {
+            'has_text': bool(text_streams),
+            'has_bitmap': any(x['kind'] == 'bitmap' for x in streams),
+            'text_streams': text_streams,
+            'streams': streams,
+        }
+    except Exception:
+        return {'has_text': False, 'has_bitmap': False, 'text_streams': [], 'streams': []}
+
+
+def _parse_srt_ms(ts: str) -> int:
+    m = re.match(r'(\d+):(\d+):(\d+)[,.](\d+)', ts.strip())
+    if not m:
+        return 0
+    hh, mm, ss, ms = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4).ljust(3, '0')[:3])
+    return ((hh * 3600 + mm * 60 + ss) * 1000) + ms
+
+
+def extract_embedded_subtitles(video_path: str, sub_idx: int = 0) -> list[dict]:
+    """Extract embedded text subtitle stream directly as exact cues preserving original text & timing (§05)."""
+    import subprocess
+    proc = subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(video_path),
+         '-map', f'0:s:{int(sub_idx)}', '-f', 'srt', 'pipe:1'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+        errors='replace', timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    if proc.returncode != 0 or not (proc.stdout or '').strip():
+        return []
+    blocks = re.split(r'\r?\n\r?\n+', proc.stdout.strip())
+    cues = []
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        ts_i = next((i for i, ln in enumerate(lines) if '-->' in ln), -1)
+        if ts_i < 0 or ts_i + 1 >= len(lines):
+            continue
+        left, right = lines[ts_i].split('-->', 1)
+        a_ms = _parse_srt_ms(left)
+        b_ms = _parse_srt_ms(right.split()[0])
+        txt = re.sub(r'<[^>]+>', '', '\n'.join(lines[ts_i + 1:])).strip()
+        if b_ms > a_ms and txt:
+            cues.append({
+                'start_ms': a_ms, 'end_ms': b_ms, 'text': txt, 'raw_text': txt,
+                'confidence': 1.0, 'status': 'ok', 'reason': '',
+                'speaker_id': 'SPEAKER_01', 'source_kind': 'embedded_sub', 'words': [],
+            })
+    return cues
+
+
+# ── OFFLINE HARDSUB OCR EXTRACTOR (RAPIDOCR ONNX §09) ────────────────────────
+_RAPIDOCR_INST = None
+
+
+def _get_rapidocr():
+    global _RAPIDOCR_INST
+    if _RAPIDOCR_INST is not None:
+        return _RAPIDOCR_INST
+    from rapidocr_onnxruntime import RapidOCR
+    zh_dir = MODELS_ROOT / 'ocr' / 'rapidocr-zh'
+    det = zh_dir / 'ch_PP-OCRv4_det_infer.onnx'
+    rec = zh_dir / 'ch_PP-OCRv4_rec_infer.onnx'
+    cls_m = zh_dir / 'ch_ppocr_mobile_v2.0_cls_infer.onnx'
+    if det.is_file() and rec.is_file():
+        _RAPIDOCR_INST = RapidOCR(det_model_path=str(det), rec_model_path=str(rec), cls_model_path=str(cls_m) if cls_m.is_file() else None)
+    else:
+        _RAPIDOCR_INST = RapidOCR()
+    return _RAPIDOCR_INST
+
+
+def extract_hardsub_ocr_cues(
+    video_path: str,
+    start_ms: int = 0,
+    end_ms: int = 0,
+    sample_fps: float = 4.0,
+    cancel_ev: Optional[threading.Event] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> list[dict]:
+    """Extract hardcoded bottom-band subtitles via offline RapidOCR ONNX with frame-diff skipping
+    so watermarks/logos in top corners are ignored and identical frames are not re-OCR'd (§09)."""
+    import cv2
+    ocr = _get_rapidocr()
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return []
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    dur_ms = int(round((total_frames / max(1.0, fps)) * 1000.0)) if total_frames > 0 else 0
+    a_lim = max(0, int(start_ms))
+    b_lim = int(end_ms) if end_ms > a_lim else dur_ms
+    if b_lim <= a_lim:
+        cap.release()
+        return []
+
+    step_ms = max(150, int(round(1000.0 / max(1.0, sample_fps))))
+    prev_small = None
+    last_text = ''
+    cues: list[dict] = []
+    cur_cue = None
+    t = a_lim
+    while t < b_lim:
+        if cancel_ev is not None and cancel_ev.is_set():
+            break
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(t))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            break
+        fh, fw = frame.shape[:2]
+        band = frame[int(fh * 0.72):int(fh * 0.96), int(fw * 0.06):int(fw * 0.94)]
+        gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+        _, mask = cv2.threshold(gray, 195, 255, cv2.THRESH_BINARY)
+        small = cv2.resize(mask, (128, 32), interpolation=cv2.INTER_AREA)
+
+        changed = (prev_small is None) or (float(np.mean(np.abs(small.astype(np.float32) - prev_small.astype(np.float32)))) >= 8.0)
+        if changed:
+            prev_small = small
+            res, _ = ocr(band)
+            lines = [str(r[1]).strip() for r in (res or []) if len(r) >= 3 and float(r[2]) >= 0.65 and str(r[1]).strip()]
+            txt = ' '.join(lines).strip()
+            last_text = txt
+        else:
+            txt = last_text
+
+        if txt:
+            if cur_cue is not None and re.sub(r'\s+', '', cur_cue['text']) == re.sub(r'\s+', '', txt):
+                cur_cue['end_ms'] = t + step_ms
+            else:
+                if cur_cue is not None:
+                    cues.append(cur_cue)
+                cur_cue = {
+                    'start_ms': t, 'end_ms': t + step_ms, 'text': txt, 'raw_text': txt,
+                    'confidence': 0.9, 'status': 'ok', 'reason': '',
+                    'speaker_id': 'SPEAKER_01', 'source_kind': 'ocr', 'words': [],
+                }
+        else:
+            if cur_cue is not None:
+                cues.append(cur_cue)
+                cur_cue = None
+
+        if on_progress is not None:
+            on_progress(t - a_lim, b_lim - a_lim)
+        t += step_ms
+
+    if cur_cue is not None:
+        cues.append(cur_cue)
+    cap.release()
+    return cues
+
+
+# ── REAL QWEN3-ASR LOCAL BACKEND ADAPTER (§02) ────────────────────────────────
+def discover_qwen3_asr_models() -> list[dict]:
+    """Inspect models/stt_qwen for real Qwen3-ASR-1.7B / 0.6B weights + real qwen_asr package (NEVER fakes with Ollama!)."""
+    import importlib.util as _ilu
+    has_pkg = (_ilu.find_spec('qwen_asr') is not None)
+    q_root = MODELS_ROOT / 'stt_qwen'
+    out = []
+    for name, desc in (
+        ('Qwen3-ASR-1.7B', 'Chính xác cao • Qwen3-ASR 1.7B'),
+        ('Qwen3-ASR-0.6B', 'Tốc độ cao • Qwen3-ASR 0.6B'),
+    ):
+        d = q_root / name
+        has_w = d.is_dir() and any(d.glob('*.safetensors'))
+        if has_pkg and has_w:
+            status = 'Sẵn sàng'
+            ready = True
+        elif not has_w:
+            status = 'Chưa tải model (vào Trung tâm hệ thống → Tải)'
+            ready = False
+        else:
+            status = 'Thiếu gói qwen-asr'
+            ready = False
+        out.append({
+            'label': f'{name} • {desc}  ({status})',
+            'name': name,
+            'path': str(d),
+            'backend': 'Qwen3-ASR (Local)',
+            'status': status,
+            'ready': ready,
+        })
+    return out
+
+
+# ── UNIFIED STT STATE SUMMARY (§14) ──────────────────────────────────────────
+def build_unified_stt_summary(cues: list[dict], vad_regions=0, uncovered_regions: int = 0,
+                              recovered_regions: int = 0, duplicates_removed: int = 0,
+                              requested_model: str = '', actual_model: str = '',
+                              elapsed_s: float = 0.0, total_dur_ms: int = 0,
+                              uncovered_list: Optional[list] = None,
+                              recovered_count: Optional[int] = None,
+                              model_name: str = '') -> dict:
+    """Single source of truth for ALL STT UI counters so badge, stats bar, and summary card never disagree (§14)."""
+    tot = len(cues or [])
+    rev = sum(1 for c in (cues or []) if c.get('stt_status', c.get('status')) == 'review')
+    man = sum(1 for c in (cues or []) if c.get('manual'))
+    valid = max(0, tot - rev)
+    sh1 = sum(1 for c in (cues or []) if (int(c.get('tl_b', c.get('b', c.get('end_ms', 0)))) - int(c.get('tl_a', c.get('a', c.get('start_ms', 0))))) < 1000)
+    sh05 = sum(1 for c in (cues or []) if (int(c.get('tl_b', c.get('b', c.get('end_ms', 0)))) - int(c.get('tl_a', c.get('a', c.get('start_ms', 0))))) < 500)
+    spks = len({(c.get('speaker_id') or c.get('role') or '') for c in (cues or []) if str(c.get('speaker_id') or c.get('role') or '').startswith('SPEAKER_0')})
+    vad_n = len(vad_regions) if isinstance(vad_regions, (list, tuple)) else int(vad_regions or 0)
+    unc_n = len(uncovered_list) if uncovered_list is not None else int(uncovered_regions or 0)
+    rec_n = int(recovered_count) if recovered_count is not None else int(recovered_regions or 0)
+    act_m = actual_model or model_name or requested_model
+    has_issues = (rev > 0) or (unc_n > 0)
+    headline = ('Đã xử lý xong — Còn nội dung cần kiểm tra' if has_issues else '✓ Hoàn tất thành công')
+    return {
+        'total_cues': tot,
+        'valid_cues': valid,
+        'review_cues': rev,
+        'manual_cues': man,
+        'vad_regions': vad_n,
+        'uncovered_regions': unc_n,
+        'recovered_regions': rec_n,
+        'recovered_count': rec_n,
+        'unrecovered_regions': unc_n,
+        'duplicates_removed': int(duplicates_removed),
+        'short_under_1s': sh1,
+        'short_under_05s': sh05,
+        'speaker_count': spks,
+        'requested_model': requested_model or act_m,
+        'actual_model': act_m,
+        'model_name': act_m,
+        'elapsed_s': round(float(elapsed_s), 2),
+        'total_dur_ms': int(total_dur_ms),
+        'has_issues': has_issues,
+        'status_headline': headline,
+        'status_label': headline,
+    }

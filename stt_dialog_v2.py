@@ -84,6 +84,9 @@ class ManualSTTDialog(tk.Toplevel):
         self._tv_insert_after = None
         self._last_sub_sig = None
         self._retranscribing = False
+        self._filter_mode = 'all'  # all | review | missing | recovered
+        self._mode_btns = {}
+        self._filter_btns = {}
 
         self._init_vars()
         self._build_ui()
@@ -115,6 +118,7 @@ class ManualSTTDialog(tk.Toplevel):
         pr = self.prefs
         default_scope = 'Clip đang chọn' if self.target_clip is not None else 'Toàn bộ video'
         self.v_source_kind = tk.StringVar(value='Clip đang chọn trên Timeline' if self.target_clip else 'Video đang mở (V1)')
+        self.v_source_mode = tk.StringVar(value=pr.get('source_mode', SS.SOURCE_MODES[0]))
         self.v_scope = tk.StringVar(value=default_scope)
         self.v_custom_from = tk.StringVar(value='00:00')
         self.v_custom_to = tk.StringVar(value=E.stamp(self.ui.m.get('dur', 0))[3:8])
@@ -122,11 +126,14 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_engine = tk.StringVar(value=pr.get('engine', SS.ENGINES[0]))
         self.v_model = tk.StringVar(value=pr.get('model', ''))
         self.v_device = tk.StringVar(value=pr.get('device') or 'Auto (GPU/CPU)')
-        self.v_speed_mode = tk.StringVar(value=pr.get('speed_mode', 'Cân bằng'))
+        sp_def = pr.get('speed_mode', 'Cân bằng')
+        if sp_def == 'Chính xác':
+            sp_def = 'Chính xác cao'
+        self.v_speed_mode = tk.StringVar(value=sp_def)
         self.v_track = tk.StringVar(value=pr.get('target_track', 'S1'))
         self.v_conflict = tk.StringVar(value=pr.get('conflict_mode', SS.CONFLICT_MODES[0]))
 
-        # Nhóm 03 — Nhận diện thông minh (§14)
+        # Nhóm 03 — Nhận diện thông minh (5 core checkboxes + advanced)
         self.v_short_dialogue = tk.BooleanVar(value=bool(pr.get('short_dialogue', True)))
         self.v_word_ts = tk.BooleanVar(value=bool(pr.get('word_timestamps', True)))
         self.v_smart_seg = tk.BooleanVar(value=bool(pr.get('smart_segmentation', True)))
@@ -136,17 +143,17 @@ class ManualSTTDialog(tk.Toplevel):
         self.v_dedup = tk.BooleanVar(value=bool(pr.get('deduplicate', True)))
         self.v_check_ts = tk.BooleanVar(value=bool(pr.get('check_timestamps', True)))
         self.v_protect_manual = tk.BooleanVar(value=bool(pr.get('protect_manual', True)))
-        self.v_speaker_diar = tk.BooleanVar(value=bool(pr.get('speaker_diarization', True)))
+        self.v_speaker_diar = tk.BooleanVar(value=bool(pr.get('speaker_diarization', False)))
         self.v_speaker_mode = tk.StringVar(value=pr.get('speaker_mode', SSE.SPEAKER_MODES[0]))
         self.v_audio_opt = tk.BooleanVar(value=bool(pr.get('audio_optimize', True)))
         self.v_ocr_check = tk.BooleanVar(value=bool(pr.get('ocr_crosscheck', True)))
 
         # Nâng cao (collapsible)
-        self.v_pass3 = tk.BooleanVar(value=bool(pr.get('pass3_high_acc', True)))
+        self.v_pass3 = tk.BooleanVar(value=bool(pr.get('pass3_high_acc', False)))
         self.v_vad_thresh = tk.StringVar(value=str(pr.get('vad_threshold', 0.35)))
-        self.v_min_speech = tk.StringVar(value=str(pr.get('min_speech_ms', 80)))
-        self.v_min_sil = tk.StringVar(value=str(pr.get('min_silence_ms', 180)))
-        self.v_speech_pad = tk.StringVar(value=str(pr.get('speech_pad_ms', 150)))
+        self.v_min_speech = tk.StringVar(value=str(pr.get('min_speech_ms', 100)))
+        self.v_min_sil = tk.StringVar(value=str(pr.get('min_silence_ms', 200)))
+        self.v_speech_pad = tk.StringVar(value=str(pr.get('speech_pad_ms', 250)))
         self.v_max_chars_vi = tk.StringVar(value=str(pr.get('max_chars_vi', 38)))
         self.v_max_chars_cjk = tk.StringVar(value=str(pr.get('max_chars_cjk', 14)))
         self.v_target_cps = tk.StringVar(value=str(pr.get('target_cps_vi', 18)))
@@ -269,6 +276,11 @@ class ManualSTTDialog(tk.Toplevel):
                                   font=('Consolas', -10), anchor='w')
         self.range_lbl.pack(fill='x', pady=(0, 4))
 
+        r_sm = tk.Frame(left, bg=p['main_panel_bg']); r_sm.pack(fill='x', pady=(0, 4))
+        tk.Label(r_sm, text='Nguồn phụ đề:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(r_sm, textvariable=self.v_source_mode, state='readonly', width=24,
+                     values=list(SS.SOURCE_MODES)).pack(side='right', fill='x', expand=True, padx=(6, 0))
+
         r_lt = tk.Frame(left, bg=p['main_panel_bg']); r_lt.pack(fill='x', pady=(0, 4))
         c_l = tk.Frame(r_lt, bg=p['main_panel_bg']); c_l.pack(side='left', fill='x', expand=True, padx=(0, 4))
         tk.Label(c_l, text='Ngôn ngữ', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10), anchor='w').pack(fill='x')
@@ -281,8 +293,20 @@ class ManualSTTDialog(tk.Toplevel):
 
         ttk.Combobox(left, textvariable=self.v_conflict, state='readonly', values=list(SS.CONFLICT_MODES)).pack(fill='x', pady=(0, 4))
 
-        # --- NHÓM 02: MODEL NHẬN DIỆN ---
-        _sec_title('02 • MODEL NHẬN DIỆN')
+        # --- NHÓM 02: MODEL AI (3 CHẾ ĐỘ + MODEL CHÍNH + LOCAL OFFLINE) ---
+        _sec_title('02 • MODEL AI')
+        r_modes = tk.Frame(left, bg=p['main_panel_bg']); r_modes.pack(fill='x', pady=(0, 5))
+        for m_lbl in SS.SPEED_MODES:
+            b = tk.Button(
+                r_modes, text=m_lbl, command=lambda v=m_lbl: self._select_speed_mode(v),
+                bg=p['card_bg'], fg=p['text_primary'], bd=0, highlightthickness=1,
+                highlightbackground=p['border_primary'], padx=6, pady=4, cursor='hand2',
+                font=('Segoe UI Semibold', -10),
+            )
+            b.pack(side='left', fill='x', expand=True, padx=(0, 4))
+            self._mode_btns[m_lbl] = b
+        self._refresh_mode_pills()
+
         cb_eng = ttk.Combobox(left, textvariable=self.v_engine, state='readonly', values=list(SS.ENGINES))
         cb_eng.pack(fill='x', pady=(0, 4))
         cb_eng.bind('<<ComboboxSelected>>', lambda _e: self._refresh_models())
@@ -290,19 +314,20 @@ class ManualSTTDialog(tk.Toplevel):
         r_mod = tk.Frame(left, bg=p['main_panel_bg']); r_mod.pack(fill='x', pady=(0, 4))
         self.cb_mod = ttk.Combobox(r_mod, textvariable=self.v_model, state='readonly')
         self.cb_mod.pack(side='left', fill='x', expand=True, padx=(0, 4))
+        self.cb_mod.bind('<<ComboboxSelected>>', lambda _e: self._update_model_ready_badge())
         tk.Button(r_mod, text='⬇ Tải model', command=self._open_model_manager, bg=p['card_bg'], fg=p['accent'],
                   bd=0, highlightthickness=1, highlightbackground=p['border_primary'],
                   padx=8, pady=3, cursor='hand2', font=('Segoe UI Semibold', -9)).pack(side='left')
 
         r_ds = tk.Frame(left, bg=p['main_panel_bg']); r_ds.pack(fill='x', pady=(0, 4))
-        c_d = tk.Frame(r_ds, bg=p['main_panel_bg']); c_d.pack(side='left', fill='x', expand=True, padx=(0, 4))
-        tk.Label(c_d, text='Thiết bị', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10), anchor='w').pack(fill='x')
-        ttk.Combobox(c_d, textvariable=self.v_device, state='readonly', values=['Auto (GPU/CPU)', 'CUDA (GPU)', 'CPU']).pack(fill='x', pady=(2, 0))
-        c_s = tk.Frame(r_ds, bg=p['main_panel_bg']); c_s.pack(side='left', fill='x', expand=True, padx=(4, 0))
-        tk.Label(c_s, text='Hiệu suất', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10), anchor='w').pack(fill='x')
-        ttk.Combobox(c_s, textvariable=self.v_speed_mode, state='readonly', values=list(SS.SPEED_MODES)).pack(fill='x', pady=(2, 0))
+        tk.Label(r_ds, text='Thiết bị:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
+        ttk.Combobox(r_ds, textvariable=self.v_device, state='readonly', values=['Auto (GPU/CPU)', 'CUDA (GPU)', 'CPU']).pack(side='right', fill='x', expand=True, padx=(8, 0))
 
-        # Status badge for Silero VAD & Diarization offline models
+        self.model_ready_lbl = tk.Label(
+            left, text='● Kiểm tra model…     ● Local Offline',
+            bg=p['main_panel_bg'], fg=p['status_ok'], font=('Segoe UI Semibold', -9), anchor='w',
+        )
+        self.model_ready_lbl.pack(fill='x', pady=(0, 2))
         diar_st = SSE.OfflineSpeakerDiarizer.status()
         vad_ok = SSE.SileroVADOnnx.is_available()
         self.model_aux_lbl = tk.Label(
@@ -312,21 +337,14 @@ class ManualSTTDialog(tk.Toplevel):
         )
         self.model_aux_lbl.pack(fill='x', pady=(0, 2))
 
-        # --- NHÓM 03: NHẬN DIỆN THÔNG MINH ---
+        # --- NHÓM 03: NHẬN DIỆN THÔNG MINH (5 TÙY CHỌN CỐT LÕI §13) ---
         _sec_title('03 • NHẬN DIỆN THÔNG MINH')
         smart_checks = [
-            ('Nhận diện câu thoại ngắn (<1s)', self.v_short_dialogue),
-            ('Căn thời gian từng từ (Word Timestamp)', self.v_word_ts),
-            ('Tự động chia câu thông minh', self.v_smart_seg),
-            ('Rà soát lời thoại bị thiếu (Pass 2/3)', self.v_missing_rec),
-            ('Bảo vệ từ cảm thán (Ừ, À, 啊, 嗯…)', self.v_protect_interj),
-            ('Làm sạch phụ đề thông minh (Smart Clean)', self.v_clean),
-            ('Chống trùng phụ đề vùng chồng lấn', self.v_dedup),
-            ('Kiểm tra & căn biên timestamp', self.v_check_ts),
+            ('Phục hồi câu thoại bị thiếu', self.v_missing_rec),
+            ('Bảo vệ câu thoại ngắn', self.v_short_dialogue),
+            ('Căn thời gian theo giọng nói', self.v_word_ts),
+            ('Đối chiếu phụ đề trên video', self.v_ocr_check),
             ('Bảo vệ câu đã sửa thủ công', self.v_protect_manual),
-            ('Tự động nhận diện người nói khi khả dụng', self.v_speaker_diar),
-            ('Tối ưu âm thanh khi nhạc nền lớn', self.v_audio_opt),
-            ('Đối chiếu OCR phụ đề gốc khi khả dụng', self.v_ocr_check),
         ]
         for lbl, var in smart_checks:
             tk.Checkbutton(
@@ -335,17 +353,29 @@ class ManualSTTDialog(tk.Toplevel):
                 activebackground=p['main_panel_bg'], font=('Segoe UI', -10), anchor='w',
             ).pack(fill='x', pady=0)
 
-        r_spk = tk.Frame(left, bg=p['main_panel_bg']); r_spk.pack(fill='x', pady=(4, 4))
-        tk.Label(r_spk, text='Chế độ người nói:', bg=p['main_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -10)).pack(side='left')
-        ttk.Combobox(r_spk, textvariable=self.v_speaker_mode, state='readonly', width=20,
-                     values=list(SSE.SPEAKER_MODES)).pack(side='right')
-
-        # Collapsible Nâng cao
-        self.btn_adv = tk.Button(left, text='▸  Nâng cao (VAD / CPS / Pass 3)', command=self._toggle_adv, anchor='w',
+        # Collapsible Thiết lập nâng cao (VAD, CPS, Diarization, Audio Opt, Pass 3)
+        self.btn_adv = tk.Button(left, text='▸  Thiết lập nâng cao (VAD / CPS / Nhân vật / Pass 3)', command=self._toggle_adv, anchor='w',
                                  bg=p['card_bg'], fg=p['text_secondary'], bd=0, padx=8, pady=4,
                                  cursor='hand2', font=('Segoe UI Semibold', -10))
-        self.btn_adv.pack(fill='x', pady=(4, 2))
+        self.btn_adv.pack(fill='x', pady=(6, 2))
         self.adv_frame = tk.Frame(left, bg=p['secondary_panel_bg'], padx=8, pady=6)
+
+        adv_checks = [
+            ('Tự động nhận diện nhân vật (chỉ bật khi cần lồng tiếng nhiều giọng)', self.v_speaker_diar),
+            ('Tối ưu âm thanh / tách giọng khi nhạc nền lớn', self.v_audio_opt),
+            ('Dùng Whisper Large-v3 quét đối chiếu vùng lỗi (Pass 3)', self.v_pass3),
+            ('Tự động chia câu thông minh & bảo vệ từ cảm thán', self.v_smart_seg),
+            ('Làm sạch an toàn & chống trùng vùng chồng lấn', self.v_clean),
+        ]
+        for lbl, var in adv_checks:
+            tk.Checkbutton(self.adv_frame, text=lbl, variable=var,
+                           bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
+                           activebackground=p['secondary_panel_bg'], font=('Segoe UI', -9), anchor='w').pack(fill='x', pady=0)
+
+        r_spk = tk.Frame(self.adv_frame, bg=p['secondary_panel_bg']); r_spk.pack(fill='x', pady=(3, 3))
+        tk.Label(r_spk, text='Chế độ người nói:', bg=p['secondary_panel_bg'], fg=p['text_secondary'], font=('Segoe UI', -9)).pack(side='left')
+        ttk.Combobox(r_spk, textvariable=self.v_speaker_mode, state='readonly', width=18,
+                     values=list(SSE.SPEAKER_MODES)).pack(side='right')
 
         def _adv_row(label, var):
             rf = tk.Frame(self.adv_frame, bg=p['secondary_panel_bg']); rf.pack(fill='x', pady=1)
@@ -360,9 +390,6 @@ class ManualSTTDialog(tk.Toplevel):
         _adv_row('Ký tự/dòng Tiếng Việt:', self.v_max_chars_vi)
         _adv_row('Ký tự/dòng Tiếng Trung:', self.v_max_chars_cjk)
         _adv_row('CPS mục tiêu Tiếng Việt:', self.v_target_cps)
-        tk.Checkbutton(self.adv_frame, text='Dùng Large-v3 quét lại vùng chưa rõ (Pass 3)', variable=self.v_pass3,
-                       bg=p['secondary_panel_bg'], fg=p['text_primary'], selectcolor=p['accent'],
-                       activebackground=p['secondary_panel_bg'], font=('Segoe UI', -9), anchor='w').pack(fill='x', pady=(2, 0))
 
         # --- NHÓM 04: TÙY CHỌN HOÀN THÀNH ---
         _sec_title('04 • TÙY CHỌN HOÀN THÀNH')
@@ -410,26 +437,44 @@ class ManualSTTDialog(tk.Toplevel):
                                   bg=p['secondary_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10))
         self.stats_lbl.pack(side='right')
 
-        # Phụ đề gốc 4-column list
+        # Phụ đề gốc header + 4 filter pills (§13)
         r_sh = tk.Frame(right, bg=p['secondary_panel_bg']); r_sh.pack(fill='x', pady=(0, 3))
-        tk.Label(r_sh, text='Phụ đề gốc (nhấn để tua & nghe lại)', bg=p['secondary_panel_bg'], fg=p['text_primary'],
+        tk.Label(r_sh, text='Phụ đề gốc', bg=p['secondary_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -11)).pack(side='left')
         self.cnt_badge = tk.Label(r_sh, text='0 dòng', bg=p['card_bg'], fg=p['accent'],
                                   font=('Segoe UI Semibold', -10), padx=8, pady=1)
         self.cnt_badge.pack(side='left', padx=(8, 0))
+        flt_bar = tk.Frame(r_sh, bg=p['secondary_panel_bg'])
+        flt_bar.pack(side='right')
+        for fkey, flbl in (('all', 'Tất cả'), ('review', 'Câu lỗi'), ('missing', 'Câu thiếu'), ('recovered', 'Đã phục hồi')):
+            fb = tk.Button(
+                flt_bar, text=flbl, command=lambda k=fkey: self._set_filter_mode(k),
+                bg=p['card_bg'], fg=p['text_secondary'], bd=0, highlightthickness=1,
+                highlightbackground=p['border_secondary'], padx=6, pady=1, cursor='hand2',
+                font=('Segoe UI Semibold', -9),
+            )
+            fb.pack(side='left', padx=(3, 0))
+            self._filter_btns[fkey] = fb
+        self._refresh_filter_pills()
 
         self._apply_tv_style()
         tv_f = tk.Frame(right, bg=p['secondary_panel_bg'])
         tv_f.pack(fill='both', expand=True, pady=(0, 4))
-        self.tv = ttk.Treeview(tv_f, columns=('tc', 'spk', 'txt', 'st'), show='headings', selectmode='browse', style='DMStt.Treeview', height=8)
-        self.tv.heading('tc', text='Thời gian')
+        self.tv = ttk.Treeview(tv_f, columns=('idx', 'a', 'b', 'spk', 'txt', 'src', 'st'), show='headings', selectmode='browse', style='DMStt.Treeview', height=8)
+        self.tv.heading('idx', text='STT')
+        self.tv.heading('a', text='Bắt đầu')
+        self.tv.heading('b', text='Kết thúc')
         self.tv.heading('spk', text='Nhân vật')
         self.tv.heading('txt', text='Nội dung nhận diện')
+        self.tv.heading('src', text='Nguồn')
         self.tv.heading('st', text='Trạng thái')
-        self.tv.column('tc', width=86, minwidth=76, stretch=False, anchor='center')
-        self.tv.column('spk', width=82, minwidth=70, stretch=False, anchor='center')
-        self.tv.column('txt', width=320, minwidth=160, stretch=True)
-        self.tv.column('st', width=90, minwidth=76, stretch=False, anchor='center')
+        self.tv.column('idx', width=36, minwidth=32, stretch=False, anchor='center')
+        self.tv.column('a', width=76, minwidth=68, stretch=False, anchor='center')
+        self.tv.column('b', width=76, minwidth=68, stretch=False, anchor='center')
+        self.tv.column('spk', width=72, minwidth=62, stretch=False, anchor='center')
+        self.tv.column('txt', width=240, minwidth=140, stretch=True)
+        self.tv.column('src', width=54, minwidth=46, stretch=False, anchor='center')
+        self.tv.column('st', width=82, minwidth=70, stretch=False, anchor='center')
         sb_tv = ttk.Scrollbar(tv_f, orient='vertical', command=self.tv.yview)
         self.tv.configure(yscrollcommand=sb_tv.set)
         sb_tv.pack(side='right', fill='y')
@@ -486,11 +531,64 @@ class ManualSTTDialog(tk.Toplevel):
 
     def _toggle_adv(self):
         self._adv_open = not self._adv_open
-        self.btn_adv.configure(text=('▾  Nâng cao (VAD / CPS / Pass 3)' if self._adv_open else '▸  Nâng cao (VAD / CPS / Pass 3)'))
+        self.btn_adv.configure(text=('▾  Thiết lập nâng cao (VAD / CPS / Nhân vật / Pass 3)' if self._adv_open else '▸  Thiết lập nâng cao (VAD / CPS / Nhân vật / Pass 3)'))
         if self._adv_open:
             self.adv_frame.pack(fill='x', after=self.btn_adv, pady=(2, 4))
         else:
             self.adv_frame.pack_forget()
+
+    def _select_speed_mode(self, mode_lbl):
+        self.v_speed_mode.set(mode_lbl)
+        if mode_lbl == 'Nhanh':
+            self.v_pass3.set(False)
+            self.v_ocr_check.set(False)
+        elif mode_lbl == 'Cân bằng':
+            self.v_pass3.set(False)
+            self.v_ocr_check.set(True)
+        else:
+            self.v_pass3.set(True)
+            self.v_ocr_check.set(True)
+        self._refresh_mode_pills()
+
+    def _refresh_mode_pills(self):
+        p = self.tm.colors
+        cur = self.v_speed_mode.get()
+        for k, b in self._mode_btns.items():
+            if not b.winfo_exists():
+                continue
+            if k == cur:
+                b.configure(bg=p['accent'], fg=p['active_button_text'], highlightbackground=p['accent'])
+            else:
+                b.configure(bg=p['card_bg'], fg=p['text_primary'], highlightbackground=p['border_primary'])
+
+    def _set_filter_mode(self, fkey):
+        self._filter_mode = fkey
+        self._refresh_filter_pills()
+        self._refresh_sub_list(force=True)
+
+    def _refresh_filter_pills(self):
+        p = self.tm.colors
+        for k, b in self._filter_btns.items():
+            if not b.winfo_exists():
+                continue
+            if k == self._filter_mode:
+                b.configure(bg=p['accent'], fg=p['active_button_text'], highlightbackground=p['accent'])
+            else:
+                b.configure(bg=p['card_bg'], fg=p['text_secondary'], highlightbackground=p['border_secondary'])
+
+    def _update_model_ready_badge(self):
+        if not hasattr(self, 'model_ready_lbl') or not self.model_ready_lbl.winfo_exists():
+            return
+        p = self.tm.colors
+        mod = self._selected_model()
+        eng = self.v_engine.get()
+        is_local = 'Cloud' not in eng
+        loc_tag = '● Local Offline' if is_local else '● Cloud API'
+        if mod and mod.get('ready'):
+            self.model_ready_lbl.configure(text=f"● Model sẵn sàng ({mod['name']})     {loc_tag}", fg=p['status_ok'])
+        else:
+            st_txt = mod.get('status', 'Chưa tải model') if mod else 'Chưa chọn model'
+            self.model_ready_lbl.configure(text=f"⚠ {st_txt}     {loc_tag}", fg=p['status_warn'])
 
     def _open_model_manager(self):
         try:
@@ -583,6 +681,17 @@ class ManualSTTDialog(tk.Toplevel):
             return '⚡ Ngắn'
         return '✓ OK'
 
+    @staticmethod
+    def _cue_source_badge(c):
+        sk = (c.get('source_kind') or 'stt').lower()
+        if sk == 'embedded_sub':
+            return 'Track'
+        if sk == 'ocr':
+            return 'OCR'
+        if sk == 'hybrid':
+            return 'OCR+STT'
+        return 'STT'
+
     def _refresh_sub_list(self, force=False):
         if getattr(self, '_tv_insert_after', None):
             try:
@@ -591,8 +700,9 @@ class ManualSTTDialog(tk.Toplevel):
                 pass
             self._tv_insert_after = None
         cues = C.subtitles(self.ui.m, self.v_track.get())
-        sig = (self.v_track.get(), len(cues), cues[0]['id'] if cues else '', cues[-1]['id'] if cues else '', cues[0].get('text', '')[:16] if cues else '')
-        if (not force) and sig == self._last_sub_sig and len(self.tv.get_children()) == len(cues):
+        flt = getattr(self, '_filter_mode', 'all')
+        sig = (self.v_track.get(), flt, len(cues), cues[0]['id'] if cues else '', cues[-1]['id'] if cues else '', cues[0].get('text', '')[:16] if cues else '')
+        if (not force) and sig == self._last_sub_sig:
             return
         self._last_sub_sig = sig
         self.tv.delete(*self.tv.get_children())
@@ -601,25 +711,35 @@ class ManualSTTDialog(tk.Toplevel):
         if not cues:
             return
 
-        def _row_vals(c):
+        shown = []
+        for idx0, c in enumerate(cues, 1):
+            if flt == 'review' and c.get('stt_status') != 'review':
+                continue
+            if flt == 'missing' and not (not (c.get('text') or '').strip() or c.get('unresolved_speech_gap')):
+                continue
+            if flt == 'recovered' and not c.get('recovered'):
+                continue
+            shown.append((idx0, c))
+
+        def _row_vals(idx0, c):
             spk = c.get('speaker_id') or c.get('role') or 'SPEAKER_01'
             txt = (c.get('text') or '').replace('\n', ' ')[:90]
             if not txt and c.get('stt_status') == 'review':
                 txt = '[Vùng có tiếng nói — nhấn để nghe & nhập]'
-            return (_fmt_tc(c['a']), spk, txt, self._cue_status_badge(c))
+            return (str(idx0), _fmt_tc(c['a']), _fmt_tc(c['b']), spk, txt, self._cue_source_badge(c), self._cue_status_badge(c))
 
-        for c in cues[:80]:
-            self.tv.insert('', 'end', iid=c['id'], values=_row_vals(c))
-        if len(cues) > 80:
-            rem = cues[80:]
+        for idx0, c in shown[:80]:
+            self.tv.insert('', 'end', iid=c['id'], values=_row_vals(idx0, c))
+        if len(shown) > 80:
+            rem = shown[80:]
             idx = [0]
             def _step():
                 if not self.winfo_exists() or self._last_sub_sig != sig:
                     return
                 end_i = min(len(rem), idx[0] + 150)
-                for c in rem[idx[0]:end_i]:
+                for i0, c in rem[idx[0]:end_i]:
                     if not self.tv.exists(c['id']):
-                        self.tv.insert('', 'end', iid=c['id'], values=_row_vals(c))
+                        self.tv.insert('', 'end', iid=c['id'], values=_row_vals(i0, c))
                 idx[0] = end_i
                 if idx[0] < len(rem):
                     self._tv_insert_after = self.after(1, _step)
@@ -657,7 +777,9 @@ class ManualSTTDialog(tk.Toplevel):
                 c['stt_status'] = 'ok'
             if self.tv.exists(c['id']):
                 spk = c.get('speaker_id') or c.get('role') or 'SPEAKER_01'
-                self.tv.item(c['id'], values=(_fmt_tc(c['a']), spk, nt[:90], self._cue_status_badge(c)))
+                cur_v = self.tv.item(c['id'], 'values')
+                idx_s = cur_v[0] if cur_v else ''
+                self.tv.item(c['id'], values=(idx_s, _fmt_tc(c['a']), _fmt_tc(c['b']), spk, nt[:90], self._cue_source_badge(c), self._cue_status_badge(c)))
             if hasattr(self.ui, '_update_tl_clip_label_inplace'):
                 self.ui._update_tl_clip_label_inplace(c)
 
@@ -671,7 +793,9 @@ class ManualSTTDialog(tk.Toplevel):
             c['role'] = nsp
             c['manual'] = True
             if self.tv.exists(c['id']):
-                self.tv.item(c['id'], values=(_fmt_tc(c['a']), nsp, (c.get('text') or '')[:90], self._cue_status_badge(c)))
+                cur_v = self.tv.item(c['id'], 'values')
+                idx_s = cur_v[0] if cur_v else ''
+                self.tv.item(c['id'], values=(idx_s, _fmt_tc(c['a']), _fmt_tc(c['b']), nsp, (c.get('text') or '')[:90], self._cue_source_badge(c), self._cue_status_badge(c)))
 
     # =========================================================================
     # SINGLE-CUE & SUSPICIOUS-REGION RE-TRANSCRIBE (§09, §15, §16)
@@ -705,6 +829,13 @@ class ManualSTTDialog(tk.Toplevel):
         if self._retranscribing or (self.runner and self.runner.running):
             return
         cues = [c for c in C.subtitles(self.ui.m, self.v_track.get()) if c.get('stt_status') == 'review']
+        unc_list = (self.last_report or {}).get('uncovered_vad_list') or []
+        for u in unc_list:
+            ua, ub = int(u.get('start_ms', 0)), int(u.get('end_ms', 0))
+            if ub <= ua:
+                continue
+            if not any(int(c.get('source_start', c['a'])) <= ub and ua <= int(c.get('source_end', c['b'])) for c in cues):
+                cues.append({'id': f'__unc_{ua}_{ub}', 'a': ua, 'b': ub, 'source_start': ua, 'source_end': ub, 'text': '', '_virtual_gap': True})
         if not cues:
             mb.showinfo('Không có vùng nghi ngờ', 'Tất cả phụ đề hiện tại đã đạt trạng thái OK.', parent=self)
             return
@@ -722,7 +853,8 @@ class ManualSTTDialog(tk.Toplevel):
         self._retranscribing = True
         lang_code = dict(self._SS.LANGUAGES).get(self.v_lang.get(), 'auto')
         dev = self.v_device.get()
-        fb = SSE.pick_high_accuracy_fallback_model(mod['name'])
+        use_fb = (self.v_speed_mode.get() in ('Chính xác cao', 'Chính xác') or bool(self.v_pass3.get()))
+        fb = SSE.pick_high_accuracy_fallback_model(mod['name']) if use_fb else None
         m_path = fb['path'] if fb else mod['path']
         m_name = fb['name'] if fb else mod['name']
         self.done_title.configure(text=f'↻ Đang nhận diện lại {len(target_cues)} đoạn bằng {m_name}…', fg=self.tm.colors['accent'])
@@ -750,8 +882,7 @@ class ManualSTTDialog(tk.Toplevel):
                     clips = self.ui.m.get('clips', [])
                     trk = self.v_track.get()
                     for old_c, new_list in replacements:
-                        if len(new_list) == 1:
-                            # Simple 1-to-1 in-place update preserving ID, style, speaker!
+                        if not old_c.get('_virtual_gap') and len(new_list) == 1:
                             txt = (new_list[0].get('text') or '').strip()
                             if txt:
                                 old_c['text'] = txt
@@ -761,8 +892,7 @@ class ManualSTTDialog(tk.Toplevel):
                                 old_c['confidence'] = new_list[0].get('confidence')
                                 updated += 1
                         else:
-                            # Multi-sentence recovery (e.g. replacing a 25s 1-char clip with 8 real sentences!)
-                            if old_c in clips:
+                            if not old_c.get('_virtual_gap') and old_c in clips:
                                 clips.remove(old_c)
                             for seg in new_list:
                                 txt = (seg.get('text') or '').strip()
@@ -889,18 +1019,26 @@ class ManualSTTDialog(tk.Toplevel):
         self.cb_mod['values'] = labels
         cur = self.v_model.get()
         if cur in labels:
+            self._update_model_ready_badge()
             return
-        pick = next((m['label'] for m in self._models_list if m['name'] == self.prefs.get('model') and m['ready']), None)
+        saved_m = self.prefs.get('model') or ''
+        pick = next((m['label'] for m in self._models_list if (m['name'] == cur or (cur and cur.startswith(m['name']))) and m['ready']), None)
+        if not pick and saved_m:
+            pick = next((m['label'] for m in self._models_list if m['name'] == saved_m and m['ready']), None)
         if not pick:
             pick = next((m['label'] for m in self._models_list if m['ready']), labels[0] if labels else '')
         self.v_model.set(pick)
+        self._update_model_ready_badge()
 
     def _selected_model(self):
-        lbl = self.v_model.get()
+        """Strict model resolution: NEVER silently substitutes a different model than what the user selected (§01)."""
+        lbl = (self.v_model.get() or '').strip()
         if not self._models_list:
             self._models_list = self._SS.discover_models(self.v_engine.get(), self.ui)
         hit = next((m for m in self._models_list if m['label'] == lbl or m['name'] == lbl), None)
-        if hit is None:
+        if hit is None and lbl:
+            hit = next((m for m in self._models_list if m['name'] and lbl.startswith(m['name'])), None)
+        if hit is None and not lbl:
             hit = next((m for m in self._models_list if m.get('ready')), None)
         return hit
 
@@ -1028,22 +1166,27 @@ class ManualSTTDialog(tk.Toplevel):
         if not src:
             mb.showwarning('Thiếu nguồn', 'Hãy mở video hoặc chọn tệp audio/video trước.', parent=self)
             return
+        src_mode = self.v_source_mode.get()
+        needs_asr_model = src_mode not in (self._SS.SOURCE_MODES[2], self._SS.SOURCE_MODES[4])
         mod = self._selected_model()
-        if not mod or not mod['ready']:
-            mb.showwarning('Model chưa sẵn sàng', f"Model đang chọn chưa sẵn sàng ({mod['status'] if mod else 'Chưa chọn'}).", parent=self)
+        if needs_asr_model and (not mod or not mod['ready']):
+            mb.showwarning('Model chưa sẵn sàng', f"Model đang chọn chưa sẵn sàng ({mod['status'] if mod else 'Chưa chọn'}).\nHãy nhấn '⬇ Tải model' hoặc chọn model đã sẵn sàng.", parent=self)
             return
+        mod_name = mod['name'] if mod else ''
+        mod_path = mod['path'] if mod else ''
 
         vad_th = self._safe_float(self.v_vad_thresh.get(), 0.35, 0.15, 0.75)
-        min_sp = self._safe_int(self.v_min_speech.get(), 80, 40, 500)
-        min_sil = self._safe_int(self.v_min_sil.get(), 180, 60, 1000)
-        sp_pad = self._safe_int(self.v_speech_pad.get(), 150, 30, 500)
-        mc_vi = self._safe_int(self.v_max_chars_vi.get(), 40, 20, 80)
-        mc_cjk = self._safe_int(self.v_max_chars_cjk.get(), 16, 8, 40)
-        cps_vi = self._safe_float(self.v_target_cps.get(), 19.0, 10.0, 35.0)
+        min_sp = self._safe_int(self.v_min_speech.get(), 100, 40, 500)
+        min_sil = self._safe_int(self.v_min_sil.get(), 200, 60, 1000)
+        sp_pad = self._safe_int(self.v_speech_pad.get(), 250, 30, 500)
+        mc_vi = self._safe_int(self.v_max_chars_vi.get(), 38, 20, 80)
+        mc_cjk = self._safe_int(self.v_max_chars_cjk.get(), 14, 8, 40)
+        cps_vi = self._safe_float(self.v_target_cps.get(), 18.0, 10.0, 35.0)
 
         if self.v_save_def.get():
             self._SS.save_stt_prefs({
-                'language': self.v_lang.get(), 'engine': self.v_engine.get(), 'model': mod['name'],
+                'source_mode': src_mode,
+                'language': self.v_lang.get(), 'engine': self.v_engine.get(), 'model': mod_name,
                 'device': self.v_device.get(), 'speed_mode': self.v_speed_mode.get(),
                 'target_track': self.v_track.get(), 'conflict_mode': self.v_conflict.get(),
                 'short_dialogue': bool(self.v_short_dialogue.get()),
@@ -1058,6 +1201,7 @@ class ManualSTTDialog(tk.Toplevel):
                 'speaker_diarization': bool(self.v_speaker_diar.get()),
                 'speaker_mode': self.v_speaker_mode.get(),
                 'audio_optimize': bool(self.v_audio_opt.get()),
+                'ocr_crosscheck': bool(self.v_ocr_check.get()),
                 'pass3_high_acc': bool(self.v_pass3.get()),
                 'vad_threshold': vad_th, 'min_speech_ms': min_sp, 'min_silence_ms': min_sil,
                 'speech_pad_ms': sp_pad, 'max_chars_vi': mc_vi, 'max_chars_cjk': mc_cjk,
@@ -1069,11 +1213,11 @@ class ManualSTTDialog(tk.Toplevel):
 
         lang_code = dict(self._SS.LANGUAGES).get(self.v_lang.get(), 'auto')
         cfg = {
-            'source_file': src, 'stream_idx': 0,
+            'source_file': src, 'source_mode': src_mode, 'stream_idx': 0,
             'tl_start_ms': tl_a, 'tl_end_ms': tl_b,
             'src_in_ms': src_in, 'src_dur_ms': src_dur, 'speed': spd,
             'source_clip_id': cid, 'lang_code': lang_code, 'engine': self.v_engine.get(),
-            'model_name': mod['name'], 'model_path': mod['path'],
+            'model_name': mod_name, 'model_path': mod_path,
             'device': self.v_device.get(), 'speed_mode': self.v_speed_mode.get(),
             'target_track': self.v_track.get(), 'conflict_mode': self.v_conflict.get(),
             'short_dialogue': bool(self.v_short_dialogue.get()),
@@ -1141,38 +1285,43 @@ class ManualSTTDialog(tk.Toplevel):
             return
         self.pb['value'] = 100
         self.pct_lbl.configure(text='100%')
-        tot = int(report.get('total', 0))
+        usum = report.get('unified_summary') or {}
+        tot = int(usum.get('total_cues', report.get('total', 0)))
         added = int(report.get('added', 0))
-        rev = int(report.get('review', 0))
-        sh1 = int(report.get('short_under_1s', 0))
-        sh05 = int(report.get('short_under_05s', 0))
-        vad_n = int(report.get('vad_regions_count', 0))
-        rec_n = int(report.get('recovered_count', 0))
+        rev = int(usum.get('review_cues', report.get('review', 0)))
+        sh1 = int(usum.get('short_under_1s', report.get('short_under_1s', 0)))
+        sh05 = int(usum.get('short_under_05s', report.get('short_under_05s', 0)))
+        vad_n = int(usum.get('vad_regions', report.get('vad_regions_count', 0)))
+        rec_n = int(usum.get('recovered_count', report.get('recovered_count', 0)))
         spk_n = int(report.get('speaker_count', 0))
         dup_n = int(report.get('duplicates_removed', 0))
-        unc_n = int(report.get('uncovered_regions', 0))
+        unc_n = int(usum.get('uncovered_regions', report.get('uncovered_regions', 0)))
+        has_issues = bool(usum.get('has_issues', (rev > 0 or unc_n > 0)))
         trk = report.get('track', self.v_track.get())
         el = float(report.get('elapsed', 0.0))
         spd_x = float(report.get('speed_x', 0.0))
+        mod_ran = usum.get('model_name') or report.get('model', '')
 
         self.stats_lbl.configure(
             text=f"{_fmt_dur_short(report.get('total_dur_ms', 0))} • {added}/{tot} câu • Ngắn: {sh1} • NV: {spk_n} • Kiểm tra: {rev} • {spd_x:.1f}x"
         )
+        status_title = usum.get('status_label') or (
+            'Đã xử lý xong — Còn nội dung cần kiểm tra' if has_issues else 'Hoàn tất'
+        )
         self.done_title.configure(
-            text=('✓ TỔNG KẾT NHẬN DIỆN PHỤ ĐỀ — Hoàn tất' if rev == 0 else f'⚠ TỔNG KẾT NHẬN DIỆN PHỤ ĐỀ — Có {rev} đoạn cần kiểm tra'),
-            fg=(self.tm.colors['status_ok'] if rev == 0 else self.tm.colors['status_warn']),
+            text=(f'✓ TỔNG KẾT NHẬN DIỆN — {status_title}' if not has_issues else f'⚠ {status_title} ({rev} câu • {unc_n} vùng thiếu)'),
+            fg=(self.tm.colors['status_ok'] if not has_issues else self.tm.colors['status_warn']),
         )
         self.done_body.configure(text=(
             f"Thời lượng: {_fmt_dur_short(report.get('total_dur_ms', 0))}  •  Tổng: {tot} câu (đã ghi {added} vào {trk})  •  Xử lý: {el:.1f}s ({spd_x:.1f}×)\n"
             f"Câu <1s: {sh1} (dưới 0.5s: {sh05})  •  Vùng thoại VAD: {vad_n}  •  Khôi phục: {rec_n}  •  Trùng đã lọc: {dup_n}\n"
-            f"Nhân vật: {spk_n}  •  Cần kiểm tra: {rev}  •  Vùng chưa có chữ: {unc_n}  •  Model: {report.get('model', '')}"
+            f"Nhân vật: {spk_n}  •  Cần kiểm tra: {rev}  •  Vùng chưa có chữ: {unc_n}  •  Model: {mod_ran}"
         ))
         self._refresh_sub_list(force=True)
-        self._log(f"✓ Hoàn tất 8/8 giai đoạn trong {el:.1f}s ({spd_x:.1f}×) — Track {trk} (+{added}/{tot} câu, ngắn<1s: {sh1}, NV: {spk_n}, kiểm tra: {rev}).")
+        self._log(f"✓ Hoàn tất trong {el:.1f}s ({spd_x:.1f}×) — Track {trk} (+{added}/{tot} câu, ngắn<1s: {sh1}, kiểm tra: {rev}, thiếu: {unc_n}, model: {mod_ran}).")
 
-        is_clean_ok = (int(report.get('errors', 0)) == 0 and added > 0 and rev == 0)
-        self._set_state('done' if (int(report.get('errors', 0)) == 0 and rev == 0) else 'partial')
-        # Keep window open if any review/error remains (§14)
+        is_clean_ok = (int(report.get('errors', 0)) == 0 and added > 0 and not has_issues)
+        self._set_state('done' if (int(report.get('errors', 0)) == 0 and not has_issues) else 'partial')
         if self.v_auto_close.get() and is_clean_ok:
             self.after(250, self._on_close_btn)
 

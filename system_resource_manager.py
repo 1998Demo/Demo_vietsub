@@ -337,6 +337,70 @@ RESOURCE_MANIFEST: list[ResourceSpec] = [
         test_label='Nhận diện thử',
     ),
     ResourceSpec(
+        id='qwen3_asr_1_7b', name='Qwen3-ASR-1.7B', group='Bóc tách phụ đề thông minh',
+        desc='Model nhận diện giọng nói chính độ chính xác cao (Qwen/Qwen3-ASR-1.7B)', icon_kind='whisper',
+        version='1.7B', license='Apache-2.0',
+        official_url='https://huggingface.co/Qwen/Qwen3-ASR-1.7B',
+        install_mode='hf_repo', install_arg='Qwen/Qwen3-ASR-1.7B|stt_qwen/Qwen3-ASR-1.7B',
+        est_size_mb=3400.0, device='NVIDIA GPU 6GB+ / CPU', languages='ZH / VI / EN / 52 ngôn ngữ',
+        min_ram_gb=8.0, min_vram_gb=4.5, test_label='Kiểm tra model',
+    ),
+    ResourceSpec(
+        id='qwen3_asr_0_6b', name='Qwen3-ASR-0.6B', group='Bóc tách phụ đề thông minh',
+        desc='Model nhận diện giọng nói tốc độ cao gọn nhẹ (Qwen/Qwen3-ASR-0.6B)', icon_kind='whisper',
+        version='0.6B', license='Apache-2.0',
+        official_url='https://huggingface.co/Qwen/Qwen3-ASR-0.6B',
+        install_mode='hf_repo', install_arg='Qwen/Qwen3-ASR-0.6B|stt_qwen/Qwen3-ASR-0.6B',
+        est_size_mb=1200.0, device='NVIDIA GPU 4GB+ / CPU', languages='ZH / VI / EN / 52 ngôn ngữ',
+        min_ram_gb=6.0, min_vram_gb=2.5, test_label='Kiểm tra model',
+    ),
+    ResourceSpec(
+        id='qwen3_forced_aligner', name='Qwen3-ForcedAligner-0.6B', group='Bóc tách phụ đề thông minh',
+        desc='Model căn chỉnh timestamp từng từ chính xác cao (ZH/EN/JA/KO…)', icon_kind='whisper',
+        version='0.6B', license='Apache-2.0',
+        official_url='https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B',
+        install_mode='hf_repo', install_arg='Qwen/Qwen3-ForcedAligner-0.6B|stt_qwen/Qwen3-ForcedAligner-0.6B',
+        est_size_mb=1200.0, device='NVIDIA GPU / CPU', languages='ZH / EN / 11 ngôn ngữ',
+        min_ram_gb=6.0, min_vram_gb=2.0, test_label='Kiểm tra model',
+    ),
+    ResourceSpec(
+        id='whisper_large_v3', name='Faster-Whisper Large-v3', group='Bóc tách phụ đề thông minh',
+        desc='Model kiểm tra độc lập chính xác cao nhất (Systran/faster-whisper-large-v3)', icon_kind='whisper',
+        version='large-v3', license='MIT',
+        official_url='https://huggingface.co/Systran/faster-whisper-large-v3',
+        install_mode='hf_repo', install_arg='Systran/faster-whisper-large-v3|stt_whisper/faster-whisper-large-v3',
+        est_size_mb=3000.0, device='NVIDIA GPU CUDA / CPU', languages='Đa ngôn ngữ (99+)',
+        min_ram_gb=8.0, min_vram_gb=4.0, test_label='Nhận diện thử',
+    ),
+    ResourceSpec(
+        id='whisper_large_v3_turbo', name='Faster-Whisper Large-v3-Turbo', group='Bóc tách phụ đề thông minh',
+        desc='Model nhận diện nhanh dự phòng cân bằng tốc độ & độ chính xác', icon_kind='whisper',
+        version='large-v3-turbo', license='MIT',
+        official_url='https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo',
+        install_mode='hf_repo', install_arg='mobiuslabsgmbh/faster-whisper-large-v3-turbo|stt_whisper/whisper-large-v3-turbo',
+        est_size_mb=1600.0, device='NVIDIA GPU CUDA / CPU', languages='Đa ngôn ngữ (99+)',
+        min_ram_gb=6.0, min_vram_gb=2.5, test_label='Nhận diện thử',
+    ),
+    ResourceSpec(
+        id='sensevoice_small', name='SenseVoiceSmall', group='Bóc tách phụ đề thông minh',
+        desc='Model đối chiếu tiếng Trung & câu thoại siêu ngắn (FunAudioLLM)', icon_kind='whisper',
+        version='small', license='Apache-2.0',
+        official_url='https://huggingface.co/FunAudioLLM/SenseVoiceSmall',
+        install_mode='hf_repo', install_arg='FunAudioLLM/SenseVoiceSmall|stt_funasr/funasr-sensevoice',
+        est_size_mb=900.0, device='CPU / NVIDIA GPU', languages='ZH / YUE / EN / JA / KO',
+        min_ram_gb=4.0, min_vram_gb=0.0, test_label='Nhận diện thử',
+    ),
+    ResourceSpec(
+        id='silero_vad_onnx', name='Silero VAD ONNX', group='Bóc tách phụ đề thông minh',
+        desc='Phát hiện vùng có tiếng nói chính xác cao & rà soát câu thiếu', icon_kind='audio',
+        version='v5-onnx', license='MIT',
+        official_url='https://github.com/snakers4/silero-vad',
+        download_url='https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx',
+        install_mode='http_file', install_arg='diarization/silero-vad-onnx/silero_vad.onnx',
+        est_size_mb=2.3, device='CPU (ONNX)', languages='Mọi ngôn ngữ',
+        min_ram_gb=1.0, min_vram_gb=0.0, test_label='Kiểm tra VAD',
+    ),
+    ResourceSpec(
         id='ffmpeg_suite', name='FFmpeg', group='Xử lý video',
         desc='Xử lý video, âm thanh & mã hóa NVENC 8K', icon_kind='ffmpeg',
         version='9.0.2', license='LGPL / GPL',
@@ -562,6 +626,75 @@ class ResourceVerifier:
             else:
                 st.status = ResourceStatus.NOT_INSTALLED.value
                 st.detail = 'Thiếu gói faster-whisper'
+            return st
+
+        if rid in ('qwen3_asr_1_7b', 'qwen3_asr_0_6b', 'qwen3_forced_aligner'):
+            rel = spec.install_arg.split('|', 1)[-1]
+            mdir = self.models_root / rel
+            has_w = mdir.is_dir() and any(mdir.glob('*.safetensors'))
+            has_pkg = importlib.util.find_spec('qwen_asr') is not None
+            if has_w and has_pkg:
+                sz_mb = sum(p.stat().st_size for p in mdir.rglob('*') if p.is_file()) / (1024 * 1024)
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(mdir)
+                st.detail = f'{spec.name} sẵn sàng ({sz_mb:.0f} MB)'
+            elif has_w and not has_pkg:
+                st.status = ResourceStatus.CORRUPTED.value
+                st.local_path = str(mdir)
+                st.detail = 'Đã tải trọng số nhưng thiếu gói Python `qwen-asr`'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.local_path = str(mdir)
+                st.detail = f'Chưa tải model từ Hugging Face ({spec.install_arg.split("|", 1)[0]})'
+            return st
+
+        if rid in ('whisper_large_v3', 'whisper_large_v3_turbo'):
+            rel = spec.install_arg.split('|', 1)[-1]
+            mdir = self.models_root / rel
+            mbin = mdir / 'model.bin'
+            has_pkg = importlib.util.find_spec('faster_whisper') is not None
+            if mbin.is_file() and mbin.stat().st_size > 100_000_000 and has_pkg:
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(mdir)
+                st.detail = f'{spec.name} sẵn sàng ({mbin.stat().st_size / (1024 * 1024):.0f} MB)'
+            elif mbin.is_file() and not has_pkg:
+                st.status = ResourceStatus.CORRUPTED.value
+                st.local_path = str(mdir)
+                st.detail = 'Đã có model.bin nhưng thiếu gói faster-whisper'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.local_path = str(mdir)
+                st.detail = f'Chưa tải trọng số {spec.name}'
+            return st
+
+        if rid == 'sensevoice_small':
+            mdir = self.models_root / 'stt_funasr' / 'funasr-sensevoice'
+            has_pt = mdir.is_dir() and any(mdir.rglob('model.pt'))
+            has_pkg = importlib.util.find_spec('funasr') is not None
+            if has_pt and has_pkg:
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(mdir)
+                st.detail = 'SenseVoiceSmall (FunASR) sẵn sàng'
+            elif has_pt:
+                st.status = ResourceStatus.CORRUPTED.value
+                st.local_path = str(mdir)
+                st.detail = 'Đã có model.pt nhưng thiếu gói funasr'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.local_path = str(mdir)
+                st.detail = 'Chưa tải model SenseVoiceSmall'
+            return st
+
+        if rid == 'silero_vad_onnx':
+            p_vad = self.models_root / 'diarization' / 'silero-vad-onnx' / 'silero_vad.onnx'
+            if p_vad.is_file() and p_vad.stat().st_size > 500_000:
+                st.status = ResourceStatus.READY.value
+                st.local_path = str(p_vad)
+                st.detail = f'Silero VAD ONNX sẵn sàng ({p_vad.stat().st_size / (1024 * 1024):.2f} MB)'
+            else:
+                st.status = ResourceStatus.NOT_INSTALLED.value
+                st.local_path = str(p_vad)
+                st.detail = 'Chưa tải silero_vad.onnx'
             return st
 
         if rid == 'ollama_runtime':
@@ -1098,6 +1231,8 @@ class SystemDownloadManager:
         try:
             if spec.install_mode == 'http_file' and spec.download_url:
                 self._download_http_file(st, pause_ev, cancel_ev)
+            elif spec.install_mode == 'hf_repo' and spec.install_arg:
+                self._download_hf_repo(st, pause_ev, cancel_ev)
             elif spec.install_mode == 'tesseract_setup':
                 self._install_tesseract_setup(st, pause_ev, cancel_ev)
             elif spec.install_mode == 'channel_venv' and spec.install_arg:
@@ -1127,6 +1262,51 @@ class SystemDownloadManager:
             with self._lock:
                 self._active_ids.discard(res_id)
             self._emit_change(res_id)
+
+    def _download_hf_repo(self, st: ResourceRuntimeState, pause_ev: threading.Event, cancel_ev: threading.Event):
+        """Download official Hugging Face model repo directly to models/<rel> with resume support (§03)."""
+        spec = st.spec
+        parts = spec.install_arg.split('|', 1)
+        if len(parts) != 2:
+            raise ValueError(f'Cấu hình hf_repo không hợp lệ: {spec.install_arg}')
+        repo_id, rel_dir = parts[0].strip(), parts[1].strip()
+        res_dir = Path(self.settings.get('resource_dir') or version_info.get_models_root())
+        dest_dir = res_dir / rel_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            st.status = ResourceStatus.DOWNLOADING.value
+            st.progress_pct = 5.0
+        self._emit_change(spec.id)
+        log_resource_event('download', 'HF_REPO_START', spec.id, f'repo={repo_id} dest={dest_dir}')
+        try:
+            from huggingface_hub import snapshot_download
+            snapshot_download(repo_id=repo_id, local_dir=str(dest_dir))
+        except ImportError:
+            py = find_external_python()
+            if not py:
+                raise RuntimeError(f'Thiếu gói huggingface_hub để tải {repo_id}. Hãy cài huggingface_hub hoặc tải tại {spec.official_url}')
+            proc = subprocess.run(
+                [py, '-c', f'from huggingface_hub import snapshot_download; snapshot_download(repo_id={repo_id!r}, local_dir={str(dest_dir)!r})'],
+                capture_output=True, text=True, encoding='utf-8', errors='replace',
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=3600,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f'Tải {repo_id} thất bại: {proc.stderr[-220:]}')
+        if cancel_ev.is_set():
+            return
+        with self._lock:
+            st.status = ResourceStatus.VERIFYING.value
+            st.progress_pct = 92.0
+        self._emit_change(spec.id)
+        checked = self.verifier.check_one(spec, force_net=False)
+        with self._lock:
+            st.status = checked.status
+            st.detail = checked.detail
+            st.local_path = str(dest_dir)
+            st.progress_pct = 100.0 if checked.status == ResourceStatus.READY.value else 95.0
+            st.speed_mbps = 0.0
+        log_resource_event('install', 'HF_REPO_COMPLETED', spec.id, f'status={checked.status} dir={dest_dir}')
+        self._notify_bell('Xong', f'Tải {spec.name} thành công', checked.detail)
 
     def _install_channel_venv(self, st: ResourceRuntimeState, cancel_ev: threading.Event):
         spec = st.spec
