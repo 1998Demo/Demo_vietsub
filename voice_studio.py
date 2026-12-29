@@ -366,11 +366,11 @@ def infer_cue_gender(c: dict, role_gender_map: dict) -> str:
         return 'male'
     if g in ('female', 'nữ', 'nu', 'f'):
         return 'female'
-    role = (c.get('role') or 'NV1').strip()
+    role = (c.get('speaker_id') or c.get('role') or 'NV1').strip()
     if role in role_gender_map:
         return role_gender_map[role]
     low_r = role.lower()
-    if any(k in low_r for k in ('nữ', 'nu', 'female', 'cô', 'chị', 'mẹ', 'bà', 'nàng', 'nv2', 'b')):
+    if any(k in low_r for k in ('nữ', 'nu', 'female', 'cô', 'chị', 'mẹ', 'bà', 'nàng', 'nv2', 'speaker_02', 'speaker_04')) or low_r == 'b':
         role_gender_map[role] = 'female'
         return 'female'
     role_gender_map[role] = 'male'
@@ -743,12 +743,19 @@ def resolve_tts_scope(ui, src_track: str, scope: str, line_from=1, line_to=99999
     if scope == 'Theo khoảng thời gian':
         return [c for c in all_cues if c['b'] >= int(time_from_ms) and c['a'] <= int(time_to_ms)]
     if scope == 'Chỉ nhân vật đang chọn':
-        return [c for c in all_cues if (c.get('role') or 'NV1') == role_filter]
+        return [c for c in all_cues if (c.get('speaker_id') or c.get('role') or 'NV1') == role_filter]
     if scope == 'Những câu chưa có giọng':
-        existing_pairs = {a.get('pair') for a in ui.m['clips'] if a['k'].startswith('A') and a.get('pair') and not a.get('obsolete')}
+        existing_pairs = {
+            a.get('pair') for a in ui.m['clips']
+            if a['k'].startswith('A') and a.get('pair') and not a.get('obsolete') and not a.get('tts_stale')
+        }
         return [c for c in all_cues if (c.get('pair') or c['id']) not in existing_pairs]
     if scope == 'Những câu đã chỉnh sửa':
-        return [c for c in all_cues if c.get('manual')]
+        stale_pairs = {
+            a.get('pair') for a in ui.m['clips']
+            if a['k'].startswith('A') and a.get('pair') and (a.get('obsolete') or a.get('tts_stale'))
+        }
+        return [c for c in all_cues if c.get('manual') or (c.get('pair') in stale_pairs)]
     if scope == 'Chỉ chạy lại câu lỗi':
         fset = set(failed_ids or [])
         return [c for c in all_cues if c['id'] in fset]

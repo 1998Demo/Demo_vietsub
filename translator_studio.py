@@ -699,10 +699,17 @@ class TranslationJobRunner:
                     old['cps'] = row['cps']
                     old['stt_status'] = 'review' if row['needsReview'] else 'ok'
                     old['stt_reason'] = row['reviewReason']
+                    spk_v = sc.get('speaker_id') or sc.get('role') or old.get('role') or 'SPEAKER_01'
+                    old['role'] = spk_v
+                    old['speaker_id'] = spk_v
+                    if not old.get('immutable_source_text') and sc.get('text'):
+                        old['immutable_source_text'] = sc.get('immutable_source_text') or sc.get('text', '')
                 else:
+                    spk_v = sc.get('speaker_id') or sc.get('role') or 'SPEAKER_01'
                     nc = clip(
                         dest_trk, sc['a'], sc['b'], row['translatedText'],
-                        role=sc.get('role', 'NV1'), pair=pair_id, dub=row['dubbingText'],
+                        role=spk_v, speaker_id=spk_v, pair=pair_id, dub=row['dubbingText'],
+                        immutable_source_text=(sc.get('immutable_source_text') or sc.get('text', '')),
                         raw_translated=row['raw_translated'], cps=row['cps'],
                         stt_status='review' if row['needsReview'] else 'ok',
                         stt_reason=row['reviewReason'], ai_generated=True, manual=False,
@@ -712,8 +719,9 @@ class TranslationJobRunner:
 
         if dest_trk in m.get('hidden', []):
             m['hidden'].remove(dest_trk)
-        if written > 0 and dest_trk == 'S2' and src_trk == 'S1' and ('Song ngữ' not in out_mode):
-            C.show_translation(m)
+        if out_mode == 'Tạo Track dịch mới' and src_trk != dest_trk and src_trk not in m.get('hidden', []):
+            # Hide original track when creating a new translated track (unless user explicitly chose Bilingual!)
+            pass
         if cfg['extra_prompt']:
             m['context'] = cfg['extra_prompt']
         if hasattr(ui, 'tl_actions'):

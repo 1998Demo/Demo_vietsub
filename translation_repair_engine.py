@@ -317,7 +317,8 @@ class TranslationQualityValidator:
         )
 
     def validate_project(self, m: dict, src_track: str = 'S1', dst_track: str = 'S2') -> list[TranslationCueIssue]:
-        """Validate all translated cues in O(N) time; each cue counted at most ONCE."""
+        """Validate all translated cues in O(N) time (supports BOTH S1->S2 and Ghi đè S1 modes);
+        each cue counted at most ONCE."""
         s1_list = subtitles(m, src_track)
         s2_list = subtitles(m, dst_track)
         if not s1_list and not s2_list:
@@ -325,14 +326,28 @@ class TranslationQualityValidator:
 
         s2_by_pair = {c.get('pair'): c for c in s2_list if c.get('pair')}
         issues: list[TranslationCueIssue] = []
-        seen_s2: set[str] = set()
+
+        # Ghi đè S1 mode: S2 is empty, S1 holds translated text and immutable_s1_snapshot holds original source!
+        has_imm_snap = bool((m.get('immutable_s1_snapshot') or {})) or any(c.get('immutable_source_text') for c in s1_list)
+        if s1_list and (not s2_list) and has_imm_snap:
+            for i, c1 in enumerate(s1_list):
+                orig_src = resolve_immutable_source_text(m, c1, None)
+                fake_s1 = dict(c1, text=orig_src)
+                prev_s2 = s1_list[i - 1].get('text', '') if i > 0 else ''
+                next_s2 = s1_list[i + 1].get('text', '') if i + 1 < len(s1_list) else ''
+                prev_s1 = resolve_immutable_source_text(m, s1_list[i - 1], None) if i > 0 else ''
+                iss = self.validate_single(fake_s1, c1, index_no=i + 1, prev_s2_text=prev_s2, next_s2_text=next_s2, prev_s1_text=prev_s1)
+                if iss is not None:
+                    iss.track_id = 'S1'
+                    iss.s1_id = c1['id']
+                    iss.s2_id = c1['id']
+                    issues.append(iss)
+            return issues
 
         if s1_list:
             matched = [_match_s2_for_s1(c1, s2_by_pair, s2_list) for c1 in s1_list]
             for i, c1 in enumerate(s1_list):
                 c2 = matched[i]
-                if c2 is not None:
-                    seen_s2.add(c2['id'])
                 prev_s2 = matched[i - 1].get('text', '') if (i > 0 and matched[i - 1]) else ''
                 next_s2 = matched[i + 1].get('text', '') if (i + 1 < len(matched) and matched[i + 1]) else ''
                 prev_s1 = s1_list[i - 1].get('text', '') if i > 0 else ''
@@ -987,6 +1002,7 @@ class SmartTranslationRepairController:
                             if (c2.get('pair') and a1.get('pair') == c2.get('pair')) or (a1['a'] < c2['b'] and a1['b'] > c2['a']):
                                 if not a1.get('manual'):
                                     a1['tts_stale'] = True
+                                    a1['obsolete'] = True
                         fixed += 1
                 else:
                     # Missing S2 clip -> create cleanly preserving S1 timestamp & speaker_id!
