@@ -14,6 +14,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox as mb, simpledialog, ttk
 
+import ai_runtime_core as AIR
 import gemini_provider as GP
 import gemini_turbo_translator as GTT
 import chatgpt_oauth_provider as CGPT
@@ -26,6 +27,7 @@ TRANS_PREFS_PATH = Path.home() / '.dm_editor' / 'translator_prefs.json'
 PROMPT_PRESETS_PATH = Path.home() / '.dm_editor' / 'translator_prompts.json'
 TRANS_CACHE_PATH = Path.home() / '.dm_editor' / 'translation_cache.json'
 _TRANS_CACHE_LOCK = threading.Lock()
+_TRANS_CACHE_WRITER = AIR.DebouncedJsonWriter(TRANS_CACHE_PATH, delay_s=1.5, max_entries=12000)
 
 
 def _load_trans_cache():
@@ -39,16 +41,16 @@ def _load_trans_cache():
     return {}
 
 
-def _save_trans_cache():
-    try:
-        TRANS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with _TRANS_CACHE_LOCK:
-            data = dict(list(_TRANS_CACHE.items())[-8000:])
-        tmp = TRANS_CACHE_PATH.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        tmp.replace(TRANS_CACHE_PATH)
-    except Exception:
-        pass
+def _trans_cache_snapshot():
+    with _TRANS_CACHE_LOCK:
+        return dict(list(_TRANS_CACHE.items())[-10000:])
+
+
+def _save_trans_cache(immediate=False):
+    if immediate:
+        _TRANS_CACHE_WRITER.flush_now(_trans_cache_snapshot)
+    else:
+        _TRANS_CACHE_WRITER.schedule(_trans_cache_snapshot)
 
 
 _TRANS_CACHE = _load_trans_cache()  # persistent disk+RAM sha256(provider|model|style|prompt|src) -> dict
@@ -130,7 +132,7 @@ def load_trans_prefs():
         'ai_review': False,
         'protect_manual': True,
         'use_cache': True,
-        'workers': '16',
+        'workers': 'Auto',
         'save_default': False,
     }
     try:
@@ -195,7 +197,7 @@ def select_scope_cues(ui, src_track, scope, target_clip=None, char_filter='', ra
 
 
 class TranslationJobRunner:
-    """Executes the real 6-step Manual Translation pipeline with batching, cache, cancel & session guard."""
+    """Executes the real 6-step Manual Translation pipeline with batching, cache, pause/resume, cancel & session guard."""
 
     def __init__(self, ui, cfg, on_progress=None, on_done=None, on_error=None):
         self.ui = ui
@@ -203,25 +205,70 @@ class TranslationJobRunner:
         self.on_progress = on_progress
         self.on_done = on_done
         self.on_error = on_error
-        self.cancel_ev = threading.Event()
+        self.rt = AIR.get_runtime(ui)
+        self.cancel_mgr = AIR.CancellationManager(job_id=f'trans_{int(time.time() * 1000)}')
+        self.cancel_ev = self.cancel_mgr.cancel_ev
+        self.pause_ev = self.cancel_mgr.pause_ev
         self.running = False
         self.session_file = ui.m.get('file', '')
         self.t0 = 0.0
+        self._last_emit_ts = 0.0
+        self._last_progress_snap = {}
+        self.partial_translated = dict(cfg.get('existing_translated') or {})
 
     def cancel(self):
-        self.cancel_ev.set()
+        self.rt.set_state('translate', AIR.JobState.CANCELLING)
+        self.cancel_mgr.cancel()
 
-    def _emit(self, step, pct, stage, log_msg='', done_cnt=0):
+    def pause(self):
+        self.cancel_mgr.pause()
+        self.rt.set_state('translate', AIR.JobState.PAUSED)
+        self._emit(3, int(self._last_progress_snap.get('pct', 0)), '⏸ Đã tạm dừng dịch — giữ nguyên các câu đã xong',
+                   'Đã tạm dừng theo yêu cầu.', int(self._last_progress_snap.get('done', 0)), force=True)
+
+    def resume(self):
+        self.cancel_mgr.resume()
+        self.rt.set_state('translate', AIR.JobState.RUNNING)
+        self._emit(3, int(self._last_progress_snap.get('pct', 0)), '▶ Đang tiếp tục dịch các câu còn lại…',
+                   'Tiếp tục dịch từ điểm tạm dừng.', int(self._last_progress_snap.get('done', 0)), force=True)
+
+    def toggle_pause(self) -> bool:
+        if self.cancel_mgr.is_paused:
+            self.resume()
+            return False
+        self.pause()
+        return True
+
+    @property
+    def is_paused(self) -> bool:
+        return self.cancel_mgr.is_paused
+
+    def _emit(self, step, pct, stage, log_msg='', done_cnt=0, force=False, meta=None):
+        now = time.monotonic()
+        if log_msg:
+            AIR.GLOBAL_LOG_WRITER.write('translate', log_msg)
+        el = (now - self.t0) if self.t0 else 0.0
+        total = len(self.cfg.get('targets') or [])
+        cap_pct = min(99, int(pct)) if self.running and step < 6 else int(pct)
+        self._last_progress_snap = {
+            'step': step, 'pct': cap_pct, 'stage': stage, 'done': int(done_cnt),
+            'total': total, 'elapsed': el, 'paused': self.cancel_mgr.is_paused, 'meta': dict(meta or {}),
+        }
+        if not force and (now - self._last_emit_ts) < 0.12:  # ~8 Hz throttle (§07)
+            return
+        self._last_emit_ts = now
         if self.on_progress:
-            el = time.monotonic() - self.t0 if self.t0 else 0.0
-            self.ui.q.put(lambda: self.on_progress(step, pct, stage, log_msg, done_cnt, el))
+            self.ui.q.put(lambda st=step, pc=cap_pct, sg=stage, lg=log_msg, dc=done_cnt, e0=el: self.on_progress(st, pc, sg, lg, dc, e0))
 
     def start(self):
+        self.rt.register_job('translate', self, self.cancel_mgr)
         self.running = True
         self.t0 = time.monotonic()
-        threading.Thread(target=self.run_sync, daemon=True).start()
+        threading.Thread(target=self.run_sync, name='tunvn_trans_job', daemon=True).start()
 
     def run_sync(self):
+        if not self.t0:
+            self.t0 = time.monotonic()
         try:
             cfg = self.cfg
             targets = cfg['targets']
@@ -231,7 +278,7 @@ class TranslationJobRunner:
 
             # STEP 01: Validate config & track
             self._emit(1, 5, '01. Kiểm tra cấu hình & Track nguồn…',
-                       f"Nguồn: {cfg['src_track']} ({len(targets)} câu cần dịch) • Model: {cfg['model']}")
+                       f"Nguồn: {cfg['src_track']} ({len(targets)} câu cần dịch) • Model: {cfg['model']}", force=True)
             prov = cfg['provider']
             if prov == 'Google Gemini':
                 if not self.ui.gemini.has_key:
@@ -253,7 +300,7 @@ class TranslationJobRunner:
                 if not okey:
                     raise ValueError('Chưa cấu hình OpenAI API Key.')
 
-            if self.cancel_ev.is_set():
+            if not self.cancel_mgr.wait_if_paused():
                 return self._cancelled()
 
             # STEP 02: Context & Character Analysis (Real 56+ Style Rules + Master Prompt §10)
@@ -261,11 +308,11 @@ class TranslationJobRunner:
             style_rule = TS.get_style_prompt(cfg['style'])
             cps_rule = f" Tối ưu độ dài lời thoại <= {cfg['max_cps']} ký tự/giây nhưng giữ nguyên ý nghĩa." if cfg['opt_cps'] else ''
             char_rule = ' Nhất quán tên riêng, vai nhân vật và cách xưng hô.' if cfg['detect_chars'] else ''
-            full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg['extra_prompt']}".strip()
-            self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)')
+            full_ctx = f"{style_rule}{cps_rule}{char_rule} {cfg.get('extra_prompt', '')}".strip()
+            self._emit(2, 14, '02. Chuẩn bị ngữ cảnh & bảng nhân vật…', f'Mức ngữ cảnh: {cfg["context_level"]} (±{ctx_win} câu)', force=True)
 
             # STEP 03: High-Speed Parallel Batch Translation
-            translated_map = {}
+            translated_map = dict(cfg.get('existing_translated') or {})
             failed_ids = []
             total = len(targets)
             all_src = subtitles(self.ui.m, cfg['src_track'])
@@ -291,11 +338,12 @@ class TranslationJobRunner:
                     ctx_win=ctx_win,
                     confirmed_samples=confirmed,
                     cancel_ev=self.cancel_ev,
+                    pause_ev=self.pause_ev,
                     on_progress=lambda pct, st, lg, dn: self._emit(3, pct, st, lg, dn),
                     auto_repair=True,
                     use_cache=cfg.get('use_cache', True),
                     speed_mode=cfg.get('speed_mode', 'Cân bằng'),
-                    user_workers=cfg.get('workers', '16'),
+                    user_workers=cfg.get('workers', 'Auto'),
                     character_memory=getattr(self.ui, 'char_memory', None),
                     existing_translated=cfg.get('existing_translated'),
                     allow_fallback=bool(cfg.get('allow_fallback', False)),
@@ -313,6 +361,12 @@ class TranslationJobRunner:
                 sp_mode = cfg.get('speed_mode', 'Cân bằng')
                 if sp_mode not in QL.TURBO_MODES:
                     sp_mode = 'Siêu nhanh' if 'nhanh' in sp_mode.lower() else ('Chất lượng cao' if 'cao' in sp_mode.lower() or 'sâu' in sp_mode.lower() else 'Cân bằng')
+                existing_q = {}
+                ex_map = cfg.get('existing_translated') or {}
+                for idx_q, c in enumerate(targets, 1):
+                    it = ex_map.get(c['id'])
+                    if it and (it.get('translatedText') or '').strip():
+                        existing_q[idx_q] = it['translatedText'].strip()
                 def _q_prog(dn, tot, st, meta=None):
                     m0 = meta or {}
                     pct = round(100.0 * dn / max(1, tot), 1)
@@ -322,14 +376,16 @@ class TranslationJobRunner:
                     lot_s = f" • Lô {m0.get('batch_idx', 0)}/{m0.get('total_batches', 0)}" if m0.get('total_batches', 0) > 0 else ''
                     eta_s = f" • Còn ~{m0.get('eta', 0):.0f}s" if m0.get('eta', 0) > 0.5 else ''
                     msg = f"Qwen3 ({cfg['model']}{dev_s}{vram_s}{tps_s}): {st} ({dn}/{tot}{lot_s} • Cache: {m0.get('cache_hits', 0)}{eta_s})"
-                    self._emit(3, int(pct), msg, m0.get('cpu_only_warn') or msg, dn)
+                    self._emit(3, int(pct), msg, m0.get('cpu_only_warn') or msg, dn, meta=m0)
                 q_res = QL.translate_turbo(
                     targets, cfg['model'], speed_mode=sp_mode, hints=full_ctx,
                     style=cfg.get('style', 'Tự nhiên'),
                     src_lang=cfg.get('src_lang', 'Tự phát hiện'),
                     dst_lang=cfg.get('dst_lang', 'Tiếng Việt'),
                     use_cache=bool(cfg.get('use_cache', True)),
-                    cancel=self.cancel_ev, progress=_q_prog,
+                    cancel=self.cancel_ev, pause_ev=self.pause_ev,
+                    existing_done=existing_q or None,
+                    progress=_q_prog,
                 )
                 q_done = q_res['translated']
                 self.last_turbo_stats = q_res.get('profile', {})
@@ -339,10 +395,11 @@ class TranslationJobRunner:
                         translated_map[c['id']] = {'translatedText': q_txt, 'dubbingText': q_txt, 'needsReview': False}
                     else:
                         failed_ids.append(c['id'])
+                self.partial_translated = dict(translated_map)
                 batches_to_run = []
             else:
-                w_cfg = str(cfg.get('workers', '16')).strip()
-                max_workers = max(1, min(16, int(w_cfg))) if w_cfg.isdigit() else 16
+                w_cfg = str(cfg.get('workers', 'Auto')).strip()
+                max_workers = max(1, min(8, int(w_cfg))) if w_cfg.isdigit() else 4
                 batch_sz = max(5, min(20, (total + max_workers - 1) // max_workers)) if total > 6 else max(1, total)
                 batches_to_run = []
                 cache_hits = 0
@@ -350,9 +407,12 @@ class TranslationJobRunner:
                     batch = targets[pos:pos + batch_sz]
                     to_send = []
                     for c in batch:
+                        if c['id'] in translated_map and (translated_map[c['id']].get('translatedText') or '').strip():
+                            cache_hits += 1
+                            continue
                         ckey = hashlib.sha256(f"{prov}|{cfg['model']}|{cfg['dst_lang']}|{full_ctx}|{c['text']}".encode()).hexdigest()
                         with _TRANS_CACHE_LOCK:
-                            hit = _TRANS_CACHE.get(ckey)
+                            hit = _TRANS_CACHE.get(ckey) if cfg.get('use_cache', True) else None
                         if hit is not None:
                             translated_map[c['id']] = dict(hit)
                             cache_hits += 1
@@ -363,17 +423,17 @@ class TranslationJobRunner:
 
                 if cache_hits:
                     self._emit(3, 22, f'03. Nạp sẵn {cache_hits}/{total} câu từ cache — chạy song song {len(batches_to_run)} lô…',
-                               f'Cache hit: {cache_hits} câu • Cần gọi API: {total - cache_hits} câu ({len(batches_to_run)} lô)…', len(translated_map))
+                               f'Cache hit: {cache_hits} câu • Cần gọi API: {total - cache_hits} câu ({len(batches_to_run)} lô)…', len(translated_map), force=True)
                 elif batches_to_run:
                     self._emit(3, 20, f'03. Đang dịch song song {total} câu ({len(batches_to_run)} lô × {min(max_workers, len(batches_to_run))} luồng)…',
-                               f'Gửi {len(batches_to_run)} lô (tối đa {batch_sz} câu/lô) tới {prov} ({cfg["model"]})…', 0)
+                               f'Gửi {len(batches_to_run)} lô (tối đa {batch_sz} câu/lô) tới {prov} ({cfg["model"]})…', 0, force=True)
 
             map_lock = threading.Lock()
             fatal_err = []
 
             def _run_batch(item_tuple):
                 _b_idx, pos, batch, to_send = item_tuple
-                if self.cancel_ev.is_set() or fatal_err:
+                if not self.cancel_mgr.wait_if_paused() or fatal_err:
                     return
                 if prov == 'Google Gemini':
                     req_cues = [
@@ -515,8 +575,9 @@ class TranslationJobRunner:
                 self._emit(5, 88, '05. Kiểm tra Schema & ID hoàn tất', f'Hợp lệ: {len(final_rows)} · Lỗi: {len(failed_ids)} · Cần kiểm tra: {review_cnt}')
 
             # STEP 06: Commit to Timeline on UI thread
-            self._emit(6, 95, '06. Đang ghi bản dịch vào Timeline…', 'Cập nhật Track đích & đồng bộ Preview…', len(final_rows))
+            self._emit(6, 95, '06. Đang ghi bản dịch vào Timeline…', 'Cập nhật Track đích & đồng bộ Preview…', len(final_rows), force=True)
             elapsed = time.monotonic() - self.t0
+            _save_trans_cache(immediate=True)
 
             def commit():
                 try:
@@ -525,16 +586,20 @@ class TranslationJobRunner:
                     rep['partial_translated'] = dict(getattr(self, 'partial_translated', {}) or {})
                     rep['model'] = getattr(self, 'active_model', cfg['model'])
                     self.running = False
+                    st_final = AIR.JobState.PARTIAL_ERROR if failed_ids else AIR.JobState.COMPLETED
+                    self.rt.finish_job('translate', self.cancel_mgr.job_id, st_final)
                     if self.on_done:
                         self.on_done(rep)
                 except Exception as exc:
                     self.running = False
+                    self.rt.finish_job('translate', self.cancel_mgr.job_id, AIR.JobState.FAILED)
                     if self.on_error:
                         self.on_error(str(exc))
 
             self.ui.q.put(commit)
         except Exception as exc:
             self.running = False
+            self.rt.finish_job('translate', self.cancel_mgr.job_id, AIR.JobState.FAILED)
             kind = getattr(exc, 'kind', '')
             msg = f'__OLLAMA__:{kind}:{exc}' if kind else GP.redact_secret(exc)
             if self.on_error:
@@ -542,6 +607,7 @@ class TranslationJobRunner:
 
     def _cancelled(self):
         self.running = False
+        self.rt.finish_job('translate', self.cancel_mgr.job_id, AIR.JobState.READY)
         if self.on_error:
             self.ui.q.put(lambda: self.on_error('__CANCELLED__'))
 
@@ -642,7 +708,15 @@ class TranslationJobRunner:
             m['context'] = cfg['extra_prompt']
         if hasattr(ui, 'tl_actions'):
             ui.tl_actions.bump_revision()
-        ui.update()
+        if hasattr(ui, 'commit_ai_batch'):
+            ui.commit_ai_batch(
+                tracks_changed=[dest_trk],
+                preserve_playhead=True,
+                keep_player_running=True,
+                refresh_inspector=True,
+            )
+        else:
+            ui.update()
         ui.status(f'✓ Đã ghi {written} câu dịch vào Track {dest_trk}')
         return {
             'src_track': src_trk, 'dest_track': dest_trk, 'model': cfg['model'],
@@ -1226,8 +1300,11 @@ def open_manual_translator(ui, target_clip=None):
     import translator_dialog_v2 as TD2
     existing = getattr(ui, 'translator_win', None)
     if existing and existing.winfo_exists():
-        existing.deiconify()
-        existing.lift()
+        if hasattr(existing, 'on_reopen'):
+            existing.on_reopen(target_clip=target_clip)
+        else:
+            existing.deiconify()
+            existing.lift()
         return existing
     win = TD2.ManualTranslatorDialog(ui, target_clip=target_clip)
     ui.translator_win = win

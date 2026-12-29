@@ -7,6 +7,7 @@ Provides 100% real, verified local/offline TTS synthesis and honest model status
 4. Windows System TTS (Real installed SAPI voices via System.Speech — never disguises EN voices as VI)
 5. CapCut TTS – Official Safe External Audio Import (Opens capcut.com/tools/text-to-speech, copies/exports script,
    batch-imports WAV/MP3/FLAC/M4A mapped by Cue ID / filename onto Timeline A1 with mapping table)."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from tkinter import filedialog as fd, messagebox as mb, ttk
 import wave
 import webbrowser
 
+import ai_runtime_core as AIR
 import channels
 import studio_core as C
 from studio_core import subtitles
@@ -103,7 +105,8 @@ class PersistentPiperEngine:
 
     def is_available(self):
         try:
-            import piper  # noqa: F401
+            if importlib.util.find_spec('piper') is None:
+                return False
             return len(self.scan_voices()) > 0
         except Exception:
             return False
@@ -151,17 +154,26 @@ class PersistentPiperEngine:
 
 
 class WindowsSystemTTSEngine:
-    """Real Windows SAPI SpeechSynthesizer (100% Offline, honest language/locale reporting)."""
+    """Real Windows SAPI SpeechSynthesizer (100% Offline, persistent disk-cached voice list, zero startup lag)."""
 
     def __init__(self):
         self._voices = None
+        self._lock = threading.Lock()
 
-    def scan_voices(self, force=False):
+    def scan_voices(self, force=False, allow_subprocess=True):
         if self._voices is not None and not force:
             return list(self._voices)
         if sys.platform != 'win32':
             self._voices = []
             return []
+        if not force:
+            dc = AIR.CacheManager.load_voice_disk_cache(max_age_s=86400.0)
+            cached_win = dc.get('windows_sapi_voices')
+            if isinstance(cached_win, list) and cached_win:
+                self._voices = cached_win
+                return list(cached_win)
+            if not allow_subprocess:
+                return []
         ps_cmd = (
             'Add-Type -AssemblyName System.Speech; '
             '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
@@ -196,7 +208,11 @@ class WindowsSystemTTSEngine:
                 })
             # Prioritize vi-VN voices first
             out.sort(key=lambda x: (not x['is_vi'], x['id'].lower()))
-            self._voices = out
+            with self._lock:
+                self._voices = out
+            dc = AIR.CacheManager.load_voice_disk_cache(max_age_s=0)
+            dc['windows_sapi_voices'] = out
+            AIR.CacheManager.save_voice_disk_cache(dc)
             return list(out)
         except Exception:
             self._voices = []
@@ -279,8 +295,7 @@ class PersistentVieNeuEngine:
 
     def is_sdk_installed(self):
         try:
-            import vieneu  # noqa: F401
-            return True
+            return importlib.util.find_spec('vieneu') is not None
         except Exception:
             return False
 

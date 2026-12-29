@@ -194,3 +194,6 @@
 
 ## v5.26.0 (2026-12-29 10:03:36)
 - Original BGM & Smart Audio Mixer (ONNX DirectML + Smart Ducking + 4-track Timeline) & Complete 18/18 AI Models (Tesseract 5.5.0, Demucs v4, 6/6 Real-ESRGAN, 7/7 SubRemover, 5/5 TTS)
+
+## v5.27.0 (2026-12-29 11:24:26)
+- feat: improve short dialogue recognition, word-level timestamps, speaker alignment and STT performance

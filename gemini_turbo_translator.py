@@ -50,12 +50,12 @@ def recommend_batch_profile(model_id, total_cues, total_chars=0, user_workers='1
     if total_cues <= 0:
         return 1, 1
 
-    w_str = str(user_workers or '16').strip()
+    w_str = str(user_workers or 'Auto').strip()
     if w_str.isdigit():
         target_workers = max(1, min(16, int(w_str)))
     else:
-        # Auto -> full 16-thread turbo concurrency!
-        target_workers = 16
+        # Auto -> rate-limit-aware bounded concurrency (§05B: avoids 429 burst while staying fast)
+        target_workers = 6 if is_fast_gemini_model(model_id) else 4
 
     if user_batch_sz and int(user_batch_sz) > 0:
         batch_sz = max(3, min(120, int(user_batch_sz)))
@@ -142,11 +142,12 @@ class GeminiTurboTranslator:
         ctx_win=3,
         confirmed_samples=None,
         cancel_ev=None,
+        pause_ev=None,
         on_progress=None,
         auto_repair=True,
         use_cache=True,
         speed_mode='Cân bằng',
-        user_workers='16',
+        user_workers='Auto',
         user_batch_sz=0,
         character_memory=None,
         existing_translated=None,
@@ -276,14 +277,23 @@ class GeminiTurboTranslator:
             ]
             return prev_ctx, next_ctx
 
+        def _wait_if_paused():
+            while pause_ev is not None and pause_ev.is_set():
+                if cancel_ev and cancel_ev.is_set():
+                    return False
+                time.sleep(0.05)
+            return not (cancel_ev and cancel_ev.is_set())
+
         def _run_batch(batch_tuple):
             bid, pos, pairs = batch_tuple
-            if (cancel_ev and cancel_ev.is_set()) or fatal_err:
+            if not _wait_if_paused() or fatal_err:
                 return
             with rate_lock:
                 wait_s = throttle_until[0] - time.monotonic()
             if wait_s > 0:
                 time.sleep(min(4.0, wait_s))
+            if not _wait_if_paused() or fatal_err:
+                return
 
             b_start = time.monotonic()
             with self._state_lock:
@@ -484,6 +494,8 @@ class GeminiTurboTranslator:
                         len(translated_map),
                     )
                 for r_pos in range(0, len(repair_pairs), 20):
+                    if not _wait_if_paused():
+                        break
                     sub = repair_pairs[r_pos:r_pos + 20]
                     req_r = [
                         {

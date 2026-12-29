@@ -10,11 +10,15 @@ import http.client
 import json
 from pathlib import Path
 import re
+import threading
 import time
 
+import ai_runtime_core as AIR
 from dialogue import HAN, TAG
 import ollama_manager as OM
 from studio_core import clip, subtitles
+
+PROMPT_VERSION = 'v5.27-qwen3-turbo'
 
 MODELS = {
     'Qwen3 4B – Tốc độ': 'qwen3:4b',
@@ -24,15 +28,15 @@ MODELS = {
 }
 BATCH, WINDOW, CPS = 15, 5, 19
 
-# §03 — 3 Turbo Translation Modes
+# §03 & §05A — 3 Turbo Translation Modes (sequential 1-inference for local Ollama, think=False)
 TURBO_MODES = {
     'Siêu nhanh': {
-        'default_model': 'qwen3:4b', 'batch': 25, 'num_ctx': 4096,
-        'window': 2, 'temperature': 0.1, 'think': False, 'review_missing': True,
+        'default_model': 'qwen3:4b', 'batch': 20, 'num_ctx': 4096,
+        'window': 3, 'temperature': 0.1, 'think': False, 'review_missing': True,
     },
     'Cân bằng': {
-        'default_model': 'qwen3:8b', 'batch': 20, 'num_ctx': 4096,
-        'window': 3, 'temperature': 0.2, 'think': False, 'review_missing': True,
+        'default_model': 'qwen3:8b', 'batch': 15, 'num_ctx': 4096,
+        'window': 5, 'temperature': 0.2, 'think': False, 'review_missing': True,
     },
     'Chất lượng cao': {
         'default_model': 'qwen3:14b', 'batch': 12, 'num_ctx': 8192,
@@ -67,51 +71,56 @@ FAST_SCHEMA = {
     },
 }
 
-# §09 — Two-Tier RAM + Disk Translation Cache
+# §09 — Two-Tier RAM + Debounced Disk Translation Cache
 QWEN_CACHE_PATH = Path.home() / '.dm_editor' / 'qwen_trans_cache.json'
 _RAM_CACHE = {}
+_CACHE_LOCK = threading.Lock()
 _DISK_LOADED = False
+_CACHE_WRITER = AIR.DebouncedJsonWriter(QWEN_CACHE_PATH, delay_s=1.5, max_entries=20000)
 
 
 def _load_disk_cache():
     global _DISK_LOADED
     if _DISK_LOADED:
         return
-    _DISK_LOADED = True
-    try:
-        if QWEN_CACHE_PATH.is_file():
-            data = json.loads(QWEN_CACHE_PATH.read_text(encoding='utf-8'))
-            if isinstance(data, dict):
-                _RAM_CACHE.update(data)
-    except Exception:
-        pass
+    with _CACHE_LOCK:
+        if _DISK_LOADED:
+            return
+        _DISK_LOADED = True
+        try:
+            if QWEN_CACHE_PATH.is_file():
+                data = json.loads(QWEN_CACHE_PATH.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    _RAM_CACHE.update(data)
+        except Exception:
+            pass
 
 
-def _save_disk_cache():
-    try:
-        QWEN_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if len(_RAM_CACHE) > 20000:
-            for k in list(_RAM_CACHE.keys())[:len(_RAM_CACHE) - 18000]:
-                _RAM_CACHE.pop(k, None)
-        tmp = QWEN_CACHE_PATH.with_suffix('.tmp')
-        tmp.write_text(json.dumps(_RAM_CACHE, ensure_ascii=False), encoding='utf-8')
-        tmp.replace(QWEN_CACHE_PATH)
-    except Exception:
-        pass
+def _cache_snapshot():
+    with _CACHE_LOCK:
+        return dict(_RAM_CACHE)
+
+
+def _save_disk_cache(immediate=False):
+    if immediate:
+        _CACHE_WRITER.flush_now(_cache_snapshot)
+    else:
+        _CACHE_WRITER.schedule(_cache_snapshot)
 
 
 def clear_qwen_cache():
     global _DISK_LOADED
-    _RAM_CACHE.clear()
-    _DISK_LOADED = True
+    with _CACHE_LOCK:
+        _RAM_CACHE.clear()
+        _DISK_LOADED = True
     try:
         QWEN_CACHE_PATH.unlink(missing_ok=True)
     except Exception:
         pass
 
 
-def _make_cache_key(text, model, src_lang, dst_lang, style, hints, ctx_sig=''):
-    raw = f'{model}|{src_lang}|{dst_lang}|{style}|{hints[:200]}|{ctx_sig}|{text}'
+def _make_cache_key(text, model, src_lang, dst_lang, style, hints, ctx_sig='', char_sig=''):
+    raw = f'{PROMPT_VERSION}|{model}|{src_lang}|{dst_lang}|{style}|{hints[:200]}|{char_sig}|{ctx_sig}|{text}'
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
 
 SYSTEM = """Bạn là chuyên gia biên dịch và biên tập hội thoại phim Trung Quốc sang tiếng Việt.
@@ -387,8 +396,11 @@ def _build_dynamic_batches(uncached_ids, rows, max_batch, num_ctx):
 
 def translate_turbo(cues, model, speed_mode='Cân bằng', hints='', style='Tự nhiên',
                     src_lang='Tự phát hiện', dst_lang='Tiếng Việt', characters=None,
-                    use_cache=True, cancel=None, progress=None, auto_start=True):
-    """High-Performance Qwen3 Offline Translation Engine (§01–§12).
+                    use_cache=True, cancel=None, progress=None, auto_start=True,
+                    pause_ev=None, existing_done=None):
+    """High-Performance Qwen3 Offline Translation Engine (§01–§12 + §05A/§05C/§11).
+    Supports cooperative pause/resume, existing_done checkpoint, sliding prev+next context,
+    debounced disk cache, and adaptive partial-batch retry.
     Returns dict(translated={idx: text}, profile={...}, failed=[idx...])."""
     t_total0 = time.perf_counter()
     mode_cfg = TURBO_MODES.get(speed_mode) or TURBO_MODES['Cân bằng']
@@ -403,6 +415,14 @@ def translate_turbo(cues, model, speed_mode='Cân bằng', hints='', style='Tự
         'total_s': 0.0, 'cues_per_second': 0.0,
         'device': 'Đang kiểm tra…', 'vram_gb': 0.0, 'cpu_only_warn': '',
     }
+
+    def _wait_pause_or_cancel():
+        while pause_ev is not None and pause_ev.is_set():
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError('Đã hủy • không ghi kết quả')
+            time.sleep(0.05)
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError('Đã hủy • không ghi kết quả')
 
     def _emit(done_n, stage_txt, batch_idx=0, total_batches=0):
         if progress:
@@ -422,26 +442,36 @@ def translate_turbo(cues, model, speed_mode='Cân bằng', hints='', style='Tự
     check(model, auto_start=auto_start)
     profile['check_s'] = round(time.perf_counter() - t_chk, 3)
 
-    # 2. Two-tier RAM + Disk cache lookup (§09)
-    done = {}
+    # 2. Two-tier RAM + Disk cache lookup with context + role + prompt-version key (§05C)
+    done = dict(existing_done or {})
     cache_keys = {}
     if use_cache:
         _load_disk_cache()
-    rows = [{'text': (c.get('text') or '').strip(), 'role': c.get('role', '')} for c in cues]
+    rows = [{'text': (c.get('text') or '').strip(), 'role': (c.get('role') or '').strip()} for c in cues]
+    char_sig = json.dumps(characters, ensure_ascii=False, sort_keys=True)[:160] if characters else ''
     uncached_ids = []
     for i, r in enumerate(rows, 1):
         if not r['text']:
             continue
+        if i in done and done[i]:
+            profile['cache_hits'] += 1
+            continue
         prev_sig = rows[i - 2]['text'][:18] if i >= 2 else ''
-        ck = _make_cache_key(r['text'], model, src_lang, dst_lang, style, hints, prev_sig)
+        next_sig = rows[i]['text'][:18] if i < len(rows) else ''
+        ctx_sig = f"{r['role']}|{prev_sig}|{next_sig}"
+        ck = _make_cache_key(r['text'], model, src_lang, dst_lang, style, hints, ctx_sig, char_sig)
         cache_keys[i] = ck
-        if use_cache and ck in _RAM_CACHE:
-            done[i] = _RAM_CACHE[ck]
+        hit = None
+        if use_cache:
+            with _CACHE_LOCK:
+                hit = _RAM_CACHE.get(ck)
+        if hit:
+            done[i] = hit
             profile['cache_hits'] += 1
         else:
             uncached_ids.append(i)
 
-    # 3. Smart dynamic batching (§07)
+    # 3. Smart dynamic batching (§05A, §07)
     max_batch = mode_cfg['batch']
     num_ctx = mode_cfg['num_ctx']
     win = mode_cfg['window']
@@ -450,15 +480,18 @@ def translate_turbo(cues, model, speed_mode='Cân bằng', hints='', style='Tự
     first_call = [True]
 
     def _call_batch(ids, b_idx, n_batches):
-        if cancel is not None and cancel.is_set():
-            raise RuntimeError('Đã hủy • không ghi kết quả')
-        items_payload = [{'id': i, 'src': rows[i - 1]['text']} for i in ids]
+        _wait_pause_or_cancel()
+        items_payload = [{'id': i, 'src': rows[i - 1]['text'], **({'role': rows[i - 1]['role']} if rows[i - 1]['role'] else {})} for i in ids]
         user_obj = {'items': items_payload}
         if win > 0:
             p_start = max(1, min(ids) - win)
             prev_ctx = [done[k] for k in range(p_start, min(ids)) if k in done]
             if prev_ctx:
                 user_obj['prev'] = prev_ctx[-win:]
+            n_end = min(len(rows), max(ids) + win)
+            next_ctx = [rows[k - 1]['text'] for k in range(max(ids) + 1, n_end + 1) if rows[k - 1]['text']]
+            if next_ctx:
+                user_obj['next'] = next_ctx[:win]
         if hints and hints.strip():
             user_obj['hints'] = hints.strip()[:300]
         if characters:
@@ -510,32 +543,42 @@ def translate_turbo(cues, model, speed_mode='Cân bằng', hints='', style='Tự
 
     # 4. Execute batches with partial-batch missing-ID recovery (max 2 retries §10)
     n_batches = len(batches)
+    dirty_cache = False
     for b_idx, batch_ids in enumerate(batches, 1):
+        _wait_pause_or_cancel()
         got = _call_batch(batch_ids, b_idx, n_batches)
         done.update(got)
         if use_cache and got:
-            for k, v in got.items():
-                if k in cache_keys:
-                    _RAM_CACHE[cache_keys[k]] = v
-            _save_disk_cache()
+            with _CACHE_LOCK:
+                for k, v in got.items():
+                    if k in cache_keys:
+                        _RAM_CACHE[cache_keys[k]] = v
+            dirty_cache = True
+            _save_disk_cache(immediate=False)
 
         # Partial recovery: ONLY resend missing IDs (max 2 retries §10)
         for attempt in range(2):
             missing = [i for i in batch_ids if i not in done]
             if not missing:
                 break
+            _wait_pause_or_cancel()
             profile['retries'] += 1
             sub_sz = max(1, len(missing) // 2) if (attempt == 1 and len(missing) > 4) else len(missing)
             for j in range(0, len(missing), sub_sz):
                 got_m = _call_batch(missing[j:j + sub_sz], b_idx, n_batches)
                 done.update(got_m)
                 if use_cache and got_m:
-                    for k, v in got_m.items():
-                        if k in cache_keys:
-                            _RAM_CACHE[cache_keys[k]] = v
-                    _save_disk_cache()
+                    with _CACHE_LOCK:
+                        for k, v in got_m.items():
+                            if k in cache_keys:
+                                _RAM_CACHE[cache_keys[k]] = v
+                    dirty_cache = True
+                    _save_disk_cache(immediate=False)
 
         _emit(len(done), f'Đã xong lô {b_idx}/{n_batches}', b_idx, n_batches)
+
+    if dirty_cache:
+        _save_disk_cache(immediate=True)
 
     profile['total_s'] = round(time.perf_counter() - t_total0, 2)
     profile['load_s'] = round(profile['load_s'], 2)

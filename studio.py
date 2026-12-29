@@ -41,6 +41,7 @@ gemini_settings_dialog = _LazyModule('gemini_settings_dialog')
 chatgpt_oauth_provider = _LazyModule('chatgpt_oauth_provider')
 chatgpt_account_dialog = _LazyModule('chatgpt_account_dialog')
 import performance_engine
+import ai_runtime_core
 import hardware_manager
 subtitle_style_panel = _LazyModule('subtitle_style_panel')
 import subtitle_renderer
@@ -277,6 +278,7 @@ class Studio:
     self.proxy_mgr=playback_engine.ProxyManager(self)
     self.perf_stats=playback_engine.PerfStats()
     self.ai_scheduler=performance_engine.SmartAIScheduler()
+    self.ai_runtime=ai_runtime_core.AIJobManager(self)
     self.ai_recovery=ai_recovery_engine.AIJobManager(self)
     self.sys_res_mgr=system_resource_manager.SystemDownloadManager(self)
     self.resource_mgr=performance_engine.SmartResourceManager(self)
@@ -1078,6 +1080,16 @@ class Studio:
         if 'blur_engine' in sys.modules:
             sys.modules['blur_engine'].clear_blur_caches()
     except Exception:pass
+    if hasattr(self,'ai_runtime') and self.ai_runtime is not None:
+        try:self.ai_runtime.shutdown()
+        except Exception:pass
+    for _win_attr in ('stt_win','translator_win','voice_win'):
+        _w=getattr(self,_win_attr,None)
+        if _w is not None:
+            try:
+                if _w.winfo_exists():_w.destroy()
+            except Exception:pass
+            setattr(self,_win_attr,None)
     for attr in ('timer','pump_timer','resize_timer','_scrub_timer','_view_cfg_timer','_draw_timer',
                  '_edit_refresh_timer','_ov_drag_timer','_blur_live_timer','_recovery_timer','_marquee_scroll_after'):
         token=getattr(self,attr,None)
@@ -1664,6 +1676,69 @@ class Studio:
     self.update()
  def update(self):
     self.form();self.draw();self.inspector();self.refresh()
+
+ def commit_ai_batch(self,tracks_changed=None,preserve_playhead=True,keep_player_running=True,refresh_inspector=True):
+    """Fast non-blocking AI batch commit to Timeline & Preview (<200ms).
+    Preserves Playhead position and NEVER stops/restarts an actively playing Player (§09, §10)."""
+    self._cue_index_rev=-1
+    if hasattr(self,'tl_actions') and self.tl_actions is not None:
+        try:self.tl_actions.bump_revision()
+        except Exception:pass
+    self.form()
+    self.draw()
+    if refresh_inspector:
+        self.inspector()
+    trks=set(tracks_changed or ())
+    has_audio=any(str(k).startswith('A') for k in trks)
+    if has_audio:
+        if hasattr(self,'audio_mixer_engine') and self.audio_mixer_engine is not None:
+            try:self.audio_mixer_engine.invalidate_dub_cache()
+            except Exception:pass
+        if hasattr(self,'audio_mixer_bar') and self.audio_mixer_bar is not None:
+            try:self.audio_mixer_bar.sync_from_project(self.m)
+            except Exception:pass
+    if self.playing and keep_player_running:
+        # Keep Player seamlessly playing — update only live subtitle overlay without halting FFmpeg!
+        self._draw_overlays(force_live_text=True)
+    elif not self.playing:
+        # Update live subtitle overlay immediately (<2ms) without forcing heavy blocking decode
+        if self._view_img_id and self.W>0 and self.H>0:
+            self._draw_overlays(force_live_text=True)
+        elif self.m.get('file'):
+            self.refresh(False)
+
+ def peaks_async(self,audio_paths,redraw_once=True):
+    """Generate audio waveform peaks in a bounded background worker so AI commit never blocks UI (§06F, §10)."""
+    paths=[str(p) for p in (audio_paths or []) if p and str(p) not in getattr(self,'wave',{})]
+    if not paths:
+        return
+    rt=getattr(self,'ai_runtime',None)
+    def _work():
+        loaded=0
+        for fp in paths:
+            if getattr(self,'_closing',False):
+                return
+            try:
+                if fp in self.wave:
+                    continue
+                if not Path(fp).is_file():
+                    continue
+                raw=L.run(C.base()+['-i',fp,'-ac','1','-ar','400','-f','s16le','-'])
+                if raw:
+                    vals=list(C.struct.unpack(f'<{len(raw)//2}h',raw)) if hasattr(C,'struct') else None
+                    if vals is None:
+                        import struct as _st
+                        vals=list(_st.unpack(f'<{len(raw)//2}h',raw))
+                    self.wave[fp]=vals
+                    loaded+=1
+            except Exception:
+                pass
+        if loaded>0 and redraw_once and not getattr(self,'_closing',False):
+            self.q.put(lambda: self.schedule_draw() if not getattr(self,'_closing',False) else None)
+    if rt is not None:
+        rt.pool.submit_probe(_work)
+    else:
+        task(_work)
  def form(self):
     self.sync=True
     for k,v in self.fields.items():
@@ -4005,10 +4080,6 @@ class Studio:
             v.delete('ov')
         except tk.TclError:
             self._view_img_id=None
-    self._pending_frame=None
-    self._pending_frame_lock=threading.Lock()
-    self._frame_lru=OrderedDict()
-    self._frame_lru_max=8
     if not self._view_img_id:
         v.delete('all')
         self._view_img_id=v.create_image(x,y,anchor='nw',image=self.pic)

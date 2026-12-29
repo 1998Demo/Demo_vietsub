@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import messagebox as mb, simpledialog, ttk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
+import ai_runtime_core as AIR
 import chatgpt_account_dialog
 import translation_styles as TS
 from studio_core import E, subtitles
@@ -75,6 +76,11 @@ class ManualTranslatorDialog(tk.Toplevel):
         self._adv_open = False
         self._left_collapsed = False
         self._single_busy = False
+        self._rt = AIR.get_runtime(ui)
+        self._probe_gen = 0
+        self._tbl_gen = 0
+        self._tbl_chunk_after = None
+        self._last_table_sig = None
 
         # Initial source track
         t_init = 'S1'
@@ -112,9 +118,9 @@ class ManualTranslatorDialog(tk.Toplevel):
         if not hasattr(self.ui, 'char_memory') or self.ui.char_memory is None:
             import character_memory as CM
             self.ui.char_memory = CM.CharacterMemoryStore()
-        w_init = str(self.prefs.get('workers', '16'))
-        if w_init not in ('16', '12', '8', '4', '2', '1', 'Auto'):
-            w_init = '16'
+        w_init = str(self.prefs.get('workers', 'Auto'))
+        if w_init not in ('Auto', '16', '12', '8', '4', '2', '1'):
+            w_init = 'Auto'
         self.v_workers = tk.StringVar(value=w_init)
         self.v_save_def = tk.BooleanVar(value=bool(self.prefs.get('save_default', False)))
         self.v_inst_preset = tk.StringVar(value='')
@@ -624,19 +630,38 @@ class ManualTranslatorDialog(tk.Toplevel):
             self.after_cancel(self._tbl_search_timer)
         self._tbl_search_timer = self.after(100, self._refresh_table)
 
-    def _refresh_table(self):
-        self.tv.delete(*self.tv.get_children())
+    def _refresh_table(self, force=True):
+        if getattr(self, '_tbl_chunk_after', None):
+            try:
+                self.after_cancel(self._tbl_chunk_after)
+            except Exception:
+                pass
+            self._tbl_chunk_after = None
         cues = subtitles(self.ui.m, self.v_src.get())
         flt = self.v_tbl_filter.get()
-        q = TS.strip_accents(self.v_tbl_search.get().strip())
+        q_raw = self.v_tbl_search.get().strip()
+        q = TS.strip_accents(q_raw)
         max_cps = int(self.v_max_cps.get() or 19)
+        sig = (
+            self.v_src.get(), flt, q_raw, max_cps, self.state, len(cues),
+            cues[0]['id'] if cues else '', cues[-1]['id'] if cues else '',
+            cues[0].get('text', '')[:20] if cues else '',
+            cues[-1].get('text', '')[:20] if cues else '',
+        )
+        if not force and sig == self._last_table_sig and len(self.tv.get_children()) == len(cues):
+            return
+        self._last_table_sig = sig
 
+        self.tv.delete(*self.tv.get_children())
+        src_k = self.v_src.get()
+        is_running = (self.state == 'running')
         done_cnt = 0
         err_cnt = 0
+        rows_to_add = []
         for c in cues:
             orig = (c.get('orig_text') or c.get('text') or '').strip()
             dst = (c.get('text') or '').strip()
-            is_translated = bool(c.get('orig_text') and dst and dst != orig) or (self.v_src.get() == 'S2' and bool(dst))
+            is_translated = bool(c.get('orig_text') and dst and dst != orig) or (src_k == 'S2' and bool(dst))
             cps = self._TR.compute_cps(dst, max(250, c['b'] - c['a']))
             has_err = bool(c.get('stt_status') == 'review' or not dst)
             if is_translated:
@@ -658,10 +683,13 @@ class ManualTranslatorDialog(tk.Toplevel):
             if q and q not in TS.strip_accents(orig) and q not in TS.strip_accents(dst):
                 continue
 
-            disp_dst = dst[:80] if is_translated else ('Đang xử lý...' if self.state == 'running' else 'Chờ dịch...')
+            disp_dst = dst[:80] if is_translated else ('Đang xử lý...' if is_running else 'Chờ dịch...')
             disp_cps = f'{cps:.1f}' if is_translated else '—'
-            st_ic = '⚠' if has_err else ('✓' if is_translated else ('…' if self.state == 'running' else 'Chờ'))
-            self.tv.insert('', 'end', iid=c['id'], values=(_fmt_tc(c['a']), orig[:70], disp_dst, disp_cps, st_ic))
+            st_ic = '⚠' if has_err else ('✓' if is_translated else ('…' if is_running else 'Chờ'))
+            rows_to_add.append((c['id'], (_fmt_tc(c['a']), orig[:70], disp_dst, disp_cps, st_ic)))
+
+        for cid, vals in rows_to_add:
+            self.tv.insert('', 'end', iid=cid, values=vals)
 
         self.lbl_tbl_stats.configure(
             text=f'✓ {done_cnt}/{len(cues)}  |  {err_cnt} lỗi',
@@ -1052,30 +1080,37 @@ class ManualTranslatorDialog(tk.Toplevel):
             self.cb_model['values'] = models
             if self.v_model.get() not in models:
                 self.v_model.set('qwen3:8b')
+            # Capture Tk StringVar on UI thread BEFORE entering worker thread (fixes RuntimeError!)
+            cur_m = self.v_model.get()
+            self._probe_gen += 1
+            gen = self._probe_gen
             self.api_status_lbl.configure(text='● Đang kiểm tra Ollama (127.0.0.1:11434)…', fg=p['text_muted'])
-            def _probe_ol():
-                import ollama_manager as OM
-                st = OM.OLLAMA.check_service(timeout=3.0)
-                cur_m = self.v_model.get()
+
+            def _apply_ol(st):
+                if not self.winfo_exists() or gen != self._probe_gen:
+                    return
+                p_cur = self.tm.colors
                 if st['running']:
                     has_cur = cur_m in st['models']
                     msg = f"● Ollama v{st['version']} • {cur_m}: {'Sẵn sàng' if has_cur else 'Chưa tải'}"
-                    col = p['status_ok'] if has_cur else p['status_warn']
+                    col = p_cur['status_ok'] if has_cur else p_cur['status_warn']
                     sub = f"Thiết bị: {st['device_label']} • Lô: 15 câu · 1 inference tuần tự"
                 elif st['installed_exe']:
-                    msg, col = '● Ollama đã cài nhưng chưa chạy — nhấn Khởi động', p['status_warn']
+                    msg, col = '● Ollama đã cài nhưng chưa chạy — nhấn Khởi động', p_cur['status_warn']
                     sub = '127.0.0.1:11434 chưa phản hồi • Không cần API Key'
                 else:
-                    msg, col = '● Chưa cài Ollama — mở Quản lý model để cài đặt', p['status_err']
+                    msg, col = '● Chưa cài Ollama — mở Quản lý model để cài đặt', p_cur['status_err']
                     sub = 'Cần cài Ollama Windows để chạy Qwen3 Offline'
-                def _apply_ui():
-                    if not self.winfo_exists():
-                        return
-                    self.api_status_lbl.configure(text=msg, fg=col)
-                    if hasattr(self, 'local_info_lbl'):
-                        self.local_info_lbl.configure(text=sub)
-                self.ui.q.put(_apply_ui)
-            threading.Thread(target=_probe_ol, daemon=True).start()
+                self.api_status_lbl.configure(text=msg, fg=col)
+                if hasattr(self, 'local_info_lbl'):
+                    self.local_info_lbl.configure(text=sub)
+
+            def _probe_ol():
+                import ollama_manager as OM
+                st = OM.OLLAMA.check_service(timeout=2.5, max_age_s=15.0, force=(not init))
+                self.ui.q.put(lambda s=st: _apply_ol(s))
+
+            self._rt.pool.submit_probe(_probe_ol)
         elif prov == 'ChatGPT Account (Không cần API Key)':
             models = self.ui.chatgpt.list_available_models() or ['gpt-4.1-mini', 'gpt-4.1']
             self.cb_model['values'] = models
@@ -1211,10 +1246,18 @@ class ManualTranslatorDialog(tk.Toplevel):
                   font=('Segoe UI Semibold', -10)).pack(side='right', padx=(0, 8))
         win.bind('<Escape>', lambda _e: win.destroy())
 
+    def _toggle_pause_translation(self):
+        if self.runner and self.runner.running:
+            paused = self.runner.toggle_pause()
+            self._set_state('paused' if paused else 'running')
+
     def _start_translation(self, retry_ids=None):
-        if self.state == 'running':
+        if self.state in ('running', 'paused'):
             if self.runner:
                 self.runner.cancel()
+            return
+        if self._rt.is_running('translate'):
+            mb.showinfo('Dịch phụ đề', 'Tác vụ dịch phụ đề đang chạy nền — không mở tác vụ trùng lặp.', parent=self)
             return
         cfg = self._build_cfg(retry_ids=retry_ids)
         if not cfg['targets']:
@@ -1291,7 +1334,16 @@ class ManualTranslatorDialog(tk.Toplevel):
             self.foot_run_lbl = tk.Label(self.foot_left, text=f'Đang xử lý {n_all} dòng…',
                                          bg=p['title_bar_bg'], fg=p['text_secondary'], font=('Segoe UI', -11))
             self.foot_run_lbl.pack(side='left')
-            mk('Thu nhỏ', self.withdraw)
+            mk('Thu nhỏ chạy nền', self._on_close)
+            mk('⏸ Tạm dừng', self._toggle_pause_translation)
+            mk('Dừng', self._start_translation, danger=True)
+        elif st == 'paused':
+            self.badge.configure(text='● Đang tạm dừng', fg=p['status_warn'])
+            self.foot_run_lbl = tk.Label(self.foot_left, text='Đã tạm dừng — giữ nguyên các câu đã dịch.',
+                                         bg=p['title_bar_bg'], fg=p['status_warn'], font=('Segoe UI', -11))
+            self.foot_run_lbl.pack(side='left')
+            mk('Thu nhỏ chạy nền', self._on_close)
+            mk('▶ Tiếp tục', self._toggle_pause_translation, accent=True)
             mk('Dừng', self._start_translation, danger=True)
         elif st == 'done':
             rep = self.last_report or {}
@@ -1434,11 +1486,48 @@ class ManualTranslatorDialog(tk.Toplevel):
         except Exception:
             pass
 
+    def on_reopen(self, target_clip=None):
+        """Panel Reuse (§03): restores hidden Translation Studio in <15ms without rebuilding widgets."""
+        if target_clip is not None:
+            self.target_clip = target_clip
+        vid_name = Path(self.ui.m.get('file') or 'Untitled').name if self.ui.m.get('file') else 'Chưa mở video'
+        if vid_name != self._vid_name:
+            self._vid_name = vid_name
+            self.title(f'TV | Dịch phụ đề | {vid_name}')
+            if hasattr(self, 'lbl_vid_name'):
+                self.lbl_vid_name.configure(text=vid_name)
+        self._refresh_tracks()
+        self._update_scope_ui()
+        if not (self.runner and self.runner.running):
+            self._refresh_table(force=False)
+            self._on_provider_change(init=True)
+        else:
+            snap = getattr(self.runner, '_last_progress_snap', None) or {}
+            if snap:
+                self._on_progress(
+                    snap.get('step', 3), snap.get('pct', 0), snap.get('stage', 'Đang dịch…'),
+                    '', snap.get('done', 0), snap.get('elapsed', 0.0),
+                )
+            self._set_state('paused' if self.runner.is_paused else 'running')
+        self._render_preview_frame()
+        self.deiconify()
+        self.lift()
+        try:
+            self.focus_set()
+        except Exception:
+            pass
+
     def _on_close(self):
+        """Panel Reuse (§03): hides window cleanly (zero widget teardown/recreation lag on reopen!)."""
         self._close_style_popup()
-        if self.runner and self.runner.running:
-            self.withdraw()
-            return
+        self._probe_gen += 1
+        for attr in ('_search_timer', '_tbl_search_timer', '_tbl_chunk_after'):
+            tid = getattr(self, attr, None)
+            if tid:
+                try:
+                    self.after_cancel(tid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         self._save_layout()
-        self.ui.translator_win = None
-        self.destroy()
+        self.withdraw()

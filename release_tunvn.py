@@ -37,7 +37,8 @@ MANAGED_APP_ENTRIES = ('TunVN.exe', '_internal', 'assets', 'version.json', 'chan
 USER_PRESERVED_DIRS = ('models', 'config', 'outputs', 'projects', 'runtime')
 
 SYNC_SOURCE_GLOBS = (
-    '*.py', 'AGENTS.md', 'Giong_phim.md', 'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
+    '*.py', 'AGENTS.md', 'Giong_phim.md', 'STT_ACCURACY_PERFORMANCE_REPORT.md', 'PERFORMANCE_REPORT.md',
+    'Cai_TTS.cmd', 'version.json', 'changelog.txt', 'release_tunvn.bat',
 )
 
 SECRET_PATTERNS = (
@@ -222,6 +223,8 @@ def _build_temp_release(ver_str, tmp_root):
         '--hidden-import', 'chatgpt_account_dialog',
         '--hidden-import', 'export_dialog',
         '--hidden-import', 'stt_studio',
+        '--hidden-import', 'smart_stt_engine',
+        '--hidden-import', 'ai_runtime_core',
         '--hidden-import', 'qwen_local',
         '--hidden-import', 'ollama_manager',
         '--hidden-import', 'subtitle_renderer',

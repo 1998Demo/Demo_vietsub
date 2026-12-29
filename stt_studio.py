@@ -15,15 +15,19 @@ import time
 import tkinter as tk
 from tkinter import filedialog as fd, messagebox as mb, ttk
 
+import ai_runtime_core as AIR
+import smart_stt_engine as SSE
 import studio_core as C
 from studio_core import L, E, TRACKS, clip
+import wave
 
 import version_info
 MODELS_ROOT = version_info.get_models_root()
 STT_CACHE_DIR = Path.home() / '.dm_editor' / 'stt_cache'
 STT_PREFS_PATH = Path.home() / '.dm_editor' / 'stt_prefs.json'
 
-_MODEL_CACHE = {}  # (engine_key, model_path, device) -> loaded model instance
+_MODEL_CACHE = {}  # legacy dict alias synced with AIR.GLOBAL_MODELS
+SPEED_MODES = ('Nhanh', 'Cân bằng', 'Chính xác')
 
 LANGUAGES = [
     ('Tự động phát hiện (Auto)', 'auto'),
@@ -66,12 +70,34 @@ def load_stt_prefs():
         'language': 'Tự động phát hiện (Auto)',
         'engine': 'Faster-Whisper (Local)',
         'model': '',
-        'device': 'CPU',
+        'device': 'Auto (GPU/CPU)',
+        'speed_mode': 'Cân bằng',
         'target_track': 'S1',
         'conflict_mode': CONFLICT_MODES[0],
         'clean_stt': True,
         'protect_manual': True,
+        'short_dialogue': True,
+        'word_timestamps': True,
+        'smart_segmentation': True,
+        'missing_speech_recovery': True,
+        'protect_interjections': True,
+        'deduplicate': True,
+        'check_timestamps': True,
+        'speaker_diarization': True,
+        'speaker_mode': SSE.SPEAKER_MODES[0],
+        'audio_optimize': True,
+        'pass3_high_acc': True,
+        'vad_threshold': 0.35,
+        'min_speech_ms': 80,
+        'min_silence_ms': 180,
+        'speech_pad_ms': 150,
+        'max_chars_vi': 40,
+        'max_chars_cjk': 16,
+        'target_cps_vi': 19,
+        'auto_update_timeline': True,
+        'notify_result': True,
         'save_default': False,
+        'auto_close': False,
     }
     try:
         raw = json.loads(STT_PREFS_PATH.read_text(encoding='utf8'))
@@ -89,15 +115,18 @@ def save_stt_prefs(prefs):
     tmp.replace(STT_PREFS_PATH)
 
 
-def discover_models(engine_name, ui=None):
-    """Return list of dicts: {label, name, path, backend, status, ready} for the real installed models."""
+def discover_models(engine_name, ui=None, force_refresh=False):
+    """Return list of dicts: {label, name, path, backend, status, ready} for the real installed models.
+    Uses 30s TTL cache in AIR.GLOBAL_CACHE so opening/switching tabs never re-scans disk repeatedly."""
+    cache_key = f'stt_models:{engine_name}'
+    if not force_refresh:
+        cached = AIR.GLOBAL_CACHE.get(cache_key)
+        if cached is not None:
+            return [dict(x) for x in cached]
+    import importlib.util as _ilu
     out = []
     if engine_name == 'Faster-Whisper (Local)':
-        has_pkg = True
-        try:
-            import faster_whisper  # noqa: F401
-        except Exception:
-            has_pkg = False
+        has_pkg = (_ilu.find_spec('faster_whisper') is not None)
         root = MODELS_ROOT / 'stt_whisper'
         catalog = {
             'whisper-large-v3-turbo': (0, 'Khuyên dùng • Nhanh & Chính xác nhất'),
@@ -127,15 +156,11 @@ def discover_models(engine_name, ui=None):
         if not out:
             out.append({'label': '(Chưa có model trong models/stt_whisper)', 'name': '', 'path': '', 'backend': 'Faster-Whisper', 'status': 'Chưa tải model', 'ready': False})
     elif engine_name == 'FunASR / SenseVoice (Local)':
-        has_pkg = True
-        try:
-            import funasr  # noqa: F401
-        except Exception:
-            has_pkg = False
+        has_pkg = (_ilu.find_spec('funasr') is not None)
         root = MODELS_ROOT / 'stt_funasr'
         for name, desc in [('funasr-paraformer-zh', 'Paraformer ZH (Tiếng Trung)'), ('funasr-sensevoice', 'SenseVoice Multilingual')]:
             d = root / name
-            has_pt = d.is_dir() and any(d.rglob('model.pt'))
+            has_pt = d.is_dir() and ((d / 'model.pt').is_file() or (d / 'model' / 'model.pt').is_file() or any(d.rglob('model.pt')))
             status = 'Sẵn sàng' if (has_pkg and has_pt) else ('Thiếu gói funasr' if not has_pkg else 'Chưa tải model')
             out.append({
                 'label': f'{desc} · {name}  ({status})',
@@ -179,25 +204,57 @@ def discover_models(engine_name, ui=None):
                 'status': status,
                 'ready': ready,
             })
+    AIR.GLOBAL_CACHE.set(cache_key, [dict(x) for x in out], ttl_s=30.0)
     return out
 
 
-def probe_audio_metadata(path):
-    """Probe exact media audio streams via ffprobe."""
+def probe_audio_metadata(path, force_refresh=False):
+    """Probe exact media audio streams via ffprobe with mtime+size TTL cache (never re-runs ffprobe per tab open)."""
     p = Path(path)
     if not p.is_file():
         return {'ok': False, 'error': 'Tệp nguồn không tồn tại.', 'streams': []}
+    try:
+        st = p.stat()
+        ck = f'stt_probe:{p.resolve()}|{st.st_size}|{st.st_mtime_ns}'
+    except Exception:
+        ck = f'stt_probe:{p}'
+    if not force_refresh:
+        cached = AIR.GLOBAL_CACHE.get(ck)
+        if cached is not None:
+            return dict(cached)
     try:
         j = json.loads(L.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(p)], timeout=15))
     except Exception as exc:
         return {'ok': False, 'error': f'Không đọc được metadata tệp: {exc}', 'streams': []}
     a_streams = [s for s in j.get('streams', []) if s.get('codec_type') == 'audio']
+    v_streams = [s for s in j.get('streams', []) if s.get('codec_type') == 'video' and not (s.get('disposition') or {}).get('attached_pic')]
     dur_s = float(j.get('format', {}).get('duration') or (a_streams[0].get('duration') if a_streams else 0) or 0)
     fmt = j.get('format', {}).get('format_name', p.suffix.lstrip('.')).split(',')[0].upper()
     if not a_streams:
-        return {'ok': False, 'error': 'Video/tệp nguồn không có luồng âm thanh (No Audio Stream).', 'streams': [], 'dur_ms': round(dur_s * 1000), 'format': fmt}
+        res = {'ok': False, 'error': 'Video/tệp nguồn không có luồng âm thanh (No Audio Stream).', 'streams': [], 'dur_ms': round(dur_s * 1000), 'format': fmt}
+        AIR.GLOBAL_CACHE.set(ck, res, ttl_s=60.0)
+        return res
+
+    def _parse_fps(val):
+        try:
+            if not val or val == '0/0':
+                return 0.0
+            if '/' in str(val):
+                a, b = str(val).split('/', 1)
+                return float(a) / max(1.0, float(b))
+            return float(val)
+        except Exception:
+            return 0.0
+
+    v0 = v_streams[0] if v_streams else {}
+    v_start_ms = int(round(float(v0.get('start_time') or 0.0) * 1000.0))
+    avg_fps = _parse_fps(v0.get('avg_frame_rate'))
+    r_fps = _parse_fps(v0.get('r_frame_rate'))
+    is_vfr = bool(avg_fps > 0 and r_fps > 0 and abs(avg_fps - r_fps) / max(1.0, r_fps) > 0.03)
+
     parsed = []
     for idx, s in enumerate(a_streams):
+        a_start_ms = int(round(float(s.get('start_time') or 0.0) * 1000.0))
         parsed.append({
             'index': idx,
             'stream_idx': s.get('index', idx),
@@ -205,56 +262,25 @@ def probe_audio_metadata(path):
             'sample_rate': int(s.get('sample_rate') or 0),
             'channels': int(s.get('channels') or 0),
             'lang': (s.get('tags') or {}).get('language', ''),
+            'start_time_ms': a_start_ms,
         })
-    return {
+    audio_start_ms = parsed[0]['start_time_ms']
+    audio_offset_ms = audio_start_ms - v_start_ms if v_streams else 0
+    res = {
         'ok': True, 'error': '', 'file': str(p.resolve()), 'name': p.name,
         'dur_ms': round(dur_s * 1000), 'format': fmt, 'streams': parsed,
+        'audio_start_ms': audio_start_ms, 'video_start_ms': v_start_ms,
+        'audio_offset_ms': audio_offset_ms, 'is_vfr': is_vfr,
+        'avg_fps': round(avg_fps, 3), 'r_fps': round(r_fps, 3),
+        'has_video': bool(v_streams),
     }
+    AIR.GLOBAL_CACHE.set(ck, res, ttl_s=120.0)
+    return res
 
 
-def clean_stt_cues(raw_cues, enabled=True):
-    """Non-destructive Clean STT filter: preserves raw_text, removes artifacts/dup-hallucinations,
-    flags low-confidence/suspicious cues as 'review' without deleting meaningful dialogue."""
-    cleaned = []
-    prev_norm = ''
-    for item in raw_cues:
-        raw_txt = item.get('text') or ''
-        txt = raw_txt.strip()
-        status = 'ok'
-        reason = ''
-        if enabled:
-            txt = SPECIAL_TOKEN_RE.sub('', txt)
-            txt = re.sub(r'\s+', ' ', txt).strip()
-            txt = re.sub(r'([,，.。!！?？])\1{2,}', r'\1', txt)
-            if not txt:
-                continue
-            # Consecutive exact hallucination repeat check
-            norm = re.sub(r'[\s\W_]+', '', txt.lower())
-            if norm and norm == prev_norm and (item['end_ms'] - item['start_ms']) < 1800:
-                status = 'review'
-                reason = 'Nghi lặp câu liền kề'
-            elif HALLUCINATION_RE.search(txt):
-                status = 'review'
-                reason = 'Nghi nhiễu / hallucination'
-            prev_norm = norm
-        if not txt:
-            continue
-        conf = item.get('confidence')
-        if conf is not None and conf < 0.45 and status == 'ok':
-            status = 'review'
-            reason = f'Độ tin cậy thấp ({int(conf * 100)}%)'
-        if (item['end_ms'] - item['start_ms']) < 80:
-            status = 'review'
-            reason = 'Thời lượng quá ngắn'
-        cleaned.append({
-            'start_ms': int(item['start_ms']),
-            'end_ms': int(item['end_ms']),
-            'text': txt,
-            'raw_text': raw_txt,
-            'confidence': conf,
-            'status': status,
-            'reason': reason,
-        })
+def clean_stt_cues(raw_cues, enabled=True, **kwargs):
+    """Non-destructive Smart Clean STT filter (backwards-compatible wrapper around SSE.smart_clean_stt_cues)."""
+    cleaned, _stats = SSE.smart_clean_stt_cues(raw_cues, enabled=enabled, **kwargs)
     return cleaned
 
 
@@ -268,130 +294,647 @@ def _overlap(a1, b1, a2, b2):
     return a1 < b2 and a2 < b1
 
 
-class STTJobRunner:
-    """Executes the real 6-step Manual STT pipeline asynchronously with cancel & session guards."""
+def _find_uncovered_speech_gaps(wav_path, raw_cues, total_dur_ms, min_gap_ms=1800, rms_thresh=380.0):
+    """Detect uncovered leading/trailing/internal gaps (>= min_gap_ms) that actually contain speech RMS energy
+    so short/quiet/start/end cues are recovered without re-running STT on the whole video (§04D)."""
+    gaps = []
+    if not wav_path or not Path(wav_path).is_file() or total_dur_ms < 800:
+        return gaps
+    covered = sorted(
+        [(max(0, int(c['start_ms'])), min(total_dur_ms, int(c['end_ms']))) for c in (raw_cues or []) if c['end_ms'] > c['start_ms']],
+        key=lambda x: x[0],
+    )
+    merged = []
+    for a, b in covered:
+        if merged and a <= merged[-1][1] + 250:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    candidates = []
+    cursor = 0
+    for a, b in merged:
+        if a - cursor >= min_gap_ms:
+            candidates.append((cursor, a))
+        cursor = max(cursor, b)
+    if total_dur_ms - cursor >= min_gap_ms:
+        candidates.append((cursor, total_dur_ms))
+    if not candidates:
+        return gaps
+    try:
+        import numpy as np
+        with wave.open(str(wav_path), 'rb') as wf:
+            sr = wf.getframerate() or 16000
+            nch = wf.getnchannels() or 1
+            sw = wf.getsampwidth()
+            if sw != 2:
+                return gaps
+            nframes = wf.getnframes()
+            for ga, gb in candidates[:12]:
+                f0 = max(0, int((ga / 1000.0) * sr))
+                f1 = min(nframes, int((gb / 1000.0) * sr))
+                if f1 - f0 < int(sr * 0.4):
+                    continue
+                wf.setpos(f0)
+                raw_b = wf.readframes(f1 - f0)
+                if not raw_b:
+                    continue
+                arr = np.frombuffer(raw_b, dtype=np.int16).astype(np.float32)
+                if nch > 1:
+                    arr = arr.reshape(-1, nch).mean(axis=1)
+                # Compute 200ms windowed peak RMS so brief quiet utterances inside a gap are caught
+                win = max(1, int(sr * 0.2))
+                n_w = len(arr) // win
+                if n_w <= 0:
+                    continue
+                blocks = arr[:n_w * win].reshape(n_w, win)
+                rms_vals = np.sqrt(np.mean(blocks * blocks, axis=1))
+                if float(np.max(rms_vals)) >= rms_thresh:
+                    gaps.append((max(0, ga - 200), min(total_dur_ms, gb + 200)))
+    except Exception:
+        pass
+    return gaps
 
-    def __init__(self, ui, cfg, on_progress=None, on_done=None, on_error=None):
+
+class STTJobRunner:
+    """Executes the full 12-step Smart STT High-Precision Pipeline (reported in 8 UI stages):
+      01. Đọc & kiểm tra video (PTS / audio_offset / VFR / stream probe)
+      02. Trích xuất âm thanh 16kHz mono + phân tích chất lượng audio (SNR / BGM / vocal cache)
+      03. Phát hiện vùng tiếng nói toàn diện (Silero VAD v5 ONNX)
+      04. Nhận diện lời thoại + Word-Level Timestamps (Faster-Whisper / FunASR / Gemini + windowed chunking & checkpoints)
+      05. Căn chỉnh timestamp từng từ theo biên âm thanh
+      06. Phân biệt người nói (Pyannote-Seg3 + CAM++ ONNX) & Chia câu thông minh (Smart Segmentation)
+      07. Rà soát vùng bỏ sót (Pass 2 no-VAD padded + optional Pass 3 Large-v3) & Smart Clean STT
+      08. Kiểm tra cuối cùng & Ghi phụ đề vào Timeline (atomic Undo, Playhead & Player preserved).
+    """
+
+    LONG_VIDEO_THRESHOLD_S = 900.0   # > 15 min -> windowed chunking with overlap & checkpointing
+    CHUNK_WINDOW_S = 600.0           # 10 min windows
+    CHUNK_OVERLAP_S = 5.0            # 5s boundary overlap
+
+    def __init__(self, ui, cfg, on_progress=None, on_done=None, on_error=None, on_metrics=None):
         self.ui = ui
         self.cfg = dict(cfg)
         self.on_progress = on_progress
         self.on_done = on_done
         self.on_error = on_error
-        self.cancel_ev = threading.Event()
-        self.running = False
-        self.session_file = ui.m.get('file', '')
-        self.session_rev = ui.tl_actions.revision if hasattr(ui, 'tl_actions') else 0
+        self.on_metrics = on_metrics
+        self.rt = AIR.get_runtime(ui)
         self.job_id = C.uid()
+        self.cancel_mgr = AIR.CancellationManager(job_id=self.job_id)
+        self.cancel_ev = self.cancel_mgr.cancel_ev
+        self.pause_ev = self.cancel_mgr.pause_ev
+        self.state = AIR.JobState.READY
+        self.running = False
+        self.session_token = AIR.ResultManager.capture_session_token(ui)
+        self.session_file = self.session_token.get('file', '')
+        self.session_rev = self.session_token.get('revision', 0)
         self.t_start = 0.0
+        self._last_emit_ts = 0.0
+        self._metrics = {
+            'stage_idx': 0,
+            'pct': 0,
+            'processed_ms': 0,
+            'total_ms': int(cfg.get('src_dur_ms', 0)),
+            'cue_count': 0,
+            'short_count': 0,
+            'speaker_count': 0,
+            'review_count': 0,
+            'recovered_count': 0,
+            'speed_x': 0.0,
+            'eta_s': 0.0,
+            'elapsed_s': 0.0,
+        }
+        self._progress_mgr = AIR.ProgressManager(
+            dispatch_ui=lambda fn: self.ui.q.put(fn),
+            channel='stt',
+            min_interval_s=0.125,
+        )
 
     def cancel(self):
-        self.cancel_ev.set()
+        self.state = AIR.JobState.CANCELLING
+        self.rt.set_state('stt', self.state)
+        self.cancel_mgr.cancel()
 
-    def _emit(self, step_idx, pct, stage, log_msg='', count=0):
+    def pause(self):
+        if self.running and not self.cancel_ev.is_set():
+            self.cancel_mgr.pause()
+            self.state = AIR.JobState.PAUSED
+            self.rt.set_state('stt', self.state)
+            self._emit(4, self._metrics.get('pct', 30), 'Đang tạm dừng STT…', '⏸ Đã tạm dừng bóc phụ đề.', self._metrics.get('cue_count', 0), force=True)
+
+    def resume(self):
+        if self.running and self.pause_ev.is_set():
+            self.cancel_mgr.resume()
+            self.state = AIR.JobState.RUNNING
+            self.rt.set_state('stt', self.state)
+            self._emit(4, self._metrics.get('pct', 30), 'Đang tiếp tục bóc phụ đề…', '▶ Tiếp tục bóc phụ đề…', self._metrics.get('cue_count', 0), force=True)
+
+    def toggle_pause(self) -> bool:
+        if self.pause_ev.is_set():
+            self.resume()
+            return False
+        self.pause()
+        return True
+
+    def _emit(self, step_idx, pct, stage, log_msg='', count=0, force=False, **extra_metrics):
+        now = time.monotonic()
+        if log_msg:
+            AIR.GLOBAL_LOG_WRITER.write('stt', log_msg)
+        elapsed = (now - self.t_start) if self.t_start else 0.0
+        cap_pct = min(99, int(pct)) if self.running and step_idx < 8 else int(pct)
+        self._metrics['stage_idx'] = int(step_idx)
+        self._metrics['pct'] = cap_pct
+        self._metrics['cue_count'] = int(count)
+        self._metrics['elapsed_s'] = elapsed
+        for k, v in extra_metrics.items():
+            self._metrics[k] = v
+        proc_ms = int(self._metrics.get('processed_ms', 0))
+        tot_ms = max(1, int(self._metrics.get('total_ms', 0)))
+        if elapsed > 0.25 and proc_ms > 0:
+            spd_x = (proc_ms / 1000.0) / elapsed
+            self._metrics['speed_x'] = round(spd_x, 2)
+            rem_ms = max(0, tot_ms - proc_ms)
+            self._metrics['eta_s'] = round((rem_ms / 1000.0) / max(0.05, spd_x), 1)
+
+        self._progress_mgr.update(
+            state=self.state, pct=cap_pct, stage=stage, done=count, log_msg='', force=False,
+        )
+        if not force and (now - self._last_emit_ts) < 0.125:
+            return
+        self._last_emit_ts = now
+        snap = dict(self._metrics)
         if self.on_progress:
-            elapsed = time.monotonic() - self.t_start if self.t_start else 0.0
-            self.ui.q.put(lambda: self.on_progress(step_idx, pct, stage, log_msg, count, elapsed))
+            self.ui.q.put(lambda si=step_idx, pc=cap_pct, stg=stage, lm=log_msg, cn=count, el=elapsed: self.on_progress(si, pc, stg, lm, cn, el))
+        if self.on_metrics:
+            self.ui.q.put(lambda m=snap: self.on_metrics(m))
 
     def start(self):
         self.running = True
+        self.state = AIR.JobState.INITIALIZING
         self.t_start = time.monotonic()
-        threading.Thread(target=self.run_sync, daemon=True).start()
+        self._progress_mgr.reset(total=100)
+        try:
+            self.rt.register_job('stt', self, self.cancel_mgr, job_id=self.job_id)
+        except Exception:
+            pass
+        threading.Thread(target=self.run_sync, name=f'tunvn_stt_{self.job_id[:6]}', daemon=True).start()
 
-    def _prepare_segment_wav(self, src_file, stream_idx, src_in_ms, src_dur_ms):
+    def _prepare_segment_wav(self, src_file, stream_idx, src_in_ms, src_dur_ms, is_vfr=False):
         STT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         st = Path(src_file).stat()
-        key = hashlib.sha256(f'{src_file}|{st.st_size}|{st.st_mtime_ns}|{stream_idx}|{src_in_ms}|{src_dur_ms}'.encode()).hexdigest()[:16]
+        key = hashlib.sha256(f'{src_file}|{st.st_size}|{st.st_mtime_ns}|{stream_idx}|{src_in_ms}|{src_dur_ms}|{int(is_vfr)}'.encode()).hexdigest()[:16]
         wav_path = STT_CACHE_DIR / f'stt_{key}.wav'
         if wav_path.is_file() and wav_path.stat().st_size > 200:
             return wav_path, True
-        tmp_wav = wav_path.with_suffix('.tmp.wav')
+        tmp_wav = wav_path.with_suffix(f'.{self.job_id[:6]}.tmp.wav')
         cmd = C.base() + [
             '-ss', f'{max(0.0, src_in_ms / 1000.0):.3f}',
             '-t', f'{max(0.1, src_dur_ms / 1000.0):.3f}',
             '-i', str(src_file),
             '-map', f'0:a:{int(stream_idx)}',
-            '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
-            '-y', str(tmp_wav),
+            '-vn', '-ac', '1', '-ar', '16000',
         ]
-        L.run(cmd)
-        if not tmp_wav.is_file() or tmp_wav.stat().st_size < 100:
-            raise ValueError('Không trích xuất được âm thanh 16kHz mono để nhận diện.')
-        tmp_wav.replace(wav_path)
-        return wav_path, False
+        if is_vfr:
+            cmd += ['-af', 'aresample=async=1:first_pts=0']
+        cmd += ['-c:a', 'pcm_s16le', '-y', str(tmp_wav)]
+        try:
+            proc = self.rt.scheduler.run_ffmpeg(cmd, cancel_mgr=self.cancel_mgr, timeout=240.0)
+            if proc.returncode != 0:
+                err_txt = (proc.stderr or b'').decode('utf-8', errors='replace')[-240:]
+                raise ValueError(f'FFmpeg trích xuất audio lỗi ({proc.returncode}): {err_txt}')
+            if not tmp_wav.is_file() or tmp_wav.stat().st_size < 100:
+                raise ValueError('Không trích xuất được âm thanh 16kHz mono để nhận diện.')
+            tmp_wav.replace(wav_path)
+            return wav_path, False
+        finally:
+            if tmp_wav.is_file():
+                try:
+                    tmp_wav.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
-    def _run_faster_whisper(self, wav_path, model_path, device, lang_code, audio_dur_s):
+    def _prepare_denoised_copy(self, wav_path):
+        """Create a gentle speech-preserving filtered copy (NEVER alters original audio) for heavy BGM comparison (§10)."""
+        out_p = wav_path.with_name(wav_path.stem + '_clean.wav')
+        if out_p.is_file() and out_p.stat().st_size > 200:
+            return out_p
+        tmp_p = out_p.with_suffix(f'.{self.job_id[:6]}.tmp.wav')
+        cmd = C.base() + [
+            '-i', str(wav_path),
+            '-af', 'highpass=f=85,lowpass=f=7600,dynaudnorm=f=150:g=11:m=6',
+            '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
+            '-y', str(tmp_p),
+        ]
+        try:
+            proc = self.rt.scheduler.run_ffmpeg(cmd, cancel_mgr=self.cancel_mgr, timeout=180.0)
+            if proc.returncode == 0 and tmp_p.is_file() and tmp_p.stat().st_size > 200:
+                tmp_p.replace(out_p)
+                return out_p
+        except Exception:
+            pass
+        finally:
+            if tmp_p.is_file():
+                try:
+                    tmp_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        return None
+
+    def _load_whisper_model(self, model_path, device, speed_mode='Cân bằng'):
+        """Load Faster-Whisper once via persistent ModelManager with automatic RTX/CUDA/CPU selection."""
         from faster_whisper import WhisperModel
-        want_cuda = 'CUDA' in (device or '')
-        attempts = [('cuda', 'float16'), ('cuda', 'int8_float16'), ('cpu', 'int8')] if want_cuda else [('cpu', 'int8')]
-        lang = None if lang_code == 'auto' else lang_code
-        last_err = None
+        prof = self.rt.scheduler.recommend_stt_profile(speed_mode=speed_mode, user_device=device)
+        want_cuda = prof['device'] == 'cuda' or ('CUDA' in (device or '') and self.rt.scheduler.has_ctranslate2_cuda())
+        attempts = [(prof['device'], prof['compute_type'])]
+        if want_cuda:
+            for alt in (('cuda', 'float16'), ('cuda', 'int8_float16'), ('cpu', 'int8')):
+                if alt not in attempts:
+                    attempts.append(alt)
+        elif ('cpu', 'int8') not in attempts:
+            attempts.append(('cpu', 'int8'))
 
+        last_err = None
         for dev, ctype in attempts:
             try:
+                self.rt.scheduler.release_vram_if_pressure(keep_domain='stt')
                 cache_key = ('fw', model_path, dev, ctype)
-                wm = _MODEL_CACHE.get(cache_key)
+                wm = AIR.GLOBAL_MODELS.get(cache_key) or _MODEL_CACHE.get(cache_key)
                 if wm is None:
-                    self._emit(2, 26, f'02. Đang nạp model ({dev.upper()} / {ctype})…', f'Nạp Faster-Whisper trên {dev.upper()} ({ctype})…', 0)
-                    wm = WhisperModel(model_path, device=dev, compute_type=ctype, local_files_only=True)
-                    _MODEL_CACHE[cache_key] = wm
-
-                beam = 5 if dev == 'cuda' else 3
-                try:
-                    segs, info = wm.transcribe(
-                        str(wav_path), language=lang, beam_size=beam,
-                        word_timestamps=True, vad_filter=True, condition_on_previous_text=False,
+                    wm = WhisperModel(
+                        model_path, device=dev, compute_type=ctype,
+                        cpu_threads=int(prof['cpu_threads']) if dev == 'cpu' else 4,
+                        local_files_only=True,
                     )
-                except Exception as vad_exc:
-                    if 'onnx' in str(vad_exc).lower() or 'silero' in str(vad_exc).lower() or 'vad' in str(vad_exc).lower():
-                        self._emit(3, 28, '03. Bóc phụ đề (tắt VAD dự phòng)…', f'VAD dự phòng ({vad_exc}); tiếp tục bóc trực tiếp.', 0)
-                        segs, info = wm.transcribe(
-                            str(wav_path), language=lang, beam_size=beam,
-                            word_timestamps=True, vad_filter=False, condition_on_previous_text=False,
-                        )
-                    else:
-                        raise
-
-                detected_lang = getattr(info, 'language', lang or 'auto')
-                raw = []
-                for sg in segs:
-                    if self.cancel_ev.is_set():
-                        break
-                    txt = (sg.text or '').strip()
-                    if not txt:
-                        continue
-                    avg_lp = getattr(sg, 'avg_logprob', None)
-                    conf = round(max(0.0, min(1.0, 2.71828 ** avg_lp)), 3) if avg_lp is not None else None
-                    raw.append({
-                        'start_ms': round(sg.start * 1000.0),
-                        'end_ms': round(sg.end * 1000.0),
-                        'text': txt,
-                        'confidence': conf,
-                    })
-                    pct = 25 + int(50 * min(1.0, (sg.end / max(0.2, audio_dur_s))))
-                    self._emit(3, pct, f'03. Đang bóc phụ đề ({dev.upper()})…', f'  [{E.stamp(round(sg.start * 1000))}] {txt[:48]}', len(raw))
-                return raw, detected_lang
+                    AIR.GLOBAL_MODELS.put(cache_key, wm, domain='stt', vram_mb=(1800 if dev == 'cuda' else 0))
+                    _MODEL_CACHE[cache_key] = wm
+                return wm, dev, ctype, prof
             except Exception as exc:
                 last_err = exc
                 if dev == 'cuda':
-                    self._emit(3, 27, '03. Tự động chuyển sang chế độ ổn định…', f'⚠ CUDA ({ctype}) không khả dụng ({exc}) — chuyển dự phòng tiếp theo…', 0)
+                    self._emit(4, 24, '04. Chuyển chế độ ổn định…', f'⚠ CUDA ({ctype}) không khả dụng ({exc}) — thử dự phòng…', 0, force=True)
                     continue
                 raise
-        raise RuntimeError(f'Không chạy được Faster-Whisper: {last_err}')
+        raise RuntimeError(f'Không nạp được Faster-Whisper: {last_err}')
+
+    @staticmethod
+    def _extract_segments_with_words(segs, offset_ms=0, cancel_mgr=None, on_seg=None):
+        """Extract segment & full word-level timestamps from Faster-Whisper generator (§06)."""
+        raw = []
+        w_seq = 0
+        for sg in segs:
+            if cancel_mgr is not None and not cancel_mgr.wait_if_paused():
+                break
+            txt = (sg.text or '').strip()
+            if not txt:
+                continue
+            avg_lp = getattr(sg, 'avg_logprob', None)
+            conf = round(max(0.0, min(1.0, 2.71828 ** avg_lp)), 3) if avg_lp is not None else None
+            no_sp = getattr(sg, 'no_speech_prob', None)
+            words_out = []
+            sg_words = getattr(sg, 'words', None) or []
+            for w in sg_words:
+                wt = str(getattr(w, 'word', '') or '')
+                if not wt.strip():
+                    continue
+                ws = offset_ms + int(round(float(getattr(w, 'start', sg.start)) * 1000.0))
+                we = offset_ms + int(round(float(getattr(w, 'end', sg.end)) * 1000.0))
+                wp = getattr(w, 'probability', None)
+                w_seq += 1
+                words_out.append({
+                    'id': f'w_{offset_ms}_{w_seq:05d}',
+                    'text': wt,
+                    'start_ms': max(0, ws),
+                    'end_ms': max(ws + 20, we),
+                    'confidence': round(float(wp), 3) if wp is not None else conf,
+                    'speaker_id': '',
+                })
+            a_ms = words_out[0]['start_ms'] if words_out else (offset_ms + int(round(sg.start * 1000.0)))
+            b_ms = words_out[-1]['end_ms'] if words_out else (offset_ms + int(round(sg.end * 1000.0)))
+            item = {
+                'start_ms': max(0, a_ms),
+                'end_ms': max(a_ms + 40, b_ms),
+                'text': txt,
+                'confidence': conf,
+                'no_speech_prob': round(float(no_sp), 3) if no_sp is not None else None,
+                'words': words_out,
+            }
+            raw.append(item)
+            if on_seg is not None:
+                on_seg(item, len(raw))
+        return raw
+
+    def _run_faster_whisper(self, wav_path, model_path, device, lang_code, audio_dur_s, vad_params, word_ts=True):
+        try:
+            from faster_whisper import BatchedInferencePipeline
+        except Exception:
+            BatchedInferencePipeline = None
+
+        speed_mode = self.cfg.get('speed_mode', 'Cân bằng')
+        wm, dev, ctype, prof = self._load_whisper_model(model_path, device, speed_mode=speed_mode)
+        lang = None if lang_code == 'auto' else lang_code
+        # High-precision default beam=5 for Cân bằng & Chính xác; beam=2..3 for Nhanh (§04)
+        beam_size = 5 if speed_mode in ('Chính xác', 'Cân bằng') else max(2, int(prof['beam_size']))
+        batch_size = int(prof['batch_size'])
+
+        def _transcribe_file(audio_file, use_batch=True, vad_on=True, v_params=None, offset_ms=0, base_pct=28, span_pct=36):
+            cur_bs = batch_size
+            base_kw = dict(
+                language=lang,
+                task='transcribe',
+                beam_size=beam_size,
+                temperature=0.0,
+                word_timestamps=bool(word_ts),
+                vad_filter=bool(vad_on),
+                condition_on_previous_text=False,
+                no_speech_threshold=0.6,
+                log_prob_threshold=-1.0,
+                compression_ratio_threshold=2.4,
+            )
+            if v_params and vad_on:
+                base_kw['vad_parameters'] = v_params
+
+            segs, info = None, None
+            if use_batch and BatchedInferencePipeline is not None and cur_bs >= 2 and audio_dur_s >= 20.0:
+                bp_key = ('fw_batched', model_path, dev, ctype)
+                bp = AIR.GLOBAL_MODELS.get(bp_key)
+                if bp is None:
+                    bp = BatchedInferencePipeline(model=wm)
+                    AIR.GLOBAL_MODELS.put(bp_key, bp, domain='stt', vram_mb=0)
+                while cur_bs >= 2:
+                    try:
+                        bkw = dict(base_kw, batch_size=cur_bs)
+                        segs, info = bp.transcribe(str(audio_file), **bkw)
+                        break
+                    except RuntimeError as oom_exc:
+                        if 'out of memory' in str(oom_exc).lower() and cur_bs > 2:
+                            cur_bs = max(2, cur_bs // 2)
+                            self._emit(4, base_pct, f'04. Giảm batch={cur_bs} tối ưu VRAM…', f'⚠ Giảm batch xuống {cur_bs} tránh tràn VRAM.', 0, force=True)
+                            continue
+                        raise
+            if segs is None:
+                try:
+                    segs, info = wm.transcribe(str(audio_file), **base_kw)
+                except Exception as vad_exc:
+                    low_msg = str(vad_exc).lower()
+                    if any(k in low_msg for k in ('onnx', 'silero', 'vad', 'batched')):
+                        self._emit(4, base_pct, '04. Nhận diện (dự phòng không VAD nội bộ)…', f'VAD nội bộ dự phòng ({vad_exc}); tiếp tục trực tiếp.', 0, force=True)
+                        fb_kw = dict(base_kw, vad_filter=False)
+                        fb_kw.pop('vad_parameters', None)
+                        segs, info = wm.transcribe(str(audio_file), **fb_kw)
+                    else:
+                        raise
+
+            det_l = getattr(info, 'language', lang or 'auto')
+            def _on_seg(item, cnt):
+                pct = base_pct + int(span_pct * min(1.0, (item['end_ms'] / max(200.0, audio_dur_s * 1000.0))))
+                short_n = 1 if (item['end_ms'] - item['start_ms']) < 1000 else 0
+                self._emit(
+                    4, pct, f'04. Nhận diện lời thoại ({dev.upper()} · {speed_mode})…',
+                    f'  [{E.stamp(item["start_ms"])}] {item["text"][:54]}',
+                    cnt, processed_ms=item['end_ms'],
+                )
+
+            cues = self._extract_segments_with_words(segs, offset_ms=offset_ms, cancel_mgr=self.cancel_mgr, on_seg=_on_seg)
+            return cues, det_l
+
+        # Long video (> 15 min): overlapping windows + per-chunk JSON checkpoint (§12)
+        if audio_dur_s > self.LONG_VIDEO_THRESHOLD_S:
+            ckpt_dir = STT_CACHE_DIR / 'checkpoints'
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            ckpt_key = hashlib.sha256(f'{wav_path}|{model_path}|{lang_code}|{speed_mode}'.encode()).hexdigest()[:14]
+            ckpt_file = ckpt_dir / f'ckpt_{ckpt_key}.json'
+            done_chunks = {}
+            if ckpt_file.is_file():
+                try:
+                    done_chunks = json.loads(ckpt_file.read_text(encoding='utf8'))
+                except Exception:
+                    done_chunks = {}
+
+            all_cues = []
+            det_lang = lang or 'auto'
+            win_ms = int(self.CHUNK_WINDOW_S * 1000)
+            ov_ms = int(self.CHUNK_OVERLAP_S * 1000)
+            tot_ms = int(round(audio_dur_s * 1000.0))
+            starts = list(range(0, tot_ms, max(1000, win_ms - ov_ms)))
+            with tempfile.TemporaryDirectory(prefix='tunvn_stt_win_') as wdir:
+                for ci, ca in enumerate(starts):
+                    if not self.cancel_mgr.wait_if_paused():
+                        break
+                    cb = min(tot_ms, ca + win_ms)
+                    ck = str(ci)
+                    if ck in done_chunks:
+                        chunk_cues = done_chunks[ck].get('cues', [])
+                        det_lang = done_chunks[ck].get('lang', det_lang)
+                        all_cues.extend(chunk_cues)
+                        self._emit(4, 28 + int(36 * (ci + 1) / len(starts)), f'04. Khôi phục checkpoint đoạn {ci + 1}/{len(starts)}…', f'↺ Dùng checkpoint đoạn {ci + 1}/{len(starts)} ({len(chunk_cues)} câu).', len(all_cues), processed_ms=cb, force=True)
+                        continue
+                    slice_p = Path(wdir) / f'win_{ci}.wav'
+                    if not SSE.write_wav_slice(wav_path, slice_p, ca, cb):
+                        continue
+                    chunk_cues, dl = _transcribe_file(
+                        slice_p, use_batch=True, vad_on=True, v_params=vad_params,
+                        offset_ms=ca, base_pct=28 + int(36 * ci / len(starts)), span_pct=max(1, int(36 / len(starts))),
+                    )
+                    if dl and dl != 'auto':
+                        det_lang = dl
+                    all_cues.extend(chunk_cues)
+                    done_chunks[ck] = {'lang': det_lang, 'cues': chunk_cues}
+                    try:
+                        ckpt_file.write_text(json.dumps(done_chunks, ensure_ascii=False), encoding='utf8')
+                    except Exception:
+                        pass
+            if not self.cancel_ev.is_set() and ckpt_file.is_file():
+                try:
+                    ckpt_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            return all_cues, det_lang, wm, dev, ctype
+
+        # Standard single-pass with full word timestamps
+        raw, det_lang = _transcribe_file(wav_path, use_batch=True, vad_on=True, v_params=vad_params, offset_ms=0)
+        return raw, det_lang, wm, dev, ctype
+
+    def _run_missing_speech_recovery(
+        self,
+        wav_path,
+        alt_wav_path,
+        wm,
+        cues,
+        vad_regions,
+        total_dur_ms,
+        lang_code,
+        device,
+        current_model_name,
+        enable_pass3=True,
+        word_ts=True,
+    ):
+        """Pass 2 (padded no-VAD re-scan on suspicious/uncovered regions + BGM copy comparison)
+        & optional Pass 3 (Large-v3 high-accuracy fallback on remaining unresolved regions ONLY) (§09)."""
+        targets = SSE.find_missing_speech_regions(vad_regions, cues, total_dur_ms, min_uncovered_ms=110, low_conf_thresh=0.45)
+        if not targets or wm is None:
+            return cues, {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0}
+
+        # Cap automatic retries so long noisy videos never stall (§09)
+        targets = targets[:24]
+        lang = None if (not lang_code or lang_code == 'auto') else lang_code
+        recovered = 0
+        unresolved_targets = []
+        self._emit(7, 78, f'07. Rà soát {len(targets)} vùng nghi sót / tin cậy thấp…', f'Rà soát Pass 2 trên {len(targets)} vùng nghi ngờ…', len(cues), force=True)
+
+        def _transcribe_slice(model_obj, slice_file, ga_ms):
+            try:
+                g_segs, _ = model_obj.transcribe(
+                    str(slice_file),
+                    language=lang,
+                    task='transcribe',
+                    beam_size=5,
+                    temperature=0.0,
+                    word_timestamps=bool(word_ts),
+                    vad_filter=False,
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.72,
+                    log_prob_threshold=-1.2,
+                )
+                return self._extract_segments_with_words(g_segs, offset_ms=ga_ms, cancel_mgr=self.cancel_mgr)
+            except Exception:
+                return []
+
+        with tempfile.TemporaryDirectory(prefix='tunvn_stt_rec_') as gdir:
+            for idx, t in enumerate(targets):
+                if not self.cancel_mgr.wait_if_paused():
+                    break
+                ga, gb = int(t['start_ms']), int(t['end_ms'])
+                sl_orig = Path(gdir) / f'p2_orig_{idx}.wav'
+                if not SSE.write_wav_slice(wav_path, sl_orig, ga, gb):
+                    continue
+                cand = _transcribe_slice(wm, sl_orig, ga)
+
+                # If heavy BGM copy exists, compare and take higher-confidence result (§10)
+                if alt_wav_path is not None and Path(alt_wav_path).is_file():
+                    sl_alt = Path(gdir) / f'p2_alt_{idx}.wav'
+                    if SSE.write_wav_slice(alt_wav_path, sl_alt, ga, gb):
+                        cand_alt = _transcribe_slice(wm, sl_alt, ga)
+                        avg_o = sum((x.get('confidence') or 0.0) for x in cand) / max(1, len(cand))
+                        avg_a = sum((x.get('confidence') or 0.0) for x in cand_alt) / max(1, len(cand_alt))
+                        if cand_alt and (not cand or avg_a > avg_o + 0.06):
+                            cand = cand_alt
+
+                if t['kind'] == 'low_confidence' and 'cue_index' in t:
+                    ci = t['cue_index']
+                    if cand and ci < len(cues):
+                        best = max(cand, key=lambda x: x.get('confidence') or 0.0)
+                        if (best.get('confidence') or 0.0) > (t.get('orig_conf') or 0.0) + 0.05:
+                            best['recovered'] = True
+                            cues[ci] = best
+                            recovered += 1
+                            continue
+                    unresolved_targets.append(t)
+                else:
+                    added_here = 0
+                    for g in cand:
+                        if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for r in cues):
+                            g['recovered'] = True
+                            cues.append(g)
+                            recovered += 1
+                            added_here += 1
+                    if added_here == 0 and t.get('vad_max_prob', 0.0) >= 0.50:
+                        unresolved_targets.append(t)
+
+            # PASS 3: Optional high-accuracy Large-v3 ONLY when GPU CUDA & sufficient VRAM allow (§09, §12)
+            pass3_used = 0
+            still_unresolved = []
+            hw_snap = self.rt.scheduler.hardware_snapshot()
+            want_cpu_only = ('CPU' in (device or '') and 'CUDA' not in (device or '') and 'Auto' not in (device or ''))
+            can_pass3_gpu = (not want_cpu_only) and hw_snap.get('ct2_cuda', False) and (hw_snap.get('vram_free_mb', 0) >= 2400 or hw_snap.get('vram_total_mb', 0) == 0)
+            if enable_pass3 and can_pass3_gpu and unresolved_targets and not self.cancel_ev.is_set():
+                fb_mod = SSE.pick_high_accuracy_fallback_model(current_model_name)
+                if fb_mod is not None:
+                    try:
+                        self._emit(7, 84, f"07. Rà soát chính xác cao ({fb_mod['name']}) trên {min(8, len(unresolved_targets))} vùng…",
+                                   f"Pass 3 ({fb_mod['name']}) chỉ quét {min(8, len(unresolved_targets))} đoạn chưa đạt yêu cầu…", len(cues), force=True)
+                        wm3, _, _, _ = self._load_whisper_model(fb_mod['path'], device, speed_mode='Chính xác')
+                        for idx, t in enumerate(unresolved_targets[:8]):
+                            if not self.cancel_mgr.wait_if_paused():
+                                break
+                            ga, gb = int(t['start_ms']), int(t['end_ms'])
+                            sl3 = Path(gdir) / f'p3_{idx}.wav'
+                            if not SSE.write_wav_slice(alt_wav_path or wav_path, sl3, ga, gb):
+                                still_unresolved.append(t)
+                                continue
+                            cand3 = _transcribe_slice(wm3, sl3, ga)
+                            pass3_used += 1
+                            if t['kind'] == 'low_confidence' and 'cue_index' in t:
+                                ci = t['cue_index']
+                                if cand3 and ci < len(cues):
+                                    best = max(cand3, key=lambda x: x.get('confidence') or 0.0)
+                                    if (best.get('confidence') or 0.0) > (cues[ci].get('confidence') or 0.0) + 0.04:
+                                        best['recovered'] = True
+                                        cues[ci] = best
+                                        recovered += 1
+                                        continue
+                                still_unresolved.append(t)
+                            else:
+                                added3 = 0
+                                for g in cand3:
+                                    if not any(_overlap(g['start_ms'], g['end_ms'], r['start_ms'], r['end_ms']) for r in cues):
+                                        g['recovered'] = True
+                                        cues.append(g)
+                                        recovered += 1
+                                        added3 += 1
+                                if added3 == 0:
+                                    still_unresolved.append(t)
+                        still_unresolved.extend(unresolved_targets[8:])
+                    except Exception:
+                        still_unresolved = unresolved_targets
+                else:
+                    still_unresolved = unresolved_targets
+            else:
+                still_unresolved = unresolved_targets
+
+        # Keep genuinely unresolved strong-VAD speech regions as review markers (NEVER hallucinate text!)
+        unresolved_marked = 0
+        for t in still_unresolved:
+            if t['kind'] == 'uncovered_speech' and t.get('vad_max_prob', 0.0) >= 0.62 and (t['raw_b'] - t['raw_a']) >= 320:
+                if not any(_overlap(t['raw_a'], t['raw_b'], r['start_ms'], r['end_ms']) for r in cues):
+                    cues.append({
+                        'start_ms': int(t['raw_a']),
+                        'end_ms': int(t['raw_b']),
+                        'text': '',
+                        'confidence': 0.0,
+                        'words': [],
+                        'unresolved_speech_gap': True,
+                        'status': 'review',
+                        'reason': 'Vùng có tiếng nói nhưng chưa nhận diện rõ — cần nghe & nhập thủ công',
+                    })
+                    unresolved_marked += 1
+
+        cues.sort(key=lambda x: x['start_ms'])
+        if recovered > 0:
+            self._emit(7, 88, f'07. Đã khôi phục thêm {recovered} đoạn thoại', f'✓ Khôi phục {recovered} đoạn thoại (Pass 2/3).', len(cues), recovered_count=recovered, force=True)
+        return cues, {
+            'targets': len(targets),
+            'recovered': recovered,
+            'pass3_used': pass3_used,
+            'unresolved': unresolved_marked,
+        }
 
     def _run_funasr(self, wav_path, model_path, device, lang_code):
         from funasr import AutoModel
         dev = 'cuda:0' if 'CUDA' in device else 'cpu'
         cache_key = ('funasr', model_path, dev)
-        am = _MODEL_CACHE.get(cache_key)
+        am = AIR.GLOBAL_MODELS.get(cache_key) or _MODEL_CACHE.get(cache_key)
         if am is None:
             try:
                 am = AutoModel(model=model_path, device=dev, disable_update=True)
             except Exception:
                 am = AutoModel(model=model_path, device='cpu', disable_update=True)
+            AIR.GLOBAL_MODELS.put(cache_key, am, domain='stt', vram_mb=(1400 if 'cuda' in dev else 0))
             _MODEL_CACHE[cache_key] = am
         res = am.generate(input=str(wav_path), language=lang_code if lang_code != 'auto' else 'auto')
         raw = []
         for item in (res if isinstance(res, list) else []):
+            if not self.cancel_mgr.wait_if_paused():
+                break
             txt = (item.get('text') or '').strip()
             if not txt:
                 continue
@@ -400,37 +943,89 @@ class STTJobRunner:
                 a_ms, b_ms = int(ts[0][0]), int(ts[-1][1])
             else:
                 a_ms, b_ms = 0, int(self.cfg.get('seg_src_dur_ms', 2000))
-            raw.append({'start_ms': a_ms, 'end_ms': max(a_ms + 100, b_ms), 'text': txt, 'confidence': None})
+            raw.append({'start_ms': a_ms, 'end_ms': max(a_ms + 100, b_ms), 'text': txt, 'confidence': None, 'words': []})
         return raw, (lang_code if lang_code != 'auto' else 'zh')
 
     def run_sync(self):
         try:
             cfg = self.cfg
             src_file = cfg['source_file']
-            # STEP 01: Probe Video/Audio
-            self._emit(1, 5, '01. Kiểm tra nguồn Video/Audio…', f'Kiểm tra nguồn: {Path(src_file).name}')
+            self.state = AIR.JobState.RUNNING
+            self.rt.set_state('stt', self.state)
+
+            # ── STAGE 01: Đọc & kiểm tra video ──
+            self._emit(1, 4, '01. Đọc & kiểm tra nguồn Video/Audio…', f'Kiểm tra nguồn: {Path(src_file).name}', force=True)
             meta = probe_audio_metadata(src_file)
             if not meta['ok']:
                 raise ValueError(meta['error'])
-            if self.cancel_ev.is_set():
+            audio_offset_ms = int(meta.get('audio_offset_ms', 0))
+            is_vfr = bool(meta.get('is_vfr', False))
+            if is_vfr or abs(audio_offset_ms) >= 20:
+                self._emit(1, 6, '01. Đã phát hiện thông số đồng bộ audio…',
+                           f'  PTS/Sync: audio_offset={audio_offset_ms}ms • VFR={is_vfr} • FPS={meta.get("avg_fps", 0)}', force=True)
+            if not self.cancel_mgr.wait_if_paused():
                 return self._finish_cancelled()
 
-            # STEP 02: Prepare Audio & Model
-            self._emit(2, 15, '02. Chuẩn bị audio 16kHz & nạp model STT…',
-                       f"Chuẩn hóa âm thanh [{E.stamp(cfg['src_in_ms'])} → {E.stamp(cfg['src_in_ms'] + cfg['src_dur_ms'])}]")
+            # ── STAGE 02: Trích xuất âm thanh & Phân tích chất lượng audio ──
+            self._emit(2, 10, '02. Trích xuất âm thanh 16kHz & phân tích chất lượng…',
+                       f"Chuẩn hóa âm thanh [{E.stamp(cfg['src_in_ms'])} → {E.stamp(cfg['src_in_ms'] + cfg['src_dur_ms'])}]", force=True)
             wav_path, from_cache = self._prepare_segment_wav(
-                src_file, cfg.get('stream_idx', 0), cfg['src_in_ms'], cfg['src_dur_ms']
+                src_file, cfg.get('stream_idx', 0), cfg['src_in_ms'], cfg['src_dur_ms'], is_vfr=is_vfr
             )
-            self._emit(2, 24, '02. Chuẩn bị audio & model hoàn tất',
-                       'Dùng audio cache 16kHz mono.' if from_cache else 'Đã chuẩn hóa WAV 16kHz mono xong.')
-            if self.cancel_ev.is_set():
+            audio_f32, sr = SSE.read_wav_mono_f32(wav_path)
+            total_wav_ms = int(round((len(audio_f32) / float(max(1, sr))) * 1000.0))
+            audio_q = SSE.analyze_audio_quality(audio_f32, sr=sr)
+            alt_wav_path = None
+            if cfg.get('audio_optimize', True) and audio_q.get('heavy_bgm_or_noise'):
+                cached_voc = SSE.find_cached_vocal_stem(src_file)
+                if cached_voc is not None and cfg['src_in_ms'] == 0:
+                    alt_wav_path = cached_voc
+                    self._emit(2, 15, '02. Tái sử dụng vocal stem từ Cache…', '✓ Phát hiện nhạc nền lớn — dùng lại vocal stem cache để đối chiếu đoạn khó.', force=True)
+                else:
+                    alt_wav_path = self._prepare_denoised_copy(wav_path)
+                    if alt_wav_path is not None:
+                        self._emit(2, 15, '02. Tạo bản sao lọc nhiễu nhẹ…', f'✓ Audio SNR={audio_q["snr_db"]}dB — tạo bản sao lọc nhẹ (giữ nguyên file gốc).', force=True)
+            else:
+                self._emit(2, 15, '02. Chuẩn bị âm thanh hoàn tất',
+                           f'{"Cache WAV" if from_cache else "WAV 16kHz"} • SNR={audio_q["snr_db"]}dB • RMS={audio_q["rms_dbfs"]}dBFS', force=True)
+            if not self.cancel_mgr.wait_if_paused():
                 return self._finish_cancelled()
 
-            # STEP 03: Speech-to-Text
-            self._emit(3, 28, f"03. Đang bóc phụ đề ({cfg['model_name']})…", f"Bắt đầu chạy {cfg['engine']} • {cfg['model_name']}")
+            # ── STAGE 03: Phát hiện vùng tiếng nói (Silero VAD ONNX) ──
+            vad_thresh = float(cfg.get('vad_threshold', audio_q.get('recommended_vad_threshold', 0.35)))
+            min_speech_ms = int(cfg.get('min_speech_ms', 80))
+            min_silence_ms = int(cfg.get('min_silence_ms', 180))
+            speech_pad_ms = int(cfg.get('speech_pad_ms', 150))
+            self._emit(3, 18, '03. Phát hiện toàn bộ vùng có tiếng nói (Silero VAD)…',
+                       f'Silero VAD: threshold={vad_thresh:.2f}, min_speech={min_speech_ms}ms, min_silence={min_silence_ms}ms, pad={speech_pad_ms}ms', force=True)
+            vad_detector = SSE.SileroVADOnnx()
+            vad_regions, frame_probs, frame_ms = vad_detector.detect_speech_regions(
+                audio_f32, sr=sr,
+                threshold=vad_thresh,
+                min_speech_duration_ms=min_speech_ms,
+                min_silence_duration_ms=min_silence_ms,
+                speech_pad_ms=speech_pad_ms,
+                cancel_ev=self.cancel_ev,
+            )
+            self._emit(3, 24, f'03. Phát hiện {len(vad_regions)} vùng có tiếng nói',
+                       f'✓ Silero VAD phát hiện {len(vad_regions)} vùng thoại.', force=True)
+            if not self.cancel_mgr.wait_if_paused():
+                return self._finish_cancelled()
+
+            # ── STAGE 04: Nhận diện lời thoại & Word Timestamps ──
+            self._emit(4, 26, f"04. Nhận diện lời thoại ({cfg['model_name']})…", f"Bắt đầu chạy {cfg['engine']} • {cfg['model_name']}", force=True)
+            vad_fw_params = {
+                'threshold': vad_thresh,
+                'min_speech_duration_ms': min_speech_ms,
+                'min_silence_duration_ms': min_silence_ms,
+                'speech_pad_ms': speech_pad_ms,
+            }
+            wm_loaded = None
+            word_ts_on = bool(cfg.get('word_timestamps', True))
             if cfg['engine'] == 'Faster-Whisper (Local)':
-                raw_cues, det_lang = self._run_faster_whisper(
-                    wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'], cfg['src_dur_ms'] / 1000.0
+                raw_cues, det_lang, wm_loaded, _dev, _ct = self._run_faster_whisper(
+                    wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'],
+                    total_wav_ms / 1000.0, vad_params=vad_fw_params, word_ts=word_ts_on,
                 )
             elif cfg['engine'] == 'FunASR / SenseVoice (Local)':
                 raw_cues, det_lang = self._run_funasr(wav_path, cfg['model_path'], cfg['device'], cfg['lang_code'])
@@ -438,7 +1033,7 @@ class STTJobRunner:
                 g_cues = self.ui.gemini.transcribe(wav_path, model_id=cfg['model_name'], lang=cfg['lang_code'], verbatim=True)
                 raw_cues = [
                     {'start_ms': int(x.get('start_ms', 0)), 'end_ms': int(x.get('end_ms', 0)),
-                     'text': x.get('text', ''), 'confidence': x.get('confidence')}
+                     'text': x.get('text', ''), 'confidence': x.get('confidence'), 'words': []}
                     for x in g_cues if int(x.get('end_ms', 0)) > int(x.get('start_ms', 0))
                 ]
                 det_lang = cfg['lang_code']
@@ -448,35 +1043,130 @@ class STTJobRunner:
             if self.cancel_ev.is_set():
                 return self._finish_cancelled()
 
-            # STEP 04: Clean STT
-            self._emit(4, 80, '04. Clean STT & kiểm tra câu nhận diện…', f'Nhận diện thô {len(raw_cues)} câu, đang làm sạch…', len(raw_cues))
-            cleaned = clean_stt_cues(raw_cues, enabled=bool(cfg.get('clean_stt', True)))
+            # ── STAGE 05: Căn chỉnh thời gian từng từ ──
+            self._emit(5, 66, '05. Căn chỉnh thời gian từng từ (Word-Level Align)…',
+                       f'Căn chỉnh biên âm thanh cho {len(raw_cues)} đoạn nhận diện…', len(raw_cues), processed_ms=total_wav_ms, force=True)
+            if cfg.get('check_timestamps', True):
+                raw_cues = SSE.refine_word_and_cue_timestamps(
+                    raw_cues, audio_f32, sr, total_wav_ms, frame_probs=frame_probs, frame_ms=frame_ms
+                )
 
-            # STEP 05: Timecode Alignment & Validation
-            self._emit(5, 88, '05. Căn chỉnh Timestamp & kiểm tra dữ liệu…', f'Ánh xạ {len(cleaned)} câu về hệ tọa độ Timeline…', len(cleaned))
+            # ── STAGE 06: Phân biệt nhân vật & Chia câu thông minh ──
+            spk_enabled = bool(cfg.get('speaker_diarization', True)) and (cfg.get('speaker_mode', 'Tự động') != 'Tắt phân biệt người nói')
+            diarizer = SSE.OfflineSpeakerDiarizer() if spk_enabled else None
+            turn_points = []
+            if diarizer is not None and diarizer.status()['available']:
+                self._emit(6, 70, '06. Phân tích điểm đổi người nói & chồng giọng…',
+                           f"Diarization ({cfg.get('speaker_mode', 'Tự động')}): {diarizer.status()['backend']}", len(raw_cues), force=True)
+                _ovs, turn_points = diarizer.detect_overlaps_and_turns(audio_f32, sr=sr, cancel_ev=self.cancel_ev)
+
+            if cfg.get('smart_segmentation', True):
+                seg_cfg = {
+                    'max_chars_vi': int(cfg.get('max_chars_vi', 40)),
+                    'max_chars_cjk': int(cfg.get('max_chars_cjk', 16)),
+                    'target_cps_vi': float(cfg.get('target_cps_vi', 19.0)),
+                }
+                raw_cues = SSE.segment_words_smart(raw_cues, turn_points_ms=turn_points, seg_cfg=seg_cfg)
+
+            diar_info = {'enabled': False, 'speaker_count': 0, 'overlap_count': 0}
+            if diarizer is not None:
+                diar_info = diarizer.diarize_cues(
+                    raw_cues, audio_f32, sr=sr,
+                    speaker_mode=cfg.get('speaker_mode', 'Tự động'),
+                    cancel_ev=self.cancel_ev,
+                )
+                self._emit(6, 76, f"06. Phát hiện {diar_info.get('speaker_count', 0)} nhân vật",
+                           f"✓ Phân biệt {diar_info.get('speaker_count', 0)} nhân vật (chồng giọng: {diar_info.get('overlap_count', 0)}).",
+                           len(raw_cues), speaker_count=diar_info.get('speaker_count', 0), force=True)
+
+            if self.cancel_ev.is_set():
+                return self._finish_cancelled()
+
+            # ── STAGE 07: Rà soát câu thiếu (Pass 2/3) & Smart Clean STT ──
+            rec_info = {'targets': 0, 'recovered': 0, 'pass3_used': 0, 'unresolved': 0}
+            if cfg.get('missing_speech_recovery', True) and wm_loaded is not None and total_wav_ms >= 1200:
+                raw_cues, rec_info = self._run_missing_speech_recovery(
+                    wav_path, alt_wav_path, wm_loaded, raw_cues, vad_regions, total_wav_ms,
+                    det_lang, cfg['device'], cfg['model_name'],
+                    enable_pass3=bool(cfg.get('pass3_high_acc', True)),
+                    word_ts=word_ts_on,
+                )
+                if rec_info['recovered'] > 0:
+                    if cfg.get('smart_segmentation', True):
+                        raw_cues = SSE.segment_words_smart(raw_cues, turn_points_ms=turn_points)
+                    if diarizer is not None and diar_info.get('enabled'):
+                        diar_info = diarizer.diarize_cues(raw_cues, audio_f32, sr=sr, speaker_mode=cfg.get('speaker_mode', 'Tự động'), cancel_ev=self.cancel_ev)
+
+            if cfg.get('check_timestamps', True):
+                raw_cues = SSE.refine_word_and_cue_timestamps(
+                    raw_cues, audio_f32, sr, total_wav_ms, frame_probs=frame_probs, frame_ms=frame_ms
+                )
+
+            cleaned, clean_stats = SSE.smart_clean_stt_cues(
+                raw_cues,
+                enabled=bool(cfg.get('clean_stt', True)),
+                protect_short=bool(cfg.get('short_dialogue', True)),
+                protect_interjections=bool(cfg.get('protect_interjections', True)),
+                deduplicate_overlap=bool(cfg.get('deduplicate', True)),
+                audio_f32=audio_f32,
+                sr=sr,
+                frame_probs=frame_probs,
+                frame_ms=frame_ms,
+            )
+
+            short_1s = sum(1 for c in cleaned if (c['end_ms'] - c['start_ms']) < 1000)
+            short_05s = sum(1 for c in cleaned if (c['end_ms'] - c['start_ms']) < 500)
+            rev_cnt = sum(1 for c in cleaned if c.get('status') == 'review')
+            self._emit(
+                7, 92, '07. Hoàn tất rà soát & làm sạch thông minh',
+                f'✓ Tổng {len(cleaned)} câu (ngắn <1s: {short_1s} • khôi phục: {rec_info["recovered"]} • cần kiểm tra: {rev_cnt}).',
+                len(cleaned), short_count=short_1s, review_count=rev_cnt,
+                recovered_count=rec_info['recovered'], speaker_count=diar_info.get('speaker_count', 0), force=True,
+            )
+
+            # ── STAGE 08: Ánh xạ tuyệt đối & Ghi Timeline ──
+            self._emit(8, 95, '08. Hoàn thiện & ghi phụ đề vào Timeline…', f'Ánh xạ {len(cleaned)} câu vào Track {cfg["target_track"]}…', len(cleaned), force=True)
             clip_tl_a = int(cfg['tl_start_ms'])
             clip_tl_b = int(cfg['tl_end_ms'])
             src_in_ms = int(cfg['src_in_ms'])
             spd = max(0.25, min(4.0, float(cfg.get('speed', 1.0))))
             aligned = []
             for item in cleaned:
-                abs_src_a = src_in_ms + item['start_ms']
-                abs_src_b = src_in_ms + item['end_ms']
+                abs_src_a = src_in_ms + item['start_ms'] + audio_offset_ms
+                abs_src_b = src_in_ms + item['end_ms'] + audio_offset_ms
                 tl_a = max(clip_tl_a, map_source_to_timeline(abs_src_a, clip_tl_a, src_in_ms, spd))
                 tl_b = min(clip_tl_b, map_source_to_timeline(abs_src_b, clip_tl_a, src_in_ms, spd))
                 if tl_b <= tl_a:
-                    tl_b = min(clip_tl_b, tl_a + 120)
+                    tl_b = min(clip_tl_b, tl_a + 100)
                 if tl_b <= tl_a:
                     continue
+                # Map word timestamps to timeline coordinates as well
+                mapped_words = []
+                for w in (item.get('words') or []):
+                    wa = max(tl_a, map_source_to_timeline(src_in_ms + w['start_ms'] + audio_offset_ms, clip_tl_a, src_in_ms, spd))
+                    wb = min(tl_b, map_source_to_timeline(src_in_ms + w['end_ms'] + audio_offset_ms, clip_tl_a, src_in_ms, spd))
+                    mapped_words.append({
+                        'id': w.get('id', ''),
+                        'text': w.get('text', ''),
+                        'start_ms': wa,
+                        'end_ms': max(wa + 20, wb),
+                        'confidence': w.get('confidence'),
+                        'speaker_id': w.get('speaker_id') or item.get('speaker_id', ''),
+                    })
                 aligned.append({
                     'tl_a': tl_a, 'tl_b': tl_b,
-                    'src_a': abs_src_a, 'src_b': abs_src_b,
-                    'text': item['text'], 'raw_text': item['raw_text'],
-                    'confidence': item['confidence'], 'status': item['status'], 'reason': item['reason'],
+                    'src_a': max(0, abs_src_a), 'src_b': max(0, abs_src_b),
+                    'text': item['text'], 'raw_text': item.get('raw_text', item['text']),
+                    'confidence': item.get('confidence'), 'status': item.get('status', 'ok'),
+                    'reason': item.get('reason', ''),
+                    'speaker_id': item.get('speaker_id', ''),
+                    'speaker_conf': item.get('speaker_conf'),
+                    'words': mapped_words,
+                    'is_short': bool(item.get('is_short', (tl_b - tl_a) < 1000)),
+                    'recovered': bool(item.get('recovered', False)),
+                    'overlap': bool(item.get('overlap', False)),
                 })
 
-            # STEP 06: Commit to Timeline on UI thread (with session & lock guard!)
-            self._emit(6, 94, '06. Đang ghi phụ đề vào Track Timeline…', f'Ghi {len(aligned)} câu vào track {cfg["target_track"]}…', len(aligned))
             elapsed = time.monotonic() - self.t_start
             payload = {
                 'aligned': aligned, 'detected_lang': det_lang, 'elapsed': elapsed,
@@ -484,16 +1174,32 @@ class STTJobRunner:
                 'target_track': cfg['target_track'], 'tl_a': clip_tl_a, 'tl_b': clip_tl_b,
                 'source_clip_id': cfg.get('source_clip_id', ''), 'conflict_mode': cfg.get('conflict_mode', CONFLICT_MODES[0]),
                 'protect_manual': bool(cfg.get('protect_manual', True)),
+                'auto_update_timeline': bool(cfg.get('auto_update_timeline', True)),
+                'total_dur_ms': total_wav_ms,
+                'short_under_1s': short_1s,
+                'short_under_05s': short_05s,
+                'vad_regions_count': len(vad_regions),
+                'uncovered_regions': rec_info['unresolved'],
+                'recovered_count': rec_info['recovered'],
+                'duplicates_removed': clean_stats.get('removed_overlap_dups', 0),
+                'speaker_count': diar_info.get('speaker_count', 0),
+                'overlap_count': diar_info.get('overlap_count', 0),
+                'audio_quality': audio_q,
+                'wav_path': str(wav_path),
             }
 
             def commit_on_ui():
                 try:
                     report = self._commit_to_timeline(payload)
                     self.running = False
+                    self.state = AIR.JobState.COMPLETED if (report.get('errors', 0) == 0 and report.get('review', 0) == 0) else AIR.JobState.PARTIAL_ERROR
+                    self.rt.finish_job('stt', job_id=self.job_id, state=self.state)
                     if self.on_done:
                         self.on_done(report)
                 except Exception as exc:
                     self.running = False
+                    self.state = AIR.JobState.FAILED
+                    self.rt.finish_job('stt', job_id=self.job_id, state=self.state)
                     if self.on_error:
                         self.on_error(str(exc))
 
@@ -501,18 +1207,24 @@ class STTJobRunner:
         except Exception as exc:
             self.running = False
             msg = str(exc)
+            if msg == '__CANCELLED__' or self.cancel_ev.is_set():
+                return self._finish_cancelled()
+            self.state = AIR.JobState.FAILED
+            self.rt.finish_job('stt', job_id=self.job_id, state=self.state)
             if self.on_error:
                 self.ui.q.put(lambda m=msg: self.on_error(m))
 
     def _finish_cancelled(self):
         self.running = False
+        self.state = AIR.JobState.READY
+        self.cancel_mgr.terminate_children()
+        self.rt.finish_job('stt', job_id=self.job_id, state=AIR.JobState.READY)
         if self.on_error:
             self.ui.q.put(lambda: self.on_error('__CANCELLED__'))
 
     def _commit_to_timeline(self, payload):
         ui = self.ui
         m = ui.m
-        # Session & clip guard (§18)
         if self.session_file and m.get('file', '') != self.session_file:
             raise ValueError('Video trong phiên đã thay đổi trong lúc chạy STT — đã hủy ghi để bảo vệ dữ liệu.')
         src_cid = payload['source_clip_id']
@@ -521,7 +1233,6 @@ class STTJobRunner:
 
         target_track = payload['target_track']
         if payload['conflict_mode'] == CONFLICT_MODES[2]:
-            # Choose an empty subtitle track if available
             used = {c['k'] for c in m.get('clips', [])}
             for cand in ('S1', 'S2', 'T1'):
                 if cand not in used and cand not in m.get('locked', []):
@@ -536,66 +1247,131 @@ class STTJobRunner:
         protect_manual = payload['protect_manual']
         replace_mode = (payload['conflict_mode'] == CONFLICT_MODES[1])
 
-        ui.mark()  # Single atomic Undo step!
-        if replace_mode:
-            for c in list(m['clips']):
-                if c['k'] != target_track:
-                    continue
-                if protect_manual and c.get('manual'):
-                    continue
-                if _overlap(c['a'], c['b'], tl_a, tl_b):
-                    m['clips'].remove(c)
-
         added = 0
         review_cnt = 0
         skipped = 0
-        for row in aligned:
-            existing_hit = any(
-                c['k'] == target_track and _overlap(c['a'], c['b'], row['tl_a'], row['tl_b'])
-                and (c.get('manual') if protect_manual else (not replace_mode))
-                for c in m['clips']
-            )
-            if existing_hit:
-                skipped += 1
-                continue
-            nc = clip(
-                target_track, row['tl_a'], row['tl_b'], row['text'],
-                raw_text=row['raw_text'],
-                source_clip_id=src_cid,
-                source_start=row['src_a'],
-                source_end=row['src_b'],
-                confidence=row['confidence'],
-                stt_status=row['status'],
-                stt_reason=row['reason'],
-                ai_generated=True,
-                manual=False,
-                revision=self.session_rev + 1,
-            )
-            m['clips'].append(nc)
-            added += 1
-            if row['status'] == 'review':
-                review_cnt += 1
 
-        if target_track in m.get('hidden', []):
-            m['hidden'].remove(target_track)
-        if hasattr(ui, 'tl_actions'):
-            ui.tl_actions.bump_revision()
-        # Preserve Playhead & zoom, show result immediately on Timeline & Preview!
-        ui.update()
-        ui.status(f'✓ Đã ghi {added} câu phụ đề vào Track {target_track}')
+        if payload.get('auto_update_timeline', True):
+            ui.mark()  # Single atomic Undo step!
+            if replace_mode:
+                for c in list(m['clips']):
+                    if c['k'] != target_track:
+                        continue
+                    if protect_manual and c.get('manual'):
+                        continue
+                    if _overlap(c['a'], c['b'], tl_a, tl_b):
+                        m['clips'].remove(c)
 
+            for row in aligned:
+                existing_hit = any(
+                    c['k'] == target_track and _overlap(c['a'], c['b'], row['tl_a'], row['tl_b'])
+                    and (c.get('manual') if protect_manual else (not replace_mode))
+                    for c in m['clips']
+                )
+                if existing_hit:
+                    skipped += 1
+                    continue
+                spk_id = row.get('speaker_id') or 'SPEAKER_01'
+                nc = clip(
+                    target_track, row['tl_a'], row['tl_b'], row['text'],
+                    raw_text=row['raw_text'],
+                    role=spk_id,
+                    speaker_id=spk_id,
+                    speaker_conf=row.get('speaker_conf'),
+                    words=row.get('words', []),
+                    source_clip_id=src_cid,
+                    source_start=row['src_a'],
+                    source_end=row['src_b'],
+                    confidence=row['confidence'],
+                    stt_status=row['status'],
+                    stt_reason=row['reason'],
+                    is_short=row.get('is_short', False),
+                    recovered=row.get('recovered', False),
+                    overlap=row.get('overlap', False),
+                    ai_generated=True,
+                    manual=False,
+                    revision=self.session_rev + 1,
+                )
+                m['clips'].append(nc)
+                added += 1
+                if row['status'] == 'review':
+                    review_cnt += 1
+
+            if target_track in m.get('hidden', []):
+                m['hidden'].remove(target_track)
+            if hasattr(ui, 'commit_ai_batch'):
+                ui.commit_ai_batch(tracks_changed=[target_track], preserve_playhead=True, keep_player_running=True)
+            else:
+                if hasattr(ui, 'tl_actions'):
+                    ui.tl_actions.bump_revision()
+                ui.update()
+            ui.status(f'✓ Đã ghi {added} câu phụ đề vào Track {target_track}')
+        else:
+            review_cnt = sum(1 for r in aligned if r['status'] == 'review')
+
+        tot_s = max(0.01, payload.get('total_dur_ms', 0) / 1000.0)
+        el_s = max(0.01, float(payload['elapsed']))
         return {
             'source': payload['source_name'],
             'model': payload['model_name'],
             'language': payload['detected_lang'],
             'track': target_track,
+            'total_dur_ms': payload.get('total_dur_ms', 0),
             'total': len(aligned),
             'added': added,
+            'short_under_1s': payload.get('short_under_1s', 0),
+            'short_under_05s': payload.get('short_under_05s', 0),
+            'vad_regions_count': payload.get('vad_regions_count', 0),
+            'uncovered_regions': payload.get('uncovered_regions', 0),
+            'recovered_count': payload.get('recovered_count', 0),
+            'duplicates_removed': payload.get('duplicates_removed', 0),
             'review': review_cnt,
+            'speaker_count': payload.get('speaker_count', 0),
+            'overlap_count': payload.get('overlap_count', 0),
             'skipped': skipped,
             'errors': 0,
             'elapsed': payload['elapsed'],
+            'speed_x': round(tot_s / el_s, 2),
+            'audio_quality': payload.get('audio_quality', {}),
+            'wav_path': payload.get('wav_path', ''),
         }
+
+
+def retranscribe_region_sync(ui, model_path, device, wav_path, start_ms, end_ms, lang_code='auto', pad_ms=220):
+    """Re-transcribe ONLY a single suspicious/selected region [start_ms, end_ms] without re-running the whole video (§09, §16)."""
+    if not wav_path or not Path(wav_path).is_file():
+        raise ValueError('Không tìm thấy tệp âm thanh 16kHz để nhận diện lại đoạn này.')
+    rt = AIR.get_runtime(ui)
+    prof = rt.scheduler.recommend_stt_profile(speed_mode='Chính xác', user_device=device)
+    from faster_whisper import WhisperModel
+    dev = prof['device']
+    ctype = prof['compute_type']
+    cache_key = ('fw', model_path, dev, ctype)
+    wm = AIR.GLOBAL_MODELS.get(cache_key) or _MODEL_CACHE.get(cache_key)
+    if wm is None:
+        wm = WhisperModel(model_path, device=dev, compute_type=ctype, local_files_only=True)
+        AIR.GLOBAL_MODELS.put(cache_key, wm, domain='stt', vram_mb=(1800 if dev == 'cuda' else 0))
+        _MODEL_CACHE[cache_key] = wm
+
+    ga = max(0, int(start_ms) - int(pad_ms))
+    gb = max(ga + 150, int(end_ms) + int(pad_ms))
+    lang = None if (not lang_code or lang_code == 'auto') else lang_code
+    with tempfile.TemporaryDirectory(prefix='tunvn_stt_single_') as td:
+        sl = Path(td) / 'region.wav'
+        if not SSE.write_wav_slice(wav_path, sl, ga, gb):
+            return []
+        segs, _ = wm.transcribe(
+            str(sl),
+            language=lang,
+            task='transcribe',
+            beam_size=5,
+            temperature=0.0,
+            word_timestamps=True,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.72,
+        )
+        return STTJobRunner._extract_segments_with_words(segs, offset_ms=ga)
 
 
 class ManualSTTDialog(tk.Toplevel):
@@ -1109,13 +1885,19 @@ class ManualSTTDialog(tk.Toplevel):
 
 
 def open_manual_stt(ui, target_clip=None):
-    """Open or restore singleton 2-Column Manual STT Studio without resetting an active background job."""
+    """Open or restore singleton 2-Column Manual STT Studio with Panel Reuse (<20ms reopen)
+    and zero duplicate jobs while running in background (§03)."""
     import stt_dialog_v2 as SD2
     existing = getattr(ui, 'stt_win', None)
     if existing and existing.winfo_exists():
+        if hasattr(existing, 'on_reopen'):
+            existing.on_reopen(target_clip=target_clip)
         existing.deiconify()
         existing.lift()
-        existing.focus_force()
+        try:
+            existing.focus_force()
+        except Exception:
+            pass
         return existing
     win = SD2.ManualSTTDialog(ui, target_clip=target_clip)
     ui.stt_win = win

@@ -57,19 +57,55 @@ def _save_prefs(d):
 
 
 class OllamaManager:
-    """Thread-safe local Ollama lifecycle, hardware telemetry & model pull manager."""
+    """Thread-safe local Ollama lifecycle, hardware telemetry, keep-alive HTTP & TTL-cached probe manager."""
 
     def __init__(self):
         self._start_lock = threading.Lock()
         self._serve_proc = None
+        self._local = threading.local()
+        self._exe_cache = ('', 0.0)
+        self._svc_cache = (None, 0.0)
+        self._svc_lock = threading.Lock()
 
-    def find_ollama_exe(self) -> str:
-        """Locate ollama.exe via custom saved path, PATH (where.exe), or standard Windows install dirs."""
+    def _get_conn(self, timeout: float):
+        conn = getattr(self._local, 'conn', None)
+        if conn is not None:
+            try:
+                if conn.sock is not None:
+                    conn.timeout = timeout
+                    conn.sock.settimeout(timeout)
+                return conn
+            except Exception:
+                self._reset_conn()
+        conn = http.client.HTTPConnection(OLLAMA_HOST, OLLAMA_PORT, timeout=timeout)
+        self._local.conn = conn
+        return conn
+
+    def _reset_conn(self):
+        conn = getattr(self._local, 'conn', None)
+        self._local.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def invalidate_cache(self):
+        with self._svc_lock:
+            self._svc_cache = (None, 0.0)
+
+    def find_ollama_exe(self, force: bool = False) -> str:
+        """Locate ollama.exe via custom saved path, PATH (where.exe), or standard Windows install dirs (60s TTL)."""
+        now = time.monotonic()
+        if not force and self._exe_cache[1] > now:
+            return self._exe_cache[0]
         saved = (_load_prefs().get('ollama_exe') or '').strip()
         if saved and Path(saved).is_file():
+            self._exe_cache = (saved, now + 60.0)
             return saved
         found = shutil.which('ollama')
         if found and Path(found).is_file():
+            self._exe_cache = (found, now + 60.0)
             return found
         candidates = [
             Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'Ollama' / 'ollama.exe',
@@ -78,52 +114,78 @@ class OllamaManager:
         ]
         for c in candidates:
             if c.is_file():
-                return str(c)
+                s = str(c)
+                self._exe_cache = (s, now + 60.0)
+                return s
+        self._exe_cache = ('', now + 15.0)
         return ''
 
     def set_custom_exe(self, exe_path: str):
         p = _load_prefs()
         p['ollama_exe'] = str(exe_path or '').strip()
         _save_prefs(p)
+        self._exe_cache = ('', 0.0)
+        self.invalidate_cache()
 
     def api_json(self, method: str, path: str, body=None, timeout: float = 4.0):
-        conn = http.client.HTTPConnection(OLLAMA_HOST, OLLAMA_PORT, timeout=timeout)
-        try:
-            payload = json.dumps(body, ensure_ascii=False).encode('utf-8') if body is not None else None
-            hdrs = {'Content-Type': 'application/json'} if payload is not None else {}
-            conn.request(method, path, payload, hdrs)
-            resp = conn.getresponse()
-            raw = resp.read()
-            if resp.status == 200 and not raw:
-                return {}
+        payload = json.dumps(body, ensure_ascii=False).encode('utf-8') if body is not None else None
+        hdrs = {'Connection': 'keep-alive'}
+        if payload is not None:
+            hdrs['Content-Type'] = 'application/json'
+        last_exc = None
+        for attempt in range(2):
+            conn = self._get_conn(timeout=timeout)
             try:
-                data = json.loads(raw.decode('utf-8', errors='replace')) if raw else {}
-            except ValueError as ve:
-                raise OllamaError('port_occupied', f'Cổng 11434 phản hồi không phải Ollama (HTTP {resp.status}).') from ve
-            if resp.status >= 400 or (isinstance(data, dict) and data.get('error')):
-                err_txt = str((data.get('error') if isinstance(data, dict) else '') or f'HTTP {resp.status}')
-                low = err_txt.lower()
-                if 'not found' in low or 'pull' in low:
-                    raise OllamaError('model_missing', f'Model chưa được cài trên Ollama: {err_txt}')
-                if any(k in low for k in ('memory', 'out of memory', 'vram', 'allocate', 'oom')):
-                    raise OllamaError('oom', f'Không đủ RAM/VRAM để nạp model: {err_txt}')
-                raise OllamaError('api_error', err_txt[:260])
-            return data
-        except OllamaError:
-            raise
-        except TimeoutError as exc:
-            raise OllamaError('timeout', 'Ollama phản hồi quá thời gian chờ.') from exc
-        except (OSError, http.client.HTTPException) as exc:
-            exe = self.find_ollama_exe()
-            if not exe:
-                raise OllamaError('not_installed', 'Máy tính chưa cài đặt Ollama (không tìm thấy ollama.exe).') from exc
-            raise OllamaError('not_running', 'Dịch vụ Ollama chưa khởi động tại 127.0.0.1:11434.') from exc
-        finally:
-            conn.close()
-
-    def check_service(self, timeout: float = 3.5) -> dict:
-        """Honest live health check: version, installed models, running /api/ps device."""
+                conn.request(method, path, payload, hdrs)
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.will_close:
+                    self._reset_conn()
+                if resp.status == 200 and not raw:
+                    return {}
+                try:
+                    data = json.loads(raw.decode('utf-8', errors='replace')) if raw else {}
+                except ValueError as ve:
+                    raise OllamaError('port_occupied', f'Cổng 11434 phản hồi không phải Ollama (HTTP {resp.status}).') from ve
+                if resp.status >= 400 or (isinstance(data, dict) and data.get('error')):
+                    err_txt = str((data.get('error') if isinstance(data, dict) else '') or f'HTTP {resp.status}')
+                    low = err_txt.lower()
+                    if 'not found' in low or 'pull' in low:
+                        raise OllamaError('model_missing', f'Model chưa được cài trên Ollama: {err_txt}')
+                    if any(k in low for k in ('memory', 'out of memory', 'vram', 'allocate', 'oom')):
+                        raise OllamaError('oom', f'Không đủ RAM/VRAM để nạp model: {err_txt}')
+                    raise OllamaError('api_error', err_txt[:260])
+                return data
+            except OllamaError:
+                raise
+            except (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
+                # Stale keep-alive socket — transparently reconnect once
+                self._reset_conn()
+                last_exc = exc
+                if attempt == 0:
+                    continue
+                break
+            except TimeoutError as exc:
+                self._reset_conn()
+                raise OllamaError('timeout', 'Ollama phản hồi quá thời gian chờ.') from exc
+            except (OSError, http.client.HTTPException) as exc:
+                self._reset_conn()
+                last_exc = exc
+                break
         exe = self.find_ollama_exe()
+        if not exe:
+            raise OllamaError('not_installed', 'Máy tính chưa cài đặt Ollama (không tìm thấy ollama.exe).') from last_exc
+        raise OllamaError('not_running', 'Dịch vụ Ollama chưa khởi động tại 127.0.0.1:11434.') from last_exc
+
+    def check_service(self, timeout: float = 3.5, max_age_s: float = 0.0, force: bool = False) -> dict:
+        """Honest live health check with optional TTL cache (version, installed models, /api/ps device)."""
+        now = time.monotonic()
+        if not force and max_age_s > 0.0:
+            with self._svc_lock:
+                cached, ts = self._svc_cache
+                if cached is not None and (now - ts) <= max_age_s:
+                    return dict(cached)
+        exe = self.find_ollama_exe(force=force)
         try:
             ver_j = self.api_json('GET', '/api/version', timeout=timeout)
             ver = str(ver_j.get('version') or '')
@@ -155,17 +217,20 @@ class OllamaManager:
                             device_label = 'CPU'
             except Exception:
                 pass
-            return {
+            res = {
                 'running': True, 'installed_exe': bool(exe), 'exe': exe,
                 'version': ver, 'models': installed, 'running_models': running_models,
                 'device_label': device_label, 'error_kind': '', 'error_msg': '',
             }
         except OllamaError as oe:
-            return {
+            res = {
                 'running': False, 'installed_exe': bool(exe), 'exe': exe,
                 'version': '', 'models': {}, 'running_models': [],
                 'device_label': 'Chưa kết nối', 'error_kind': oe.kind, 'error_msg': str(oe),
             }
+        with self._svc_lock:
+            self._svc_cache = (dict(res), time.monotonic())
+        return res
 
     def start_service(self, timeout_s: float = 30.0) -> dict:
         """Silently start `ollama serve` on loopback 127.0.0.1:11434 (no CMD window, no duplicate procs)."""
@@ -263,6 +328,7 @@ class OllamaManager:
 
     def delete_model(self, model_id: str):
         self.api_json('DELETE', '/api/delete', {'name': model_id}, timeout=15.0)
+        self.invalidate_cache()
 
 
 OLLAMA = OllamaManager()

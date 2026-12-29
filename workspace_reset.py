@@ -240,6 +240,11 @@ def reset_workspace(ui, clear_media=False, show_toast=True):
 
         # STEP 04: Cancel all active AI / Export / STT / TTS background workers cleanly
         ui.busy = False
+        if hasattr(ui, 'ai_runtime') and ui.ai_runtime is not None:
+            try:
+                ui.ai_runtime.cancel_all()
+            except Exception:
+                pass
         for attr in ('stt_win', 'translator_win', 'voice_win', 'export_win'):
             win = getattr(ui, attr, None)
             if win is not None:
