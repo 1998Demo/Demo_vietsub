@@ -14,6 +14,7 @@ from tkinter import colorchooser, ttk
 import font_manager
 import lettering as L
 from studio_core import TEXT, subtitles
+import text_case_engine as TCE
 
 STYLE_SYNC_PREFS_PATH = Path.home() / '.dm_editor' / 'style_sync_prefs.json'
 
@@ -243,7 +244,7 @@ class LiveSubtitleStylePanel(tk.Frame):
         self._bg_role = 'main_panel_bg'
         self.tm.register(self, bg='main_panel_bg')
 
-        self._active_tab = 'text'  # 'sub' | 'text' | 'fx'
+        self._active_tab = 'basic'  # 'basic' | 'case' | 'fx' | 'motion'
         self._font_popup = None
         self._hover_restore = None
         self._photo_refs = []
@@ -254,18 +255,28 @@ class LiveSubtitleStylePanel(tk.Frame):
         self._adv_pos_open = True
         self._drag_origin = {}
         self._panel_expanded = False
+        # Text Case state (§03–§06)
+        self._case_mode = None
+        self._case_scope = 'track'
+        self._case_preview_clip_id = None
+        self._case_base_text = None
+        self._case_tip_win = None
+        self._case_tip_tok = None
+        self._case_protect_terms = True
         if not hasattr(self.ui, 'default_sub_style'):
             self.ui.default_sub_style = L.default('subtitle')
 
-        # ---------- FIXED HEADER (§02) ----------
+        # ---------- FIXED HEADER (§01) ----------
         hdr = tk.Frame(self, bg=p['main_panel_bg'], padx=10, pady=8)
         hdr.pack(fill='x')
         self._hdr = hdr
+        tk.Label(hdr, text='Tt', bg=p['main_panel_bg'], fg=p['accent'],
+                 font=('Segoe UI Bold', -14)).pack(side='left', padx=(0, 6))
         tk.Label(hdr, text='Phụ đề & Văn bản', bg=p['main_panel_bg'], fg=p['text_primary'],
                  font=('Segoe UI Semibold', -14)).pack(side='left')
         for ic, tip, fn in [
-            ('⤡', 'Thu gọn panel', lambda: self._resize_panel(265)),
-            ('⤢', 'Mở rộng panel', lambda: self._resize_panel(390)),
+            ('⤡', 'Thu gọn panel', lambda: self._resize_panel(280)),
+            ('⤢', 'Mở rộng panel', lambda: self._resize_panel(380)),
             ('↺', 'Đặt lại định dạng mặc định', self._reset_format),
         ]:
             b = tk.Button(hdr, text=ic, command=fn, bg=p['main_panel_bg'], fg=p['text_secondary'],
@@ -278,17 +289,16 @@ class LiveSubtitleStylePanel(tk.Frame):
             except Exception:
                 pass
 
-        # ---------- FIXED 5-TAB BAR (§03) ----------
+        # ---------- FIXED 4-TAB BAR (§01) ----------
         self._tab_bar = tk.Frame(self, bg=p['main_panel_bg'], padx=6)
         self._tab_bar.pack(fill='x')
         self._tab_btns = {}
         self._tab_lines = {}
         tabs_spec = [
-            ('sub', 'Phụ đề'),
-            ('text', 'Văn bản'),
+            ('basic', 'Cơ bản'),
+            ('case', 'Kiểu chữ'),
             ('fx', 'Hiệu ứng'),
-            ('trans', 'Dịch'),
-            ('stt', 'STT'),
+            ('motion', 'Chuyển động'),
         ]
         for tk_key, tk_lbl in tabs_spec:
             col = tk.Frame(self._tab_bar, bg=p['main_panel_bg'])
@@ -334,6 +344,9 @@ class LiveSubtitleStylePanel(tk.Frame):
 
     def _select_tab(self, key):
         self._close_font_popup()
+        self._hide_case_tooltip()
+        # Backward-compat aliases
+        key = {'text': 'basic', 'sub': 'case'}.get(key, key)
         c = self._active_sub()
         if key == 'trans':
             self.ui.tl_actions.open_translate_subtitle_dialog(c)
@@ -472,10 +485,14 @@ class LiveSubtitleStylePanel(tk.Frame):
         f = self.inner
         c = self._active_sub()
 
-        if self._active_tab == 'sub':
+        if self._active_tab == 'case':
+            self._render_case_block(f, c, p)
+            self._divider(f, pady=6)
             self._render_subtitle_tab(f, c, p)
         elif self._active_tab == 'fx':
             self._render_effects_tab(f, c, p)
+        elif self._active_tab == 'motion':
+            self._render_motion_tab(f, c, p)
         else:
             self._render_text_tab(f, c, p)
 
@@ -778,55 +795,291 @@ class LiveSubtitleStylePanel(tk.Frame):
                   font=('Segoe UI Semibold', -10)).pack(side='left', fill='x', expand=True, padx=(3, 0))
 
     # =========================================================================
-    # TAB 2: VĂN BẢN (§06–§15, matching reference mockup!)
+    # 5 COMPACT CASE ICONS BLOCK (§03–§07: [AA] [aa] [Aa.] [Aa Aa] [aA])
+    # =========================================================================
+    def _hide_case_tooltip(self):
+        tok = getattr(self, '_case_tip_tok', None)
+        if tok:
+            try:
+                self.after_cancel(tok)
+            except Exception:
+                pass
+            self._case_tip_tok = None
+        tw = getattr(self, '_case_tip_win', None)
+        if tw is not None:
+            try:
+                tw.destroy()
+            except Exception:
+                pass
+            self._case_tip_win = None
+
+    def _schedule_case_tooltip(self, widget, tip_text: str):
+        self._hide_case_tooltip()
+        def _show():
+            self._case_tip_tok = None
+            if not widget.winfo_exists():
+                return
+            p = self.tm.colors
+            tw = tk.Toplevel(self.ui.r, bg=p['border_primary'])
+            tw.overrideredirect(True)
+            tw.attributes('-topmost', True)
+            tk.Label(tw, text=tip_text, bg=p['modal_bg'], fg=p['text_primary'],
+                     font=('Segoe UI', -11), padx=8, pady=4).pack(padx=1, pady=1)
+            x = widget.winfo_rootx()
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            tw.geometry(f'+{x}+{y}')
+            self._case_tip_win = tw
+        self._case_tip_tok = self.after(350, _show)
+
+    def _restore_case_preview_if_needed(self):
+        """Restore un-applied live case preview back to original text cleanly."""
+        cid = getattr(self, '_case_preview_clip_id', None)
+        base_t = getattr(self, '_case_base_text', None)
+        if cid and base_t is not None:
+            for cl in self.ui.m.get('clips', []):
+                if cl.get('id') == cid:
+                    cl['text'] = base_t
+                    break
+        self._case_preview_clip_id = None
+        self._case_base_text = None
+
+    def _render_case_block(self, f, c, p):
+        """Render the exact 'Aa Đổi kiểu chữ' card matching reference mockup:
+        - Single horizontal row of 5 compact icon buttons: [AA] [aa] [Aa.] [Aa Aa] [aA]
+        - Scope row: Áp dụng cho [Toàn bộ Track ▼] [39 câu]
+        - Live Preview strip + [Áp dụng kiểu chữ] accent button."""
+        card = tk.Frame(f, bg=p['secondary_panel_bg'], padx=10, pady=10,
+                        highlightthickness=1, highlightbackground=p['border_secondary'])
+        card.pack(fill='x', pady=(0, 8))
+
+        # Card Header
+        ch = tk.Frame(card, bg=p['secondary_panel_bg'])
+        ch.pack(fill='x', pady=(0, 8))
+        tk.Label(ch, text='Aa', bg=p['secondary_panel_bg'], fg=p['accent'],
+                 font=('Segoe UI Bold', -13)).pack(side='left', padx=(0, 6))
+        tk.Label(ch, text='Đổi kiểu chữ', bg=p['secondary_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13)).pack(side='left')
+
+        # If clip changed, reset base snapshot cleanly
+        if c and self._case_preview_clip_id != c['id']:
+            self._case_base_text = c.get('text', '')
+            self._case_preview_clip_id = c['id']
+
+        base_txt = (self._case_base_text if (c and self._case_base_text is not None) else (c.get('text', '') if c else ''))
+        is_disabled = (c is None)
+
+        # EXACT 5 COMPACT CASE ICONS ON ONE HORIZONTAL ROW (§03)
+        row5 = tk.Frame(card, bg=p['secondary_panel_bg'])
+        row5.pack(fill='x', pady=(0, 8))
+        for i in range(5):
+            row5.columnconfigure(i, weight=1, uniform='case5')
+
+        case_btns = {}
+        preview_lbl_ref = [None]
+        apply_btn_ref = [None]
+
+        def _update_case_visuals():
+            for m_key, b_w in case_btns.items():
+                sel = (self._case_mode == m_key)
+                if is_disabled:
+                    b_w.configure(bg=p['input_bg'], fg=p['text_disabled'],
+                                  highlightbackground=p['border_secondary'])
+                elif sel:
+                    b_w.configure(bg=p['accent'], fg=p['active_button_text'],
+                                  highlightbackground=p['accent'])
+                else:
+                    b_w.configure(bg=p['card_bg'], fg=p['text_primary'],
+                                  highlightbackground=p['border_primary'])
+            if preview_lbl_ref[0] is not None and preview_lbl_ref[0].winfo_exists():
+                shown_txt = TCE.transform_text_case(base_txt, self._case_mode, protect_terms=self._case_protect_terms) if self._case_mode else base_txt
+                preview_lbl_ref[0].configure(text=(shown_txt.replace('\n', ' ') or 'Chưa có nội dung'))
+
+        def _on_pick_case(m_key):
+            if is_disabled or c is None:
+                return
+            self._hide_case_tooltip()
+            self._case_mode = m_key
+            # Always transform from original base_txt (never compound!) and live-preview on Player (§06)
+            new_prev = TCE.transform_text_case(base_txt, m_key, protect_terms=self._case_protect_terms)
+            c['text'] = new_prev
+            if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                self.ui._render_subtitle_overlay_live(dragging_clip=c)
+            else:
+                self.ui._draw_overlays(dragging_clip=c)
+            _update_case_visuals()
+
+        for col_i, (m_key, icon_txt, tip_vi) in enumerate(TCE.CASE_MODES):
+            sel = (self._case_mode == m_key) and not is_disabled
+            btn = tk.Button(
+                row5, text=icon_txt,
+                command=lambda mk=m_key: _on_pick_case(mk),
+                bg=p['accent'] if sel else (p['input_bg'] if is_disabled else p['card_bg']),
+                fg=p['active_button_text'] if sel else (p['text_disabled'] if is_disabled else p['text_primary']),
+                activebackground=p['accent_hover'], activeforeground=p['active_button_text'],
+                highlightthickness=1, highlightbackground=p['accent'] if sel else p['border_primary'],
+                bd=0, height=1, pady=7,
+                cursor='arrow' if is_disabled else 'hand2',
+                state='disabled' if is_disabled else 'normal',
+                font=('Segoe UI Bold', -14 if len(icon_txt) <= 3 else -12),
+            )
+            btn.grid(row=0, column=col_i, sticky='ew', padx=(0 if col_i == 0 else 3, 0 if col_i == 4 else 3))
+            btn.bind('<Enter>', lambda _e, w0=btn, t0=tip_vi, mk=m_key: (
+                w0.configure(bg=p['hover_bg']) if (not is_disabled and self._case_mode != mk) else None,
+                self._schedule_case_tooltip(w0, t0),
+            ))
+            btn.bind('<Leave>', lambda _e, w0=btn, mk=m_key: (
+                w0.configure(bg=p['card_bg']) if (not is_disabled and self._case_mode != mk) else None,
+                self._hide_case_tooltip(),
+            ))
+            case_btns[m_key] = btn
+
+        # Compact Scope Row: Áp dụng cho  [ Toàn bộ Track ▼ ]  [ 39 câu ] (§05)
+        sc_row = tk.Frame(card, bg=p['secondary_panel_bg'])
+        sc_row.pack(fill='x', pady=(0, 8))
+        tk.Label(sc_row, text='Áp dụng cho', bg=p['secondary_panel_bg'], fg=p['text_secondary'],
+                 font=('Segoe UI', -11)).pack(side='left', padx=(0, 6))
+        rev_sc = {v: lbl for lbl, v in TCE.CASE_SCOPE_OPTIONS}
+        v_csc = tk.StringVar(value=rev_sc.get(self._case_scope, 'Toàn bộ Track'))
+        cb_csc = ttk.Combobox(sc_row, textvariable=v_csc, values=[x[0] for x in TCE.CASE_SCOPE_OPTIONS],
+                              state='readonly', width=15)
+        cb_csc.pack(side='left', fill='x', expand=True, padx=(0, 6))
+
+        cnt_lbl = tk.Label(sc_row, text='0 câu', bg=p['input_bg'], fg=p['text_primary'],
+                           font=('Segoe UI Semibold', -10), padx=7, pady=3)
+        cnt_lbl.pack(side='right')
+
+        def _refresh_case_count(*_):
+            sc_key = dict(TCE.CASE_SCOPE_OPTIONS).get(v_csc.get(), 'track')
+            self._case_scope = sc_key
+            tgts, _sk = TCE.resolve_case_targets(
+                self.ui.m.get('clips', []), c, sc_key,
+                selected_ids=getattr(self.ui, 'ids', set()),
+                locked_tracks=self.ui.m.get('locked', []),
+            )
+            cnt_lbl.configure(text=f'{len(tgts)} câu')
+
+        cb_csc.bind('<<ComboboxSelected>>', _refresh_case_count)
+        _refresh_case_count()
+
+        # Live Preview Strip (matches golden preview bar in reference screenshot!)
+        prev_box = tk.Frame(card, bg=p['input_bg'], padx=8, pady=7,
+                            highlightthickness=1, highlightbackground=p['border_secondary'])
+        prev_box.pack(fill='x', pady=(0, 8))
+        init_prev = TCE.transform_text_case(base_txt, self._case_mode, protect_terms=self._case_protect_terms) if self._case_mode else base_txt
+        prev_lbl = tk.Label(prev_box, text=(init_prev.replace('\n', ' ') or 'Chưa có phụ đề'),
+                            bg=p['input_bg'], fg=c['style'].get('color', '#FFE344') if c else p['text_muted'],
+                            font=('Segoe UI Bold', -12), anchor='center', wraplength=240)
+        prev_lbl.pack(fill='x')
+        preview_lbl_ref[0] = prev_lbl
+
+        # Single-click [ Áp dụng kiểu chữ ] button (§06)
+        def _commit_case_apply():
+            if is_disabled or c is None:
+                return
+            mode_to_use = self._case_mode or 'upper'
+            # Restore live preview clip to base_txt before batch so Delta Undo records exact original old_txt!
+            base_map = {c['id']: base_txt}
+            c['text'] = base_txt
+            n_upd, n_skip = TCE.apply_case_batch(
+                self.ui, c, mode_to_use, scope=self._case_scope,
+                protect_terms=self._case_protect_terms, base_override=base_map,
+            )
+            self._case_base_text = c.get('text', '')
+            self._case_preview_clip_id = c['id']
+            if hasattr(self.ui, 'schedule_draw'):
+                self.ui.schedule_draw()
+            else:
+                self.ui.draw()
+            if hasattr(self.ui, '_render_subtitle_overlay_live'):
+                self.ui._render_subtitle_overlay_live(dragging_clip=c)
+            else:
+                self.ui._draw_overlays(dragging_clip=c)
+            if hasattr(self, '_txt_s2') and self._txt_s2.winfo_exists():
+                self._txt_s2.delete('1.0', 'end')
+                self._txt_s2.insert('1.0', c.get('text', ''))
+                self._txt_s2.edit_modified(False)
+            msg = f'✓ Đã cập nhật {n_upd}/{n_upd} câu phụ đề' + (f' (bỏ qua {n_skip} câu khóa)' if n_skip else '')
+            self.ui.status(msg)
+            _update_case_visuals()
+
+        b_apply = tk.Button(
+            card, text='Áp dụng kiểu chữ', command=_commit_case_apply,
+            bg=p['accent'] if not is_disabled else p['input_bg'],
+            fg=p['active_button_text'] if not is_disabled else p['text_disabled'],
+            activebackground=p['accent_hover'], activeforeground=p['active_button_text'],
+            bd=0, pady=7, cursor='arrow' if is_disabled else 'hand2',
+            state='disabled' if is_disabled else 'normal',
+            font=('Segoe UI Semibold', -12),
+        )
+        b_apply.pack(fill='x')
+        apply_btn_ref[0] = b_apply
+
+    def _render_motion_tab(self, f, c, p):
+        """Tab 4: Chuyển động — quick motion effects + direction + speed + position."""
+        self._render_effects_tab(f, c, p)
+
+    # =========================================================================
+    # TAB 1: CƠ BẢN (Nội dung + 5 Icon Đổi kiểu chữ + Định dạng — Reference 1:1!)
     # =========================================================================
     def _render_text_tab(self, f, c, p):
         if not c:
             self._render_empty_state(f, p)
+            self._render_case_block(f, None, p)
             self._render_text_controls(f, None, self.ui.default_sub_style, p)
             return
 
-        # A. Scope Bar (§18)
-        srow = tk.Frame(f, bg=p['main_panel_bg'])
-        srow.pack(fill='x', pady=(0, 3))
-        tk.Label(srow, text='Áp dụng', width=9, anchor='w', bg=p['main_panel_bg'], fg=p['text_secondary'],
-                 font=('Segoe UI', -11)).pack(side='left')
-        rev_scope = {v: lbl for lbl, v in SCOPE_MAP}
-        self._v_scope = tk.StringVar(
-            value=rev_scope.get(getattr(self.ui, 'style_scope', 'track'), 'Toàn bộ Track')
+        # A. Nội dung Header + Track Pill Badge (S1/S2/T1) + Char/Line Count + Copy/Undo (§02)
+        nh = tk.Frame(f, bg=p['main_panel_bg'])
+        nh.pack(fill='x', pady=(0, 4))
+        tk.Label(nh, text='Nội dung', bg=p['main_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13)).pack(side='left')
+        cur_txt = c.get('text', '')
+        cnt_meta = tk.Label(
+            nh, text=f"{len(cur_txt)} ký tự • {max(1, cur_txt.count(chr(10)) + 1)} dòng",
+            bg=p['main_panel_bg'], fg=p['text_muted'], font=('Segoe UI', -10),
         )
-        sc_cb = ttk.Combobox(srow, textvariable=self._v_scope, values=[x[0] for x in SCOPE_MAP], state='readonly')
-        sc_cb.pack(side='left', fill='x', expand=True)
+        cnt_meta.pack(side='right')
 
-        def _on_scope(_e=None):
-            sc = dict(SCOPE_MAP)[self._v_scope.get()]
-            self.ui.set_style_scope(sc)
-            self.render()
-        sc_cb.bind('<<ComboboxSelected>>', _on_scope)
+        edit_row = tk.Frame(f, bg=p['input_bg'], padx=6, pady=5,
+                            highlightthickness=1, highlightbackground=p['border_secondary'])
+        edit_row.pack(fill='x', pady=(0, 8))
+        tk.Label(edit_row, text=c.get('k', 'S2'), bg=p['accent'], fg=p['active_button_text'],
+                 font=('Segoe UI Bold', -10), padx=6, pady=2).pack(side='left', anchor='n', padx=(0, 6), pady=2)
 
-        tgt_list, _sk = resolve_style_targets(self.ui, c)
-        scope_msg = f'Áp dụng cho {len(tgt_list)} câu phụ đề'
-        self.sync_status_lbl = tk.Label(
-            f, text=scope_msg, bg=p['main_panel_bg'], fg=p.get('status_ok', p['accent']),
-            font=('Segoe UI', -10), anchor='w',
-        )
-        self.sync_status_lbl.pack(fill='x', pady=(0, 6))
-
-        # B. Active Text Multiline Editor (live unlocked)
-        t_live = tk.Text(f, height=2, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
-                         bd=0, highlightthickness=1, highlightbackground=p['border_secondary'],
-                         padx=8, pady=6, wrap='word', undo=True, font=('Segoe UI Semibold', -12))
-        t_live.pack(fill='x', pady=(0, 8))
-        t_live.insert('1.0', c.get('text', ''))
+        t_live = tk.Text(edit_row, height=2, bg=p['input_bg'], fg=p['text_primary'], insertbackground=p['text_primary'],
+                         bd=0, highlightthickness=0, padx=2, pady=2, wrap='word', undo=True,
+                         font=('Segoe UI Semibold', -12))
+        t_live.pack(side='left', fill='x', expand=True)
+        t_live.insert('1.0', cur_txt)
         t_live.edit_modified(False)
         self._txt_s2 = t_live
 
-        def _on_live(_e=None, cl=c, w=t_live):
+        def _copy_cur():
+            self.clipboard_clear()
+            self.clipboard_append(t_live.get('1.0', 'end-1c'))
+            self.ui.status('✓ Đã sao chép nội dung phụ đề')
+
+        tk.Button(edit_row, text='↶', command=lambda: self.ui.history(False), bg=p['input_bg'],
+                  fg=p['text_secondary'], bd=0, padx=3, cursor='hand2', font=('Segoe UI', -11)).pack(side='right', anchor='n')
+        tk.Button(edit_row, text='⧉', command=_copy_cur, bg=p['input_bg'],
+                  fg=p['text_secondary'], bd=0, padx=3, cursor='hand2', font=('Segoe UI', -11)).pack(side='right', anchor='n')
+
+        def _on_live(_e=None, cl=c, w=t_live, ml=cnt_meta):
             if w.edit_modified():
                 w.edit_modified(False)
-                self.ui.edit(cl, 'text', w.get('1.0', 'end-1c'))
+                val = w.get('1.0', 'end-1c')
+                self._case_base_text = val
+                self._case_preview_clip_id = cl['id']
+                ml.configure(text=f"{len(val)} ký tự • {max(1, val.count(chr(10)) + 1)} dòng")
+                self.ui.edit(cl, 'text', val)
         t_live.bind('<<Modified>>', _on_live)
 
+        # B. 5 Compact Case Icons Card (§03–§06)
+        self._render_case_block(f, c, p)
+
+        # C. Định dạng (10 curated fonts, B/I/U/S, Cỡ chữ, Căn lề, Màu chữ, Viền, Bóng, Nền, Vị trí)
+        tk.Label(f, text='Định dạng', bg=p['main_panel_bg'], fg=p['text_primary'],
+                 font=('Segoe UI Semibold', -13), anchor='w').pack(fill='x', pady=(2, 4))
         self._render_text_controls(f, c, c['style'], p)
 
     def _render_text_controls(self, f, c, st, p):

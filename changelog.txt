@@ -182,3 +182,6 @@
 
 ## v5.22.0 (2026-12-29 07:24:49)
 - fix(resources): restore direct model downloads, background installation and automatic recovery
+
+## v5.23.0 (2026-12-29 07:33:21)
+- feat: modernize TunVN subtitle and text editor with five compact case icons and optimized live preview
