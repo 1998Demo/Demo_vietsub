@@ -233,3 +233,24 @@
 
 ## v5.32.0 (2026-12-29 17:09:11)
 - feat: add Smart One Line subtitle engine, PIL width measurement, auto-condense, WrapStyle 2 export parity and UI controls
+
+## v5.33.0 (2026-12-29 17:21:16)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 17:22:42)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 17:28:16)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 17:29:51)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 17:32:42)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 20:03:05)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer
+
+## v5.33.0 (2026-12-29 20:04:45)
+- perf: add 7-state ModelManager, CUDA OOM recovery, CPU thread budgets, model inventory/quarantine cleanup and System Center optimizer

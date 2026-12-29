@@ -1670,3 +1670,150 @@ class SystemDownloadManager:
         for ev in list(self._cancel_flags.values()):
             ev.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+# ── MODEL INVENTORY, SAFE QUARANTINE CLEANUP & COMPATIBILITY REPORT (§01, §12, §13)
+_MODEL_CLASSIFICATION = {
+    'stt_whisper/whisper-large-v3-turbo': ('A', 'Model STT chính / cân bằng (Faster-Whisper Turbo)'),
+    'stt_whisper/faster-whisper-large-v3': ('B', 'Model STT đối chứng chính xác cao'),
+    'stt_whisper/faster-whisper-medium': ('C', 'Model STT tùy chọn cấu hình trung bình'),
+    'stt_whisper/faster-whisper-small': ('C', 'Model STT nhẹ tùy chọn cho CPU'),
+    'stt_whisper/faster-whisper-base': ('D', 'Model STT cũ/nhỏ (có thể gỡ nếu không dùng)'),
+    'stt_whisper/faster-whisper-tiny': ('D', 'Model STT nháp cũ (có thể gỡ nếu không dùng)'),
+    'stt_whisper/kotoba-whisper-v2': ('C', 'Model STT chuyên tiếng Nhật (tùy chọn)'),
+    'stt_qwen/Qwen3-ASR-1.7B': ('A', 'Model STT chính Qwen3-ASR 1.7B'),
+    'stt_qwen/Qwen3-ASR-0.6B': ('A', 'Model STT nhanh Qwen3-ASR 0.6B'),
+    'stt_qwen/Qwen3-ForcedAligner-0.6B': ('A', 'Model căn chỉnh timestamp Qwen3'),
+    'stt_funasr/funasr-sensevoice': ('B', 'Model đối chiếu tiếng Trung SenseVoiceSmall'),
+    'stt_funasr/funasr-paraformer-zh': ('D', 'Model FunASR cũ (đã có SenseVoice/Whisper thay thế)'),
+    'stt_funasr/funasr-fsmn-vad': ('D', 'VAD cũ (đã thay bằng Silero VAD ONNX)'),
+    'diarization/silero-vad-onnx': ('A', 'Model phát hiện giọng nói chính Silero VAD ONNX'),
+    'diarization/pyannote-seg3-onnx': ('C', 'Model phân đoạn người nói Pyannote ONNX (tùy chọn)'),
+    'diarization/campp-speaker-onnx': ('C', 'Model nhận diện giọng nói CAM++ ONNX (tùy chọn)'),
+    'ocr/rapidocr-zh': ('A', 'OCR chính ngoại tuyến RapidOCR ONNX'),
+    'ocr/rapidocr-multilingual': ('C', 'OCR đa ngôn ngữ tùy chọn'),
+    'ocr/tessdata': ('B', 'Gói ngôn ngữ Tesseract OCR dự phòng'),
+    'audio_sep/htdemucs-onnx': ('C', 'Tách nhạc nền Demucs ONNX (chỉ tải khi tách nhạc)'),
+    'audio_sep/mdxnet-models': ('D', 'Model tách nhạc cũ MDX-Net (đã có HTDemucs)'),
+    'inpainting/lama': ('C', 'Xóa phụ đề tĩnh Big-LaMa (tùy chọn)'),
+    'inpainting/sttn': ('C', 'Xóa phụ đề video STTN (tùy chọn)'),
+    'upscale': ('C', 'Nâng cấp độ nét Real-ESRGAN (tùy chọn)'),
+    'tts/piper': ('B', 'Lồng tiếng offline dự phòng Piper ONNX'),
+}
+
+
+def inventory_local_models(models_root: Path = None) -> dict:
+    """Scan TunVN-owned models directory ONLY (never touches Ollama/HF cache/user projects) (§01, §12)."""
+    root = Path(models_root) if models_root else version_info.get_models_root()
+    items = []
+    total_mb = 0.0
+    redundant_mb = 0.0
+    if root.is_dir():
+        for sub in sorted(root.iterdir()):
+            if not sub.is_dir() or sub.name.startswith('_'):
+                continue
+            for child in sorted(sub.iterdir()):
+                rel = f'{sub.name}/{child.name}'
+                if child.is_dir():
+                    sz_mb = sum(p.stat().st_size for p in child.rglob('*') if p.is_file()) / (1024 * 1024)
+                else:
+                    sz_mb = child.stat().st_size / (1024 * 1024)
+                # Detect partial / corrupt downloads (.part / .tmp / 0-byte)
+                if child.suffix.lower() in ('.part', '.tmp') or (child.is_file() and sz_mb == 0.0):
+                    cat, note = 'F', 'Tệp tải dở / tạm lỗi (an toàn để dọn)'
+                else:
+                    cat, note = _MODEL_CLASSIFICATION.get(rel, _MODEL_CLASSIFICATION.get(sub.name, ('C', 'Tài nguyên tùy chọn')))
+                total_mb += sz_mb
+                if cat in ('D', 'E', 'F'):
+                    redundant_mb += sz_mb
+                items.append({
+                    'rel': rel, 'path': str(child), 'size_mb': round(sz_mb, 2),
+                    'category': cat, 'note': note, 'tunvn_owned': True,
+                })
+    return {
+        'models_root': str(root),
+        'items': items,
+        'total_mb': round(total_mb, 1),
+        'redundant_mb': round(redundant_mb, 1),
+        'counts': {c: sum(1 for x in items if x['category'] == c) for c in ('A', 'B', 'C', 'D', 'E', 'F')},
+    }
+
+
+def cleanup_redundant_tunvn_models(models_root: Path = None, dry_run: bool = True) -> dict:
+    """Safely move ONLY verified TunVN-owned redundant/corrupt files (categories D/F) into
+    recoverable `models/_quarantine/` — NEVER deletes Ollama, HF cache, CUDA, FFmpeg or user projects (§12)."""
+    inv = inventory_local_models(models_root)
+    root = Path(inv['models_root'])
+    q_dir = root / '_quarantine'
+    candidates = [x for x in inv['items'] if x['category'] in ('D', 'F') and x.get('tunvn_owned')]
+    moved = []
+    freed_mb = 0.0
+    if not dry_run and candidates:
+        q_dir.mkdir(parents=True, exist_ok=True)
+        for item in candidates:
+            src = Path(item['path'])
+            if not src.exists():
+                continue
+            dst = q_dir / item['rel'].replace('/', '_')
+            if dst.exists():
+                dst = q_dir / f"{dst.name}_{int(time.time())}"
+            try:
+                shutil.move(str(src), str(dst))
+                moved.append({'rel': item['rel'], 'size_mb': item['size_mb'], 'quarantine_path': str(dst)})
+                freed_mb += float(item['size_mb'])
+                log_resource_event('resource', 'QUARANTINE_MOVED', item['rel'], f'{item["size_mb"]}MB -> {dst}')
+            except Exception as exc:
+                log_resource_event('resource', 'QUARANTINE_SKIP', item['rel'], str(exc)[:160])
+    else:
+        moved = [{'rel': x['rel'], 'size_mb': x['size_mb'], 'quarantine_path': ''} for x in candidates]
+        freed_mb = sum(float(x['size_mb']) for x in candidates)
+    return {
+        'dry_run': bool(dry_run),
+        'candidates_count': len(candidates),
+        'moved_count': len(moved),
+        'freed_mb': round(freed_mb, 1),
+        'quarantine_dir': str(q_dir),
+        'items': moved,
+    }
+
+
+def hardware_compatibility_report() -> dict:
+    """Real hardware & runtime compatibility report (CPU, RAM, GPU, VRAM, CUDA, CTranslate2, ONNX, FFmpeg) (§08, §13)."""
+    import psutil
+    import ai_runtime_core as AIR
+    vm = psutil.virtual_memory()
+    gpu_name, vram_tot, vram_free = 'Không có GPU NVIDIA', 0, 0
+    try:
+        out = subprocess.check_output(
+            ['nvidia-smi', '--query-gpu=name,memory.total,memory.free', '--format=csv,noheader,nounits'],
+            text=True, timeout=4, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).strip().splitlines()
+        if out:
+            parts = [x.strip() for x in out[0].split(',')]
+            gpu_name = parts[0]
+            vram_tot = int(float(parts[1])) if len(parts) > 1 else 0
+            vram_free = int(float(parts[2])) if len(parts) > 2 else 0
+    except Exception:
+        pass
+    ct2_cuda = False
+    try:
+        import ctranslate2
+        ct2_cuda = int(ctranslate2.get_cuda_device_count()) > 0
+    except Exception:
+        pass
+    ort_ok = importlib.util.find_spec('onnxruntime') is not None
+    ff_ok = bool(shutil.which('ffmpeg'))
+    m_stats = AIR.GLOBAL_MODELS.stats()
+    return {
+        'cpu_cores': os.cpu_count() or 4,
+        'ram_total_gb': round(vm.total / (1024 ** 3), 1),
+        'ram_free_gb': round(vm.available / (1024 ** 3), 1),
+        'gpu_name': gpu_name,
+        'vram_total_mb': vram_tot,
+        'vram_free_mb': vram_free,
+        'ctranslate2_cuda': ct2_cuda,
+        'onnxruntime_ready': ort_ok,
+        'ffmpeg_ready': ff_ok,
+        'loaded_models_count': m_stats['count'],
+        'loaded_models_vram_mb': m_stats['vram_est_mb'],
+    }

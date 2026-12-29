@@ -4,6 +4,8 @@ from pathlib import Path
 import tkinter as tk
 import version_info
 version_info.setup_frozen_environment()
+import ai_runtime_core as _AIR
+_AIR.configure_cpu_thread_budgets(reserve_for_ui=2)
 import crash_logger
 import digital_startup
 

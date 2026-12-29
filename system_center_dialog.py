@@ -377,8 +377,21 @@ class SystemCenterDialog(tk.Toplevel):
         b_rep = tk.Button(foot, text='Kiểm tra và sửa tất cả', command=self._repair_all_clicked,
                           bg=t['card_bg'], fg=t['accent'], activebackground=t['surface_hover'],
                           highlightthickness=1, highlightbackground=t['accent'], bd=0,
-                          padx=14, pady=6, cursor='hand2', font=('Segoe UI Semibold', -12))
-        b_rep.pack(side='right', padx=(0, 8), pady=6)
+                          padx=12, pady=6, cursor='hand2', font=('Segoe UI Semibold', -11))
+        b_rep.pack(side='right', padx=(0, 6), pady=6)
+
+        for opt_lbl, opt_cmd in (
+            ('Kiểm tra tương thích', self._check_compatibility_clicked),
+            ('Giải phóng model rảnh', self._evict_idle_models_clicked),
+            ('Dọn dư thừa', self._cleanup_redundant_clicked),
+            ('Tối ưu hệ thống', self._optimize_system_clicked),
+        ):
+            tk.Button(
+                foot, text=opt_lbl, command=opt_cmd,
+                bg=t['surface_elevated'], fg=t['text_secondary'], activebackground=t['surface_hover'],
+                highlightthickness=1, highlightbackground=t['border'], bd=0,
+                padx=9, pady=6, cursor='hand2', font=('Segoe UI Semibold', -10),
+            ).pack(side='right', padx=(0, 5), pady=6)
 
         # ── PERSISTENT TAB CONTENT CONTAINER (Zero flicker!) ──────────────────
         self.body_stack = tk.Frame(self.outer, bg=t['background'])
@@ -1024,6 +1037,69 @@ class SystemCenterDialog(tk.Toplevel):
         SRM.save_center_settings(cfg)
         self.mgr.settings = cfg
         self.ui.status('✓ Đã lưu cài đặt Trung tâm hệ thống')
+
+    # ── P0 OPTIMIZATION & RESOURCE CLEANUP ACTIONS (§12, §13) ────────────────
+    def _evict_idle_models_clicked(self):
+        import ai_runtime_core as AIR
+        freed = AIR.GLOBAL_MODELS.evict_idle(max_idle_s=0.0)
+        st = AIR.GLOBAL_MODELS.stats()
+        msg = f'Đã giải phóng {freed} model đang rảnh khỏi RAM/VRAM.\nĐang giữ: {st["count"]} model (đang chạy: {st["running"]}).'
+        self.ui.status(f'✓ Giải phóng {freed} model đang rảnh')
+        mb.showinfo('Giải phóng model đang rảnh', msg, parent=self)
+
+    def _optimize_system_clicked(self):
+        import ai_runtime_core as AIR
+        freed = AIR.GLOBAL_MODELS.evict_idle(max_idle_s=0.0)
+        AIR.GLOBAL_CACHE.invalidate()
+        cpu_b = AIR.configure_cpu_thread_budgets(reserve_for_ui=2)
+        hw = SRM.hardware_compatibility_report()
+        msg = (
+            f'✓ Đã tối ưu bộ nhớ & luồng xử lý:\n'
+            f'• Giải phóng {freed} model AI đang rảnh\n'
+            f'• Giới hạn luồng AI: {cpu_b["ai_threads"]}/{cpu_b["cpu_count"]} luồng (dành CPU cho UI & Player)\n'
+            f'• RAM trống: {hw["ram_free_gb"]} / {hw["ram_total_gb"]} GB\n'
+            f'• GPU: {hw["gpu_name"]} (VRAM trống: {hw["vram_free_mb"]} / {hw["vram_total_mb"]} MB)'
+        )
+        self.ui.status('✓ Đã tối ưu hệ thống & giải phóng bộ nhớ')
+        mb.showinfo('Tối ưu hệ thống', msg, parent=self)
+
+    def _cleanup_redundant_clicked(self):
+        preview = SRM.cleanup_redundant_tunvn_models(dry_run=True)
+        if preview['candidates_count'] == 0:
+            mb.showinfo('Dọn tài nguyên dư thừa', 'Không phát hiện model cũ hoặc tệp tải lỗi dư thừa trong thư mục TunVN.', parent=self)
+            return
+        sample = '\n'.join(f"• {x['rel']} ({x['size_mb']:.1f} MB)" for x in preview['items'][:10])
+        if len(preview['items']) > 10:
+            sample += f"\n… và {len(preview['items']) - 10} mục khác"
+        ask = (
+            f"Phát hiện {preview['candidates_count']} tài nguyên TunVN cũ/dư thừa ({preview['freed_mb']:.1f} MB):\n\n"
+            f"{sample}\n\n"
+            f"Các mục này sẽ được chuyển an toàn vào thư mục khôi phục `_quarantine/` "
+            f"(KHÔNG xóa Ollama, Hugging Face Cache, CUDA, FFmpeg hay dự án cá nhân).\n\nTiếp tục dọn?"
+        )
+        if not mb.askyesno('Xác nhận dọn tài nguyên dư thừa', ask, parent=self):
+            return
+        res = SRM.cleanup_redundant_tunvn_models(dry_run=False)
+        self._refresh_all_views()
+        self.ui.status(f"✓ Đã chuyển {res['moved_count']} mục dư thừa ({res['freed_mb']:.1f} MB) vào _quarantine/")
+        mb.showinfo('Hoàn tất dọn dẹp an toàn',
+                    f"Đã chuyển {res['moved_count']} mục ({res['freed_mb']:.1f} MB) sang:\n{res['quarantine_dir']}",
+                    parent=self)
+
+    def _check_compatibility_clicked(self):
+        hw = SRM.hardware_compatibility_report()
+        inv = SRM.inventory_local_models()
+        msg = (
+            f"CPU: {hw['cpu_cores']} luồng  •  RAM: {hw['ram_free_gb']} / {hw['ram_total_gb']} GB trống\n"
+            f"GPU: {hw['gpu_name']}  •  VRAM: {hw['vram_free_mb']} / {hw['vram_total_mb']} MB trống\n"
+            f"CTranslate2 CUDA: {'Sẵn sàng' if hw['ctranslate2_cuda'] else 'CPU'}  •  "
+            f"ONNX Runtime: {'Sẵn sàng' if hw['onnxruntime_ready'] else 'Thiếu'}  •  "
+            f"FFmpeg: {'Sẵn sàng' if hw['ffmpeg_ready'] else 'Thiếu'}\n\n"
+            f"Thư mục model TunVN: {inv['total_mb']:.1f} MB\n"
+            f"• Model chính (A): {inv['counts']['A']}  •  Dự phòng (B): {inv['counts']['B']}  •  Tùy chọn (C): {inv['counts']['C']}\n"
+            f"• Model cũ/lỗi có thể dọn (D/F): {inv['counts']['D'] + inv['counts']['F']} ({inv['redundant_mb']:.1f} MB)"
+        )
+        mb.showinfo('Kiểm tra tương thích hệ thống', msg, parent=self)
 
     # ── FRAMELESS WINDOW CONTROLS ─────────────────────────────────────────────
     def _tb_down(self, ev):

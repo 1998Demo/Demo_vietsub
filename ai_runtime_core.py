@@ -522,15 +522,53 @@ _SENTINEL = object()
 GLOBAL_CACHE = CacheManager()
 
 
-# ── 6. PERSISTENT MODEL MANAGER (§02, §08) ────────────────────────────────────
-class ModelManager:
-    """Thread-safe persistent AI model registry with LRU eviction ONLY on memory pressure
-    (never reloads model per cue, never calls gc.collect() per cue)."""
+# ── 6. PERSISTENT MODEL MANAGER — 7-STATE LIFECYCLE (§07, §08, §09) ───────────
+class ModelState(str, Enum):
+    UNLOADED = 'UNLOADED'
+    LOADING = 'LOADING'
+    READY = 'READY'
+    RUNNING = 'RUNNING'
+    IDLE = 'IDLE'
+    UNLOADING = 'UNLOADING'
+    ERROR = 'ERROR'
 
-    def __init__(self, max_models: int = 4):
+
+def configure_cpu_thread_budgets(reserve_for_ui: int = 2) -> dict:
+    """Prevent CPU oversubscription across OpenMP / MKL / OpenBLAS / ONNX / PyTorch / FFmpeg (§09)."""
+    cpus = max(2, os.cpu_count() or 4)
+    ai_threads = max(2, min(6, cpus - max(1, int(reserve_for_ui))))
+    env_map = {
+        'OMP_NUM_THREADS': str(ai_threads),
+        'MKL_NUM_THREADS': str(ai_threads),
+        'OPENBLAS_NUM_THREADS': str(ai_threads),
+        'NUMEXPR_NUM_THREADS': str(ai_threads),
+        'VECLIB_MAXIMUM_THREADS': str(ai_threads),
+    }
+    for k, v in env_map.items():
+        os.environ.setdefault(k, v)
+    return {'cpu_count': cpus, 'ai_threads': ai_threads}
+
+
+class ModelManager:
+    """Centralized thread-safe AI Model Manager with 7-state lifecycle, per-key init lock,
+    active ref-counting (never evicts RUNNING models), idle eviction & CUDA OOM recovery (§07, §08)."""
+
+    def __init__(self, max_models: int = 3, max_vram_budget_mb: int = 6200):
         self._lock = threading.Lock()
         self._models: OrderedDict[tuple, dict] = OrderedDict()
+        self._states: dict[tuple, ModelState] = {}
+        self._init_locks: dict[tuple, threading.Lock] = {}
         self.max_models = max(2, int(max_models))
+        self.max_vram_budget_mb = max(1500, int(max_vram_budget_mb))
+
+    def state_of(self, key: tuple) -> ModelState:
+        with self._lock:
+            if key in self._models:
+                entry = self._models[key]
+                if entry.get('active_refs', 0) > 0:
+                    return ModelState.RUNNING
+                return entry.get('state', ModelState.READY)
+            return self._states.get(key, ModelState.UNLOADED)
 
     def get(self, key: tuple) -> Any:
         with self._lock:
@@ -538,27 +576,137 @@ class ModelManager:
             if entry is None:
                 return None
             entry['last_used'] = time.monotonic()
+            if entry.get('active_refs', 0) <= 0:
+                entry['state'] = ModelState.READY
             self._models.move_to_end(key)
             return entry['model']
 
+    def get_or_load(self, key: tuple, loader_fn: Callable[[], Any], domain: str = 'generic', vram_mb: int = 0) -> Any:
+        """Deduplicated lazy loader: only ONE thread loads `key`; concurrent callers wait and reuse it (§07)."""
+        existing = self.get(key)
+        if existing is not None:
+            return existing
+        with self._lock:
+            ilock = self._init_locks.setdefault(key, threading.Lock())
+        with ilock:
+            existing2 = self.get(key)
+            if existing2 is not None:
+                return existing2
+            with self._lock:
+                self._states[key] = ModelState.LOADING
+            if vram_mb > 0:
+                self.evict_for_vram(vram_mb, keep_domain=domain)
+            try:
+                model = loader_fn()
+            except Exception:
+                with self._lock:
+                    self._states[key] = ModelState.ERROR
+                raise
+            return self.put(key, model, domain=domain, vram_mb=vram_mb)
+
+    def acquire(self, key: tuple) -> bool:
+        """Mark model RUNNING so it can NEVER be evicted while an AI job is executing (§07)."""
+        with self._lock:
+            entry = self._models.get(key)
+            if entry is None:
+                return False
+            entry['active_refs'] = int(entry.get('active_refs', 0)) + 1
+            entry['state'] = ModelState.RUNNING
+            entry['last_used'] = time.monotonic()
+            self._models.move_to_end(key)
+            return True
+
+    def release(self, key: tuple) -> None:
+        with self._lock:
+            entry = self._models.get(key)
+            if entry is None:
+                return
+            refs = max(0, int(entry.get('active_refs', 0)) - 1)
+            entry['active_refs'] = refs
+            entry['state'] = ModelState.RUNNING if refs > 0 else ModelState.IDLE
+            entry['last_used'] = time.monotonic()
+
     def put(self, key: tuple, model: Any, domain: str = 'generic', vram_mb: int = 0) -> Any:
+        evicted_any = False
         with self._lock:
             self._models[key] = {
                 'model': model,
                 'domain': domain,
                 'vram_mb': int(vram_mb),
                 'last_used': time.monotonic(),
+                'active_refs': 0,
+                'state': ModelState.READY,
             }
+            self._states[key] = ModelState.READY
             self._models.move_to_end(key)
             while len(self._models) > self.max_models:
-                self._models.popitem(last=False)
+                # Evict oldest non-running model only!
+                victim = next((k for k, v in self._models.items() if k != key and v.get('active_refs', 0) <= 0), None)
+                if victim is None:
+                    break
+                self._models.pop(victim, None)
+                self._states[victim] = ModelState.UNLOADED
+                evicted_any = True
+        if evicted_any:
+            self._release_gpu_memory_once()
         return model
+
+    def evict_idle(self, max_idle_s: float = 300.0) -> int:
+        """Evict all non-running models idle longer than `max_idle_s` (0 = evict all idle models now) (§07, §13)."""
+        now = time.monotonic()
+        evicted = 0
+        with self._lock:
+            victims = [
+                k for k, v in self._models.items()
+                if v.get('active_refs', 0) <= 0 and ((now - v.get('last_used', 0.0)) >= max_idle_s)
+            ]
+            for k in victims:
+                self._states[k] = ModelState.UNLOADING
+                self._models.pop(k, None)
+                self._states[k] = ModelState.UNLOADED
+                evicted += 1
+        if evicted > 0:
+            self._release_gpu_memory_once()
+        return evicted
+
+    def evict_for_vram(self, needed_mb: int, keep_domain: str = '') -> int:
+        """Free idle models from other domains if total estimated VRAM would exceed budget (§08)."""
+        evicted = 0
+        with self._lock:
+            cur_vram = sum(v.get('vram_mb', 0) for v in self._models.values())
+            if cur_vram + int(needed_mb) <= self.max_vram_budget_mb:
+                return 0
+            # First evict idle models in OTHER domains, then oldest idle in same domain
+            cands = [k for k, v in self._models.items() if v.get('active_refs', 0) <= 0 and v.get('domain') != keep_domain]
+            cands += [k for k, v in self._models.items() if v.get('active_refs', 0) <= 0 and v.get('domain') == keep_domain]
+            for k in cands:
+                if cur_vram + int(needed_mb) <= self.max_vram_budget_mb:
+                    break
+                v = self._models.pop(k, None)
+                if v is not None:
+                    cur_vram -= int(v.get('vram_mb', 0))
+                    self._states[k] = ModelState.UNLOADED
+                    evicted += 1
+        if evicted > 0:
+            self._release_gpu_memory_once()
+        return evicted
+
+    def recover_from_cuda_oom(self, keep_domain: str = '', current_batch: int = 8) -> dict:
+        """Safe CUDA Out-Of-Memory recovery: evict idle models, release cache once, halve batch size (§08)."""
+        freed = self.evict_other_domains(keep_domain)
+        if freed == 0:
+            freed = self.evict_idle(max_idle_s=0.0)
+        else:
+            self._release_gpu_memory_once()
+        next_batch = max(1, int(current_batch) // 2)
+        return {'evicted': freed, 'next_batch': next_batch, 'fallback_cpu': (int(current_batch) <= 1)}
 
     def evict_other_domains(self, keep_domain: str) -> int:
         evicted = 0
         with self._lock:
-            for k in [k for k, v in self._models.items() if v.get('domain') != keep_domain]:
+            for k in [k for k, v in self._models.items() if v.get('domain') != keep_domain and v.get('active_refs', 0) <= 0]:
                 self._models.pop(k, None)
+                self._states[k] = ModelState.UNLOADED
                 evicted += 1
         if evicted > 0:
             self._release_gpu_memory_once()
@@ -566,8 +714,11 @@ class ModelManager:
 
     def evict_all(self) -> int:
         with self._lock:
-            n = len(self._models)
-            self._models.clear()
+            victims = [k for k, v in self._models.items() if v.get('active_refs', 0) <= 0]
+            for k in victims:
+                self._models.pop(k, None)
+                self._states[k] = ModelState.UNLOADED
+            n = len(victims)
         if n > 0:
             self._release_gpu_memory_once()
         return n
@@ -576,8 +727,11 @@ class ModelManager:
         with self._lock:
             return {
                 'count': len(self._models),
+                'running': sum(1 for v in self._models.values() if v.get('active_refs', 0) > 0),
+                'idle': sum(1 for v in self._models.values() if v.get('active_refs', 0) <= 0),
                 'domains': [v.get('domain', '') for v in self._models.values()],
                 'vram_est_mb': sum(v.get('vram_mb', 0) for v in self._models.values()),
+                'budget_vram_mb': self.max_vram_budget_mb,
             }
 
     @staticmethod
@@ -594,7 +748,7 @@ class ModelManager:
             pass
 
 
-GLOBAL_MODELS = ModelManager(max_models=4)
+GLOBAL_MODELS = ModelManager(max_models=3, max_vram_budget_mb=6200)
 
 
 # ── 7. RESOURCE SCHEDULER (§06, §08) ──────────────────────────────────────────
